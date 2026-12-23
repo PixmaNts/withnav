@@ -25,6 +25,7 @@
 # Régler et entretenir
 
 - [Régler les personas et leurs droits](personas.md)
+- [Ce que Bosco retient de vous](memory.md)
 - [Sauvegarder, restaurer, mettre à jour](backup-update.md)
 - [Limites connues](known-limits.md)
 - [Résoudre un problème](troubleshooting.md)

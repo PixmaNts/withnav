@@ -27,7 +27,7 @@ struct NewFact {
     text: String,
 }
 
-fn memory_problem(error: MemoryError) -> Response {
+pub(super) fn memory_problem(error: MemoryError) -> Response {
     match error {
         MemoryError::Invalid(message) => problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -40,6 +40,7 @@ fn memory_problem(error: MemoryError) -> Response {
             }],
         ),
         MemoryError::NotFound => problem::not_found(),
+        MemoryError::Changed => problem::problem(StatusCode::CONFLICT, "memory_changed", vec![]),
         MemoryError::Unavailable => problem::problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "memory_unavailable",

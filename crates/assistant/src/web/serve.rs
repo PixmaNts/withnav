@@ -242,6 +242,9 @@ pub async fn serve(
     // ends. Overdue questions expire on the same tick.
     let events = tokio::spawn(engine.clone().run_event_runs());
     let missions = tokio::spawn(personas.run_missions(engine));
+    // What the owner's finished conversations teach about him; its own task, so a slow model
+    // delays nothing else.
+    let learning = tokio::spawn(personas.run_learning());
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
@@ -271,6 +274,7 @@ pub async fn serve(
     let stop_webhook = webhook.abort_handle();
     let stop_events = events.abort_handle();
     let stop_auto_tasks = auto_tasks.abort_handle();
+    let stop_learning = learning.abort_handle();
     let shutdown_state = state.clone();
     let url = config
         .public_origin
@@ -300,6 +304,7 @@ pub async fn serve(
         stop_webhook.abort();
         stop_events.abort();
         stop_auto_tasks.abort();
+        stop_learning.abort();
         shutdown_state.stop_auto_tasks().await;
         // An open event stream ends only with its session: closing them first lets the
         // listener drain instead of waiting on the browsers.

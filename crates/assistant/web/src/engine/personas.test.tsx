@@ -822,7 +822,7 @@ describe("Personas memory", () => {
     await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
     expect(within(memory()).getByText("2 faits")).toBeTruthy()
     expect(within(memory()).getByText(/les faits que vous écrivez ici et, si vous lui accordez memory_remember/)).toBeTruthy()
-    expect(within(memory()).getByText(/les 50 faits les plus récents, dans la limite de 8 000 caractères ; une conversation déjà en cours garde ce qu’elle avait/)).toBeTruthy()
+    expect(within(memory()).getByText(/ces faits et ceux que tous les personas partagent, 50 au plus et dans la limite de 8 000 caractères ; une conversation déjà en cours garde ce qu’elle avait/)).toBeTruthy()
     await act(async () => { location.hash = "personas/coordinator"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
     await settle()
     await waitFor(() => expect(listed()).toEqual(["c1"]))
@@ -840,7 +840,7 @@ describe("Personas memory", () => {
     await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
     expect(within(memory()).getByText(/^Ajouté par vous le /)).toBeTruthy()
     expect(within(memory()).getByText(/^Ajouté le /)).toBeTruthy()
-    expect(within(memory()).getByText(/ceux qu’il note quand vous le lui demandez dans une conversation\. Rien d’autre n’est tiré des conversations\./)).toBeTruthy()
+    expect(within(memory()).getByText(/ceux qu’il note quand vous le lui demandez dans une conversation\. S’y ajoute ce que Bosco a compris de vos conversations et ne vaut que pour Shopper\./)).toBeTruthy()
     fireEvent.change(within(memory()).getByLabelText("Nouveau fait"), { target: { value: "Gardé en attente." } })
     fireEvent.click(within(memory()).getByRole("button", { name: "Ajouter" }))
     const reads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/v1/personas/shopper/memory").length

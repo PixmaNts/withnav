@@ -826,7 +826,7 @@ kind it does not know.
 | `~/.local/share/withnav/flows/runs/<workspace hash>/` `runs.jsonl`, `scores.jsonl`, `health.json` | flow run captures (7 days, 1000 records); one score line per live run (90 days, 16 MiB: ids, model, flow digest, projection version, answers, actions; no state, input or argument); 24 hours of per-flow counters, refusals and timeouts apart | `flows/records.rs` (`Records`, written by its capture thread) |
 | `~/.local/share/withnav/instinct-calls.jsonl` | the Instinct calls of the watchdogs and the compaction judge, one line per call: caller, session, model, state size and SHA-256 (never the state), question names, answers, latency, error kind | `layers/recorded.rs` |
 | `withnav.db` tables `permission_rules`, `permission_decisions`, `validations` | permission rules (revoked, never deleted), the history of the permission decisions that were made — not of undecided calls (arguments redacted and bounded), skill and flow validations bound to a content hash | `permission/` (the agent loop, `nav permissions`, the Studio and flow store) |
-| `withnav.db` tables `memory_items`, `memory_versions`, `projects`, `project_aliases`, `memory_groups`, `project_groups`, `session_projects`, `membership_changes` | the memory register: items with every dated version (triggers refuse to update or delete a version), projects and their aliases (canonical git common dir or folder), groups (retired, never deleted), the session↔project and project↔group links, and the append-only history of their changes | `memory/` (`MemoryStore`) |
+| `withnav.db` tables `memory_items`, `memory_versions`, `projects`, `project_aliases`, `memory_groups`, `project_groups`, `session_projects`, `membership_changes` | the memory register: items with every dated version (triggers refuse to update or delete a version, except `forget_source`, which erases the quote and the link of a deleted conversation), projects and their aliases (canonical git common dir or folder), groups (retired, never deleted), the session↔project and project↔group links, and the append-only history of their changes | `memory/` (`MemoryStore`) |
 | `~/.config/withnav/flows/`, `<workspace>/.withnav/flows/` | global and workspace flow definitions; they load only once validated at their current content | the Captain, the Studio |
 | `~/.config/withnav/config.json` key `mcp` | stdio and HTTP MCP server declarations | the Captain |
 | `~/.local/share/withnav/withnav.db.owner.lock` | the owner lock: held by the one `nav serve` for its whole life, never deleted; its identity follows the database's real path, so a symlinked data dir finds the same owner | `server/owner.rs` (`OwnerLock`) |
@@ -1025,11 +1025,22 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   search across personas (`web/conversation_search.rs`) asks each service's own store
   (`session/store/search.rs`).
 
-- A persona's remembered facts: `crates/assistant/src/persona_memory.rs` over WithNav's
-  `memory::MemoryStore` (scope `Session("assistant-persona:<id>")`, owner-written only), routes in
-  `web/persona_memory.rs`, switch `memory:` in the definition. `HostCore::composition` appends the
-  bounded `<owner_memory>` block to the contract when the switch is on; every change refreshes the
-  persona service's composition for its next sessions.
+- What Bosco knows of its owner: `crates/assistant/src/persona_memory.rs` over WithNav's
+  `memory::MemoryStore`, whoever wrote it (the owner, a persona's `memory_remember`, the learning).
+  Its `Audience` is the scope: every persona (`Session("assistant-shared")`), one
+  (`assistant-persona:<id>`), and a place for one mini-app (`assistant-app:<id>`) nothing uses yet.
+  Routes in `web/persona_memory.rs` (one persona) and `web/known.rs` (all of it, one conversation's
+  lessons, the switches). `HostCore::composition` appends the bounded `<owner_memory>` block to the
+  contract when the definition's `memory:` and the global switch (`settings::MemorySettings`) are on;
+  every change refreshes the services' compositions for their next sessions. It never enters a
+  permission decision.
+
+- What a finished conversation teaches: `learning.rs` (when one is read, held, kept, tried again),
+  `learning/reading.rs` (what the model is given and asked, what the host accepts),
+  `learning/model.rs` (the one call, on `layers.learning` or the persona's model) and
+  `learning/ledger.rs` (how far each conversation was read, what the calls cost, the current fault:
+  `learning_*` tables of `withnav.db`). Only the owner's typed messages teach; a new kind of event is
+  a source only if `reading::said` says so. It writes through `PersonaMemory::learn` alone.
 
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,

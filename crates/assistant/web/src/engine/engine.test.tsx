@@ -626,6 +626,22 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
+  it("opens what the conversation taught Bosco from the line under the thread", async () => {
+    const host = conversationHost()
+    const lesson = { id: "l1", version: 1, text: "Préfère les réponses courtes.", kind: "preference", source: "learned", persona: null,
+      quote: "réponds plus court", conversation: { persona: "coordinator", id: "c1", seq: 1 }, created_at: "2026-12-23T10:00:00Z", updated_at: "2026-12-23T10:00:00Z" }
+    serve((c) => (c.path === "/api/v1/personas/coordinator/conversations/c1/lessons" ? { status: 200, body: { lessons: [lesson] } } : host(c)))
+    await open("conversation/coordinator/c1")
+    const line = await waitFor(() => {
+      const found = document.querySelector("[data-chat-host]")?.shadowRoot?.querySelector<HTMLButtonElement>(".learned button")
+      expect(found?.textContent).toBe("Bosco a retenu 1 chose")
+      return found!
+    })
+    fireEvent.click(line)
+    await waitFor(() => expect(document.querySelector('[data-section="learned-sheet"]')?.textContent).toMatch(/Préfère les réponses courtes\..*réponds plus court/))
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
   it("says a conversation that created nothing has no linked work", async () => {
     serve(conversationHost())
     await open("conversation/coordinator/c1")

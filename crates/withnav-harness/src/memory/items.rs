@@ -656,6 +656,71 @@ impl MemoryStore {
         })
     }
 
+    /// Replaces what an active item says with other words of its source: the new body, its quote
+    /// and its provenance become the current version. Unlike [`Self::revise`], the quote is the
+    /// new one: the item no longer comes from the earlier words.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::revise`].
+    pub fn supersede(
+        &self,
+        id: &str,
+        expected_version: u32,
+        body: &str,
+        quote: &str,
+        reason: Option<&str>,
+        by: &Provenance,
+    ) -> Result<MemoryItem, Error> {
+        let body = required(body, "body", MAX_BODY_CHARS)?;
+        let quote = optional(Some(quote), "quote", MAX_QUOTE_CHARS)?;
+        self.amend(id, expected_version, reason, by, |_, item| {
+            require_active(&item, "superseded")?;
+            Ok(Amendment {
+                change: VersionChange::Updated,
+                status: ItemStatus::Active,
+                scope: item.scope,
+                content: Content {
+                    title: derived_title(&body),
+                    body,
+                    why: item.current.why,
+                    quote,
+                },
+            })
+        })
+    }
+
+    /// Drops the source of everything that came from `session_id`: the quote, the session and
+    /// the event of every version written from it, earlier versions included. What the items say
+    /// stays. For a session whose text the Captain erased: his words must not outlive it here.
+    /// The versions are append-only for every other change, so the guard is lifted for these
+    /// columns alone, inside the transaction that puts it back. Returns how many versions changed.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be written; nothing has then changed.
+    pub fn forget_source(&self, session_id: &str) -> Result<usize, Error> {
+        self.write(|transaction| {
+            let guard: String = transaction.query_row(
+                "SELECT sql FROM sqlite_master \
+                 WHERE type = 'trigger' AND name = 'memory_versions_no_update'",
+                [],
+                |row| row.get(0),
+            )?;
+            // The freed text is overwritten, not only unlinked.
+            transaction.pragma_update(None, "secure_delete", "ON")?;
+            transaction.execute_batch("DROP TRIGGER memory_versions_no_update")?;
+            let changed = transaction.execute(
+                "UPDATE memory_versions \
+                 SET quote = NULL, source_session_id = NULL, source_event_seq = NULL \
+                 WHERE source_session_id = ?1",
+                [session_id],
+            )?;
+            transaction.execute_batch(&guard)?;
+            Ok(changed)
+        })
+    }
+
     /// Retires an active item: it leaves every session's reading and the search, and keeps its
     /// history. The version added repeats the content, so the item still reads alone.
     ///
@@ -938,5 +1003,107 @@ impl MemoryStore {
             text: Some(text.to_owned()),
             ..ItemFilter::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn learned(session: &str, seq: u64) -> Provenance {
+        Provenance {
+            source_actor: Actor::Captain,
+            drafted_by: Actor::Host,
+            confirmed_by: None,
+            session_id: Some(session.into()),
+            event_seq: Some(seq),
+        }
+    }
+
+    fn remember(store: &MemoryStore, body: &str, quote: &str, session: &str) -> MemoryItem {
+        store
+            .remember(NewItem {
+                kind: Kind::Preference,
+                scope: Scope::Session("reader".into()),
+                title: None,
+                body: body.into(),
+                why: None,
+                quote: Some(quote.into()),
+                by: learned(session, 3),
+            })
+            .unwrap()
+    }
+
+    // Given an item drawn from one session
+    // When another session's words supersede it, then an old version is superseded again
+    // Then the current version holds the new words, their quote and their session, the first one
+    //   is kept as history, and the stale write changes nothing
+    #[test]
+    fn superseding_takes_the_words_and_the_source_of_the_new_version() {
+        let store = MemoryStore::in_memory().unwrap();
+        let item = remember(&store, "Lives in Lyon", "I live in Lyon", "one");
+        let by = learned("two", 9);
+        let moved = store
+            .supersede(
+                &item.id,
+                1,
+                "Lives in Nantes",
+                "I moved to Nantes",
+                None,
+                &by,
+            )
+            .unwrap();
+        assert_eq!(moved.current.title, "Lives in Nantes");
+        assert_eq!(moved.current.quote.as_deref(), Some("I moved to Nantes"));
+        assert_eq!(moved.current.source_session_id.as_deref(), Some("two"));
+        let versions = store.versions(&item.id).unwrap();
+        assert_eq!(versions[0].quote.as_deref(), Some("I live in Lyon"));
+        assert!(matches!(
+            store.supersede(&item.id, 1, "x", "y", None, &by),
+            Err(Error::VersionConflict { current: 2 })
+        ));
+        assert_eq!(store.versions(&item.id).unwrap().len(), 2);
+    }
+
+    // Given an item with a version from each of two sessions, and one from the second alone
+    // When the source of the first session is forgotten
+    // Then only that session's quote and link are gone, every sentence stays, and the versions
+    //   are append-only again
+    #[test]
+    fn forgetting_a_source_drops_its_words_and_nothing_else() {
+        let store = MemoryStore::in_memory().unwrap();
+        let item = remember(&store, "Lives in Lyon", "I live in Lyon", "one");
+        let by = learned("two", 9);
+        store
+            .supersede(
+                &item.id,
+                1,
+                "Lives in Nantes",
+                "I moved to Nantes",
+                None,
+                &by,
+            )
+            .unwrap();
+        remember(&store, "Likes blue", "blue is best", "two");
+
+        assert_eq!(store.forget_source("one").unwrap(), 1);
+        assert_eq!(store.forget_source("one").unwrap(), 0);
+
+        let versions = store.versions(&item.id).unwrap();
+        assert_eq!(
+            (
+                &versions[0].body[..],
+                &versions[0].quote,
+                &versions[0].source_session_id,
+                versions[0].source_event_seq
+            ),
+            ("Lives in Lyon", &None, &None, None)
+        );
+        assert_eq!(versions[1].quote.as_deref(), Some("I moved to Nantes"));
+        assert_eq!(versions[1].source_session_id.as_deref(), Some("two"));
+        let refused = store.write(|transaction| {
+            Ok(transaction.execute("UPDATE memory_versions SET body = 'x'", [])?)
+        });
+        assert!(refused.unwrap_err().to_string().contains("append-only"));
     }
 }

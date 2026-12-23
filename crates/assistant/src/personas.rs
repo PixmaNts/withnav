@@ -451,8 +451,8 @@ pub struct Definition {
     pub mcp_servers: Vec<String>,
     pub root: Option<PathBuf>,
     /// Whether the persona's new sessions read the facts the owner asked it to remember
-    /// ([`crate::persona_memory`]); off unless the header says `memory: true`. Off keeps the
-    /// facts.
+    /// ([`crate::persona_memory`]) and what Bosco learned of him; as the header's `memory` says,
+    /// on without it for a built-in persona and off for one the owner added. Off keeps the facts.
     pub memory: bool,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
     /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
@@ -938,7 +938,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| refused("memory", e.to_string()))?
-        .unwrap_or(false);
+        .unwrap_or_else(|| memory_by_default(persona));
     let auto_tasks: bool = extra
         .remove("auto_tasks")
         .map(serde_json::from_value)
@@ -1078,6 +1078,12 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         auto_tasks_concurrent,
         auto_tasks_per_hour,
     })
+}
+
+/// Whether `persona` reads the owner's memory when its definition does not say: the built-in ones
+/// do, so that what Bosco learns is told at once in a home nobody configured.
+pub(crate) fn memory_by_default(persona: &Persona) -> bool {
+    Persona::conversational(persona.id()).is_some()
 }
 
 /// The optional positive automatic-task bound `key` in a persona header: absent or blank

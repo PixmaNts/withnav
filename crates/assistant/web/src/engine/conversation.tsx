@@ -33,6 +33,7 @@ import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
 import { CHAT_WORDS_FR } from "./chat-words"
+import { LearnedLine, LearnedSheet, useLearned } from "./learned"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
@@ -278,6 +279,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
   const waiting = pendingPermissions(chat.view)
 
+  const learned = useLearned(persona, id, work, onUnauthorized)
+
   const openFound = (thread: Thread) => goThread(thread, { docked })
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
     search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
@@ -343,6 +346,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 />
                 </ImageProvider>
               </PermissionHoldContext.Provider>
+              <LearnedLine learned={learned} />
               <Composer
                 ref={composer}
                 agent={chat.agentId}
@@ -389,6 +393,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
       {openMissionDraft && id && (
         <MissionDraftSheet key={`${id}:${openMissionDraft.call}`} draft={openMissionDraft} conversation={id} personas={personas} onClose={() => setMissionDraftOpen(null)} onSignedOut={onUnauthorized} />
       )}
+      <LearnedSheet learned={learned} />
       {cardOpen && <CardSheet id={cardOpen} onClose={() => setCardOpen(null)} reread={reread} onSignedOut={onUnauthorized} />}
       <Sheet open={sheet !== null} onOpenChange={(open) => { if (!open) setSheet(null) }}>
         <SheetContent side={sheet === "threads" ? "left" : "right"} showCloseButton={false} className="w-[min(20rem,88vw)] gap-0 bg-sidebar p-0">
@@ -694,7 +699,7 @@ function useMemorySummary(persona: string, conversation: string | null, onUnauth
         const n = m.facts.length
         const s = n > 1 ? "s" : ""
         setSummary(m.enabled
-          ? n === 0 ? "activée, aucun fait" : `activée · ${n} fait${s}, lu${s} quand une conversation est construite (les 50 plus récents)`
+          ? n === 0 ? "activée, aucun fait propre" : `activée · ${n} fait${s}, lu${s} quand une conversation est construite (les 50 plus récents)`
           : n === 0 ? "désactivée" : `désactivée · ${n} fait${s} gardé${s}, lu${s} par aucune conversation`)
       },
       (e) => { if (live) setSummary(e instanceof HttpError && e.reason === "memory_unavailable" ? "indisponible" : e instanceof HttpError && e.status === 403 ? null : "illisible") },
@@ -768,6 +773,7 @@ function DeleteConversation({ row, root, untitled, onDelete, onClose }: { row: S
   return (
     <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
       <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. Ses images le sont avec elle. C’est définitif.</div>
+      <div>Ce que Bosco y a appris de vous reste dans sa mémoire, sans vos mots ni le lien vers cette conversation.</div>
       <div>Les fichiers que vous y avez joints ne sont pas supprimés : ils restent dans {root ? <code>{root.replace(/\/$/, "")}/pieces-jointes/</code> : <>le dossier du persona, sous <code>pieces-jointes/</code></>}.</div>
     </ConfirmDialog>
   )

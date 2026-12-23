@@ -6,6 +6,27 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Bosco learns from a conversation once it is over: when you say it is fine, or after 20 minutes at
+  rest, a model reads your messages again and keeps three lasting things about you at most, often
+  none, each with your words. A discreet line under the conversation, « Bosco a retenu 2 choses »,
+  opens them with « Oublier » and « Corriger »; nothing is asked and nothing is announced. Only what
+  you typed teaches, never a tool's result, a mail or a page; keys, passwords, card and account
+  numbers are refused. A forgotten thing is not learned again.
+- Bosco, « Ce que Bosco sait de vous » (from Personas): all of it on one page, with your words, the
+  date, the conversation, whom it is for, « Ajouter », a switch to stop learning and one to stop using
+  it, and what the readings cost. « En panne » in Aujourd'hui says when conversations can no longer be
+  read.
+- Bosco, Administration › Rôles: the « Apprentissage » layer gives that reading a model of its own;
+  without it, the persona's.
+
+### Changed
+
+- Bosco: the four built-in personas read their memory unless their definition says `memory: false`,
+  and every persona whose memory is on also reads what is shared by all. Your own entries come first.
+- Bosco: deleting a conversation keeps what was learned from it and erases your words and the link.
+
 ## [0.12.1] - 2026-12-23
 
 ### Added

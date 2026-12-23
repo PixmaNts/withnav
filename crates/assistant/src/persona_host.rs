@@ -197,9 +197,12 @@ pub(crate) struct HostCore {
     /// WithNav's memory register (`data/withnav.db`), where the owner's facts for each persona
     /// are kept; `None` when it could not be opened.
     pub(crate) memory: Option<Arc<withnav_harness::memory::MemoryStore>>,
-    /// Each persona's active remembered facts, newest first, as its next sessions read them
-    /// when its memory is on. Refreshed by every change made through [`crate::persona_memory`].
+    /// What each persona's next sessions read when its memory is on, its own entries and the
+    /// shared ones. Refreshed by every change made through [`crate::persona_memory`].
     pub(crate) facts: std::sync::RwLock<BTreeMap<Persona, Vec<String>>>,
+    /// Whether any persona's next sessions read them: the owner's switch for all, over each
+    /// persona's own.
+    pub(crate) memory_read: std::sync::atomic::AtomicBool,
 }
 
 impl PersonaHost {
@@ -379,6 +382,13 @@ impl PersonaHost {
                 (persona.clone(), facts)
             })
             .collect();
+        let (memory_settings, _) =
+            crate::settings::read_memory(&dirs.config_dir).map_err(|reason| {
+                crate::dirs::DirsError::Settings {
+                    path: dirs.config_dir.join(crate::dirs::SETTINGS_FILE),
+                    reason,
+                }
+            })?;
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
             engine: engine.clone(),
@@ -395,6 +405,7 @@ impl PersonaHost {
             catalog: tokio::sync::Mutex::new(None),
             memory,
             facts: std::sync::RwLock::new(facts),
+            memory_read: memory_settings.read.into(),
         });
         let _ = introspected.set(Arc::downgrade(&core));
         // The engine's tool and agent steps run through these services from now on; the ports
@@ -456,6 +467,17 @@ impl PersonaHost {
     /// Claims the missions due now on `engine` and starts their turns; returns the turns.
     pub async fn fire_due_missions(&self, engine: &Engine) -> Vec<tokio::task::JoinHandle<()>> {
         crate::missions::fire_due(&self.core, engine).await
+    }
+
+    /// Reads the owner's conversations that have come to rest, once.
+    pub async fn look_for_lessons(&self) {
+        crate::learning::look(&self.core).await;
+    }
+
+    /// Learns from the owner's conversations as they come to rest, until the host is dropped: the
+    /// loop `bosco serve` runs ([`crate::learning`]).
+    pub fn run_learning(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        crate::learning::run(Arc::downgrade(&self.core))
     }
 
     /// The editor of this host's persona definitions.
@@ -837,7 +859,9 @@ impl HostCore {
             Arc::clone(&self.grants),
             self.files.get(persona).cloned(),
         );
-        if !roster.definition(persona).is_some_and(|d| d.memory) {
+        if !self.memory_read.load(std::sync::atomic::Ordering::Acquire)
+            || !roster.definition(persona).is_some_and(|d| d.memory)
+        {
             return host;
         }
         let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());

@@ -272,7 +272,7 @@ export type DefinitionEdit = {
 
 /** One fact the owner asked a persona to remember. */
 /**
- * One remembered fact. `source` says who wrote it: `owner` (added in Personas) or `persona` (noted by the persona's
+ * One remembered fact. `source` says who wrote it: `owner` (added in Personas), `learned` (understood by Bosco from a finished conversation) or `persona` (noted by the persona's
  * memory_remember when the owner asked in a conversation, in the persona's own wording); absent from older hosts.
  */
 export type MemoryFact = { id: string; text: string; created_at: string; source?: "owner" | "persona" | string }
@@ -289,6 +289,40 @@ export const addFact = (persona: string, text: string, onUnauthorized: () => voi
 /** Removes one fact from what `persona`'s next conversations read; the register keeps its versions. */
 export const removeFact = (persona: string, id: string, onUnauthorized: () => void) =>
   request<MemoryFact & { removed: boolean }>(onUnauthorized, "DELETE", `${personaPath(persona)}/memory/${encodeURIComponent(id)}`)
+
+/**
+ * One thing known of the owner (crates/assistant/src/persona_memory.rs). `source`: he wrote or corrected it (`owner`), a
+ * persona noted it at his request (`persona`), or Bosco understood it from a finished conversation (`learned`), then with
+ * his words (`quote`) and that conversation. `persona`: the one it is for; null for all.
+ */
+export type KnownEntry = {
+  id: string; version: number; text: string; kind: "preference" | "fact" | string; source: "owner" | "persona" | "learned" | string
+  persona: string | null; quote: string | null; conversation: { persona: string; id: string; seq?: number } | null; created_at: string; updated_at: string
+}
+/** `GET /api/v1/memory`: all of it, the switches and their revision, who reads it, what fails and what it cost. */
+export type OwnerMemory = {
+  lessons: KnownEntry[]
+  personas: { id: string; name?: string; reads: boolean }[]
+  settings: { revision: string; learn: boolean; read: boolean; rest_minutes: number }
+  fault: { since: string; reason: string } | null
+  usage: { days: number; calls: number; input_tokens: number; output_tokens: number; last_model: string | null }
+}
+const KNOWN = "/api/v1/memory"
+const named = (memory: OwnerMemory): OwnerMemory => ({ ...memory, personas: memory.personas.map((p) => ({ ...p, name: p.name ?? undefined })) })
+export const getKnown = (onUnauthorized: () => void) => request<OwnerMemory>(onUnauthorized, "GET", KNOWN).then(named)
+export const addEntry = (text: string, persona: string | null, onUnauthorized: () => void) =>
+  request<KnownEntry>(onUnauthorized, "POST", KNOWN, { text, persona })
+/** The owner's wording of `entry` as he read it: refused when it changed since. */
+export const correctEntry = (entry: KnownEntry, text: string, persona: string | null, onUnauthorized: () => void) =>
+  request<KnownEntry>(onUnauthorized, "PUT", `${KNOWN}/${encodeURIComponent(entry.id)}`, { text, version: entry.version, persona })
+export const forgetEntry = (id: string, onUnauthorized: () => void) =>
+  request<KnownEntry>(onUnauthorized, "DELETE", `${KNOWN}/${encodeURIComponent(id)}`)
+export const saveMemorySwitches = (body: { revision: string; learn: boolean; read: boolean }, onUnauthorized: () => void) =>
+  request<OwnerMemory>(onUnauthorized, "PUT", "/api/v1/admin/memory", body).then(named)
+/** What one conversation taught and is still known. */
+export const conversationLessons = (persona: string, id: string, onUnauthorized: () => void) =>
+  request<{ lessons?: KnownEntry[] }>(onUnauthorized, "GET", `${personaPath(persona)}/conversations/${encodeURIComponent(id)}/lessons`)
+    .then((b) => (Array.isArray(b?.lessons) ? b.lessons : []))
 
 /** `persona`'s definition as its file holds it now; the paired owner only. */
 export const getDefinition = (persona: string, onUnauthorized: () => void) =>

@@ -47,7 +47,7 @@ pub struct Conversations {
     pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
     pub(super) chats: std::sync::Arc<[Chat]>,
     editor: PersonaEditor,
-    memory: crate::persona_memory::PersonaMemory,
+    pub(super) memory: crate::persona_memory::PersonaMemory,
     /// The files each conversation stored since this host started, by their path: the only ones
     /// the page may remove. Held while one is removed and while a message that names one is
     /// accepted, so a file is never removed under a message.
@@ -641,7 +641,7 @@ pub(super) async fn get(State(state): State<HostState>, raw: Params<(String, Str
 }
 
 /// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
-/// children; `204`.
+/// children; `204`. What was learned in it stays known, without its words nor the link.
 pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -654,11 +654,21 @@ pub(super) async fn delete(
     try_response!(empty_body(request));
     let result = async {
         let id = chat.reachable(raw).await?;
-        chat.service.delete(id).await
+        chat.service.delete(id).await?;
+        Ok::<_, ServerError>(id)
     }
     .await;
     match result {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(id) => {
+            // The lessons stay known; his words and the link go with the conversation.
+            if let Ok(served) = conversations(&state)
+                && let Err(error) = served.memory.conversation_deleted(id.to_string()).await
+            {
+                tracing::error!(%error, "a deleted conversation is still quoted in the memory");
+                return problem::internal();
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => session_problem(error),
     }
 }

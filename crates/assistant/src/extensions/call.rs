@@ -10,6 +10,7 @@ use assistant_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
 use serde_json::{Map, Value, json};
 
 use super::data::{Data, Mode};
+use super::handover;
 
 /// The requests one call may make outside, and the queries on its own data: a file of ten thousand
 /// lines read one by one, and not a loop without end.
@@ -338,6 +339,17 @@ impl Host<'_> {
         if !self.call.manifest.reach.read.contains(name) {
             return self.outside_reach(format!("tool {name} is not in read, under [reach]"));
         }
+        if handover::whole(&ask.named) {
+            return Err((
+                Raise::Type,
+                "a tool takes a file as {\"file\": file[\"ref\"], \"as\": \"base64\"}, or \"path\" for a server Bosco starts itself, not the file itself".to_owned(),
+            ));
+        }
+        if handover::holds(&ask.named) && !self.call.manifest.reach.files.contains(name) {
+            return self.outside_reach(format!(
+                "tool {name} receives no file: add it to files, under [reach]"
+            ));
+        }
         let args = ask.named.clone();
         let asked = format!("tool {name} {}", short(&Value::Object(args.clone())));
         let words = super::real::tool_words(name);
@@ -417,6 +429,7 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
             spoken.result
         }
     };
+    let result = result.map(handover::scrub);
     let mut writes = call.writes.cloned();
     if let Some(Then::Collect { trouble, .. }) =
         writes.as_mut().and_then(|writes| writes.then.as_mut())

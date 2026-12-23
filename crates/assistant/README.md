@@ -838,13 +838,20 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
   calls are refused and say so.
 - **Files**: only one the page received from the owner, or that he attached to a conversation of the
   Coordinator (`data/received-files.json` holds its digest). Text the model types is never a file.
+- **A file that is no text** (10 MB at most) reaches a program as `{name, size, type, ref}`. Bosco reads
+  no format: `tool("server__tool", data={"file": file["ref"], "as": "base64"})` hands the bytes to an MCP
+  tool, or `"as": "path"` a private copy in `data/extension-handover/`, only for a server Bosco starts as a
+  command, erased when the call ends or at the next start. The tool is declared read-only, granted to the
+  Coordinator and listed under `files` in `[reach]`, which the card says; a trial hands it a file only once
+  the owner allowed it with `extension_allow`. The reference is good for one call, and the register keeps
+  neither it nor the content.
 - **Rules**: at the first start Bosco writes an allow rule for the other extension tools, for the
   Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
 - **Faults**: at the start, and with the tests after an update of Bosco, each extension is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 
 Not yet: anything at an hour (rendez-vous), sources it would watch and their events (`poll`), a workflow or
-another persona that uses an extension, sending to an address (`act`), PDF text, `persona.md` and
+another persona that uses an extension, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
 `page.html`. The manifest refuses them in plain words.
 
 ## Sources: a public feed read on a schedule

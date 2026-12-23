@@ -234,7 +234,7 @@ pub(super) async fn file(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let Ok(body) = body else {
-        return refused("Ce fichier dépasse 3 Mio.".to_owned());
+        return refused("Ce fichier dépasse 10 Mo.".to_owned());
     };
     let name = query
         .get("name")

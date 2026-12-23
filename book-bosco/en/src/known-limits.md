@@ -30,8 +30,8 @@ What may surprise you in version 0.12.1, and what to do instead.
 **An extension watches nothing as it changes.** It runs alone only at the hours of its rendez-vous, and no workflow or other persona can use it.\
 → To react to an event, ask for a workflow.
 
-**An extension does not read PDFs.**\
-→ Give the CSV of the same statement, or ask for a button that takes the pasted text.
+**An extension does not itself read a PDF or another file that is not text.**\
+→ Grant the Coordinator a read-only MCP tool that reads it and ask for an extension that uses it, or give the CSV of the same statement.
 
 ## Personas
 

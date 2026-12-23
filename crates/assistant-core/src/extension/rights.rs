@@ -202,6 +202,10 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             format!("interroger l’outil « {tool} » du serveur {server}")
         }
     }));
+    out.extend(reach.files.iter().map(|name| {
+        let (server, tool) = tool_words(name);
+        format!("confier les fichiers que vous lui donnez à l’outil « {tool} » du serveur {server}")
+    }));
     out.extend(reach.headers.iter().map(|header| {
         format!(
             "présenter le secret « {} » à {}, dans l’en-tête {}",
@@ -352,6 +356,16 @@ pub fn abilities(
             );
         }
     }
+    for name in &reach.files {
+        let (server, tool) = tool_words(name);
+        say(
+            "file",
+            format!(
+                "Confie les fichiers que vous lui donnez à l’outil « {tool} » du serveur {server}."
+            ),
+            true,
+        );
+    }
     for header in &reach.headers {
         say(
             "key",
@@ -367,11 +381,13 @@ pub fn abilities(
     if outside.is_empty() {
         say("none", "N’a aucun accès à Internet.".to_owned(), false);
     } else if !reach.read.iter().any(|name| acts(tools, name)) {
-        say(
-            "none",
-            "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même.".to_owned(),
-            false,
-        );
+        // « Elle y lit » alone would be untrue of one that hands his files over.
+        let text = if reach.files.is_empty() {
+            "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."
+        } else {
+            "Ne commande et ne modifie rien à l’extérieur."
+        };
+        say("none", text.to_owned(), false);
     }
     if files {
         say(

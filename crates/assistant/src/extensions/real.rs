@@ -15,9 +15,10 @@ use withnav_harness::session::UnattendedRefusal;
 
 use super::call::{Outside, World};
 use super::drafts;
+use super::handover::{self, Held};
 use super::reach::{self, Door, Failed, site};
 use crate::AssistantDirs;
-use crate::persona_host::{GrantedMcpTool, PersonaHost};
+use crate::persona_host::{GrantedMcpTool, PersonaHost, Sent};
 use crate::personas::Persona;
 
 /// Where a root timer of the machine Bosco runs on writes its state, for `machine://<name>/state`.
@@ -40,6 +41,17 @@ pub(super) async fn granted_read(
     args: Map<String, Value>,
     cancel: &CancellationToken,
 ) -> Result<DirectOutcome, String> {
+    granted(host, tool, args, cancel, Sent::Read).await
+}
+
+/// A read-only tool the Coordinator is granted, called as `sent` says.
+pub(super) async fn granted(
+    host: &PersonaHost,
+    tool: &McpTool,
+    args: Map<String, Value>,
+    cancel: &CancellationToken,
+    sent: Sent,
+) -> Result<DirectOutcome, String> {
     let (server, original, _) = tool.described().ok_or_else(|| not_granted(""))?;
     let wire = tool.wire();
     host.call_mcp_with_rules(
@@ -52,7 +64,7 @@ pub(super) async fn granted_read(
         },
         args,
         cancel,
-        true,
+        sent,
     )
     .await
     .map_err(|refusal| {
@@ -85,6 +97,8 @@ pub(super) struct Grants {
     pub origins: Vec<String>,
     /// The MCP tools of the version in service, as they were when he approved it.
     pub pins: Pins,
+    /// Those the version in service hands his files to.
+    pub files: Vec<String>,
     /// The function is a tool, which a person pressed; a view only shows.
     pub pressed: bool,
     pub button: String,
@@ -102,6 +116,10 @@ pub(super) struct Trial {
     pub home: Vec<String>,
     /// The tools that may act that he agreed to, by name, with their declaration.
     pub acts: BTreeMap<String, String>,
+    /// The extension being tried.
+    pub id: String,
+    /// The tools he agreed to hand his files to, by name, with their declaration.
+    pub files: BTreeMap<String, String>,
 }
 
 /// The data a call of a trial may write what it reads into.
@@ -135,6 +153,49 @@ pub(super) fn question(id: &str, name: &str) -> String {
 }
 
 impl Grants {
+    /// Whether the file of a call may be handed to the tool `name`, declared now as
+    /// `declaration`: one approved for that, or for a trial one he agreed to by name. The data of
+    /// a trial that gives a file holds his, so his agreement is what counts, not the rule of new
+    /// reach.
+    pub(super) fn file(
+        &self,
+        name: &str,
+        read_only: bool,
+        declaration: &str,
+    ) -> Result<(), String> {
+        let words = tool_words(name);
+        if !read_only {
+            return Err(format!(
+                "{} n’est pas déclaré en lecture seule : Bosco ne lui confie aucun fichier.",
+                words.replacen('l', "L", 1)
+            ));
+        }
+        let listed = self.files.iter().any(|file| file == name);
+        let pinned = self
+            .pins
+            .get(name)
+            .is_some_and(|pin| pin.declaration == declaration);
+        if listed && pinned {
+            return Ok(());
+        }
+        let Some(trial) = &self.trial else {
+            return match self.tool(name, read_only, declaration) {
+                Err(No::Because(why)) => Err(why),
+                _ => Err(format!(
+                    "Vous n’avez pas approuvé que vos fichiers soient confiés à {words}."
+                )),
+            };
+        };
+        if trial.files.get(name).is_some_and(|had| had == declaration) {
+            return Ok(());
+        }
+        Err(format!(
+            "nothing was sent: the owner has not agreed that his files are handed to {name} for the trials of \"{id}\". Ask him with extension_allow, tool = \"{name}\" and question = \"{question}\"",
+            id = trial.id,
+            question = handover::question(&trial.id, name)
+        ))
+    }
+
     /// Whether the tool `name`, declared now as `declaration`, may be called.
     pub(super) fn tool(&self, name: &str, read_only: bool, declaration: &str) -> Result<(), No> {
         let words = tool_words(name);
@@ -181,6 +242,14 @@ pub(super) struct Real {
     /// What the trial could not reach because it holds the owner's data.
     pub withheld: Vec<String>,
     pub private_read: bool,
+    /// Something private was read otherwise than through a tool handed this call's file.
+    pub private_elsewhere: bool,
+    /// The files of this call that are no text.
+    pub files: Vec<Held>,
+    /// The data directory, where a copy for a local tool is made.
+    pub data: std::path::PathBuf,
+    /// Why a file was not handed over or not read, last.
+    pub refused_file: Option<String>,
     /// `None` when nothing a trial reads can be kept.
     pub keeps: Option<Keeps>,
     pub host: Option<PersonaHost>,
@@ -227,6 +296,7 @@ impl World for Real {
                         .to_owned(),
                 ));
             }
+            self.private_elsewhere = true;
             private(&mut self.private_read, &self.keeps)?;
             return report(Path::new(REPORT), name).map_err(|why| (Raise::Os, why));
         }
@@ -261,6 +331,7 @@ impl World for Real {
         };
         // Set as the request leaves: a refusal or a silence tells something of what was asked too.
         if !headers.is_empty() {
+            self.private_elsewhere = true;
             private(&mut self.private_read, &self.keeps)?;
         }
         let answer = self.runtime.block_on(async {
@@ -297,6 +368,13 @@ impl World for Real {
     }
 
     fn tool(&mut self, name: &str, args: Map<String, Value>, until: Instant) -> Outside {
+        if handover::holds(&args) {
+            let said = self.handed(name, args, until);
+            if let Err((_, why)) = &said {
+                self.refused_file = Some(why.clone());
+            }
+            return said;
+        }
         let Some(tool) = self.tools.get(name).cloned() else {
             return Err((Raise::Os, format!("l’outil {name} n’est pas joignable")));
         };
@@ -335,8 +413,53 @@ impl World for Real {
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
         // Its error says what it read as well as its answer does.
+        self.private_elsewhere = true;
         private(&mut self.private_read, &self.keeps)?;
         answered(name, answer)
+    }
+}
+
+impl Real {
+    /// A call that hands a file of this call to a tool.
+    fn handed(&mut self, name: &str, mut args: Map<String, Value>, until: Instant) -> Outside {
+        let Some(tool) = self.tools.get(name).cloned() else {
+            return Err((Raise::Os, handover::silent(name)));
+        };
+        let (read_only, declaration) = tool.declared();
+        self.grants
+            .file(name, read_only, declaration)
+            .map_err(|why| (Raise::Permission, why))?;
+        let approved = self
+            .grants
+            .pins
+            .get(name)
+            .is_some_and(|pin| pin.declaration == declaration);
+        if self.private_elsewhere && self.grants.trial.is_some() && !approved {
+            return self.withhold(tool_words(name));
+        }
+        // Held until the call is over, however it ends.
+        let _copies = handover::substitute(
+            &self.data,
+            tool.runs_locally(),
+            name,
+            &mut args,
+            &self.files,
+        )?;
+        let cancel = CancellationToken::new();
+        let answer = self.runtime.block_on(async {
+            tokio::select! {
+                answer = async {
+                    let host = self.host.as_ref().ok_or_else(|| not_granted(name))?;
+                    granted(host, &tool, args, &cancel, Sent::File).await
+                } => answer,
+                () = tokio::time::sleep_until(until.into()) => {
+                    Ok(DirectOutcome::Unknown(UnknownOutcome::Timeout))
+                }
+            }
+        });
+        let answer = answer.map_err(|why| (Raise::Permission, why))?;
+        private(&mut self.private_read, &self.keeps)?;
+        handover::read(name, answer)
     }
 }
 
@@ -524,6 +647,42 @@ mod tests {
         }
         .tool("maison__lampe", false, "l1")
         .is_err()
+    }
+
+    // Given an approved tool that receives files, and a trial with his word for another
+    // When a file is about to be handed over
+    // Then only a read-only tool, as it was approved or agreed to, gets it
+    #[test]
+    fn a_file_goes_only_where_the_owner_agreed() {
+        let mut service = Grants {
+            files: vec!["docs__read".to_owned()],
+            pins: Pins::from([(
+                "docs__read".to_owned(),
+                ToolPin {
+                    declaration: "d1".to_owned(),
+                    acts: false,
+                },
+            )]),
+            ..Grants::default()
+        };
+        assert_eq!(service.file("docs__read", true, "d1"), Ok(()));
+        let said = service.file("docs__read", true, "d2").unwrap_err();
+        assert!(said.contains("a changé depuis votre accord"), "{said}");
+        let said = service.file("docs__read", false, "d1").unwrap_err();
+        assert!(said.contains("lecture seule"), "{said}");
+        service.files.clear();
+        let said = service.file("docs__read", true, "d1").unwrap_err();
+        assert!(said.contains("pas approuvé que vos fichiers"), "{said}");
+        service.trial = Some(Trial {
+            id: "notes".to_owned(),
+            files: [("docs__other".to_owned(), "o1".to_owned())].into(),
+            ..Trial::default()
+        });
+        assert_eq!(service.file("docs__other", true, "o1"), Ok(()));
+        for (name, declaration) in [("docs__other", "o2"), ("docs__read", "d1")] {
+            let said = service.file(name, true, declaration).unwrap_err();
+            assert!(said.contains("has not agreed"), "{said}");
+        }
     }
 
     // Given a manifest that presents two secrets to two sites, one of which the owner agreed to

@@ -360,6 +360,17 @@ impl Version<'_> {
         for input in inputs.iter().filter(|input| input.kind == Kind::File) {
             if let Some(file) = given.get_mut(&input.name).and_then(Value::as_object_mut) {
                 file.entry("name").or_insert_with(|| json!("fichier.csv"));
+                // A story gives a file that is no text by its name alone.
+                if !file.contains_key("text") {
+                    let name = file["name"].as_str().unwrap_or_default();
+                    let kind = super::given::media_type(name, b"");
+                    file.entry("type").or_insert_with(|| json!(kind));
+                    file.entry("size").or_insert_with(|| json!(0));
+                    file.insert(
+                        "ref".to_owned(),
+                        json!(format!("{}story", super::handover::HANDLE)),
+                    );
+                }
             }
         }
         let args = arguments(inputs, &given).map_err(|faults| {

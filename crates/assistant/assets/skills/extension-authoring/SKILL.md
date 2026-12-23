@@ -181,7 +181,66 @@ Each block may have a `label`. `state` is `ok`, `warn`, `bad`, `info` or `off`, 
 
 `string`, `text` (several lines), `number`, `integer`, `boolean`, `date`, `money` (he types euros, the program gets a whole number of cents), `file`, or a fixed list of choices. `?` at the end: optional, `None` when empty; Bosco writes « facultatif » itself. Every declared input is an argument of the function.
 
-A `file` arrives as `{"name": …, "text": …}`: he drops it on the page, or attaches it to the conversation (`{"path": "pieces-jointes/…"}` in extension_try and extension_use, a path that extension_sources lists). Text you type or a file you wrote is not one: for text he pastes, make an input of type `text`. A view takes no file. French banks use `;` and decimal commas, and each its own columns and signs: look first, recognise the form by its header, refuse one you do not know with a sentence. A dropped file is not kept as a file: keep what matters in rows. What a button returns is kept with its call, so that the same press counts once: it says what it did, and repeats no more of the file than he needs. Bosco does not read PDF yet: ask for the CSV.
+A `file` arrives as `{"name": …, "text": …}`: he drops it on the page, or attaches it to the conversation (`{"path": "pieces-jointes/…"}` in extension_try and extension_use, a path that extension_sources lists). Text you type or a file you wrote is not one: for text he pastes, make an input of type `text`. A view takes no file. French banks use `;` and decimal commas, and each its own columns and signs: look first, recognise the form by its header, refuse one you do not know with a sentence. A dropped file is not kept as a file: keep what matters in rows. What a button returns is kept with its call, so that the same press counts once: it says what it did, and repeats no more of the file than he needs.
+
+## A file that is no text
+
+A PDF or a spreadsheet arrives as `{"name", "size", "type", "ref"}`, at most 10 MB, without `text`. Bosco reads no format: an MCP tool that reads it is handed the file. It must be declared read-only, be granted to you, and be listed under `read` and `files` in `[reach]`. The argument that takes the file is `{"file": file["ref"], "as": "base64"}`, or `"as": "path"` for a server Bosco starts itself as a command. The reference is good for that call only: nothing else can be done with it. With no such tool, say what is needed: a tool that reads it.
+
+Before the approval, ask him with `extension_allow`, `tool` and `question`. Then look at what the tool really gives, `extension_look(id=…, file="pieces-jointes/…", tool="docs__text", args={"data": {"as": "base64"}})`, and write the parser on that text. Here a statement in PDF is read by a tool, then imported like a CSV.
+
+`statement: extension.toml`
+```toml
+id = "accounts"
+title = "Comptes"
+api = 1
+
+[reach]
+read = ["docs__text"]
+files = ["docs__text"]                           # those of read that receive his files
+
+[views.page]
+place = "bar"
+
+[tools.load]
+label = "Importer un relevé"
+description = "Lit un relevé, en CSV ou en PDF."
+input = { file = "file" }
+labels = { file = "Relevé" }
+```
+
+`statement: schema.sql`
+```sql
+-- step 1
+CREATE TABLE line(id INTEGER PRIMARY KEY, day TEXT NOT NULL, label TEXT NOT NULL, cents INTEGER NOT NULL, UNIQUE(day, label, cents));
+```
+
+`statement: main.py`
+```python
+def load(file):
+    if "text" in file:
+        text = file["text"]                      # a CSV
+    else:                                        # a PDF: the tool gives its text
+        text = tool("docs__text", data={"file": file["ref"], "as": "base64"})
+    rows = [line.split(";") for line in text.splitlines() if line.count(";") == 2]
+    if not rows:
+        raise ValueError("Aucune ligne reconnue dans ce relevé.")
+    new = sum(sql("INSERT OR IGNORE INTO line(day, label, cents) VALUES(?, ?, ?)", day, label, round(float(amount.replace(",", ".")) * 100)) for day, label, amount in rows)
+    return f"{len(rows)} lignes lues, {new} de plus."
+
+def page():
+    rows = sql("SELECT day, label, cents FROM line ORDER BY day DESC, id LIMIT 100")
+    items = [{"title": r["label"], "text": r["day"], "value": r["cents"] / 100, "unit": "€"} for r in rows]
+    return {"title": "Comptes", "summary": "1 ligne." if len(rows) == 1 else f"{len(rows)} lignes.", "blocks": [{"type": "list", "items": items}], "do": [{"tool": "load"}]}
+```
+
+`statement: tests/pdf.json`: a story gives such a file by its name, and writes what the tool answers.
+```json
+{"title": "Un relevé en PDF, puis en CSV", "steps": [
+  {"call": "load", "args": {"file": {"name": "juin.pdf"}}, "tool": {"docs__text": "2026-06-01;Loyer;-700,00"}, "expect": {"says": "1 de plus"}},
+  {"call": "load", "args": {"file": {"name": "juin.csv", "text": "2026-06-01;Loyer;-700,00"}}, "expect": {"says": "0 de plus"}},
+  {"call": "page", "expect": {"shows": ["1 ligne.", "Loyer"]}}]}
+```
 
 ## What he must be able to trust
 

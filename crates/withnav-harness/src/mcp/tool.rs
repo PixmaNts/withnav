@@ -1095,6 +1095,12 @@ impl McpTool {
         (self.declared.read_only, &self.declared.digest)
     }
 
+    /// Whether its server is a command the host starts itself: only such a server can read a
+    /// path of this machine.
+    pub fn runs_locally(&self) -> bool {
+        !self.server.config.command.is_empty() && self.server.config.url.is_empty()
+    }
+
     /// The provider-facing name of this tool.
     pub fn wire(&self) -> &str {
         self.name()

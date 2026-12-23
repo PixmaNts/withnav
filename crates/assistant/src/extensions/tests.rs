@@ -182,6 +182,22 @@ async fn the_guides_digest_passes_its_own_checks() {
     assert_eq!(checked.passed, ["Le même titre n’est dit qu’une fois"]);
 }
 
+// Given the guide's statement example, word for word
+// When Bosco checks it
+// Then the file a tool reads and the CSV give the same line once
+#[tokio::test]
+async fn the_guides_statement_passes_its_own_checks() {
+    let home = Home::new();
+    let bench = home.extensions.bench().unwrap();
+    let files: Files = ["extension.toml", "main.py", "schema.sql", "tests/pdf.json"]
+        .into_iter()
+        .map(|file| (file.to_owned(), block(&format!("statement: {file}"))))
+        .collect();
+    let checked = check::check(&bench, "accounts", &files, None);
+    assert_eq!(checked.faults, Vec::<String>::new());
+    assert_eq!(checked.passed, ["Un relevé en PDF, puis en CSV"]);
+}
+
 // Given the example with a wrong figure in its story, an address outside its reach, a view that
 //   writes and one with a misspelt field
 // When each is checked
@@ -286,7 +302,7 @@ async fn an_extension_in_service_writes_reads_and_opens_its_detail() {
 // Given a file dropped on the page
 // When a button reads it
 // Then its rows are kept, the file given twice adds nothing, one drop serves one press, and a PDF
-//   is refused in plain words
+//   is refused in plain words to an extension that has no tool to read it
 #[tokio::test]
 async fn a_dropped_file_is_read_by_a_button() {
     let home = Home::new();
@@ -324,11 +340,15 @@ async fn a_dropped_file_is_read_by_a_button() {
         .await
         .unwrap_err();
     assert!(gone.contains("déposez-le de nouveau"), "{gone}");
-    let refused = home
+    let token = home
         .extensions
         .drop_file("releve.pdf", b"%PDF-1.7")
+        .unwrap();
+    let refused = home
+        .press("import_list", json!({"file": token}), "pdf")
+        .await
         .unwrap_err();
-    assert!(refused.contains("CSV"), "{refused}");
+    assert!(refused.contains("aucun outil déclaré"), "{refused}");
 }
 
 fn second() -> Files {

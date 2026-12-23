@@ -27,7 +27,8 @@ pub enum Kind {
     Date,
     /// The owner types euros, the program gets whole cents: a sum of floats lies by a cent.
     Money,
-    /// `{"name", "text"}`: one file the owner gave.
+    /// One file the owner gave: `{"name", "text"}`, or for one that is no text
+    /// `{"name", "size", "type", "ref"}`, the reference being the host's for one call.
     File,
     Choice(Vec<String>),
 }
@@ -100,7 +101,11 @@ impl Input {
             Kind::Boolean => value.is_boolean(),
             Kind::Date => text
                 .is_some_and(|text| text.len() == 10 && text.parse::<jiff::civil::Date>().is_ok()),
-            Kind::File => value["name"].is_string() && value["text"].is_string(),
+            Kind::File => {
+                value["name"].is_string()
+                    && (value["text"].is_string()
+                        || value["ref"].is_string() && value["size"].is_u64())
+            }
             Kind::Choice(choices) => text.is_some_and(|text| choices.iter().any(|c| c == text)),
         };
         if good {

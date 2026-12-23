@@ -763,6 +763,8 @@ impl Writer {
 fn is_skipped(name: &str) -> bool {
     name == "vault.key"
         || name == "vault-key"
+        // Copies of the owner's files made for one call of a tool.
+        || name == crate::extensions::HANDOVER
         || name.ends_with(".lock")
         || name.ends_with(".migration-in-progress")
         || (name.ends_with(".db")

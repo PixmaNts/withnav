@@ -1,11 +1,14 @@
 //! The files the owner gives an extension: dropped on its page, or attached to a conversation. A
-//! program receives one only from a reference Bosco issued when it came: a token for a drop, the
+//! text reaches the program as it is; anything else as a name, a size, a type and a reference that
+//! only a tool can be handed ([`super::handover`]). A program receives one only from a reference Bosco issued when it came: a token for a drop, the
 //! path written in the message for an attachment. What a model types is never one, whatever its
 //! shape, nor is a file a persona wrote in the same folder: a budget made of invented lines passed
 //! for the owner's own statements (review of 2026-12-23).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use super::handover::HANDLE;
 use super::*;
 
 /// The attachments Bosco received, beside the data they feed: the path in the message and
@@ -15,6 +18,23 @@ const RECEIVED: &str = "received-files.json";
 const REMEMBERED: usize = 5_000;
 
 static WRITING: Mutex<()> = Mutex::new(());
+
+/// The bytes of the dropped files kept until a button reads them, all together.
+const WAITING_BYTES: usize = 40_000_000;
+
+/// A file as it came: what the program receives, and for one that is no text what a tool is
+/// handed.
+#[derive(Clone)]
+pub(super) struct Given {
+    pub value: Value,
+    pub held: Option<Held>,
+}
+
+impl Given {
+    fn weight(&self) -> usize {
+        self.held.as_ref().map_or(0, |held| held.bytes.len())
+    }
+}
 
 fn all(dirs: &AssistantDirs) -> BTreeMap<String, String> {
     fs::read(dirs.data_dir.join(RECEIVED))
@@ -64,26 +84,33 @@ impl Extensions {
         let file = given(name, body)?;
         let token = token();
         let mut all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
-        if all.len() >= GIVEN {
+        while all.len() >= GIVEN
+            || !all.is_empty()
+                && all.iter().map(|(_, had)| had.weight()).sum::<usize>() + file.weight()
+                    > WAITING_BYTES
+        {
             all.remove(0);
         }
         all.push((token.clone(), file));
         Ok(token)
     }
 
-    /// `with`, each reference to a file replaced by the file; a token serves once.
+    /// `with`, each reference to a file replaced by the file, and the files that are no text; a
+    /// token serves once. `takes` says whether the extension declares a tool that receives files.
     pub(super) fn given_files(
         &self,
         inputs: &[rules::Input],
         with: &Map<String, Value>,
         from: From,
-    ) -> Result<Map<String, Value>, String> {
+        takes: bool,
+    ) -> Result<(Map<String, Value>, Vec<Held>), String> {
         let mut with = with.clone();
+        let mut held = Vec::new();
         for input in inputs.iter().filter(|input| input.kind == Kind::File) {
             let Some(value) = with.get_mut(&input.name).filter(|value| !value.is_null()) else {
                 continue;
             };
-            *value = match from {
+            let file = match from {
                 From::Page => {
                     let token = value.as_str().unwrap_or_default();
                     let mut all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
@@ -105,13 +132,23 @@ impl Extensions {
                     self.given_path(path)?
                 }
             };
+            if let Some(file) = &file.held
+                && !takes
+            {
+                return Err(format!(
+                    "« {} » n’est pas un texte et cette extension n’a aucun outil déclaré pour le lire. Demandez au Coordinateur d’en prévoir un qui lise ce type de fichier.",
+                    file.name
+                ));
+            }
+            *value = file.value;
+            held.extend(file.held);
         }
-        Ok(with)
+        Ok((with, held))
     }
 
     /// A file he attached to a conversation, by the path its message names: the bytes Bosco
     /// received, or a refusal.
-    pub(super) fn given_path(&self, path: &str) -> Result<Value, String> {
+    pub(super) fn given_path(&self, path: &str) -> Result<Given, String> {
         let known = all(&self.dirs);
         let sha256 = known.get(path).ok_or_else(|| {
             format!(
@@ -146,18 +183,54 @@ impl Extensions {
     }
 }
 
-/// A file as a program receives it: its name and its text.
-fn given(name: &str, body: &[u8]) -> Result<Value, String> {
-    if body.starts_with(b"%PDF") {
-        return Err(format!(
-            "« {name} » est un PDF : Bosco ne sait pas encore en lire le texte. Donnez plutôt le CSV du même relevé, que la banque propose à côté."
-        ));
+/// A file as a program receives it: its name and its text, or for one that is no text its name,
+/// size, type and a new reference.
+fn given(name: &str, body: &[u8]) -> Result<Given, String> {
+    let text = !body.starts_with(b"%PDF") && !body.iter().take(4_096).any(|byte| *byte == 0);
+    if text {
+        if body.len() > MAX_GIVEN {
+            return Err(format!("« {name} » dépasse 3 Mio."));
+        }
+        return Ok(Given {
+            value: json!({"name": name, "text": reach::letters(body)}),
+            held: None,
+        });
     }
-    if body.len() > MAX_GIVEN {
-        return Err(format!("« {name} » dépasse 3 Mio."));
+    if body.len() > MAX_BINARY {
+        return Err(format!("« {name} » dépasse 10 Mo."));
     }
-    if body.iter().take(4_096).any(|byte| *byte == 0) {
-        return Err(format!("« {name} » n’est ni du texte ni un CSV."));
+    let handle = format!("{HANDLE}{}", token());
+    Ok(Given {
+        value: json!({"name": name, "size": body.len(), "type": media_type(name, body), "ref": handle}),
+        held: Some(Held {
+            handle,
+            name: name.to_owned(),
+            bytes: Arc::from(body),
+        }),
+    })
+}
+
+/// The type of a file that is no text: from its first bytes when they tell, else from the end of
+/// its name. A hint for the program; no format is read here.
+pub(super) fn media_type(name: &str, body: &[u8]) -> &'static str {
+    let starts = [
+        (&b"%PDF"[..], "application/pdf"),
+        (b"\x89PNG", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+    ];
+    if let Some((_, known)) = starts.iter().find(|(start, _)| body.starts_with(start)) {
+        return known;
     }
-    Ok(json!({"name": name, "text": reach::letters(body)}))
+    let end = name
+        .rsplit_once('.')
+        .map(|(_, end)| end.to_ascii_lowercase());
+    match end.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
+    }
 }

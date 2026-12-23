@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ComponentProps } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from "react"
 import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -20,7 +20,7 @@ import { Brand } from "./mark"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
-import { setLayout, useLayout, useMedia } from "./layout"
+import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
 import "./shell.css"
 
@@ -128,7 +128,8 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
   if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
-    <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
+    <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell"
+      style={layout.dockW ? { "--dock-w": `${layout.dockW}px` } as CSSProperties : undefined}>
       <RefusedHere />
       {side
         ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />
@@ -253,6 +254,7 @@ function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }
     <ChatContainer docked={docked}
       aria-label={docked ? "Conversation à côté" : "Conversation"} data-section={docked ? "chat-dock" : "chat-full"}
       className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", docked ? "wn-dock border-l [[data-nav=right]>&]:border-r [[data-nav=right]>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
+      {docked && <DockEdge />}
       {docked && <div className="flex shrink-0 items-center gap-1.5 border-b bg-sidebar py-1.5 pr-2 pl-3.5 text-meta">
         <ChatsCircleIcon aria-hidden className="size-4" />
         <span className="font-semibold">Chat</span>
@@ -265,6 +267,64 @@ function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }
       </div>}
       <EngineConversation docked={docked} onSignedOut={onSignedOut} work={work} reread={reread} onWaitingChange={onWaitingChange} />
     </ChatContainer>
+  )
+}
+
+/**
+ * The dock's edge: dragged, moved with the arrow keys, or double-clicked (Enter) for the usual width. The width follows
+ * the pointer in the stylesheet's variable alone and is kept once, when it is let go.
+ */
+function DockEdge() {
+  const { nav, dockW } = useLayout()
+  const edge = useRef<HTMLDivElement>(null)
+  const from = useRef<{ x: number; width: number } | null>(null)
+  // The chat sits on the right, except when the nav does: pulling its edge away from it widens it.
+  const sign = nav === "right" ? 1 : -1
+  const pane = () => edge.current?.parentElement?.getBoundingClientRect().width ?? DOCK_MIN_PX
+  const frame = () => edge.current?.closest<HTMLElement>(".wn-shell")
+  const room = () => (frame()?.clientWidth || window.innerWidth) - (nav === "left" || nav === "right" ? frame()?.querySelector(".wn-nav")?.getBoundingClientRect().width ?? 0 : 0)
+  const [now, setNow] = useState({ width: dockW ?? DOCK_MIN_PX, max: DOCK_MIN_PX })
+  useLayoutEffect(() => {
+    const read = () => setNow({ width: Math.round(pane()), max: dockWidth(Infinity, room()) })
+    read()
+    window.addEventListener("resize", read)
+    return () => window.removeEventListener("resize", read)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav, dockW])
+  const keep = (px: number) => setLayout({ dockW: dockWidth(px, room()) })
+  const moved = (e: PointerEvent) => from.current!.width + sign * (e.clientX - from.current!.x)
+  const drop = (e: PointerEvent, kept: boolean) => {
+    if (!from.current) return
+    const width = moved(e), started = from.current
+    from.current = null
+    delete edge.current!.dataset.dragging
+    if (kept && e.clientX !== started.x) return keep(width)
+    if (dockW) frame()?.style.setProperty("--dock-w", `${dockW}px`)
+    else frame()?.style.removeProperty("--dock-w")
+  }
+  return (
+    <div ref={edge} role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Largeur du chat" title="Glissez pour changer la largeur ; double-clic pour la largeur habituelle"
+      aria-valuenow={now.width} aria-valuemin={DOCK_MIN_PX} aria-valuemax={now.max} aria-valuetext={`${now.width} pixels`} className="wn-dock-edge" data-action="dock-resize"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return
+        e.preventDefault()
+        e.currentTarget.focus()
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+        from.current = { x: e.clientX, width: pane() }
+        e.currentTarget.dataset.dragging = ""
+      }}
+      onPointerMove={(e) => { if (from.current) frame()?.style.setProperty("--dock-w", `${dockWidth(moved(e), room())}px`) }}
+      onPointerUp={(e) => drop(e, true)} onPointerCancel={(e) => drop(e, false)}
+      onDoubleClick={() => setLayout({ dockW: undefined })}
+      onKeyDown={(e) => {
+        const step = e.key === "ArrowLeft" ? -24 : e.key === "ArrowRight" ? 24 : 0
+        if (step) keep(pane() + sign * step)
+        else if (e.key === "Home") keep(DOCK_MIN_PX)
+        else if (e.key === "End") keep(room() - BESIDE_MIN_PX)
+        else if (e.key === "Enter") setLayout({ dockW: undefined })
+        else return
+        e.preventDefault()
+      }} />
   )
 }
 

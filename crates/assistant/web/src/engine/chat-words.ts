@@ -10,13 +10,12 @@ const SOURCE: Record<string, string> = {
   layer_preference: "la préférence de niveau", model_default: "le réglage du modèle", override: "un choix pour cette conversation",
 }
 
-/** A call that repeats: what happens, and what each answer does. Any other reason stays as the runtime says it. */
+/** The questions asked most, with what each answer does. Any other reason stays as the runtime says it. */
 function permissionReasonFr(reason: string): string {
-  const same = /^(\S+) gave the same result (\d+) times in a row for the same arguments$/.exec(reason)
-  const often = /^(\S+) was called (\d+) times in a row with the same arguments$/.exec(reason)
-  if (!same && !often) return reason
-  const [, tool, times] = (same ?? often)!
-  return `${same ? `« ${tool} » a donné ${times} fois de suite le même résultat : la réponse tourne peut-être en rond.` : `« ${tool} » a été appelé ${times} fois de suite à l’identique, avec des résultats différents.`} « Une fois » laisse continuer, sans reposer la question aux prochains appels identiques. « Refuser » arrête cet appel, et la réponse cherche autrement.`
+  if (reason === "no permission rule covers this call") return "Aucune règle ne dit si cet appel est permis : à vous de décider."
+  const again = /^(\S+) was called (\d+) times in a row with the same arguments$/.exec(reason)
+  if (!again) return reason
+  return `« ${again[1]} » est appelé pour la ${again[2]}e fois de suite avec les mêmes paramètres : la réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » l’arrête, avec ceux prévus juste après lui.`
 }
 
 /** The chat's words, in the assistant: everything nav's chat says besides its labels, in French. */

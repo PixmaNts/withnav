@@ -742,44 +742,67 @@ async fn the_same_call_three_times_in_a_turn_asks_and_a_new_turn_resets() {
     assert_eq!(request.tool_call_id, "b3");
 }
 
-/// The owner of an assistant was asked five times in one answer, on 2026-12-23, for a call that read
-/// the next batch each time.
-#[tokio::test]
-async fn the_same_call_with_another_result_runs_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("n");
-    let command = format!("echo x >> '{0}'; wc -l < '{0}'", file.display());
-    let mut actor = actor_with(Some(Arc::new(FakeFlows::new("allow"))));
-    let five: Vec<_> = (1..=5).map(|n| bash(&format!("b{n}"), &command)).collect();
-    script(&mut actor, vec![owned(&five), done("ok")]).await;
-    assert!(matches!(run(&mut actor).await, RunOutcome::Done(_)));
-    assert_eq!(std::fs::read_to_string(file).unwrap().lines().count(), 5);
+/// A tool that hands out the next batch at each call, `batches` of them, then nothing new.
+struct NextBatch {
+    batches: usize,
+    given: AtomicUsize,
 }
 
+impl crate::tools::Tool for NextBatch {
+    fn name(&self) -> &str {
+        "next_batch"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"name": "next_batch", "description": "", "parameters": {"type": "object", "properties": {}}})
+    }
+    fn repeat_is_progress(&self, args: &serde_json::Value) -> bool {
+        args["sends"] != true
+    }
+    fn call<'a>(
+        &'a self,
+        _: serde_json::Value,
+        _: CancellationToken,
+        _: &'a crate::tools::ToolContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = Result<crate::tools::ToolResult, crate::error::ToolError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let batch = (self.given.fetch_add(1, Ordering::SeqCst) + 1).min(self.batches);
+        Box::pin(async move { Ok(crate::tools::ToolResult::ok(format!("batch {batch}"))) })
+    }
+}
+
+// Given a tool that says that a repeated call is progress, unless it sends
+// When the model calls it six times in a row with the same arguments
+// Then it runs on while each result is new, and asks once a result came back again; a call that
+//      sends asks at the third whatever comes back
 #[tokio::test]
-async fn a_loop_the_captain_allows_is_asked_once() {
-    let mut actor = actor_with(Some(Arc::new(FakeFlows::new("allow"))));
-    let six: Vec<_> = (1..=6)
-        .map(|n| bash(&format!("b{n}"), "echo same"))
-        .collect();
-    script(&mut actor, vec![owned(&six), done("ok")]).await;
-    let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
-        panic!("the third call with the same result asks");
-    };
-    assert_eq!(request.tool_call_id, "b3");
-    assert_eq!(
-        request.reason,
-        "bash gave the same result 2 times in a row for the same arguments"
-    );
-    let outcome = resolve_permission(
-        &mut actor,
-        request.id,
-        PermissionDecision::AllowOnce,
-        &mut |_| {},
-    )
-    .await
-    .unwrap();
-    assert!(matches!(outcome, RunOutcome::Done(_)));
+async fn a_tool_that_reads_the_next_batch_is_not_a_loop() {
+    for (batches, args, asked) in [
+        (6, json!({}), None),
+        (3, json!({}), Some("n5")),
+        (6, json!({"sends": true}), Some("n3")),
+    ] {
+        let mut actor = actor_with(Some(Arc::new(FakeFlows::new("allow"))));
+        actor.registry.register(Box::new(NextBatch {
+            batches,
+            given: AtomicUsize::new(0),
+        }));
+        let six: Vec<_> = (1..=6)
+            .map(|n| (format!("n{n}"), "next_batch".to_string(), args.clone()))
+            .collect();
+        script(&mut actor, vec![owned(&six), done("ok")]).await;
+        match (run(&mut actor).await, asked) {
+            (RunOutcome::Done(_), None) => {}
+            (RunOutcome::PermissionRequired(request), Some(id)) => {
+                assert_eq!(request.tool_call_id, id)
+            }
+            (outcome, _) => panic!("{batches} {args}: {outcome:?}"),
+        }
+    }
 }
 
 /// Answers every instinct question yes and counts the protected ones.
@@ -1725,7 +1748,7 @@ async fn unavailable_rules_still_stop_identical_calls_under_bypass() {
     };
     assert_eq!(request.tool_call_id, "b3");
     assert!(request.requires_captain && request.always_label.is_none());
-    assert!(request.reason.contains("same result 2 times"));
+    assert!(request.reason.contains("3 times"));
 }
 
 /// Makes every new rule fail to save, with a secret in the database's error.

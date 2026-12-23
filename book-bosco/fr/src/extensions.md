@@ -34,8 +34,10 @@ La carte s’affiche sur Aujourd’hui et sur Telegram. Si vos données pourraie
 Trois réponses sont possibles la première fois :
 
 - « Approuver, avec les données déjà lues » : vous ne redonnez pas vos fichiers. La carte vous prévient si le Coordinateur a saisi lui-même une partie de ces données ;
-- « Approuver, sans aucune donnée » : la page commence vide ;
+- « Approuver, sans les données déjà lues » : la page commence sans rien de ce que les essais ont lu ;
 - « Refuser » : rien ne change.
+
+Un programme peut apporter lui-même des lignes de départ, comme une liste de catégories. La carte dit alors combien, table par table.
 
 La carte attend sept jours. Sur Telegram, quand elle est trop longue pour un message, vous pouvez seulement refuser : approuvez-la sur la page.
 
@@ -53,14 +55,18 @@ Vous pouvez aussi donner le fichier au Coordinateur, ou lui poser une question :
 
 ## La changer
 
-Dites au Coordinateur ce qui ne va pas : « mets les restaurants à part ». Une carte montre la différence, et les droits en plus s’il y en a. Vos données restent, et une copie en est gardée.
+Dites au Coordinateur ce qui ne va pas : « mets les restaurants à part ». Une carte montre la différence, et les droits en plus s’il y en a.
+
+Si la nouvelle version touche à vos données, la carte le dit table par table : les lignes retirées d’abord, avec les premières d’entre elles, puis les lignes modifiées et ajoutées. **Lisez les lignes retirées avant d’approuver.** Rien n’est touché avant votre réponse, et une copie des données d’avant est gardée.
+
+Si vos données ont changé depuis la carte et qu’elle n’est plus exacte, Bosco refuse l’approbation et ne fait rien. Demandez une nouvelle carte.
 
 ## Revenir, retirer, réparer
 
 En bas de sa page, ouvrez « Gérer cette extension ».
 
 - **Y revenir** prépare une carte pour une version d’avant. Si cette version ne connaît pas la forme actuelle des données, la carte dit ce que vous perdriez de vue. Les données d’aujourd’hui sont mises de côté, pas effacées.
-- **Retirer cette extension** prépare une carte qui vous demande si les données sont gardées de côté ou effacées.
+- **Retirer cette extension** prépare une carte qui vous demande si les données sont gardées de côté ou effacées, et dit dans quel dossier elles vont.
 - **Ses données** se téléchargent en SQLite, ou table par table en CSV.
 
 Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. Le reste de Bosco continue. Cliquez sur « Regarder de nouveau » une fois la cause réparée, ou demandez au Coordinateur.
@@ -72,6 +78,7 @@ Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. L
 - Elle ne surveille rien : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas les PDF : donnez le CSV du même relevé.
+- Une fois l’extension retirée, Bosco ne sait ni montrer ni remettre en service les données gardées de côté. Téléchargez-les avant, dans « Ses données ».
 
 ## Écrire la vôtre
 

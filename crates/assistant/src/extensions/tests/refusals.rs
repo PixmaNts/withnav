@@ -1,6 +1,5 @@
 //! What a version may not be, found by its checks before any card: a program that outlives its own
-//! transaction, a schema that brings rows, a clock Bosco does not give, a test that proves nothing,
-//! a button that pretends.
+//! transaction, a clock Bosco does not give, a test that is not one, a button that pretends.
 
 use super::*;
 
@@ -43,15 +42,15 @@ async fn a_transaction_that_sqlite_ended_ends_the_call() {
 
 // Given a schema whose steps write a row
 // When it is checked on an empty database
-// Then it is refused, naming the table: « sans aucune donnée » on the card must be true
+// Then it is no fault, and the rows of the program are counted apart
 #[tokio::test]
-async fn a_schema_brings_no_row_of_its_own() {
+async fn a_schema_may_bring_rows_of_its_own() {
     let seeded = format!("{TABLE}INSERT INTO test(id) VALUES(100);\n");
-    let said = faults(&files(TOML, PAGE, &seeded, SEEN));
-    assert!(
-        said.contains("\"test\"") && said.contains("empty"),
-        "{said}"
-    );
+    let home = Home::new();
+    let bench = home.extensions.bench().unwrap();
+    let checked = check::check(&bench, "jardin", &files(TOML, PAGE, &seeded, SEEN), None);
+    assert_eq!(checked.faults, Vec::<String>::new());
+    assert_eq!(checked.seeds, [("test".to_owned(), 1)]);
 }
 
 // Given queries and schemas that read SQLite's clock, one with the word « now » given as a value
@@ -89,18 +88,47 @@ async fn sqlite_gives_no_date_of_its_own() {
     assert_eq!(said, "");
 }
 
-// Given tests that assert nothing, mix two kinds of step, or hold a value of the wrong type
+// Given tests that are well written and assert nothing, one that does, and one of each that fails
 // When they are checked
-// Then each is refused with its step, instead of being shown to the owner as a success
+// Then a weak one stops nothing but is told apart from those that passed, and a call that fails is
+//   a fault whatever the test asserts
 #[tokio::test]
-async fn a_test_that_proves_nothing_is_refused() {
+async fn a_test_that_proves_nothing_is_never_a_success() {
+    let home = Home::new();
+    let bench = home.extensions.bench().unwrap();
+    let played = |steps: &str| {
+        let test = format!(r#"{{"title": "Une page", "steps": {steps}}}"#);
+        let checked = check::check(&bench, "jardin", &files(TOML, PAGE, TABLE, &test), None);
+        (checked.faults.join("\n"), checked.passed, checked.unproven)
+    };
+    let one = || vec!["Une page".to_owned()];
+    for weak in [
+        r#"[{"call": "page"}]"#,
+        r#"[{"call": "page", "expect": {}}]"#,
+        r#"[{"call": "page", "expect": {"shows": ""}}]"#,
+        r#"[{"call": "page", "expect": {"shows": []}}]"#,
+        r#"[{"call": "page", "expect": {"hides": " "}}]"#,
+        r#"[{"call": "page", "expect": {"none": false}}]"#,
+    ] {
+        assert_eq!(played(weak), (String::new(), vec![], one()), "{weak}");
+    }
+    let good = r#"[{"call": "page"}, {"call": "page", "expect": {"shows": "Solde"}}]"#;
+    assert_eq!(played(good), (String::new(), one(), vec![]));
+    let raises = PAGE.replace("    return {", "    raise ValueError('non')\n    return {");
+    let weak = r#"{"steps": [{"call": "add"}]}"#;
+    assert!(faults(&files(TOML, &raises, TABLE, weak)).contains("non"));
+}
+
+// Given tests that mix two kinds of step, name an unknown key, or hold a value of the wrong type
+// When they are checked
+// Then each is refused with its step
+#[tokio::test]
+async fn a_malformed_test_is_refused() {
     for (steps, part) in [
         (r#"[{"call": "page", "expect": false}]"#, "expect"),
-        (r#"[{"call": "page", "expect": {}}]"#, "expect"),
-        (r#"[{"call": "page"}]"#, "asserts nothing"),
-        (r#"[{"call": "page", "expect": {"shows": ""}}]"#, "shows"),
-        (r#"[{"call": "page", "expect": {"shows": []}}]"#, "shows"),
-        (r#"[{"call": "page", "expect": {"none": false}}]"#, "none"),
+        (r#"[{"call": "page", "expect": {"show": "a"}}]"#, "show"),
+        (r#"[{"call": "page", "expect": {"shows": true}}]"#, "shows"),
+        (r#"[{"call": "page", "expect": {"none": "oui"}}]"#, "none"),
         (
             r#"[{"call": "page", "expect": {"none": true, "shows": "a"}}]"#,
             "none",

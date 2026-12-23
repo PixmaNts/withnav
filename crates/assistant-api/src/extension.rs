@@ -154,6 +154,31 @@ pub struct Shown {
     pub display: Display,
 }
 
+/// One thing an answer does to the data of an extension, in a French sentence Bosco derives from
+/// the data itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DataChange {
+    pub text: String,
+    /// The first of the rows the sentence counts, one line each: the owner's data, not Bosco's words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<String>,
+    /// Something goes or changes, or Bosco could not tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warn: bool,
+}
+
+/// What an answer does to the data of an extension, what goes first. The page and Telegram write
+/// all of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DataEffect {
+    pub title: String,
+    pub changes: Vec<DataChange>,
+    /// Of every row that goes or changes, those not shown included: an approval that would do
+    /// something else is refused. Absent when nothing goes and nothing changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
 /// What a card of an extension shows beyond the change itself. Written by Bosco when the version is
 /// proposed, bound to the card by its digest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -161,6 +186,13 @@ pub struct Evidence {
     pub shows: Vec<Shown>,
     /// The titles of the tests that passed.
     pub tests: Vec<String>,
+    /// The titles of the tests that ran and assert nothing: never counted as passed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<String>,
+    /// The rows a first version brings by itself, what a new version or a return changes in the
+    /// data he has, or what a removal does with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<DataEffect>,
     /// The totals an owner can check, as the views gave them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub totals: Vec<String>,
@@ -177,9 +209,6 @@ pub struct Evidence {
     /// The secrets it names that Bosco does not hold yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_secrets: Vec<String>,
-    /// What going back would take from the data, one sentence each.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub losses: Vec<String>,
 }
 
 /// One file of a proposed version beside the one it replaces.

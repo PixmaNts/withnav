@@ -385,6 +385,19 @@ describe("what a persona can do with a file that is not plain text", () => {
     expect(chat().getByText(/12,3 Mo/)).toBeTruthy()
   })
 
+  it("says nothing of a bank's CSV that the extension tools read, and still warns of what they do not", async () => {
+    // Windows-1252, as French banks write it: « Libellé;12€ ».
+    const csv = () => bytes("releve.csv", new Uint8Array([0x4c, 0x69, 0x62, 0x65, 0x6c, 0x6c, 0xe9, 0x3b, 0x31, 0x32, 0x80, 0x0a]))
+    const heavy = csv()
+    Object.defineProperty(heavy, "size", { value: 3 * 1024 * 1024 + 1 })
+    const tools = ["read", "extension_look"]
+    expect(await said({ tools }, csv())).toBeNull()
+    for (const [options, file] of [[{}, csv()], [{ tools }, BINARY()], [{ tools }, bytes("photo.bin", new Uint8Array([1, 0, 0xff, 2]))], [{ tools }, heavy]] as [Options, File][]) {
+      cleanup()
+      expect(await said(options, file)).toContain(NONE)
+    }
+  })
+
   it("names the shell only when the persona really holds it", async () => {
     const shell = await said({ tools: ["read", "bash"] })
     expect(shell).toContain("bash")

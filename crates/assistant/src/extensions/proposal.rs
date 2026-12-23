@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::check::{check, opened, shown};
 use super::data::Data;
 use super::files::{copy, erase};
-use super::{Extensions, Running, drafts, total};
+use super::{Extensions, Running, changes, drafts, total};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -56,6 +56,8 @@ impl Extensions {
                 faults,
                 shows: Vec::new(),
                 passed: Vec::new(),
+                unproven: Vec::new(),
+                seeds: Vec::new(),
             });
         }
         let extensions = Arc::clone(self);
@@ -242,15 +244,11 @@ impl Extensions {
                 checked.faults.join("\n- ")
             ));
         }
-        if checked.passed.is_empty() {
+        if checked.passed.is_empty() && checked.unproven.is_empty() {
             return Err("write at least one test in tests/ first: its result is what the owner sees on the card".to_owned());
         }
         let path = self.trial(draft, false).await?;
-        let rows: i64 = Data::existing(&path)?
-            .tables()
-            .iter()
-            .map(|(_, rows)| rows)
-            .sum();
+        let tried = self.left_something(draft, &path)?;
         let state = drafts::trial(&self.dirs, &draft.id);
         let Drawn {
             mut shows,
@@ -279,7 +277,7 @@ impl Extensions {
         }
         let totals = match by {
             By::Conversation { known_total, .. } => {
-                known(&draft.manifest, &real, known_total, rows > 0)?
+                known(&draft.manifest, &real, known_total, tried)?
             }
             By::Owner => Vec::new(),
         };
@@ -293,17 +291,41 @@ impl Extensions {
                 missing.push(header.secret.clone());
             }
         }
+        let data = if self.approved(&draft.id)? {
+            self.forecast(draft).await?
+        } else {
+            changes::seeds(&checked.seeds)
+        };
         let evidence = Evidence {
             shows,
             tests: checked.passed,
+            unproven: checked.unproven,
+            data,
             totals,
-            tried: rows > 0,
+            tried,
             made_up: state.made_up,
             withheld,
             missing_secrets: missing,
-            losses: Vec::new(),
         };
-        Ok((evidence, rows > 0))
+        Ok((evidence, tried))
+    }
+
+    /// Whether a version is in service: its data is there, even when Bosco no longer reads its files.
+    fn approved(&self, id: &str) -> Result<bool, String> {
+        let active = self.engine.active_extension(id);
+        active
+            .map(|active| active.is_some())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the trials left in the data at `path` more than the rows of the program itself:
+    /// only then is there something « déjà lu » to start with.
+    fn left_something(&self, draft: &Running, path: &Path) -> Result<bool, String> {
+        let bench = self.bench()?;
+        let own = bench.path("own.sqlite");
+        Data::open(&own)?.migrate(draft.schema())?;
+        let (_, zone) = self.engine.owner_zone();
+        Ok(!changes::compare(&own, path, zone)?.nothing())
     }
 
     /// Puts the draft of `id` on a card. The caller holds the draft.
@@ -322,7 +344,7 @@ impl Extensions {
         }
         let tools = self.pins(&draft, &drafts::trial(&self.dirs, id)).await?;
         let (evidence, tried) = self.evidence(&draft, &by).await?;
-        let first = active.is_empty();
+        let first = !self.approved(id)?;
         // Frozen before the card is there: he approves the data it was made of, by its digest.
         let trial = (first && tried)
             .then(|| drafts::freeze(&self.dirs, id))
@@ -340,6 +362,17 @@ impl Extensions {
             } else {
                 " He may start with what your trials read: he need not give his files again."
             });
+        }
+        let changes = evidence.data.iter().flat_map(|data| &data.changes);
+        let goes: Vec<&str> = changes
+            .filter(|change| change.warn)
+            .map(|change| change.text.as_str())
+            .collect();
+        if !goes.is_empty() {
+            note.push_str(&format!(
+                " The card tells him what this does to the data he has: {} If you did not mean it, correct the step and propose again.",
+                goes.join(" ")
+            ));
         }
         if !evidence.missing_secrets.is_empty() {
             note.push_str(&format!(

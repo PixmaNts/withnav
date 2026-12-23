@@ -143,6 +143,7 @@ async fn what_was_made_ready_for_nothing_is_dropped() {
         files,
         option: APPROVE.into(),
         trial: None,
+        compared: None,
     };
     let port = Port(Arc::downgrade(&home.extensions));
     drop(

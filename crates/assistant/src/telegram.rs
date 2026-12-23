@@ -3003,7 +3003,7 @@ fn of_extension(card: &CardItem) -> bool {
 }
 
 /// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
-/// warning, a figure he can compare and what going back would take. The rest is on the page. When
+/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
 /// one of these does not fit whole, the message names none of them and offers no approval: a right
 /// cut in half would be approved unread (review of 2026-12-23).
 fn format_extension(
@@ -3061,6 +3061,16 @@ fn format_extension(
         }
     }
     let evidence = &proposed.evidence;
+    if let Some(data) = &evidence.data {
+        text.push_str(&format!("\n\n{} :", visible(&data.title)));
+        for change in &data.changes {
+            let mark = if change.warn { "⚠️" } else { "•" };
+            text.push_str(&format!("\n{mark} {}", visible(&change.text)));
+            for row in &change.rows {
+                text.push_str(&format!("\n    {}", visible(row)));
+            }
+        }
+    }
     if !evidence.missing_secrets.is_empty() {
         text.push_str(&format!(
             "\n⚠️ Il lui faudra le secret « {} », à écrire dans Administration › Secrets.",
@@ -3082,9 +3092,6 @@ fn format_extension(
             visible(total)
         ));
     }
-    for loss in &evidence.losses {
-        text.push_str(&format!("\n⚠️ {}", visible(loss)));
-    }
     let deadline = deadline_text(&card.expires_at, zone);
     let end = format!("\n\nSes écrans et son code sont dans Bosco. Répondez avant {deadline}.");
     whole &= units(&text) + units(&end) <= CHUNK && units(&change.does) == units(&does);
@@ -3092,7 +3099,7 @@ fn format_extension(
         text + &end
     } else {
         format!(
-            "{head}\n\nCe qu’elle peut faire ne tient pas dans un message : lisez la carte dans Bosco, sur Aujourd’hui, et répondez-y avant {deadline}. D’ici, vous pouvez seulement refuser."
+            "{head}\n\nCe qu’il faut lire avant de répondre ne tient pas dans un message : lisez la carte dans Bosco, sur Aujourd’hui, et répondez-y avant {deadline}. D’ici, vous pouvez seulement refuser."
         )
     };
     Ok(AskMessage {
@@ -3114,7 +3121,7 @@ fn option_text(card: &CardItem, option: &str) -> String {
         APPROVE_TRIED => "Approuver, avec les données déjà lues",
         APPROVE_ERASE => "Retirer et effacer ses données",
         _ if removal => "Retirer, garder ses données de côté",
-        _ if several => "Approuver, sans aucune donnée",
+        _ if several => "Approuver, sans les données déjà lues",
         _ => "Approuver",
     }
     .to_owned()
@@ -3586,10 +3593,35 @@ mod tests {
             words(&card),
             [
                 "Approuver, avec les données déjà lues",
-                "Approuver, sans aucune donnée",
+                "Approuver, sans les données déjà lues",
                 "Refuser"
             ]
         );
+        // What becomes of his data, with the rows that go: all of it, or no approval from here.
+        let going = |rows: usize| NewExtension {
+            options: vec![assistant_engine::cards::APPROVE.into()],
+            evidence: assistant_api::extension::Evidence {
+                data: Some(assistant_api::extension::DataEffect {
+                    title: "Ce que cette version change dans vos données".into(),
+                    changes: vec![assistant_api::extension::DataChange {
+                        text: "« line » : 1 ligne retirée.".into(),
+                        rows: vec!["label : Loyer\u{202e}".repeat(rows)],
+                        warn: true,
+                    }],
+                    digest: None,
+                }),
+                ..Default::default()
+            },
+            ..new.clone()
+        };
+        for (rows, fits) in [(1, true), (300, false)] {
+            engine.propose_extension(going(rows)).await.unwrap();
+            let card = pending_asks(&engine).unwrap().remove(0);
+            let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
+            assert_eq!(message.approvable, fits, "{}", message.text);
+            let said = "Ce que cette version change dans vos données :\n⚠️ « line » : 1 ligne retirée.\n    label : Loyer⟨U+202E⟩";
+            assert_eq!(message.text.contains(said), fits, "{}", message.text);
+        }
         // Eighty sites do not fit a message: he reads none of them here, and approves none.
         let sites: Vec<String> = (0..80)
             .map(|n| format!("\"https://{}-{n}.example\"", "site".repeat(10)))

@@ -9,13 +9,20 @@ import { Textarea } from "@/components/ui/textarea"
 import { ADD_TASK } from "../display/display"
 import type { Field, Press, With } from "../display/read"
 import { visible, words } from "../display/values"
-import { reasonOf } from "../engine/api"
+import { EngineError, reasonOf } from "../engine/api"
 import { sendFile } from "./client"
 import { Reason } from "./words"
 
-export type Question = { tool: string; label: string; about?: string; fields: Field[]; given: With; file?: File; /** Of the page it was asked on. */ version?: number }
+export type Question = { tool: string; label: string; about?: string; /** The line its button stands on: « Reclasser » alone did not say what (2026-12-23). */ on?: string; fields: Field[]; given: With; file?: File; /** Of the page it was asked on. */ version?: number }
 
-export const why = (e: unknown) => (e instanceof Error && e.name === "Error" && !("status" in e) ? e.message : reasonOf(e))
+/** Why it did not work, always a sentence: « malformed » alone was all the owner read (2026-12-23). */
+export function why(e: unknown): string {
+  if (!(e instanceof EngineError)) return e instanceof Error && e.name === "Error" ? e.message : `Bosco n’a pas répondu (${reasonOf(e)}).`
+  if (e.code === "disk_full") return `Rien n’a été enregistré : ${reasonOf(e)}.`
+  const said = e.fields.map((f) => f.message).filter(Boolean).join(" ; ")
+  if (e.status !== null && e.status >= 400 && e.status < 500) return `Bosco a refusé cette demande (${said || reasonOf(e)}). Rien n’a été fait.`
+  return `Bosco n’a pas donné de réponse lisible (${reasonOf(e)}). Regardez ce qu’il en est avant de recommencer.`
+}
 
 /** What the owner typed for `field`, as its tool takes it; the error is said beside the form. */
 function valueOf(field: Field, typed: string): unknown {
@@ -59,7 +66,7 @@ export function Ask({ question, close, send }: { question: Question; close: () =
     <Dialog open onOpenChange={(open) => { if (!open) close() }}>
       <DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-lg overflow-auto" showCloseButton={false} data-section="extension-ask">
         <form className="contents" onSubmit={(event) => void submit(event)}>
-          <DialogHeader><DialogTitle>{question.label}</DialogTitle>{question.about && <DialogDescription>{question.about}</DialogDescription>}</DialogHeader>
+          <DialogHeader><DialogTitle>{question.label}</DialogTitle>{question.on ? <DialogDescription className="font-medium text-foreground [overflow-wrap:anywhere]">Pour {question.on}</DialogDescription> : question.about && <DialogDescription>{question.about}</DialogDescription>}</DialogHeader>
           <div className="flex flex-col gap-4">{question.fields.map((f) => <Entry key={f.name} field={f} file={files[f.name]} setFile={(file) => setFiles((all) => ({ ...all, [f.name]: file }))} />)}</div>
           {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
           <DialogFooter><Button type="button" variant="outline" onClick={close}>Annuler</Button><Button type="submit" disabled={busy}>{busy ? "Un instant…" : question.label}</Button></DialogFooter>
@@ -69,13 +76,20 @@ export function Ask({ question, close, send }: { question: Question; close: () =
   )
 }
 
+/** Why a task was not added. The engine's own words on a refused field are for programs. */
+function notAdded(e: unknown): string {
+  if (!(e instanceof EngineError) || e.unknown || e.status === null) return "Bosco n’a pas répondu : regardez dans Travail si la tâche y est avant de recommencer."
+  const past = e.fields.some((f) => f.path.endsWith("due_at") && f.message.startsWith("in the past"))
+  return `La tâche n’a pas été ajoutée : ${past ? "son échéance est déjà passée" : e.code === "disk_full" ? reasonOf(e) : `Bosco a refusé la demande (${reasonOf(e)})`}.`
+}
+
 /** What « Ajouter à mes tâches » is about to write, shown before it is: the extension chose the words, he decides. */
 export function AddTask({ task, close, add }: { task: NonNullable<Press["task"]>; close: () => void; add: () => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const confirm = async () => {
     setBusy(true); setError(null)
-    try { await add() } catch (e) { setError(why(e)); setBusy(false) }
+    try { await add() } catch (e) { setError(notAdded(e)); setBusy(false) }
   }
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close() }}>

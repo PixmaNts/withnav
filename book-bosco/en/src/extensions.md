@@ -34,8 +34,10 @@ The card shows on Aujourd’hui and on Telegram. If your data could leave your h
 Three answers are possible the first time:
 
 - « Approuver, avec les données déjà lues » (approve, with the data already read): you need not give your files again. The card warns you when the Coordinateur typed a part of this data itself;
-- « Approuver, sans aucune donnée » (approve, without any data): the page starts empty;
+- « Approuver, sans les données déjà lues » (approve, without the data already read): the page starts without anything the trials read;
 - « Refuser » (refuse): nothing changes.
+
+A program may bring starting rows of its own, such as a list of categories. The card then says how many, table by table.
 
 The card waits for seven days. On Telegram, when it is too long for one message, you can only refuse: approve it on the page.
 
@@ -53,14 +55,18 @@ You may also give the file to the Coordinateur, or ask it a question: it opens t
 
 ## Change it
 
-Tell the Coordinateur what is wrong: “put restaurants apart”. A card shows the difference, and the added rights if there are any. Your data stays, and a copy of it is kept.
+Tell the Coordinateur what is wrong: “put restaurants apart”. A card shows the difference, and the added rights if there are any.
+
+If the new version touches your data, the card says so table by table: the removed rows first, with the first few of them, then the changed and added rows. **Read the removed rows before you approve.** Nothing is touched before you answer, and a copy of the data as it was is kept.
+
+If your data changed since the card and it is no longer exact, Bosco refuses the approval and does nothing. Ask for a new card.
 
 ## Go back, remove, repair
 
 At the bottom of its page, open « Gérer cette extension » (Manage this extension).
 
 - **Y revenir** (go back to it) prepares a card for an earlier version. If that version does not know the present form of the data, the card says what you would lose sight of. Today’s data is set aside, not erased.
-- **Retirer cette extension** (remove this extension) prepares a card that asks whether the data is set aside or erased.
+- **Retirer cette extension** (remove this extension) prepares a card that asks whether the data is set aside or erased, and says which folder it goes to.
 - **Ses données** (its data) downloads as SQLite, or table by table as CSV.
 
 An extension that no longer works is suspended, and Aujourd’hui says why. The rest of Bosco goes on. Click « Regarder de nouveau » (look again) once the cause is repaired, or ask the Coordinateur.
@@ -72,6 +78,7 @@ An extension that no longer works is suspended, and Aujourd’hui says why. The 
 - It watches nothing: it starts no workflow, and neither a workflow nor another persona can use it.
 - It brings no persona and no page written in HTML.
 - It does not read PDF files: give the CSV of the same statement.
+- Once the extension is removed, Bosco can neither show nor bring back the data set aside. Download it first, under « Ses données » (its data).
 
 ## Write your own
 

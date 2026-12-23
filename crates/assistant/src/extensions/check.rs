@@ -29,6 +29,10 @@ pub(super) struct Checked {
     pub shows: Vec<Shown>,
     /// The titles of the tests that passed.
     pub passed: Vec<String>,
+    /// The titles of the tests that ran and assert nothing.
+    pub unproven: Vec<String>,
+    /// The rows each table has before anything was read: the program's own.
+    pub seeds: Vec<(String, i64)>,
 }
 
 /// A folder of its own for the data of one check, gone with it.
@@ -49,6 +53,11 @@ impl Bench {
 }
 
 impl Bench {
+    /// A file of this check.
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
     /// The bytes of a consistent copy of the data at `from`.
     pub(super) fn exported(&self, from: &Path) -> Result<Vec<u8>, String> {
         let to = self.dir.join("export.sqlite");
@@ -157,7 +166,12 @@ impl Version<'_> {
                     ));
                 }
                 Ok(Some(display)) if on == EMPTY && !world.asked => out.shows.push(Shown {
-                    label: "Au début, sans données".to_owned(),
+                    label: if out.seeds.iter().any(|(_, rows)| *rows > 0) {
+                        "Au début, avec les seules lignes du programme"
+                    } else {
+                        "Au début, sans données"
+                    }
+                    .to_owned(),
                     view: name.clone(),
                     from: "empty".to_owned(),
                     display,
@@ -180,11 +194,13 @@ impl Version<'_> {
                     continue;
                 }
             };
-            let wrong = story::faults(file, &test);
-            if !wrong.is_empty() {
-                out.faults.extend(wrong);
-                continue;
-            }
+            let asserts = match story::read(file, &test) {
+                Ok(asserts) => asserts,
+                Err(wrong) => {
+                    out.faults.extend(wrong);
+                    continue;
+                }
+            };
             let steps = test["steps"].as_array().cloned().unwrap_or_default();
             let title = test["title"].as_str().unwrap_or(file).trim().to_owned();
             let path = self.bench.dir.join("test.sqlite");
@@ -216,7 +232,11 @@ impl Version<'_> {
                 }
             }
             if good {
-                out.passed.push(title.clone());
+                if asserts {
+                    out.passed.push(title.clone());
+                } else {
+                    out.unproven.push(title.clone());
+                }
                 out.shows.extend(last.map(|(view, display)| Shown {
                     label: title,
                     view: view.as_str().unwrap_or_default().to_owned(),
@@ -532,6 +552,8 @@ pub(super) fn check(bench: &Bench, id: &str, files: &Files, live: Option<&Path>)
         faults: Vec::new(),
         shows: Vec::new(),
         passed: Vec::new(),
+        unproven: Vec::new(),
+        seeds: Vec::new(),
     };
     let manifest = match assistant_core::extension::read(id, files) {
         Ok(manifest) => manifest,
@@ -549,11 +571,14 @@ pub(super) fn check(bench: &Bench, id: &str, files: &Files, live: Option<&Path>)
     let empty = bench.dir.join("empty.sqlite");
     let made = Data::open(&empty).and_then(|mut data| {
         data.migrate(schema)?;
-        data.unseeded()
+        data.counted()
     });
-    if let Err(why) = made {
-        out.faults.push(why);
-        return out;
+    match made {
+        Ok(seeds) => out.seeds = seeds,
+        Err(why) => {
+            out.faults.push(why);
+            return out;
+        }
     }
     version.views(&empty, EMPTY, &mut out);
     if let Some(live) = live.filter(|live| live.exists()) {

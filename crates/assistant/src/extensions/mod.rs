@@ -13,6 +13,7 @@
 
 mod approval;
 mod call;
+mod changes;
 mod check;
 mod data;
 mod drafts;
@@ -176,6 +177,11 @@ impl Extensions {
 
     fn copies(&self, id: &str) -> PathBuf {
         self.dir(id).join("copies")
+    }
+
+    /// Where the data of a removed extension goes when the owner keeps it.
+    fn aside(&self) -> PathBuf {
+        self.dirs.data_dir.join("extensions-removed")
     }
 
     fn next(&self, id: &str, version: i64) -> PathBuf {

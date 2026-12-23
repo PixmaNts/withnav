@@ -9,7 +9,7 @@ import { typo, visible } from "../display/values"
 import type { CardChoice, EngineCard } from "../engine/api"
 import { Callout, Loading, More, plural } from "../ui"
 import { why } from "./ask"
-import { picturesOf, readCard, type Ability, type ExtensionCard, type FileChange, type Shown } from "./client"
+import { picturesOf, readCard, type Ability, type DataEffect, type ExtensionCard, type FileChange, type Shown } from "./client"
 import { Reason } from "./words"
 
 const ICONS: Record<string, Icon> = { risk: WarningIcon, page: SquaresFourIcon, today: SunHorizonIcon, web: BookOpenIcon, machine: HardDrivesIcon, tool: PlugsIcon, none: ProhibitIcon, key: KeyIcon, file: FileIcon, data: DatabaseIcon }
@@ -29,10 +29,10 @@ export function choiceFr(option: string, card: EngineCard) {
   if (option === "approve_tried") return "Approuver, avec les données déjà lues"
   if (option === "approve_erase") return "Retirer et effacer ses données"
   if (card.options.includes("approve_erase")) return "Retirer, garder ses données de côté"
-  return card.options.length > 1 ? "Approuver, sans aucune donnée" : "Approuver"
+  return card.options.length > 1 ? "Approuver, sans les données déjà lues" : "Approuver"
 }
 
-const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", blank: "Calculé à l’instant avec les vraies sources, sans aucune de vos données", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant toute donnée" }
+const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", blank: "Calculé à l’instant avec les vraies sources, sans aucune de vos données", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant d’avoir rien lu" }
 const from = ({ from }: Shown, { tried, made_up, withheld }: ExtensionCard["evidence"]) => {
   if (from === "real" && withheld.length) return `Calculé à l’instant avec vos données, sans joindre ${withheld.join(", ")} : vous ne l’avez pas encore approuvé${made_up ? ". Une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : ""}`
   return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
@@ -59,9 +59,9 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
       {does}
-      {removal && <p className="m-0">Ses pages et ses cartes disparaissent. Ses données sont mises de côté dans le dossier de Bosco, ou effacées pour de bon : c’est vous qui choisissez.</p>}
-      {evidence.losses.length > 0 && <Callout tone="warn" title="Ce que ce retour change pour vos données"><ul className="m-0 flex list-none flex-col gap-1 p-0">{evidence.losses.map((loss) => <li key={loss}>{typo(loss)}</li>)}</ul></Callout>}
+      {removal && <p className="m-0">Ses pages et ses cartes disparaissent. Pour ses données, c’est vous qui choisissez.</p>}
       {risks.map((risk) => <Callout key={risk.text} tone="warn" title="Vos données et l’extérieur">{typo(risk.text)}</Callout>)}
+      {evidence.data && <Effect data={evidence.data} />}
       <Examples card={read} />
       {evidence.totals.map((total) => (
         <Part key={total} title="À comparer avec ce que vous savez">
@@ -78,7 +78,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
         {evidence.missing_secrets.length > 0 && <Callout tone="warn">Il lui faudra le secret « {evidence.missing_secrets.join(" », « ")} », à écrire dans Administration › Secrets.</Callout>}
         <p className="m-0 text-meta text-muted-foreground">Phrases écrites par Bosco d’après ce que l’extension déclare ; tout le reste lui est refusé.</p>
       </Part>}
-      {!removal && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} />}
+      {!removal && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} unproven={evidence.unproven} />}
       {card.state === "pending" && (
         <div className="flex flex-wrap items-center gap-2">
           {card.options.map((option, i) => (
@@ -93,6 +93,17 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
     </div>
   )
 }
+
+/** What his answer does to the data, what goes first, with some of the rows it is about. */
+const Effect = ({ data }: { data: DataEffect }) => (
+  <Callout tone={data.changes.some((c) => c.warn) ? "warn" : "muted"} title={data.title}>
+    <ul className="m-0 flex list-none flex-col gap-2 p-0 text-foreground">{data.changes.map((change) => (
+      <li key={change.text} className="min-w-0 [overflow-wrap:anywhere]">{typo(visible(change.text))}
+        {change.rows.length > 0 && <ul className="m-0 mt-1 flex list-none flex-col gap-1 border-l-2 pl-3 text-meta text-muted-foreground">{change.rows.map((row, i) => <li key={i}>{visible(row)}</li>)}</ul>}
+      </li>
+    ))}</ul>
+  </Callout>
+)
 
 const Part = ({ title, children }: { title: string; children: ReactNode }) => <section className="flex min-w-0 flex-col gap-2"><h3 className="m-0 font-medium">{title}</h3>{children}</section>
 
@@ -123,11 +134,12 @@ function Examples({ card }: { card: ExtensionCard }) {
   )
 }
 
-function Code({ files, change, tests }: { files: FileChange[]; change: boolean; tests: string[] }) {
+function Code({ files, change, tests, unproven }: { files: FileChange[]; change: boolean; tests: string[]; unproven: string[] }) {
   const count = change ? plural(files.length, "fichier changé", "fichiers changés") : plural(files.length, "fichier")
   return (
-    <More label={`Le code : ${count}${tests.length ? `, ${plural(tests.length, "essai réussi", "essais réussis")}` : ""}`} className="max-w-none">
+    <More label={`Le code : ${[count, tests.length && plural(tests.length, "essai réussi", "essais réussis"), unproven.length && plural(unproven.length, "essai qui ne vérifie rien", "essais qui ne vérifient rien")].filter(Boolean).join(", ")}`} className="max-w-none">
       {tests.length > 0 && <p className="m-0">Essais réussis : {tests.map(visible).join(" ; ")}.</p>}
+      {unproven.length > 0 && <p className="m-0">Joués sans rien vérifier : {unproven.map(visible).join(" ; ")}.</p>}
       {files.map((file) => <div key={file.name} className="min-w-0"><p className="m-0 mb-1 font-mono">{file.name}{file.text === undefined ? " (retiré)" : change && file.old === undefined ? " (nouveau)" : ""}</p><Diff text={file.text ?? ""} old={file.old} /></div>)}
     </More>
   )

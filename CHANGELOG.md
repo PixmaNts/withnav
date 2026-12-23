@@ -49,7 +49,11 @@ requests land in `develop`.
   he will see, a line whose exact amount he can check, what it may do in Bosco's own sentences, then the
   code. He answers on the page or on Telegram. Before that answer, a trial that holds his data reaches
   nothing new, and an MCP tool that is not declared read-only needs his word by name.
-  A change shows its differences and keeps the data; going back and removing are cards too. A touch
+  A change shows its differences and, table by table, what it removes, changes or adds in the data, with
+  some of the removed rows; the approval is refused when the data changed so that this is no longer
+  exact. The rows a program brings by itself are counted on the card, and a test that checks nothing is
+  not counted as passed. Going back and removing are cards too; Bosco cannot bring back yet the data of a
+  removed extension that was set aside. A touch
   on a figure opens its detail, a file is dropped on the page, a button asks for what it lacks. The data
   of each extension is a SQLite file of its own, in the backups and exported as SQLite or CSV. A broken
   extension is suspended and named. `bosco ext check` and `bosco ext propose` do the same from an editor.

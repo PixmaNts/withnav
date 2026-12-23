@@ -305,6 +305,12 @@ async fn an_extension_lives_from_the_editor_to_a_restart() {
     assert_eq!(page["display"]["summary"], "3 notes.");
     assert_eq!(page["display"]["do"][0]["asks"][0]["label"], "Note");
 
+    // What the page sends for « Ajouter à mes tâches »: without a category the host answered
+    // « malformed » and added nothing (trial of 2026-12-23).
+    let task = json!({"title": "Relire", "category": "Notes", "due_at": "2099-02-01"});
+    let (status, task) = server.post("/api/v1/tasks", task.to_string()).await;
+    assert_eq!((status, &task["title"]), (201, &json!("Relire")), "{task}");
+
     let target = home.root.path().join("backup");
     let backup = home.command().arg("backup").arg(&target).output().unwrap();
     assert!(backup.status.success(), "{}", text(&backup.stderr));

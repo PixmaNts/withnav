@@ -19,6 +19,8 @@ pub struct Approval {
     pub option: String,
     /// The digest of the trials' data the card was made of; other data is not what he approves.
     pub trial: Option<String>,
+    /// What the card said of the data kept, by its digest; it must still be so.
+    pub compared: Option<String>,
 }
 
 /// The data made ready for one approval. Dropped, nothing of the owner's data changed.

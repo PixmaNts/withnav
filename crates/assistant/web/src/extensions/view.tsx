@@ -27,6 +27,9 @@ export class Guard extends Component<{ children: ReactNode }, { failed: boolean 
 
 type Note = { bad?: boolean; text?: string } & Pick<Pressed, "display">
 
+/** The age from which a view left open is read again. */
+const STALE_MS = 15 * 60_000
+
 /** How many lines a card of Aujourd'hui shows before « Voir les autres »: a digest of thirty flooded it (2026-12-23). */
 const ON_TODAY = 6
 
@@ -45,6 +48,19 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     try { setShown(await openView(of.id, view, JSON.parse(key) as With, again)); setError(null) } catch (e) { setError(why(e)) } finally { setBusy(false) }
   }, [of.id, view, key])
   useEffect(() => { void load() }, [load, of.version])
+  // Left open since the morning, a card still told the walk of 14 h at 17 h (2026-12-23). A view with a rhythm answers
+  // from its last reading when that is recent enough.
+  useEffect(() => {
+    let read = Date.now()
+    const look = () => {
+      if (document.visibilityState !== "visible" || Date.now() - read < STALE_MS) return
+      read = Date.now()
+      void load()
+    }
+    const timer = setInterval(look, 60_000)
+    document.addEventListener("visibilitychange", look)
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", look) }
+  }, [load])
 
   // A dialog that stayed open over a change of version still belongs to the page it was opened from.
   const call = async (tool: string, values: With, version = shown?.version ?? 0) => {
@@ -53,10 +69,10 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     setNote(done.display ? { display: done.display } : done.said ? { text: done.said } : null)
     await load()
   }
-  const press = async (button: Press) => {
+  const press = async (button: Press, about?: string) => {
     setNote(null)
     if (button.task) return setTask(button.task)
-    if (button.asks.length) return setQuestion({ tool: button.tool!, label: button.label ?? button.tool!, fields: button.asks, given: button.with, version: shown?.version })
+    if (button.asks.length) return setQuestion({ tool: button.tool!, label: button.label ?? button.tool!, on: about ?? (key === "{}" || !display?.title ? undefined : typo(`« ${display.title} »`)), fields: button.asks, given: button.with, version: shown?.version })
     try { await call(button.tool!, button.with) } catch (e) {
       setNote({ bad: true, text: why(e) })
       // Another version may be in service: the page he looks at next is the one there is.
@@ -68,7 +84,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     setTask(undefined)
     setNote({ text: `Ajouté à vos tâches : ${offer.title}` })
   }
-  const acts: Acts = { press: (button) => void press(button), open: (target: Open) => { location.hash = pageHref(of.id, target.view, target.with) } }
+  const acts: Acts = { press: (button, about) => void press(button, about), open: (target: Open) => { location.hash = pageHref(of.id, target.view, target.with) } }
   const drop = of.drops[0]
   const display = shown?.display
   // A card with nothing to say is not there; one that could not be read always says so.

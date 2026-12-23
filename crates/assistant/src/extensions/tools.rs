@@ -6,7 +6,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use assistant_api::extension::Evidence;
 use assistant_core::extension::{
     self as rules, Kind, Tools as Pins, arguments, file_refusal, valid_id,
 };
@@ -146,6 +145,16 @@ impl Tool for ExtensionTool {
         json!({"description": description, "parameters": {"type": "object", "properties": properties, "required": required, "additionalProperties": false}})
     }
 
+    /// Reading again, or trying again on the trials' own data, is work in progress. A button that
+    /// uses a tool the owner let act is not: it would do its thing outside at each call.
+    fn repeat_is_progress(&self, args: &Value) -> bool {
+        match self.name {
+            SOURCES | LOOK | READ => true,
+            TRY => self.acts_on_nothing(args),
+            _ => false,
+        }
+    }
+
     fn call<'a>(
         &'a self,
         args: Value,
@@ -218,6 +227,26 @@ fn passages(text: &str, find: &str) -> String {
 }
 
 impl ExtensionTool {
+    /// Whether this trial can change nothing outside, whatever its program does.
+    fn acts_on_nothing(&self, args: &Value) -> bool {
+        let name = args["call"].as_str().unwrap_or_default();
+        let Some(draft) = id_of(args)
+            .ok()
+            .and_then(|id| self.extensions.draft(id).ok())
+        else {
+            return false;
+        };
+        if draft.manifest.tool(name).is_none() {
+            return draft.manifest.view(name).is_some();
+        }
+        let trial = drafts::trial(&self.extensions.dirs, &draft.id);
+        let approved = self.extensions.running(&draft.id);
+        let approved = approved.map(|running| running.tools).unwrap_or_default();
+        !draft.manifest.reach.read.iter().any(|tool| {
+            trial.acts.contains_key(tool) || approved.get(tool).is_some_and(|pin| pin.acts)
+        })
+    }
+
     async fn sources(&self, args: &Value) -> Said {
         let extensions = &self.extensions;
         let tools = extensions.tools().await;
@@ -561,13 +590,21 @@ impl ExtensionTool {
             })
             .collect();
         let next = if checked.passed.is_empty() {
-            "Checks pass, but there is no test yet: write at least one in tests/."
+            "Checks pass, but no test proves anything yet: write at least one in tests/ that says what must come out."
         } else {
             "Checks and tests pass. Next: extension_try on the real sources, then extension_propose."
         };
         Ok(format!(
-            "{next}\nTests that pass: {}\n{}",
+            "{next}\nTests that pass: {}{}\n{}",
             checked.passed.join(" ; "),
+            if checked.unproven.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nTests that assert nothing, which the card tells apart: {}",
+                    checked.unproven.join(" ; ")
+                )
+            },
             shows.join("\n")
         ))
     }
@@ -709,18 +746,14 @@ impl ExtensionTool {
                     &title,
                     None,
                     Pins::new(),
-                    Evidence::default(),
+                    self.extensions.leaving(),
                     &options,
                 ))
                 .await?;
             return Ok(put(&card, version, CARD.to_owned()));
         }
         if let Some(version) = args["back_to"].as_i64() {
-            let (old, losses) = self.extensions.going_back(id, version)?;
-            let evidence = Evidence {
-                losses,
-                ..Evidence::default()
-            };
+            let (old, evidence) = self.extensions.going_back(id, version).await?;
             let (card, version) = self
                 .extensions
                 .send(new(
@@ -857,5 +890,37 @@ mod tests {
         assert!(blank.contains("nothing of the owner's"), "{blank}");
         attempt(json!({"reset": true})).await.unwrap();
         assert_eq!(marks(), (true, false));
+    }
+
+    // Given a draft that may use a tool the owner allowed to act
+    // When the loop check asks of each call whether repeating it is progress
+    // Then it is for looking, reading and trying what acts on nothing outside, and never for a
+    //   button that could act, a proposal, a question or the real data: the owner was asked the same
+    //   thing five or six times in one answer (2026-12-23)
+    #[test]
+    fn only_what_acts_on_nothing_may_be_repeated() {
+        let home = Home::new();
+        let says = |name, args: Value| tool(&home, name).repeat_is_progress(&args);
+        let run = |call: &str| json!({"id": "garden", "call": call});
+        home.draft(&garden());
+        assert!(says(LOOK, json!({"url": "https://a.example"})));
+        assert!(says(READ, json!({"id": "garden"})));
+        assert!(says(TRY, run("add")) && says(TRY, run("page")));
+        for name in [WRITE, PROPOSE, USE, ALLOW] {
+            assert!(!says(name, run("page")), "{name}");
+        }
+        assert!(!says(TRY, run("rien")) && !says(TRY, json!({"id": "autre", "call": "page"})));
+
+        let mut files = garden();
+        let toml =
+            files["extension.toml"].replace("[reach]", "[reach]\nread = [\"maison__lampe\"]");
+        files.insert("extension.toml".into(), toml);
+        home.draft(&files);
+        assert!(says(TRY, run("add")), "nothing is allowed to act yet");
+        let mut trial = drafts::Trial::default();
+        trial.acts.insert("maison__lampe".into(), "l1".into());
+        drafts::keep_trial(&home.dirs, "garden", &trial).unwrap();
+        assert!(!says(TRY, run("add")));
+        assert!(says(TRY, run("page")), "a view never acts");
     }
 }

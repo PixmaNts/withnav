@@ -365,9 +365,15 @@ impl Data {
         Ok(out)
     }
 
-    /// Its tables and how many rows each holds.
+    /// Its tables and how many rows each holds; none when they cannot be read.
     pub(super) fn tables(&mut self) -> Vec<(String, i64)> {
-        let _ = self.guarded(None);
+        self.counted().unwrap_or_default()
+    }
+
+    /// Its tables and how many rows each holds.
+    pub(super) fn counted(&mut self) -> Result<Vec<(String, i64)>, String> {
+        let words = |error: rusqlite::Error| format!("the tables cannot be read: {error}");
+        self.guarded(None).map_err(words)?;
         let names: Vec<String> = self
             .db
             .prepare(
@@ -375,31 +381,42 @@ impl Data {
                    AND lower(substr(name, 1, 6)) <> '_bosco' ORDER BY name",
             )
             .and_then(|mut rows| rows.query_map([], |row| row.get(0))?.collect())
-            .unwrap_or_default();
+            .map_err(words)?;
         names
             .into_iter()
             .map(|name| {
-                let quoted = name.replace('"', "\"\"");
-                let count = self
-                    .db
-                    .query_row(&format!("SELECT count(*) FROM \"{quoted}\""), [], |row| {
-                        row.get(0)
-                    })
-                    .unwrap_or(0);
-                (name, count)
+                let query = format!("SELECT count(*) FROM {}", quoted(&name));
+                let count = self.db.query_row(&query, [], |row| row.get(0));
+                Ok((name, count.map_err(words)?))
             })
             .collect()
     }
 
-    /// Refuses a schema that brings rows into an empty database: the owner who approves « sans
-    /// aucune donnée » must start with none (review of 2026-12-23).
-    pub(super) fn unseeded(&mut self) -> Result<(), String> {
-        match self.tables().into_iter().find(|(_, rows)| *rows != 0) {
-            None => Ok(()),
-            Some((table, rows)) => Err(format!(
-                "schema.sql: on an empty database its steps leave {rows} row(s) in \"{table}\"; a step may move the owner's rows, never bring some: write them in a tool"
-            )),
-        }
+    /// All of one table.
+    pub(super) fn table(&mut self, name: &str) -> Result<Table, String> {
+        let words = |error: rusqlite::Error| format!("the table {name} cannot be read: {error}");
+        self.guarded(None).map_err(words)?;
+        let key = self
+            .db
+            .prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")
+            .and_then(|mut rows| rows.query_map([name], |row| row.get(0))?.collect())
+            .map_err(words)?;
+        let query = format!("SELECT * FROM {}", quoted(name));
+        let mut statement = self.db.prepare(&query).map_err(words)?;
+        let columns: Vec<String> = statement
+            .column_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let rows = statement
+            .query_map([], |row| {
+                (0..columns.len())
+                    .map(|at| row.get(at))
+                    .collect::<rusqlite::Result<Vec<Cell>>>()
+            })
+            .and_then(Iterator::collect)
+            .map_err(words)?;
+        Ok(Table { columns, key, rows })
     }
 
     /// Runs one query of a program and gives the JSON text of its answer: a list of rows whose
@@ -480,6 +497,19 @@ impl Data {
         out.push(']');
         Ok(out)
     }
+}
+
+/// The rows of one table, and the columns of its key.
+#[derive(Default)]
+pub(super) struct Table {
+    pub columns: Vec<String>,
+    pub key: Vec<String>,
+    pub rows: Vec<Vec<Cell>>,
+}
+
+/// `name` as a query names a table.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 const TOO_LONG: &str = "sql: more than 2 s, or the time of the whole call is over";

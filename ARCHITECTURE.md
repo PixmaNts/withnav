@@ -999,7 +999,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `engine/extensions.rs`), their data and calls the host's (`crates/assistant/src/extensions/`: `data.rs`
   one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
   `reach.rs` the requests, `given.rs` the owner's files, `check.rs` and `story.rs` the checks and the tests,
-  `proposal.rs` and `total.rs` a draft's card, `approval.rs` what follows an answer, `tools.rs` the
+  `proposal.rs` and `total.rs` a draft's card, `changes.rs` what an answer does to the data, read by
+  comparing two files, `approval.rs` what follows an answer, `tools.rs` the
   Coordinator's tools). An approval crosses the two through
   `ports/extensions.rs`: the host prepares the next data file on a copy, the host
   writes down what it will do (`approval::Unfinished`), the engine records the answer, the host puts the file

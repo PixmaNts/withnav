@@ -1,6 +1,7 @@
 //! An approval, on the side of the data: the next file made on a copy, put in place once the engine
 //! has recorded the owner's answer; and the cards that go back to a version or take one away.
 
+use assistant_api::extension::{DataEffect, Evidence};
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -54,20 +55,18 @@ impl Extensions {
         let schema = files.get(SCHEMA).map_or("", String::as_str);
         let next = self.next(id, approval.version);
         erase(&next);
-        let steps = rules::steps(schema)?;
         if approval.base.is_some() {
-            let live = self.data(id);
-            let had = Data::existing(&live)?.applied()?;
-            if had.len() > steps.len() {
-                let old = self.copy_with(id, steps.len()).ok_or(
-                    "Il n’y a plus de copie des données dans la forme que cette version connaît.",
-                )?;
-                copy(&old, &next)?;
-            } else {
-                copy(&live, &next)?;
+            let effect = self.follow(id, &self.data(id), schema, &next)?;
+            // Compared again on the data of now: he approved the sentences of the card, and a row
+            // that came since could go too, or stay when he read that it goes.
+            if effect.and_then(|effect| effect.digest) != approval.compared {
+                erase(&next);
+                return Err("Vos données ont changé depuis cette carte : elle ne dit plus exactement ce qui serait retiré ou modifié. Rien n’a été fait : demandez une nouvelle carte.".to_owned());
             }
-        } else if approval.option == APPROVE_TRIED {
-            const CHANGED: &str = "Les données déjà lues ne sont plus celles que cette carte vous a montrées. Rien n’a changé : redemandez la carte au Coordinateur, ou approuvez sans aucune donnée.";
+            return Ok(());
+        }
+        if approval.option == APPROVE_TRIED {
+            const CHANGED: &str = "Les données déjà lues ne sont plus celles que cette carte vous a montrées. Rien n’a changé : redemandez la carte au Coordinateur, ou approuvez sans les données déjà lues.";
             let frozen = approval.trial.as_deref().ok_or(CHANGED)?;
             let from = drafts::proposed(&self.dirs, id, frozen);
             fs::copy(&from, &next).map_err(|_| CHANGED)?;
@@ -76,14 +75,59 @@ impl Extensions {
                 return Err(CHANGED.to_owned());
             }
         }
-        let mut data = Data::open(&next)?;
-        data.migrate(schema).map_err(|why| {
-            format!("Vos données ne peuvent pas prendre cette forme, rien n’a changé : {why}")
-        })?;
-        if approval.base.is_none() && approval.option != APPROVE_TRIED {
-            data.unseeded()?;
+        shaped(&next, schema)
+    }
+
+    /// Makes at `next` the data a version with this `schema` would have, from the owner's at
+    /// `live`, and tells what that changes; nothing when the version knows the data as it is. The
+    /// card is made of it on a copy, and the approval does it again. Blocking.
+    fn follow(
+        &self,
+        id: &str,
+        live: &Path,
+        schema: &str,
+        next: &Path,
+    ) -> Result<Option<DataEffect>, String> {
+        let steps = rules::steps(schema)?.len();
+        let had = Data::existing(live)?.applied()?.len();
+        let (_, zone) = self.engine.owner_zone();
+        if had <= steps {
+            copy(live, next)?;
+            shaped(next, schema)?;
+            if had == steps {
+                return Ok(None);
+            }
+            return Ok(Some(changes::compare(live, next, zone)?.of_a_change()));
         }
-        Ok(())
+        let old = self.copy_with(id, steps).ok_or(
+            "Il n’y a plus de copie des données dans la forme que cette version connaît ; demandez plutôt une nouvelle version sans ce qui ne va pas.",
+        )?;
+        copy(&old, next)?;
+        shaped(next, schema)?;
+        let name = old.file_name().unwrap_or_default().to_string_lossy();
+        let day = name.get(..10).unwrap_or_default();
+        let compared = changes::compare(live, next, zone)?;
+        Ok(Some(compared.of_a_return(day, zone)))
+    }
+
+    /// What putting `version` in service now would do to the owner's data, tried on a copy of it.
+    pub(super) async fn forecast(
+        self: &Arc<Self>,
+        version: &Running,
+    ) -> Result<Option<DataEffect>, String> {
+        let _file = self.locks(&version.id).file.read_owned().await;
+        let live = self.live(&version.id)?;
+        let (this, version) = (Arc::clone(self), version.clone());
+        tokio::task::spawn_blocking(move || {
+            // His buttons go on writing meanwhile: both sides come from one copy.
+            let bench = this.bench()?;
+            let (before, after) = (bench.path("before.sqlite"), bench.path("after.sqlite"));
+            drop(Data::existing(&live)?);
+            copy(&live, &before)?;
+            this.follow(&version.id, &before, version.schema(), &after)
+        })
+        .await
+        .map_err(|_| "la comparaison des données s’est arrêtée".to_owned())?
     }
 
     /// Writes down what `approval` will do to the files once the engine has recorded it.
@@ -178,7 +222,7 @@ impl Extensions {
                     let _ = fs::remove_file(dir.join("shown.json"));
                 }
                 Work::Aside(name) if dir.exists() => {
-                    let aside = self.dirs.data_dir.join("extensions-removed");
+                    let aside = self.aside();
                     crate::dirs::create_private(&aside).map_err(|error| error.to_string())?;
                     fs::rename(&dir, aside.join(name)).map_err(words)?;
                 }
@@ -209,14 +253,13 @@ impl Extensions {
             })
     }
 
-    /// Version `version` of `id`, to be proposed again with the tools it was approved with, and what that
-    /// would take from the data: nothing when the version knows today's data, else the rows added
-    /// since the copy it can read, counted table by table.
-    pub(super) fn going_back(
-        &self,
+    /// Version `version` of `id`, to be proposed again with the tools it was approved with, and what
+    /// its card shows of the data.
+    pub(super) async fn going_back(
+        self: &Arc<Self>,
         id: &str,
         version: i64,
-    ) -> Result<(Running, Vec<String>), String> {
+    ) -> Result<(Running, Evidence), String> {
         let now = self
             .engine
             .active_extension(id)
@@ -241,42 +284,24 @@ impl Extensions {
             return Err(format!("vous n’avez jamais approuvé la version {version}"));
         }
         let old = readable(old)?;
-        let steps = rules::steps(old.schema())?;
-        let mut data = Data::existing(&self.live(id)?)?;
-        let had = data.applied()?;
-        if steps.len() >= had.len() {
-            return Ok((old, Vec::new()));
+        let evidence = Evidence {
+            data: self.forecast(&old).await?,
+            ..Evidence::default()
+        };
+        Ok((old, evidence))
+    }
+
+    /// What the card of a removal shows, whoever asked for it.
+    pub(super) fn leaving(&self) -> Evidence {
+        Evidence {
+            data: Some(changes::removal(&self.aside())),
+            ..Evidence::default()
         }
-        let copy = self.copy_with(id, steps.len()).ok_or(
-            "il n’y a plus de copie des données dans la forme que cette version connaît ; demandez plutôt une nouvelle version sans ce qui ne va pas",
-        )?;
-        let name = copy
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let day = name.get(..10).unwrap_or_default().to_owned();
-        let before: HashMap<String, i64> = Data::open(&copy)?.tables().into_iter().collect();
-        let mut losses = vec![format!(
-            "Cette version ne connaît pas la forme actuelle des données : elles reviennent à leur copie du {day}. Les données d’aujourd’hui sont mises de côté, pas effacées."
-        )];
-        for (table, rows) in data.tables() {
-            match before.get(&table) {
-                None => losses.push(format!(
-                    "« {table} » : ses {rows} lignes ne seront plus lues."
-                )),
-                Some(had) if *had != rows => losses.push(format!(
-                    "« {table} » : {rows} lignes aujourd’hui, {had} dans la copie."
-                )),
-                Some(_) => {}
-            }
-        }
-        Ok((old, losses))
     }
 
     /// Puts a card before the owner that brings version `version` back; the card's id.
     pub async fn propose_back(self: &Arc<Self>, id: &str, version: i64) -> Result<String, String> {
-        let (old, losses) = self.going_back(id, version)?;
+        let (old, evidence) = self.going_back(id, version).await?;
         self.send(assistant_engine::extensions::NewExtension {
             id: id.to_owned(),
             title: old.manifest.title,
@@ -284,10 +309,7 @@ impl Extensions {
             tools: old.tools,
             trial: None,
             sentence: format!("Revient à la version {version}."),
-            evidence: assistant_api::extension::Evidence {
-                losses,
-                ..Default::default()
-            },
+            evidence,
             options: vec![assistant_engine::cards::APPROVE.to_owned()],
             conversation: None,
         })
@@ -310,7 +332,7 @@ impl Extensions {
             tools: Pins::new(),
             trial: None,
             sentence: "Ses pages et ses cartes disparaissent.".to_owned(),
-            evidence: assistant_api::extension::Evidence::default(),
+            evidence: self.leaving(),
             options: vec![
                 assistant_engine::cards::APPROVE.to_owned(),
                 APPROVE_ERASE.to_owned(),
@@ -320,6 +342,14 @@ impl Extensions {
         .await
         .map(|(card_id, _)| card_id)
     }
+}
+
+/// Gives the data at `at` the steps of `schema` it has not had.
+fn shaped(at: &Path, schema: &str) -> Result<(), String> {
+    let done = Data::open(at)?.migrate(schema);
+    done.map(|_| ()).map_err(|why| {
+        format!("Vos données ne peuvent pas prendre cette forme, rien n’a changé : {why}")
+    })
 }
 
 /// An approval whose data is ready: it holds every call of the extension, and a backup, until the

@@ -343,11 +343,14 @@ async fn a_change_of_schema_keeps_a_copy_and_the_way_back_says_what_it_takes() {
 
     let back = home.extensions.propose_back("garden", 1).await.unwrap();
     let card = home.extensions.card(&back).unwrap().unwrap();
-    let said = card.evidence.losses.join("\n");
+    let data = card.evidence.data.unwrap();
+    assert_eq!(data.title, "Ce que ce retour change pour vos données");
     assert!(
-        said.contains("« plant » : 2 lignes aujourd’hui, 1 dans la copie"),
-        "{said}"
+        data.changes[0].text.contains("mises de côté, pas effacées"),
+        "{data:?}"
     );
+    assert_eq!(data.changes[1].text, "« plant » : 1 ligne retirée.");
+    assert!(data.changes[1].rows[0].contains("Menthe"), "{data:?}");
     assert_eq!(home.rows(), 2);
     let item = home.engine.card(&back).unwrap().unwrap();
     home.answer(&item, APPROVE).await;
@@ -443,7 +446,15 @@ async fn a_removal_asks_about_the_data() {
         let id = home.extensions.propose_removal("garden").await.unwrap();
         let card = home.engine.card(&id).unwrap().unwrap();
         assert_eq!(card.options, [APPROVE, APPROVE_ERASE]);
-        assert!(home.extensions.card(&id).unwrap().unwrap().removal);
+        let shown = home.extensions.card(&id).unwrap().unwrap();
+        assert!(shown.removal);
+        // He reads where it goes, and that Bosco cannot bring it back.
+        let data = shown.evidence.data.unwrap();
+        assert!(
+            data.changes[0].text.contains(&*aside.to_string_lossy())
+                && data.changes[0].text.contains("ne sait pas encore"),
+            "{data:?}"
+        );
         home.answer(&card, option).await;
         assert!(home.extensions.list().unwrap().is_empty());
         assert!(!home.extensions.dir("garden").exists());
@@ -509,6 +520,7 @@ async fn the_data_leaves_as_sqlite_or_csv() {
     assert!(refused.is_err());
 }
 
+mod changes;
 mod refusals;
 mod trials;
 mod unfinished;

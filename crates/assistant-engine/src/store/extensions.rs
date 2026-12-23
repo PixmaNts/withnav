@@ -372,6 +372,7 @@ impl Store {
                 files: change.proposal.files,
                 option,
                 trial: change.definition["trial"].as_str().map(str::to_owned),
+                compared: change.proposal.evidence.data.and_then(|data| data.digest),
             }))
         })
     }

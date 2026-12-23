@@ -1,6 +1,6 @@
 //! What a test may say, and whether it proves anything. The owner reads « essais réussis » on the
 //! card: one that asserts nothing, or that finds « 42 » in « -42 € », would lie to him (review of
-//! 2026-12-23).
+//! 2026-12-23). A weak test is the author's business and stops nothing; it is only never counted.
 
 use serde_json::{Map, Value};
 
@@ -11,13 +11,16 @@ const EXPECTED: [&str; 7] = [
 const CALL: [&str; 6] = ["call", "args", "now", "fetch", "tool", "expect"];
 const QUERY: [&str; 2] = ["sql", "rows"];
 
-/// The words `expect` names under `name`: one, or a list.
+/// The words `expect` names under `name`: one, or a list. A blank one says nothing.
 pub(super) fn words<'a>(expect: &'a Value, name: &str) -> Vec<&'a Value> {
-    match &expect[name] {
-        Value::Null => Vec::new(),
-        Value::Array(all) => all.iter().collect(),
-        one => vec![one],
-    }
+    let all = match &expect[name] {
+        Value::Null => &[],
+        Value::Array(all) => all.as_slice(),
+        one => std::slice::from_ref(one),
+    };
+    all.iter()
+        .filter(|word| word.as_str().is_none_or(|text| !text.trim().is_empty()))
+        .collect()
 }
 
 fn unknown(value: &Map<String, Value>, known: &[&str]) -> Option<String> {
@@ -28,47 +31,41 @@ fn unknown(value: &Map<String, Value>, known: &[&str]) -> Option<String> {
     ))
 }
 
-fn expected(expect: &Value) -> Result<(), String> {
-    let Some(entries) = expect.as_object().filter(|entries| !entries.is_empty()) else {
+/// Why `expect` is not one, or whether it asserts something.
+fn expected(expect: &Value) -> Result<bool, String> {
+    let Some(entries) = expect.as_object() else {
         return Err(format!(
-            "expect is an object that holds at least one of {}",
+            "expect is an object that holds any of {}",
             EXPECTED.join(", ")
         ));
     };
     if let Some(why) = unknown(entries, &EXPECTED) {
         return Err(format!("expect: {why}"));
     }
+    let mut asserts = false;
     for name in ["shows", "hides", "order", "says", "buttons"] {
-        if !entries.contains_key(name) {
-            continue;
-        }
-        let all = words(expect, name);
-        let good = |word: &&Value| match word {
-            Value::String(text) => !text.trim().is_empty(),
-            Value::Number(_) => name != "buttons",
-            _ => false,
+        let text = |word: &Value| word.is_string() || word.is_number() && name != "buttons";
+        let good = match entries.get(name) {
+            None => continue,
+            Some(Value::Array(all)) => all.iter().all(text),
+            Some(one) => text(one),
         };
-        if all.is_empty() || !all.iter().all(good) {
-            return Err(format!(
-                "expect: {name} is a text that is not empty, or a list of them"
-            ));
+        if !good {
+            return Err(format!("expect: {name} is a text, or a list of texts"));
         }
-        if name == "order" && all.len() < 2 {
-            return Err("expect: order names two texts or more".to_owned());
-        }
+        asserts |= !words(expect, name).is_empty();
     }
-    for (name, good, wants) in [
+    for (name, good, says, wants) in [
         (
             "none",
-            entries.get("none") == Some(&Value::Bool(true)),
+            expect["none"].is_boolean(),
+            expect["none"] == true,
             "true",
         ),
         (
             "raises",
-            entries
-                .get("raises")
-                .and_then(Value::as_str)
-                .is_some_and(|text| !text.trim().is_empty()),
+            expect["raises"].is_string(),
+            expect["raises"].is_string(),
             "a part of the error's text",
         ),
     ] {
@@ -78,13 +75,14 @@ fn expected(expect: &Value) -> Result<(), String> {
         if !good {
             return Err(format!("expect: {name} is {wants}, or is left out"));
         }
-        if entries.len() > 1 {
+        if says && entries.len() > 1 {
             return Err(format!(
                 "expect: {name} stands alone: there is nothing else to look at then"
             ));
         }
+        asserts |= says;
     }
-    Ok(())
+    Ok(asserts)
 }
 
 /// Why `step` is not one, or whether it asserts something.
@@ -135,15 +133,16 @@ fn step(step: &Value) -> Result<bool, String> {
     }
     match entries.get("expect") {
         None => Ok(false),
-        Some(expect) => expected(expect).map(|()| true),
+        Some(expect) => expected(expect),
     }
 }
 
-/// Everything wrong with the shape of the test `file`, each with its step. None: it can be played.
-pub(super) fn faults(file: &str, test: &Value) -> Vec<String> {
+/// Whether the test `file` asserts something, or everything wrong with its shape, each with its
+/// step.
+pub(super) fn read(file: &str, test: &Value) -> Result<bool, Vec<String>> {
     let mut out = Vec::new();
     let Some(entries) = test.as_object() else {
-        return vec![format!("{file}: a test is an object with \"steps\"")];
+        return Err(vec![format!("{file}: a test is an object with \"steps\"")]);
     };
     if let Some(why) = unknown(entries, &["title", "steps"]) {
         out.push(format!("{file}: {why}"));
@@ -153,7 +152,7 @@ pub(super) fn faults(file: &str, test: &Value) -> Vec<String> {
     }
     let Some(steps) = test["steps"].as_array().filter(|steps| !steps.is_empty()) else {
         out.push(format!("{file}: \"steps\" is a list of calls, not empty"));
-        return out;
+        return Err(out);
     };
     let mut asserts = false;
     for (at, one) in steps.iter().enumerate() {
@@ -162,12 +161,11 @@ pub(super) fn faults(file: &str, test: &Value) -> Vec<String> {
             Err(why) => out.push(format!("{file}, step {}: {why}", at + 1)),
         }
     }
-    if out.is_empty() && !asserts {
-        out.push(format!(
-            "{file} asserts nothing: say with \"expect\", or \"sql\" and \"rows\", what must come out"
-        ));
+    if out.is_empty() {
+        Ok(asserts)
+    } else {
+        Err(out)
     }
-    out
 }
 
 /// Where `word` ends in `text`, from the byte `from` on: a figure is found whole, with its sign,

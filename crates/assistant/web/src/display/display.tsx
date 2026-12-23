@@ -21,7 +21,7 @@ export function DisplayView({ display, images = {}, literal = false, acts, fold,
   return <Acting value={acts ?? null}><Fold value={fold ?? 100}><Drawn display={display} images={images} bare={bare} /></Fold></Acting>
 }
 
-export type Acts = { open: (target: Open) => void; press: (button: Press) => void }
+export type Acts = { open: (target: Open) => void; press: (button: Press, about?: string) => void }
 const Acting = createContext<Acts | null>(null)
 const Fold = createContext(100)
 
@@ -55,12 +55,12 @@ function Drawn({ display, images, bare }: { display: DisplayData; images: Record
 export const ADD_TASK = "Ajouter à mes tâches"
 
 /** The buttons of a line or of a whole view, dead where nobody may press them yet. */
-export function Buttons({ all, main = false, acts: own }: { all: Press[]; main?: boolean; acts?: Acts }) {
+export function Buttons({ all, main = false, acts: own, about }: { all: Press[]; main?: boolean; acts?: Acts; /** The line they stand on, for the dialog that asks what they lack. */ about?: string }) {
   const drawn = useContext(Acting), acts = own ?? drawn
   return (
     <div className="flex flex-wrap gap-2">{all.map((button, i) => {
       const label = button.task ? ADD_TASK : typo(button.label ?? button.tool!)
-      return acts ? <Button key={i} size={main ? "default" : "sm"} variant="outline" data-press={button.tool ?? "task"} onClick={() => acts.press(button)}>{label}</Button>
+      return acts ? <Button key={i} size={main ? "default" : "sm"} variant="outline" data-press={button.tool ?? "task"} onClick={() => acts.press(button, about)}>{label}</Button>
         : <span key={i} className="inline-flex min-h-7 items-center rounded-md border px-2.5 text-meta text-muted-foreground">{label}</span>
     })}</div>
   )
@@ -213,7 +213,7 @@ function Row({ item, rank, images, bare }: { item: Item; rank?: number; images: 
         {item.text && <div className="text-muted-foreground"><Prose text={words(item.text)} /></div>}
         {item.quote && <blockquote className="m-0 mt-0.5 border-l-2 border-muted-foreground/40 pl-2 whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">«&nbsp;{item.quote}&nbsp;»</blockquote>}
         {item.url && (literal ? <Prose text={item.url} /> : <SiteLink url={item.url} title={words(item.title)} />)}
-        {item.do && !literal && <div className="mt-1"><Buttons all={item.do} /></div>}
+        {item.do && !literal && <div className="mt-1"><Buttons all={item.do} about={typo(`« ${words(item.title)} »`) + (value === null ? "" : ` (${value})`)} /></div>}
         {under && <span className="[overflow-wrap:anywhere]">{value}</span>}
       </div>
       {value !== null && !under && <span className={cn("num shrink-0 text-right", typeof item.value === "number" && "font-medium")}>{value}</span>}

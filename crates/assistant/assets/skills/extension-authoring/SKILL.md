@@ -175,7 +175,7 @@ Anything outside `[reach]` raises `PermissionError`: correct the manifest. A key
 Each block may have a `label`. `state` is `ok`, `warn`, `bad`, `info` or `off`, a colour; `state_text` says it in one or two words (« 2 jours de retard »). `quote` is for words copied from outside. `image` and `url` are whole addresses; always give the `url` of what comes from the web. A picture is loaded only from an origin in `fetch`: add the site of the pictures there, or leave them out. `group` puts neighbours under one heading: sort by it. At most 500 items or rows: use LIMIT, and say what is left out.
 
 - `open`: `{"view": name, "with": {…}}`: a touch shows that view with these inputs, for the detail of a bar, a row, a month. Bosco adds the way back. **Every figure he may doubt opens on the lines it is made of.**
-- `do`: buttons, on an item or on the whole display. `{"tool": name, "with": {…}}` calls a tool. An input left out of `with` is asked by Bosco in its own dialog; give `None` to an optional one you do not want asked. `label` replaces the tool's own. `choices: {"input": ["a", "b"]}` offers choices that come from the data, for an input of type `string`. `{"task": {"title": …, "due": "2026-12-31"}}` offers « Ajouter à mes tâches »: Bosco writes these words, takes no `label`, and shows him the title and the date before it creates the task. A `file` input is always left out: only he gives a file.
+- `do`: buttons, on an item or on the whole display. `{"tool": name, "with": {…}}` calls a tool. An input left out of `with` is asked by Bosco in its own dialog, which names the item the button stands on (its `title` must be enough to recognise it); give `None` to an optional one you do not want asked. `label` replaces the tool's own. `choices: {"input": ["a", "b"]}` offers choices that come from the data, for an input of type `string`. `{"task": {"title": …, "due": "2026-12-31"}}` offers « Ajouter à mes tâches »: Bosco writes these words, takes no `label`, and shows him the title and the date before it creates the task. A `file` input is always left out: only he gives a file.
 
 ## Inputs and files
 
@@ -194,7 +194,9 @@ Nothing runs alone at an hour yet, nothing watches a source, no workflow and no 
 
 ## Schema and data
 
-Tables are made in `schema.sql` only, by numbered steps. On an empty database the steps leave every table empty: a list he chooses from goes in the program, or a tool writes it. A step already approved never changes, not even a comment: add `-- step 2` after it, with `ALTER TABLE … ADD COLUMN …`, a new table or an `UPDATE`. Dates are ISO text.
+Tables are made in `schema.sql` only, by numbered steps. A step may bring starting rows, such as a list of categories: the card then says how many rows per table come from the program itself. Never invented figures that would pass for his. A step already approved never changes, not even a comment: add `-- step 2` after it, with `ALTER TABLE … ADD COLUMN …`, a new table or an `UPDATE`. Dates are ISO text.
+
+Bosco applies the new steps to a copy of his data and writes on the card, table by table, what is removed, changed and added, with some of the removed rows. So never delete or rewrite his rows without having told him why; give each table a `PRIMARY KEY`, or a changed row counts there as removed then added. If his data changes in between so that the card is no longer exact, his approval is refused: propose again.
 
 ## The language: a subset of Python
 
@@ -204,6 +206,6 @@ It lacks every other module (no `zoneinfo`, `calendar`, `locale`, `urllib`, `htm
 
 ## Tests
 
-One story per file, `{"title": <French, shown on the card>, "steps": […]}`. A step: `call` (a view or a tool), `args`, `now`, `fetch` (`{"<address>": <answer>}`; an answer may be `{"$status": 503}` or `{"$timeout": true}`; the address `"*"` answers for all the others), `tool` (`{"server__tool": <answer>}`), `expect`. Or `{"sql": "SELECT …", "rows": […]}`. `expect` holds any of: `shows`, `hides`, `order` (texts and figures of the display, as the program gave them), `says` (a tool's sentence), `buttons`; or `"none": true` alone, or `raises` alone. A figure is found whole, with its sign: `"42"` is not in « -42 € » nor in « 1 042 €». A story that asserts nothing is refused.
+One story per file, `{"title": <French, shown on the card>, "steps": […]}`. A step: `call` (a view or a tool), `args`, `now`, `fetch` (`{"<address>": <answer>}`; an answer may be `{"$status": 503}` or `{"$timeout": true}`; the address `"*"` answers for all the others), `tool` (`{"server__tool": <answer>}`), `expect`. Or `{"sql": "SELECT …", "rows": […]}`. `expect` holds any of: `shows`, `hides`, `order` (texts and figures of the display, as the program gave them), `says` (a tool's sentence), `buttons`; or `"none": true` alone, or `raises` alone. A figure is found whole, with its sign: `"42"` is not in « -42 € » nor in « 1 042 €». A story that asserts nothing stops no proposal, but the card tells it apart from the tests that passed.
 
 Test what could be wrong and silent: a figure he will trust, the same thing twice, a source that does not answer, the second month. Bosco already tries every view on an empty database, and a change on a copy of his data. Two or three stories are enough; copy the form of his real files, with small invented lines.

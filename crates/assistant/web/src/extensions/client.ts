@@ -12,7 +12,9 @@ export type Version = { version: number; hash: string; sentence: string; state: 
 export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[] }
 export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string }
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
-export type Evidence = { shows: Shown[]; tests: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; losses: string[] }
+/** What an answer does to the data, in Bosco’s sentences; `rows` are the owner’s own. */
+export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
+export type Evidence = { shows: Shown[]; tests: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; unproven: string[]; data?: DataEffect }
 export type FileChange = { name: string; text?: string; old?: string }
 export type ExtensionCard = {
   card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
@@ -87,7 +89,8 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
     abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
     evidence: {
       shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),
-      tests: strings(e.tests), totals: strings(e.totals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets), losses: strings(e.losses),
+      tests: strings(e.tests), totals: strings(e.totals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets), unproven: strings(e.unproven),
+      data: isObject(e.data) ? { title: text(e.data.title), changes: list(e.data.changes, (c) => ({ text: text(c.text), rows: strings(c.rows), warn: c.warn === true })) } : undefined,
     },
     files: list(o.files, (f) => ({ name: text(f.name), text: str(f.text), old: str(f.old) })),
   }

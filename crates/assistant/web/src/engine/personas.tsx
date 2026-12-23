@@ -676,6 +676,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   web: ["Web", "Lire une adresse http(s) avec fetch"],
   shell: ["Shell", "Commandes générales avec bash"],
   memory: ["Mémoire", "Noter un fait que vous lui demandez de retenir"],
+  displays: ["Réponses dessinées", "Dessiner une réponse et préparer la boîte pour la garder"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
   delegation: ["Délégation", "Confier un but au tour d’un autre persona"],

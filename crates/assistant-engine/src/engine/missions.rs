@@ -74,7 +74,7 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
     }
 }
 
-fn millis(at: SystemTime) -> i64 {
+pub(super) fn millis(at: SystemTime) -> i64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
@@ -169,6 +169,7 @@ impl Engine {
                     interval_ms: checked.interval_ms,
                     first_due: checked.first_due_ms,
                     created_at: checked.now_ms,
+                    display: None,
                 },
                 MAX_ACTIVE_MISSIONS,
             )

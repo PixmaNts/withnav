@@ -127,3 +127,83 @@ pub fn schema() -> Value {
         &["title", "summary", "blocks"],
     )
 }
+
+/// The same for an answer in a conversation: a block may take its values from a read ([`super::fill`]),
+/// and no picture can be named, since none comes with what is read there.
+pub fn schema_with_reads() -> Value {
+    let mut schema = schema();
+    let path = |says: &str| json!({"type": "string", "description": says});
+    let paths =
+        |says: &str| json!({"type": "array", "items": {"type": "string"}, "description": says});
+    let rows = json!({
+        "read": path("The read, by its tool: tasks_read; tasks_read#2 for its second call."),
+        "rows": path("Path of the list or object that holds the entries: result.items; \"\" for the whole answer."),
+        "first": {"type": "integer", "minimum": 1, "description": "Only the first ones."},
+        "last": {"type": "integer", "minimum": 1, "description": "Only the last ones."},
+    });
+    let of = |more: Value| {
+        let mut properties = rows.clone();
+        if let (Some(all), Value::Object(more)) = (properties.as_object_mut(), more) {
+            all.extend(more);
+        }
+        properties
+    };
+    let blocks = schema["properties"]["blocks"]["items"]["oneOf"].as_array_mut();
+    for block in blocks.into_iter().flatten() {
+        let (freed, from) = match block["properties"]["type"]["const"].as_str() {
+            Some("list") => {
+                if let Some(item) =
+                    block["properties"]["items"]["items"]["properties"].as_object_mut()
+                {
+                    item.remove("image");
+                }
+                (
+                    "items",
+                    object(
+                        of(json!({
+                            "title": path("Path in each entry of what names it; @key is its name in an object."),
+                            "value": path("Path of its value."),
+                            "unit": path("The unit itself, not a path."),
+                            "quote": path("Path of its words."),
+                            "url": path("Path of its address."),
+                            "values": paths("Instead of rows: write the items with a title and a unit, and give here the path of each one's value in the whole answer."),
+                        })),
+                        &["read"],
+                    ),
+                )
+            }
+            Some("table") => (
+                "rows",
+                object(
+                    of(json!({"cells": paths("Path in each entry of each column's cell.")})),
+                    &["read", "rows", "cells"],
+                ),
+            ),
+            Some("chart") => (
+                "x",
+                object(
+                    of(json!({
+                        "x": path("Path in each entry of the point, such as its month; @key for its name in an object."),
+                        "y": paths("Path in each entry of each series' number; @value for the entry itself."),
+                    })),
+                    &["read", "rows", "x", "y"],
+                ),
+            ),
+            _ => continue,
+        };
+        block["properties"]["from"] = about(
+            from,
+            format!(
+                "Bosco takes the values itself from an answer you read for this request: then leave {freed}{} out. Always prefer it to copying figures.",
+                if freed == "x" { " and each y" } else { "" }
+            ),
+        );
+        if let Some(required) = block["required"].as_array_mut() {
+            required.retain(|name| name != freed);
+        }
+        if freed == "x" {
+            block["properties"]["series"]["items"]["required"] = json!(["name"]);
+        }
+    }
+    schema
+}

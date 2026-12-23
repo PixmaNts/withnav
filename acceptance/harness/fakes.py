@@ -160,7 +160,7 @@ def labels(question):
 
 
 class Call:
-    """A model's answer that calls one tool, then says `then` once the tool answered."""
+    """A model's answer that calls one tool; `then` follows once it answered: a text, or a `Call`."""
 
     def __init__(self, name, arguments, then="Terminé."):
         self.name = name
@@ -224,9 +224,11 @@ class Model(Fake):
         prompt = content
         with self.changed:
             self.prompts.append(prompt)
+        called = 1
         reply = next((r for piece, r in self.replies.items() if piece in prompt), None)
-        if any(m["role"] == "tool" for m in messages[last + 1 :]):
+        for number in range(sum(m["role"] == "tool" for m in messages[last + 1 :])):
             reply = reply.then if isinstance(reply, Call) else "Terminé."
+            called = number + 2
         if reply is None:
             raise ValueError(f"no scripted reply for: {prompt[:300]}")
         if isinstance(reply, Call):
@@ -234,7 +236,7 @@ class Model(Fake):
             if reply.name not in offered:
                 raise ValueError(f"{reply.name} was not offered to the model: {offered}")
             function = {"name": reply.name, "arguments": json.dumps(reply.arguments)}
-            call = {"index": 0, "id": "call-1", "type": "function", "function": function}
+            call = {"index": 0, "id": f"call-{called}", "type": "function", "function": function}
             delta, finish = {"tool_calls": [call]}, "tool_calls"
         else:
             delta, finish = {"content": reply}, "stop"

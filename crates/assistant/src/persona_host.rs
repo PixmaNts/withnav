@@ -74,6 +74,19 @@ impl BoundedCallObserver for WorkflowObserver<'_> {
     }
 }
 
+/// A turn whose tools touch nothing outside it: there is nothing to record.
+struct Unrecorded;
+
+impl BoundedCallObserver for Unrecorded {
+    fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+        Box::pin(std::future::ready(true))
+    }
+
+    fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: ToolStatus) -> CallRecord<'a> {
+        Box::pin(std::future::ready(true))
+    }
+}
+
 /// Text the owner wrote, received over an authenticated channel. Only this crate builds one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerText(String);
@@ -92,7 +105,7 @@ impl OwnerText {
 }
 
 /// One persona's answer to the owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PersonaReply {
     /// The persona's conversation, to continue next time.
     pub session_id: SessionId,
@@ -102,6 +115,8 @@ pub struct PersonaReply {
     pub permission: Option<PermissionAsk>,
     /// The tools the turn started calling; see [`crate::host::TurnEnd::tools_started`].
     pub tools_started: Vec<String>,
+    /// The answers it drew; see [`crate::host::TurnEnd::drawn`].
+    pub drawn: Vec<assistant_api::display::Answer>,
 }
 
 /// The definitions in effect: what the persona services' gates read at each action and what
@@ -200,6 +215,8 @@ pub(crate) struct HostCore {
     /// Each persona's active remembered facts, newest first, as its next sessions read them
     /// when its memory is on. Refreshed by every change made through [`crate::persona_memory`].
     pub(crate) facts: std::sync::RwLock<BTreeMap<Persona, Vec<String>>>,
+    /// The kept displays being read again now.
+    pub(crate) refreshing: crate::displays::refresh::Running,
 }
 
 impl PersonaHost {
@@ -295,6 +312,10 @@ impl PersonaHost {
         let history = dirs.data_dir.join("personas");
         crate::dirs::create_private(&history)?;
         install_skills(dirs, &roster, &roots)?;
+        // A home that cannot keep the rule still starts: each drawing then asks the owner.
+        if let Err(error) = crate::displays::tool::allow(&dirs.data_dir) {
+            tracing::warn!(%error, "drawing an answer will ask for permission");
+        }
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
         // Filled once the host exists: the Coordinator's introspection tools read it through a
@@ -395,6 +416,7 @@ impl PersonaHost {
             catalog: tokio::sync::Mutex::new(None),
             memory,
             facts: std::sync::RwLock::new(facts),
+            refreshing: Default::default(),
         });
         let _ = introspected.set(Arc::downgrade(&core));
         // The engine's tool and agent steps run through these services from now on; the ports
@@ -512,6 +534,7 @@ impl PersonaHost {
             text: end.text,
             permission: end.permission,
             tools_started: end.tools_started,
+            drawn: end.drawn,
         })
     }
 
@@ -543,6 +566,7 @@ impl PersonaHost {
             text: end.text,
             permission: end.permission,
             tools_started: end.tools_started,
+            drawn: end.drawn,
         })
     }
 
@@ -631,6 +655,47 @@ impl PersonaHost {
             deadline: limits.deadline,
         };
         service.one_shot_turn(turn, cancel).await
+    }
+
+    /// One turn of `persona` outside any conversation, in which it holds `tools` alone, for at
+    /// most `steps` requests: [`Self::one_shot`] for an answer the model gives by a tool.
+    pub(crate) async fn answer_with(
+        &self,
+        persona: &Persona,
+        goal: &str,
+        data: &str,
+        (tools, steps): (Vec<Box<dyn withnav_harness::tools::Tool>>, usize),
+        limits: OneShotLimits,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<String, OneShotError> {
+        let (Some(service), Some(root), Some(files)) = (
+            self.service(persona),
+            self.core.roots.get(persona),
+            self.core.files.get(persona).cloned(),
+        ) else {
+            return Err(OneShotError::Unprepared);
+        };
+        let roster = self.core.live.current();
+        let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
+        Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
+        let turn = BoundedTurn {
+            turn: OneShotTurn {
+                workspace: root,
+                agent: persona.id(),
+                model: self.core.model.as_deref(),
+                host,
+                goal,
+                data,
+                max_output_tokens: limits.max_output_tokens,
+                max_answer_bytes: limits.max_answer_bytes,
+                deadline: limits.deadline,
+            },
+            native_tools: &[],
+            host_tools: tools,
+            max_turns: steps,
+            observer: &Unrecorded,
+        };
+        service.bounded_turn(turn, cancel).await
     }
 
     fn service_of(&self, persona: &Persona) -> Result<&Service, HostError> {
@@ -888,7 +953,7 @@ struct PersonaHooks {
     introspection: Option<crate::introspection::HostCell>,
     /// The Coordinator's: the engine its delegations' tasks are kept in.
     delegation: Option<Engine>,
-    /// The persona and where its `memory_remember` finds the host.
+    /// The persona and where its `memory_remember` and its displays find the host.
     persona: Persona,
     memory: crate::introspection::HostCell,
     /// The engine whose callable workflows the persona's workflow tools read and call.
@@ -934,6 +999,7 @@ impl SessionHooks for PersonaHooks {
         }
         crate::memory_tool::install(&self.memory, &self.persona, session, actor);
         crate::workflow_tools::install(&self.workflows, &self.persona, session, actor);
+        crate::displays::tool::install(&self.memory, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             if let Some(engine) = &self.delegation {
@@ -980,7 +1046,11 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
 
 /// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
 /// every start, so an upgrade replaces them and a local edit does not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 5] = [
+pub const COORDINATOR_SKILLS: [(&str, &str); 6] = [
+    (
+        "display-authoring",
+        include_str!("../assets/skills/display-authoring/SKILL.md"),
+    ),
     (
         "workflow-authoring",
         include_str!("../assets/skills/workflow-authoring/SKILL.md"),
@@ -1311,6 +1381,7 @@ mod tests {
                 assert_eq!(
                     names,
                     [
+                        "display-authoring",
                         "persona-authoring",
                         "workflow-authoring",
                         "workflow-steps",
@@ -1470,6 +1541,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "display-authoring",
                 "persona-authoring",
                 "workflow-authoring",
                 "workflow-steps",

@@ -17,6 +17,36 @@
 
 At the start, each one can read and write in its own folder. **None can read a web page**: you add that permission, see [persona permissions](personas.md). Shopper can use a web search, but only if you declare a server named `searxng`.
 
+## Get an answer as a picture
+
+Ask in your own words, for example `montre-moi en image mes dépenses en courses sur les 3 mois` (show me my grocery spending over 3 months as a picture). The Coordinator draws its answer in the conversation: a chart, a table, a list. It also does so by itself when the answer compares several figures.
+
+Under each part, a line says where the figures come from:
+
+- **« Valeurs lues par Bosco »** (values read by Bosco): Bosco took them itself from what was read.
+- **« Écrit par le modèle »** (written by the model): the model wrote them. Check them if they matter.
+
+Nothing in a drawn answer can be pressed. Only links to pages open.
+
+## Keep an answer
+
+1. Click **« Garde ça »** (keep this) under the answer. You can also write it: the Coordinator then prepares the box.
+2. Choose how:
+
+| Way | What changes afterwards |
+|---|---|
+| **« Telle quelle »** (as it is) | Nothing. It is a dated copy. |
+| **« Recalculée »** (recomputed) | The figures, when you click **« Actualiser »** (refresh). No model is called. The model’s sentences disappear: they judged the old figures. |
+| **« Redemandée »** (asked again) | The whole answer. Bosco reads again, then puts your question to the model again, at the time you choose. Each time is a call to the model, which may be billed. |
+
+3. Choose **« Aujourd’hui »** (today) or **« Une page à elle »** (a page of its own), then click **« Garder »** (keep).
+
+Bosco ticks the way that fits. When a way is closed, it says why: most often, a tool asks for your agreement each time. Give it the `Always` rule, and the way opens.
+
+**« Relu à chaque fois »** (read again each time) shows what Bosco will do again. Read it: for a tool from an MCP server, Bosco does not know whether it only reads. Dates written in a read stay the same.
+
+If a refresh fails, the old answer stays, with its date and the reason. **« Renommer »** (rename), **« Donner une page »** (give it a page) and **« Retirer »** (remove) are under each kept answer.
+
 ## Answer a permission request
 
 When a persona wants to use a tool, a box may ask for your agreement. Read what it wants to do, then choose:

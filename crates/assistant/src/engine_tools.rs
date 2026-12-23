@@ -339,81 +339,108 @@ impl Tool for EngineTool {
             if cancel.is_cancelled() {
                 return Err(ToolError::Canceled);
             }
-            let now = SystemTime::now();
-            let result = match self.kind {
-                Kind::TasksRead => {
-                    read::<TaskQuery, _, _, _, _>(
-                        &self.engine,
-                        args,
-                        |e, q| e.tasks(q),
-                        |e, id| e.task(id),
-                        Shape {
-                            quote: Some(quote_task),
-                            shrink: None,
-                        },
-                    )
-                    .await
-                }
-                Kind::WorkflowsRead => {
-                    if args.get("id").is_some() {
-                        self.read_workflow(args).await
-                    } else {
-                        read::<WorkflowQuery, _, _, _, _>(
-                            &self.engine,
-                            args,
-                            |e, q| e.workflows(q),
-                            |e, id| e.workflow(id),
-                            Shape::default(),
-                        )
-                        .await
-                    }
-                }
-                Kind::RunsRead => {
-                    read::<RunQuery, _, _, _, _>(
-                        &self.engine,
-                        args,
-                        |e, q| e.runs(q),
-                        |e, id| e.run(id),
-                        Shape {
-                            quote: Some(quote_run),
-                            shrink: None,
-                        },
-                    )
-                    .await
-                }
-                Kind::CardsRead => {
-                    read::<CardQuery, _, _, _, _>(
-                        &self.engine,
-                        args,
-                        |e, q| e.cards(q),
-                        |e, id| e.card(id),
-                        Shape {
-                            quote: Some(drop_reading),
-                            shrink: Some(compact_card),
-                        },
-                    )
-                    .await
-                }
-                Kind::TaskCreate => self.create(args, now).await,
-                Kind::WorkflowPropose => self.propose(args, false).await,
-                Kind::WorkflowTest => self.test_cases(args).await,
-                Kind::SourcePropose => self.propose(args, true).await,
-                Kind::TimersRead => self.read_timers(args),
-                Kind::TimerCreate => self.set_timer(args).await,
-                Kind::TimerCancel => self.cancel_timer(args).await,
-            };
-            Ok(match result {
-                Ok(body) => {
-                    let (timezone, zone) = self.engine.owner_zone();
-                    let today = assistant_engine::local_today(now, zone).unwrap_or_default();
-                    ToolResult::ok(
-                        json!({"today": today, "timezone": timezone, "result": body}).to_string(),
-                    )
-                }
-                Err(Refusal { code, message }) => ToolResult::error(code, message),
-            })
+            Ok(self.answer(args).await)
         })
     }
+}
+
+impl EngineTool {
+    async fn answer(&self, args: Value) -> ToolResult {
+        let now = SystemTime::now();
+        let result = match self.kind {
+            Kind::TasksRead => {
+                read::<TaskQuery, _, _, _, _>(
+                    &self.engine,
+                    args,
+                    |e, q| e.tasks(q),
+                    |e, id| e.task(id),
+                    Shape {
+                        quote: Some(quote_task),
+                        shrink: None,
+                    },
+                )
+                .await
+            }
+            Kind::WorkflowsRead => {
+                if args.get("id").is_some() {
+                    self.read_workflow(args).await
+                } else {
+                    read::<WorkflowQuery, _, _, _, _>(
+                        &self.engine,
+                        args,
+                        |e, q| e.workflows(q),
+                        |e, id| e.workflow(id),
+                        Shape::default(),
+                    )
+                    .await
+                }
+            }
+            Kind::RunsRead => {
+                read::<RunQuery, _, _, _, _>(
+                    &self.engine,
+                    args,
+                    |e, q| e.runs(q),
+                    |e, id| e.run(id),
+                    Shape {
+                        quote: Some(quote_run),
+                        shrink: None,
+                    },
+                )
+                .await
+            }
+            Kind::CardsRead => {
+                read::<CardQuery, _, _, _, _>(
+                    &self.engine,
+                    args,
+                    |e, q| e.cards(q),
+                    |e, id| e.card(id),
+                    Shape {
+                        quote: Some(drop_reading),
+                        shrink: Some(compact_card),
+                    },
+                )
+                .await
+            }
+            Kind::TaskCreate => self.create(args, now).await,
+            Kind::WorkflowPropose => self.propose(args, false).await,
+            Kind::WorkflowTest => self.test_cases(args).await,
+            Kind::SourcePropose => self.propose(args, true).await,
+            Kind::TimersRead => self.read_timers(args),
+            Kind::TimerCreate => self.set_timer(args).await,
+            Kind::TimerCancel => self.cancel_timer(args).await,
+        };
+        match result {
+            Ok(body) => {
+                let (timezone, zone) = self.engine.owner_zone();
+                let today = assistant_engine::local_today(now, zone).unwrap_or_default();
+                ToolResult::ok(
+                    json!({"today": today, "timezone": timezone, "result": body}).to_string(),
+                )
+            }
+            Err(Refusal { code, message }) => ToolResult::error(code, message),
+        }
+    }
+}
+
+/// What the read `name` of `persona` answers to `args` now, outside a conversation; `None` for
+/// a tool that is no read, and for an error.
+pub(crate) async fn read_again(
+    engine: &Engine,
+    persona: &Persona,
+    name: &str,
+    args: Value,
+) -> Option<String> {
+    let kind = Kind::ALL
+        .into_iter()
+        .find(|kind| kind.name() == name && READS.contains(&name))?;
+    let tool = EngineTool {
+        kind,
+        engine: engine.clone(),
+        creator: persona.clone(),
+        conversation: None,
+    };
+    let answer = tool.answer(args).await;
+    (answer.status == withnav_harness::tools::ToolStatus::Ok).then_some(answer.output)
 }
 
 impl EngineTool {

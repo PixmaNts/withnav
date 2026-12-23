@@ -4,7 +4,7 @@ The page has six screens, in the navigation bar.
 
 | Screen | You go there to |
 |---|---|
-| **« Aujourd’hui »** (today) | See what is waiting for you: cards to decide, your tasks, your reminders. |
+| **« Aujourd’hui »** (today) | See what is waiting for you: cards to decide, your tasks, your reminders, and the answers you keep there. |
 | **« Travail »** (work) | Follow all tasks, set a reminder or a mission. |
 | **« Workflows »** (workflows) | Read a workflow, see its runs, pause it. |
 | **« Conversation »** (conversation) | Talk to a persona. |
@@ -12,6 +12,8 @@ The page has six screens, in the navigation bar.
 | **« Administration »** (administration) | Manage keys, devices, backups, Telegram. |
 
 **Start with « Aujourd’hui ».** The number next to its name counts what is waiting for an action from you. **« À débloquer »** (to unblock) shows what is stuck. **« En panne »** (down) shows the outside services that no longer answer. **« L’équipe s’en occupe »** (the team is on it) shows what has been given to personas.
+
+An answer [kept on a page of its own](conversations.md#keep-an-answer) joins the bar, after the six screens. From the third one on, they go under **« Plus »** (more).
 
 The page reloads its data every 30 seconds. The **« Actualiser »** (refresh) button does it right away.
 
@@ -26,5 +28,7 @@ The theme button, shaped like a palette, sets the colours, light or dark mode, a
 ## On a phone
 
 The six screens are tabs at the bottom. There, **« Conversation »** is called **« Chat »** (chat) and **« Administration »** is called **« Admin »** (admin).
+
+As soon as you have a page of your own, the last tab becomes **« Plus »** (more): your pages and **« Administration »** are there.
 
 Next: [talk to a persona](conversations.md).

@@ -18,6 +18,21 @@ requests land in `develop`.
   An item of a list may link to a web page, shown by its site. The questions of a workflow are laid out
   with it.
 
+- Bosco: the Coordinator draws its answers in the conversation, by itself or when asked: charts, tables,
+  lists, drawings. Bosco takes the figures itself from what was read for the request, and each block
+  says whether they were read or written by the model; the end names the author and the model. Words
+  copied from a mail or a page are refused unless they stand as a quotation. On Telegram the same
+  answer is text. New group « Réponses dessinées » in Personas; a Coordinator whose definition file
+  already exists is not granted it by itself: tick it once.
+- Bosco: « Garde ça », under a drawn answer or said in the conversation, keeps it on Aujourd'hui or on a
+  page of its own, in one of three ways: as it is, recomputed (the same reads, no model; the box says
+  what disappears) or asked again (the same reads, then the model, every hour, day or week). Bosco
+  proposes the one that fits and says why another is closed. « Actualiser » replaces the whole answer,
+  or leaves it with its date and the reason. A kept answer can be renamed, moved and removed. On a
+  phone, the first page of its own moves Administration under « Plus ».
+- Bosco: `GET`, `POST`, `PATCH` and `DELETE /api/v1/displays`, and their `offer` and `refresh`. A mission
+  that asks a kept answer again carries `display_id`.
+
 ### Changed
 
 - Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short

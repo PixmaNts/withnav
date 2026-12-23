@@ -30,6 +30,12 @@ What may surprise you in version 0.12.0, and what to do instead.
 **Personas have few permissions at the start.** They do not read the web and do not read PDFs. The Coordinator cannot add a model, prepare a persona or set a reminder, even if some screens suggest it can.\
 → [Tick the permissions you need](personas.md#give-a-permission). For a PDF, attach its text.
 
+**Bosco does not add up for you.** It copies the figures of a read; a total the model works out is marked **« Écrit par le modèle »** (written by the model) and disappears from a recomputed answer.\
+→ Ask for a tool or a workflow that already gives the totals.
+
+**The time of an answer asked again cannot be changed.**\
+→ Remove it, then keep the answer again from its conversation.
+
 ## Reminders and Telegram
 
 **A reminder only appears in the page.**\

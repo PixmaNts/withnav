@@ -17,6 +17,36 @@
 
 Au départ, chacun sait lire et écrire dans son propre dossier. **Aucun ne peut lire une page web** : ce droit s’ajoute, voyez [les droits des personas](personas.md). Shopper sait utiliser une recherche web, mais seulement si vous déclarez un serveur nommé `searxng`.
 
+## Obtenir une réponse en image
+
+Demandez avec vos mots, par exemple `montre-moi en image mes dépenses en courses sur les 3 mois`. Le Coordinateur dessine sa réponse dans la conversation : un graphique, un tableau, une liste. Il le fait aussi de lui-même quand la réponse compare plusieurs chiffres.
+
+Sous chaque partie, une ligne dit d’où viennent les chiffres :
+
+- « Valeurs lues par Bosco » : Bosco les a pris lui-même dans ce qui a été lu.
+- « Écrit par le modèle » : le modèle les a écrits. Vérifiez-les s’ils comptent.
+
+On ne peut rien presser dans une réponse dessinée. Seuls les liens vers des pages s’ouvrent.
+
+## Garder une réponse
+
+1. Cliquez sur « Garde ça » sous la réponse. Vous pouvez aussi l’écrire : le Coordinateur prépare alors la boîte.
+2. Choisissez comment :
+
+| Façon | Ce qui change ensuite |
+|---|---|
+| « Telle quelle » | Rien. C’est une copie datée. |
+| « Recalculée » | Les chiffres, quand vous cliquez sur « Actualiser ». Aucun modèle n’est appelé. Les phrases du modèle disparaissent : elles jugeaient les anciens chiffres. |
+| « Redemandée » | Toute la réponse. Bosco relit, puis repose votre question au modèle, à l’heure que vous choisissez. Chaque fois est un appel au modèle, peut-être facturé. |
+
+3. Choisissez « Aujourd’hui » ou « Une page à elle », puis cliquez sur « Garder ».
+
+Bosco coche la façon qui convient. Quand une façon est fermée, il dit pourquoi : le plus souvent, un outil demande votre accord à chaque fois. Donnez-lui la règle `Always`, et la façon s’ouvre.
+
+« Relu à chaque fois » montre ce que Bosco refera. Lisez-le : pour un outil venu d’un serveur MCP, Bosco ne sait pas s’il ne fait que lire. Des dates écrites dans une lecture restent les mêmes.
+
+Si une relecture échoue, l’ancienne réponse reste, avec sa date et la raison. « Renommer », « Donner une page » et « Retirer » sont sous chaque réponse gardée.
+
 ## Répondre à une demande d’autorisation
 
 Quand un persona veut utiliser un outil, un encadré peut vous demander votre accord. Lisez ce qu’il veut faire, puis choisissez :

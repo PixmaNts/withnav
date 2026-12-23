@@ -1,9 +1,9 @@
 //! A display as text, for Telegram and for whoever does not see it: the same data, in the order it
 //! is drawn, cut honestly when it is too long.
 
-use super::words::{number, words};
+use super::words::{number, tool_name, words};
 use crate::time::zone::Zone;
-use assistant_api::display::{Block, Chart, ChartKind, Display, Item, Scalar, State, Tone};
+use assistant_api::display::{Answer, Block, Chart, ChartKind, Display, Item, Scalar, State, Tone};
 
 /// The most entries of one block before the rest is counted: a phone shows about this many.
 const ENTRIES: usize = 20;
@@ -14,19 +14,44 @@ const CONTINUED: &str = "La suite est dans Bosco.";
 
 /// `display` in at most `max` UTF-16 units, which is how Telegram counts.
 pub fn text(display: &Display, zone: &dyn Zone, max: usize) -> String {
-    write(display, zone, max, plain)
+    write(display, zone, max, plain, &[])
+}
+
+/// The same for an answer of a persona: each block says who gave its figures, and the end who
+/// composed it, which a long answer never loses.
+pub fn answer_text(answer: &Answer, zone: &dyn Zone, max: usize) -> String {
+    let author = match answer.author.as_str() {
+        "coordinator" => "Coordinateur",
+        other => other,
+    };
+    let end = format!("\n\nComposé par {author}, {}.", answer.model);
+    let marks = answer.reads.iter().map(|read| match read {
+        Some(tool) => format!("(valeurs lues par Bosco : {})", tool_name(tool)),
+        None => "(écrit par le modèle)".to_owned(),
+    });
+    let room = max.saturating_sub(size(&end));
+    let mut text = write(
+        &answer.display,
+        zone,
+        room,
+        plain,
+        &marks.collect::<Vec<_>>(),
+    );
+    text.push_str(&end);
+    text
 }
 
 /// The same for data nobody laid out ([`super::of_data`]), whose texts are kept letter for letter:
 /// without its marks, « 2**3 » reads « 23 ».
 pub fn literal_text(display: &Display, zone: &dyn Zone, max: usize) -> String {
-    write(display, zone, max, str::to_owned)
+    write(display, zone, max, str::to_owned, &[])
 }
 
 /// How the text of a block is written: without its marks, or as it is.
 type Marks = fn(&str) -> String;
 
-fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks) -> String {
+/// `ends` closes each block with a line of its own, when there is one for it.
+fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks, ends: &[String]) -> String {
     let mut out = Out {
         text: String::new(),
         left: max,
@@ -34,7 +59,11 @@ fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks) -> String
     let mut blocks = display
         .blocks
         .iter()
-        .map(|block| lines(block, zone, marks))
+        .enumerate()
+        .map(|(index, block)| Lines {
+            end: ends.get(index).map(|end| format!("\n{end}")),
+            ..lines(block, zone, marks)
+        })
         .collect::<Vec<_>>();
     let head: Vec<String> = [&display.title, &display.summary]
         .into_iter()
@@ -46,7 +75,7 @@ fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks) -> String
             0,
             Lines {
                 head: head.join("\n"),
-                entries: vec![],
+                ..Lines::default()
             },
         );
     }
@@ -74,9 +103,12 @@ fn size(text: &str) -> usize {
 }
 
 /// A block as text: what stands first, then entries that are counted when they do not fit.
+#[derive(Default)]
 struct Lines {
     head: String,
     entries: Vec<String>,
+    /// Its last line, written even when entries had to be counted.
+    end: Option<String>,
 }
 
 struct Out {
@@ -100,7 +132,8 @@ impl Out {
     /// Write `block`, keeping `reserve` units; false when a part of it had to be left out for
     /// want of room, after which nothing else fits either.
     fn block(&mut self, block: &Lines, apart: bool, reserve: usize) -> bool {
-        let room = self.left.saturating_sub(reserve);
+        let end = block.end.as_deref().unwrap_or_default();
+        let room = self.left.saturating_sub(reserve + size(end));
         let gap = if apart { "\n\n" } else { "" };
         let mut written = format!("{gap}{}", block.head);
         if size(&written) > room {
@@ -117,6 +150,7 @@ impl Out {
             }
             if keep > 0 {
                 cut.push('…');
+                cut.push_str(end);
                 self.push(&cut);
             }
             return false;
@@ -135,11 +169,13 @@ impl Out {
             let fits = size(&written) + size(&line) + tail <= room;
             if !fits || index == most {
                 written.push_str(&others(total - index));
+                written.push_str(end);
                 self.push(&written);
                 return fits;
             }
             written.push_str(&line);
         }
+        written.push_str(end);
         self.push(&written);
         true
     }
@@ -163,7 +199,7 @@ fn lines(block: &Block, zone: &dyn Zone, marks: Marks) -> Lines {
             };
             Lines {
                 head: format!("{label}{body}"),
-                entries: vec![],
+                ..Lines::default()
             }
         }
         Block::List(list) => {
@@ -242,7 +278,7 @@ fn lines(block: &Block, zone: &dyn Zone, marks: Marks) -> Lines {
             let label = drawing.label.as_deref().unwrap_or("Dessin");
             Lines {
                 head: format!("{label} : {}", drawing.alt),
-                entries: vec![],
+                ..Lines::default()
             }
         }
     }
@@ -254,12 +290,13 @@ fn block_of(label: Option<&str>, entries: Vec<String>) -> Lines {
         let gap = if label.is_empty() { "" } else { "\n" };
         return Lines {
             head: format!("{label}{gap}Rien."),
-            entries,
+            ..Lines::default()
         };
     }
     Lines {
         head: label.to_owned(),
         entries,
+        end: None,
     }
 }
 

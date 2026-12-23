@@ -1,11 +1,11 @@
 import { createContext, useContext, type ReactNode } from "react"
-import { ArrowSquareOutIcon, CheckCircleIcon, ImageBrokenIcon, InfoIcon, MinusCircleIcon, WarningCircleIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react"
+import { ArrowSquareOutIcon, CheckCircleIcon, ImageBrokenIcon, InfoIcon, MinusCircleIcon, PencilSimpleIcon, WarningCircleIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Callout, Pill } from "../ui"
 import { Chart } from "./chart"
 import { Drawing, drawnWidth } from "./drawing"
-import type { Block, DisplayData, Item, ListBlock, Scalar, State, TableBlock } from "./read"
-import { number, typo, words } from "./values"
+import type { Answer, Block, DisplayData, Item, ListBlock, Scalar, State, TableBlock } from "./read"
+import { number, toolName, typo, words } from "./values"
 
 /**
  * A display: a title, a sentence and blocks, drawn the same everywhere. Its author chooses what is said; Bosco
@@ -17,12 +17,33 @@ export function DisplayView({ display, images = {}, literal = false }: { display
 }
 
 /**
+ * An answer: the same display, with a line under each block saying who gave its figures, and who composed it at the
+ * end. Both are Bosco's words, outside of what the author chose, so a drawing can never sign itself. `named` is the
+ * author as the page names him.
+ */
+export function AnswerView({ answer, named, foot }: { answer: Answer; named: string; foot?: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <Drawn display={answer.display} images={{}} reads={answer.reads} />
+      <p data-author className="m-0 border-t pt-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">{foot ?? <>Composé par {named}, <span className="font-mono">{answer.model}</span></>}</p>
+    </div>
+  )
+}
+
+/** Who gave a block's figures. */
+const Origin = ({ read }: { read: string | null }) => (
+  <p data-origin={read ? "read" : "written"} className="m-0 mt-1.5 flex items-center gap-1 text-meta text-muted-foreground">
+    {read ? <><CheckCircleIcon aria-hidden className="size-3.5 shrink-0" />Valeurs lues par Bosco : {toolName(read)}</> : <><PencilSimpleIcon aria-hidden className="size-3.5 shrink-0" />Écrit par le modèle</>}
+  </p>
+)
+
+/**
  * Whether what is drawn is data nobody laid out, such as the mail a workflow asks about: then no mark is read, and
  * nothing in it is a heading, a link or a picture, whatever shape it takes.
  */
 const Literal = createContext(false)
 
-function Drawn({ display, images }: { display: DisplayData; images: Record<string, string> }) {
+function Drawn({ display, images, reads }: { display: DisplayData; images: Record<string, string>; reads?: (string | null)[] }) {
   const literal = useContext(Literal)
   const Title = literal ? "p" : "h3"
   const say = literal ? (text: string) => text : typo
@@ -35,8 +56,8 @@ function Drawn({ display, images }: { display: DisplayData; images: Record<strin
         </header>
       )}
       {rowsOf(display.blocks).map((row, i) => row.length === 1
-        ? <One key={i} block={row[0]} images={images} />
-        : <div key={i} data-beside className="grid min-w-0 gap-x-8 gap-y-4 @xl:grid-cols-2">{row.map((block, k) => <One key={k} block={block} images={images} />)}</div>)}
+        ? <One key={i} block={row[0]} images={images} reads={reads} at={display.blocks.indexOf(row[0])} />
+        : <div key={i} data-beside className="grid min-w-0 gap-x-8 gap-y-4 @xl:grid-cols-2">{row.map((block, k) => <One key={k} block={block} images={images} reads={reads} at={display.blocks.indexOf(block)} />)}</div>)}
     </div>
   )
 }
@@ -57,7 +78,12 @@ function rowsOf(blocks: Block[]): Block[][] {
   return rows
 }
 
-function One({ block, images }: { block: Block; images: Record<string, string> }): ReactNode {
+function One({ block, images, reads, at }: { block: Block; images: Record<string, string>; reads?: (string | null)[]; at: number }): ReactNode {
+  const drawn = <Shape block={block} images={images} />
+  return reads ? <div className="min-w-0">{drawn}<Origin read={reads[at] ?? null} /></div> : drawn
+}
+
+function Shape({ block, images }: { block: Block; images: Record<string, string> }): ReactNode {
   switch (block.type) {
     case "text": return block.tone === "warning"
       ? <div role="note"><Callout tone="warn" title={block.label ? typo(block.label) : "Attention"}><Prose text={block.text} /></Callout></div>

@@ -64,7 +64,7 @@ pub struct PermissionAsk {
 }
 
 /// How a turn ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TurnEnd {
     /// `done`, `error`, `yielded`, ...
     pub outcome: String,
@@ -75,6 +75,8 @@ pub struct TurnEnd {
     /// The tools whose calls the turn started (`tool.pre_call`), in order; a held call is not
     /// among them.
     pub tools_started: Vec<String>,
+    /// The answers the turn drew, in order: a channel that cannot draw writes them as text.
+    pub drawn: Vec<assistant_api::display::Answer>,
     /// Fixed, owner-facing diagnosis; never the provider's text.
     pub(crate) failure_reason: Option<&'static str>,
 }
@@ -227,6 +229,7 @@ async fn wait_turn(
     let mut text = String::new();
     let mut permission = None;
     let mut tools_started = Vec::new();
+    let mut drawn = Vec::new();
     let wait = async {
         while let Some(event) = live.recv().await {
             match event.kind.as_str() {
@@ -241,6 +244,10 @@ async fn wait_turn(
                     if let Some(name) = event.payload["name"].as_str() {
                         tools_started.push(name.to_owned());
                     }
+                }
+                "tool.post_call" => {
+                    let answer = event.payload["metadata"][crate::displays::tool::DISPLAY].clone();
+                    drawn.extend(serde_json::from_value(answer).ok());
                 }
                 "permission.requested" if event.payload["child_session_id"].is_null() => {
                     let field = |name: &str| event.payload[name].as_str().map(str::to_owned);
@@ -280,6 +287,7 @@ async fn wait_turn(
         text,
         permission,
         tools_started,
+        drawn,
         failure_reason,
     })
 }

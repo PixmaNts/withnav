@@ -1,0 +1,300 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::*;
+use crate::ports::clock::Clock;
+use crate::test_support::clock::ControlledClock;
+use crate::{DelegationEnd, StopMission};
+use serde_json::json;
+
+const LEASE: Duration = Duration::from_secs(660);
+
+fn at(text: &str) -> SystemTime {
+    let at =
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap();
+    UNIX_EPOCH + Duration::from_secs(at.unix_timestamp().unsigned_abs())
+}
+
+fn engine(now: &str) -> (tempfile::TempDir, Engine, ControlledClock) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(at(now));
+    let engine =
+        Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
+    engine.set_personas(["coordinator", "budget"]);
+    (dir, engine, clock)
+}
+
+fn answer(summary: &str) -> Answer {
+    serde_json::from_value(json!({"display": {"title": "Courses", "summary": summary, "blocks": [{"type": "text", "text": "x"}]},
+        "reads": [null], "author": "coordinator", "model": "m", "at": "2026-12-23T10:00:00Z"})).unwrap()
+}
+
+fn keep(mode: &str, rhythm: Option<Rhythm>) -> KeepDisplay {
+    KeepDisplay {
+        name: " Mes courses ".into(),
+        place: "today".into(),
+        mode: mode.into(),
+        answer: answer("En hausse."),
+        recipe: (mode != "as_is").then(|| json!({"reads": []})),
+        source: AnswerRef {
+            persona: "coordinator".into(),
+            conversation: "c".into(),
+            call: "call-1".into(),
+        },
+        question: "Montre mes courses".into(),
+        rhythm,
+    }
+}
+
+fn refused(result: Result<KeptDisplay, EngineError>) -> Vec<String> {
+    match result {
+        Err(EngineError::Invalid(errors)) => errors.into_iter().map(|e| e.path).collect(),
+        other => panic!("refused, not {other:?}"),
+    }
+}
+
+// Given a copy the owner keeps
+// When he renames it, moves it to its own page, then removes it
+// Then each is what the list shows, in the order kept, and a removed one cannot be changed
+#[tokio::test]
+async fn a_copy_is_kept_renamed_moved_and_removed() {
+    let (_dir, engine, clock) = engine("2026-12-23T10:00:00Z");
+    let copy = engine.keep_display(keep("as_is", None)).await.unwrap();
+    assert_eq!(
+        (copy.name.as_str(), copy.place.as_str(), copy.mode.as_str()),
+        ("Mes courses", "today", "as_is")
+    );
+    assert_eq!(
+        (copy.read_at.as_str(), &copy.mission, &copy.failure),
+        ("2026-12-23T10:00:00Z", &None, &None)
+    );
+    clock.advance(Duration::from_secs(60));
+    let second = engine.keep_display(keep("recomputed", None)).await.unwrap();
+    let change = ChangeKept {
+        name: Some("Courses".into()),
+        place: Some("page".into()),
+    };
+    let changed = engine
+        .change_kept_display(&copy.id, change)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (changed.name.as_str(), changed.place.as_str()),
+        ("Courses", "page")
+    );
+    assert_eq!(
+        engine
+            .kept_displays()
+            .unwrap()
+            .iter()
+            .map(|k| k.id.clone())
+            .collect::<Vec<_>>(),
+        [copy.id.clone(), second.id]
+    );
+    assert!(engine.remove_kept_display(&copy.id).await.unwrap());
+    assert!(!engine.remove_kept_display(&copy.id).await.unwrap());
+    assert!(
+        engine
+            .change_kept_display(&copy.id, ChangeKept::default())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+// Given what a page could send wrong
+// When it keeps or changes a display with it
+// Then each refused field is named and nothing is kept
+#[tokio::test]
+async fn a_refused_display_writes_nothing() {
+    let (_dir, engine, _) = engine("2026-12-23T10:00:00Z");
+    let bad = KeepDisplay {
+        name: "  ".into(),
+        place: "wall".into(),
+        mode: "live".into(),
+        ..keep("as_is", None)
+    };
+    assert_eq!(
+        refused(engine.keep_display(bad).await),
+        ["name", "place", "mode"]
+    );
+    assert_eq!(
+        refused(
+            engine
+                .keep_display(keep("recomputed", Some(Rhythm::Hourly)))
+                .await
+        ),
+        ["rhythm"]
+    );
+    assert_eq!(
+        refused(
+            engine
+                .keep_display(keep(
+                    "asked",
+                    Some(Rhythm::Daily {
+                        hour: 24,
+                        minute: 0
+                    })
+                ))
+                .await
+        ),
+        ["rhythm"]
+    );
+    assert_eq!(
+        refused(
+            engine
+                .keep_display(KeepDisplay {
+                    recipe: None,
+                    ..keep("asked", None)
+                })
+                .await
+        ),
+        ["mode"]
+    );
+    assert_eq!(
+        refused(
+            engine
+                .keep_display(KeepDisplay {
+                    question: " ".into(),
+                    ..keep("asked", None)
+                })
+                .await
+        ),
+        ["question"]
+    );
+    assert!(engine.kept_displays().unwrap().is_empty());
+    assert!(engine.missions(false).unwrap().is_empty());
+}
+
+// Given a question asked again every day at 07:30 in Paris, kept the week the clocks change
+// When it comes due day after day
+// Then it stays at 07:30 for the owner, each firing is one task of the persona, and removing the
+//   display ends it
+#[tokio::test]
+async fn a_question_asked_again_keeps_its_hour_when_the_clocks_change() {
+    let (_dir, engine, clock) = engine("2026-03-27T10:00:00Z");
+    let kept = engine
+        .keep_display(keep(
+            "asked",
+            Some(Rhythm::Daily {
+                hour: 7,
+                minute: 30,
+            }),
+        ))
+        .await
+        .unwrap();
+    let mission = kept.mission.unwrap();
+    assert_eq!(
+        (mission.every_minutes, mission.next_due_at.as_deref()),
+        (Some(1440), Some("2026-03-28T06:30:00Z"))
+    );
+    assert_eq!(
+        (mission.title.as_str(), mission.goal.as_str()),
+        ("Mes courses", "Montre mes courses")
+    );
+    for (now, next) in [
+        ("2026-03-28T06:30:00Z", "2026-03-29T05:30:00Z"),
+        ("2026-03-29T05:30:00Z", "2026-03-30T05:30:00Z"),
+    ] {
+        clock.advance(at(now).duration_since(clock.now()).unwrap());
+        let claimed = engine.claim_due_mission(LEASE).await.unwrap().expect("due");
+        assert_eq!(
+            claimed.mission.display_id.as_deref(),
+            Some(kept.id.as_str())
+        );
+        assert_eq!(claimed.mission.next_due_at.as_deref(), Some(next));
+        let end = DelegationEnd::Done {
+            answer: "ok".into(),
+            evidence: vec![],
+        };
+        engine
+            .close_delegated_task(&claimed.task_id, &claimed.lock, claimed.generation, end)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(engine.remove_kept_display(&kept.id).await.unwrap());
+    clock.advance(Duration::from_secs(3 * 86400));
+    assert!(engine.claim_due_mission(LEASE).await.unwrap().is_none());
+}
+
+// Given a display read again
+// When a refresh fails, then one succeeds, then one ends after the display was removed
+// Then the failure leaves the old figures and their date and says why, the success replaces the
+//   whole answer and forgets the failure, and the late one brings nothing back
+#[tokio::test]
+async fn a_failed_refresh_never_touches_what_is_shown() {
+    let (_dir, engine, clock) = engine("2026-12-23T10:00:00Z");
+    let kept = engine.keep_display(keep("recomputed", None)).await.unwrap();
+    clock.advance(Duration::from_secs(3600));
+    engine
+        .kept_display_failed(&kept.id, "le serveur ne répond pas")
+        .await
+        .unwrap();
+    let (shown, recipe) = engine.kept_display(&kept.id).unwrap().unwrap();
+    assert_eq!(
+        (&shown.answer, shown.read_at.as_str(), recipe),
+        (
+            &answer("En hausse."),
+            "2026-12-23T10:00:00Z",
+            Some(json!({"reads": []}))
+        )
+    );
+    let failure = shown.failure.unwrap();
+    assert_eq!(
+        (failure.at.as_str(), failure.reason.as_str()),
+        ("2026-12-23T11:00:00Z", "le serveur ne répond pas")
+    );
+    let shown = engine
+        .refresh_kept_display(&kept.id, answer(""))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (shown.answer, shown.read_at.as_str(), shown.failure),
+        (answer(""), "2026-12-23T11:00:00Z", None)
+    );
+    engine.remove_kept_display(&kept.id).await.unwrap();
+    assert!(
+        engine
+            .refresh_kept_display(&kept.id, answer(""))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(engine.kept_displays().unwrap().is_empty());
+}
+
+// Given a question asked again every week that the owner stops among his missions
+// When he looks at the display
+// Then it stays, and its mission says it is stopped
+#[tokio::test]
+async fn stopping_its_mission_keeps_the_display() {
+    let (_dir, engine, _) = engine("2026-12-23T10:00:00Z");
+    let kept = engine
+        .keep_display(keep(
+            "asked",
+            Some(Rhythm::Weekly {
+                day: 1,
+                hour: 8,
+                minute: 0,
+            }),
+        ))
+        .await
+        .unwrap();
+    let mission = kept.mission.unwrap();
+    assert_eq!(mission.next_due_at.as_deref(), Some("2026-12-28T07:00:00Z"));
+    assert!(matches!(
+        engine.stop_mission(&mission.id).await.unwrap(),
+        StopMission::Stopped(_)
+    ));
+    assert_eq!(
+        engine.kept_displays().unwrap()[0]
+            .mission
+            .as_ref()
+            .unwrap()
+            .state,
+        "stopped"
+    );
+}

@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 13] = [
+pub const TOOL_GROUPS: [ToolGroup; 14] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -216,6 +216,14 @@ pub const TOOL_GROUPS: [ToolGroup; 13] = [
         id: "memory",
         members: &crate::memory_tool::TOOLS,
         whole: false,
+        coordinator_only: false,
+    },
+    // Answers drawn in the conversation, and the box in which the owner keeps one: nothing is
+    // changed outside it.
+    ToolGroup {
+        id: "displays",
+        members: &crate::displays::tool::TOOLS,
+        whole: true,
         coordinator_only: false,
     },
     // The engine's task board: any persona may be granted it, none is by default.
@@ -321,7 +329,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
     }
-    if crate::memory_tool::TOOLS.contains(&name) {
+    if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;
     }
     if crate::note_runs::TOOLS.contains(&name) {
@@ -1153,6 +1161,8 @@ mod tests {
                     "workflow_propose",
                     "workflow_test",
                     "source_propose",
+                    "display",
+                    "display_keep",
                 ]
                 .into_iter()
                 .chain(files)
@@ -1572,6 +1582,7 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
+                    .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
                     .any(|t| t == tool);
                 assert!(

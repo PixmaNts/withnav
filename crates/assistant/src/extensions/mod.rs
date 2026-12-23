@@ -20,6 +20,7 @@ mod drafts;
 mod files;
 mod folder;
 mod given;
+mod handover;
 mod meetings;
 mod news;
 mod proposal;
@@ -62,12 +63,16 @@ use files::{Moment, copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
 use given::From;
 pub(crate) use given::received;
+pub(crate) use handover::COPIES as HANDOVER;
+use handover::Held;
 pub use meetings::Outcome;
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
 
 /// The largest file an owner gives: five years of a bank's statements as CSV.
 pub(crate) const MAX_GIVEN: usize = 3 << 20;
+/// The largest file that is no text: only a tool reads it, and it travels to it whole.
+pub(crate) const MAX_BINARY: usize = 10_000_000;
 /// How long a page waits for what a drop left, before it is dropped again.
 const GIVEN: usize = 20;
 /// The copies of the data kept, newest last.
@@ -123,7 +128,7 @@ pub struct Extensions {
     host: OnceLock<Weak<HostCore>>,
     locks: Mutex<HashMap<String, Locks>>,
     /// Files dropped on a page, until a call reads them.
-    given: Mutex<Vec<(String, Value)>>,
+    given: Mutex<Vec<(String, given::Given)>>,
     /// The Coordinator's folder, where the owner's attachments are.
     folder: OnceLock<PathBuf>,
     /// The one bounded request to a persona's model a rendez-vous makes.
@@ -347,6 +352,7 @@ impl Extensions {
     /// with its reason, and never stops the start. The tests run again only after an update.
     pub async fn start(self: Arc<Self>) {
         drafts::forget_checks(&self.dirs);
+        handover::forget_copies(&self.dirs.data_dir);
         for id in self.unfinished_ids() {
             if let Err(why) = self.catch_up(&id).await {
                 tracing::error!(
@@ -422,7 +428,8 @@ impl Extensions {
         path: PathBuf,
         trial: Option<&drafts::Trial>,
     ) -> Done {
-        self.run_real(version, function, args, (writes, None), path, trial)
+        let none = (writes, None, Vec::new());
+        self.run_real(version, function, args, none, path, trial)
             .await
     }
 
@@ -431,7 +438,7 @@ impl Extensions {
         version: &Running,
         function: &str,
         args: Value,
-        (writes, from): (Option<Writes>, Option<From>),
+        (writes, from, files): (Option<Writes>, Option<From>, Vec<Held>),
         path: PathBuf,
         trial: Option<&drafts::Trial>,
     ) -> Done {
@@ -475,12 +482,15 @@ impl Extensions {
         );
         let grants = Grants {
             origins: had.fetch,
+            files: had.files,
             pins: approved.map(|running| running.tools).unwrap_or_default(),
             pressed: from == Some(From::Page),
             button: function.to_owned(),
             trial: trial.map(|trial| real::Trial {
                 his: trial.his,
                 home: trial.allowed.origins(),
+                id: version.id.clone(),
+                files: trial.files.clone(),
                 acts: trial.acts.clone(),
             }),
         };
@@ -499,6 +509,10 @@ impl Extensions {
             grants,
             withheld: Vec::new(),
             private_read: false,
+            private_elsewhere: false,
+            files,
+            data: self.dirs.data_dir.clone(),
+            refused_file: None,
             host: self.core().ok().map(PersonaHost::from_core),
         };
         let (version, function, now) = (version.clone(), function.to_owned(), self.now());
@@ -515,7 +529,16 @@ impl Extensions {
                 root,
                 until,
             };
-            let done = run(&call, &path, &mut world);
+            let mut done = run(&call, &path, &mut world);
+            // Bosco's sentence on a file, without the program's traceback around it.
+            if let Some(why) = world.refused_file
+                && done
+                    .result
+                    .as_ref()
+                    .is_err_and(|error| error.contains(&why))
+            {
+                done.result = Err(why);
+            }
             Done {
                 withheld: world.withheld,
                 ..done
@@ -653,14 +676,15 @@ impl Extensions {
                 .manifest
                 .tool(name)
                 .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
-            let with = self.given_files(&tool.input, with, from)?;
+            let takes = !version.manifest.reach.files.is_empty();
+            let (with, files) = self.given_files(&tool.input, with, from, takes)?;
             let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
             let done = self
                 .run_real(
                     &version,
                     name,
                     args,
-                    (Some(writes), Some(from)),
+                    (Some(writes), Some(from), files),
                     self.data(id),
                     None,
                 )

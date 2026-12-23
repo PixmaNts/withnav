@@ -160,6 +160,18 @@ pub(crate) const LIVE: Option<GrantsOf> = None;
 /// Makes a persona service's grants of the roster it starts with.
 type GrantsOf = fn(Arc<Roster>) -> Arc<dyn PersonaGrants>;
 
+/// How a call outside any conversation may be approved
+/// ([`PersonaHost::call_mcp_with_rules`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Sent {
+    /// By a written `allow` rule alone.
+    ByRule,
+    /// As a granted read-only tool.
+    Read,
+    /// The same, with a file of the owner's among the arguments.
+    File,
+}
+
 /// An MCP tool as a persona is granted it: its server, its name on that server and its wire
 /// name (`mcp__<server>__<tool>`). All three must name the same admitted tool.
 #[derive(Debug, Clone, Copy)]
@@ -647,7 +659,7 @@ impl PersonaHost {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
-        self.call_mcp_with_rules(persona, requester, tool, arguments, cancel, false)
+        self.call_mcp_with_rules(persona, requester, tool, arguments, cancel, Sent::ByRule)
             .await
     }
 
@@ -658,7 +670,7 @@ impl PersonaHost {
         tool: GrantedMcpTool<'_>,
         arguments: serde_json::Map<String, serde_json::Value>,
         cancel: &tokio_util::sync::CancellationToken,
-        granted_read: bool,
+        sent: Sent,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
         use withnav_harness::session::{UnattendedCall, UnattendedRefusal};
@@ -691,10 +703,10 @@ impl PersonaHost {
             wire: tool.wire,
             arguments,
         };
-        if granted_read {
-            service.call_mcp_granted_read(call, cancel).await
-        } else {
-            service.call_mcp_unattended(call, cancel).await
+        match sent {
+            Sent::ByRule => service.call_mcp_unattended(call, cancel).await,
+            Sent::Read => service.call_mcp_granted_read(call, cancel).await,
+            Sent::File => service.call_mcp_granted_file(call, cancel).await,
         }
     }
 

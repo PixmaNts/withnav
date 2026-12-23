@@ -529,6 +529,12 @@ struct Talk {
 /// A home whose Coordinator is granted `granted` of the `searxng` server behind `mcp`, served with
 /// a model that calls whatever tool the owner's message names.
 async fn talking(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
+    let granted: Vec<(&str, &str)> = granted.iter().map(|tool| ("searxng", *tool)).collect();
+    talking_to(support::declaration(mcp), &granted).await
+}
+
+/// [`talking`] with these MCP servers, of which the Coordinator is granted `granted`.
+async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
     let home = Home::new();
     let model = support::scripted_model().await;
     let config = home.path().join("config");
@@ -551,7 +557,7 @@ async fn talking(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
             "agents": {assistant::profile::AGENT: {"model": "mock/mock-model"}}}),
     );
     withnav_harness::provider::auth::set_key(&config, "mock", "test-key").unwrap();
-    write("persona-mcp.json", support::declaration(mcp));
+    write("persona-mcp.json", servers);
     let personas = config.join("personas");
     std::fs::create_dir_all(&personas).unwrap();
     for (file, text, tools) in [
@@ -563,12 +569,12 @@ async fn talking(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
         (
             "budget.md",
             include_str!("../assets/personas/budget.md"),
-            &["theirs"][..],
+            &[("searxng", "theirs")][..],
         ),
     ] {
         let grants: String = tools
             .iter()
-            .map(|tool| format!("  - server: searxng\n    tool: {tool}\n"))
+            .map(|(server, tool)| format!("  - server: {server}\n    tool: {tool}\n"))
             .collect();
         let text = text.replacen("tools:\n", &format!("mcp:\n{grants}tools:\n"), 1);
         std::fs::write(personas.join(file), text).unwrap();
@@ -1291,3 +1297,6 @@ async fn a_rendez_vous_never_calls_a_tool_that_acts() {
     }
     panic!("the rendez-vous never ended");
 }
+
+#[path = "host_extension_files/mod.rs"]
+mod files;

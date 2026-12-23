@@ -581,3 +581,31 @@ fn a_new_or_changed_rendez_vous_is_an_added_right() {
         &"faire lire ce que « Veille » collecte par le modèle du Coordinateur, au plus 6 appels par jour".to_owned()
     ));
 }
+
+// Given a manifest that hands files to a tool, and one that names for it a tool it does not read
+// When each is read, and the first one's rights written
+// Then the first says it in Bosco's words, and the second is refused
+#[test]
+fn handing_files_is_declared_and_said() {
+    let manifest = |files: &str| {
+        Files::from([
+            (
+                MANIFEST.to_owned(),
+                format!(
+                    "id = \"docs\"\ntitle = \"Docs\"\napi = 1\n[reach]\nread = [\"a__read\"]\nfiles = [\"{files}\"]\n[views.page]\nplace = \"bar\"\n"
+                ),
+            ),
+            (PROGRAM.to_owned(), "def page():\n    pass\n".to_owned()),
+        ])
+    };
+    let read = super::read("docs", &manifest("a__read")).unwrap();
+    let tools = Tools::new();
+    assert!(rights(&read, &tools).contains(
+        &"confier les fichiers que vous lui donnez à l’outil « read » du serveur a".to_owned()
+    ));
+    assert!(abilities(&read, &tools, &|_| None).iter().any(|ability| {
+        ability.text == "Confie les fichiers que vous lui donnez à l’outil « read » du serveur a."
+    }));
+    let faults = super::read("docs", &manifest("a__other")).unwrap_err();
+    assert!(faults[0].contains("is not in read"), "{faults:?}");
+}

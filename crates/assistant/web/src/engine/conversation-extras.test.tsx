@@ -416,6 +416,13 @@ describe("what a persona can do with a file that is not plain text", () => {
     }
   })
 
+  it("says what an extension needs to read a file that is no text", async () => {
+    const NEEDS = "Pour qu’une extension le lise, il faut un outil qui le lise, accordé à"
+    expect(await said({ tools: ["read", "extension_look"] })).toContain(NEEDS)
+    cleanup()
+    expect(await said({})).not.toContain(NEEDS)
+  })
+
   it("names the shell only when the persona really holds it", async () => {
     const shell = await said({ tools: ["read", "bash"] })
     expect(shell).toContain("bash")

@@ -18,6 +18,10 @@ requests land in `develop`.
   about it, beside when there is room, full screen on a phone; nothing is sent before you write.
 - Bosco: a new installation has the Coordinator only. Budget, Ops and Shopper are offered in Personas,
   one button each, and served from the next start. A home already used keeps the personas it has.
+- Bosco, extensions: a file that is no text, such as a PDF, can be handed to an MCP tool that reads it.
+  Bosco reads no format itself. The tool is read-only, granted to the Coordinator and listed under `files`
+  in the extension's `[reach]`; the card says « Confie les fichiers que vous lui donnez à l’outil « … » du
+  serveur … », and a trial hands a file over only once you allowed it. 10 MB at most.
 - Bosco learns from a conversation once it is over: when you say it is fine, or after 20 minutes at
   rest, a model reads your messages again and keeps three lasting things about you at most, often
   none, each with your words. A discreet line under the conversation, « Bosco a retenu 2 choses »,
@@ -99,7 +103,7 @@ requests land in `develop`.
   of each extension is a SQLite file of its own, in the backups and exported as SQLite or CSV. A broken
   extension is suspended and named. `bosco ext check` and `bosco ext propose` do the same from an editor.
   Not yet in an extension: sources it would watch, use by a workflow or another
-  persona, sending to an address, PDF text, personas and HTML pages.
+  persona, sending to an address, personas and HTML pages.
 - Bosco, extensions: rendez-vous. An extension may collect at an hour, each day, week or few hours in the
   owner's zone, have a model answer once in a closed form without any tool, and publish. The card says when,
   which model and at most how many calls a day; the Coordinator may run it in a trial, ten model calls a

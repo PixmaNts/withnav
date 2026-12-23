@@ -78,6 +78,13 @@ pub(super) struct Trial {
     /// The MCP tools that may act he let the trials use, with their declaration that day.
     #[serde(default)]
     pub acts: std::collections::BTreeMap<String, String>,
+    /// The tools he let the trials hand his files to, with their declaration that day.
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<String, String>,
+    /// The Coordinator read what a tool made of one of his files: the trials' data counts as his,
+    /// however often it is begun again.
+    #[serde(default)]
+    pub looked: bool,
     /// How each rendez-vous was tried.
     #[serde(default)]
     pub rehearsed: std::collections::BTreeMap<String, Rehearsed>,

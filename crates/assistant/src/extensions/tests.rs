@@ -182,6 +182,22 @@ async fn the_guides_digest_passes_its_own_checks() {
     assert_eq!(checked.passed, ["Le même titre n’est dit qu’une fois"]);
 }
 
+// Given the guide's statement example, word for word
+// When Bosco checks it
+// Then the file a tool reads and the CSV give the same line once
+#[tokio::test]
+async fn the_guides_statement_passes_its_own_checks() {
+    let home = Home::new();
+    let bench = home.extensions.bench().unwrap();
+    let files: Files = ["extension.toml", "main.py", "schema.sql", "tests/pdf.json"]
+        .into_iter()
+        .map(|file| (file.to_owned(), block(&format!("statement: {file}"))))
+        .collect();
+    let checked = check::check(&bench, "accounts", &files, None);
+    assert_eq!(checked.faults, Vec::<String>::new());
+    assert_eq!(checked.passed, ["Un relevé en PDF, puis en CSV"]);
+}
+
 // Given the example with a wrong figure in its story, an address outside its reach, a view that
 //   writes and one with a misspelt field
 // When each is checked
@@ -286,7 +302,7 @@ async fn an_extension_in_service_writes_reads_and_opens_its_detail() {
 // Given a file dropped on the page
 // When a button reads it
 // Then its rows are kept, the file given twice adds nothing, one drop serves one press, and a PDF
-//   is refused in plain words
+//   is refused in plain words to an extension that has no tool to read it
 #[tokio::test]
 async fn a_dropped_file_is_read_by_a_button() {
     let home = Home::new();
@@ -324,11 +340,15 @@ async fn a_dropped_file_is_read_by_a_button() {
         .await
         .unwrap_err();
     assert!(gone.contains("déposez-le de nouveau"), "{gone}");
-    let refused = home
+    let token = home
         .extensions
         .drop_file("releve.pdf", b"%PDF-1.7")
+        .unwrap();
+    let refused = home
+        .press("import_list", json!({"file": token}), "pdf")
+        .await
         .unwrap_err();
-    assert!(refused.contains("CSV"), "{refused}");
+    assert!(refused.contains("aucun outil déclaré"), "{refused}");
 }
 
 fn second() -> Files {
@@ -465,6 +485,34 @@ fn a_copy_keeps_the_rows_identity() {
     .unwrap();
     assert!(copy(&broken, &to).is_err());
     assert!(!to.exists());
+}
+
+// Given an extension whose id is the name of the folder of temporary copies, its data, and a copy
+//   a stop left in that folder
+// When Bosco backs itself up and the backup is restored
+// Then the extension's data is there and the copy is not
+#[test]
+fn a_backup_leaves_out_the_temporary_copies_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = AssistantDirs::under(&dir.path().join("home")).unwrap();
+    dirs.create().unwrap();
+    let write = |place: &str| {
+        let at = dirs.data_dir.join(place);
+        crate::dirs::create_private(at.parent().unwrap()).unwrap();
+        fs::write(at, "kept").unwrap();
+    };
+    write("extensions/extension-handover/note");
+    write("extension-handover/call/releve.pdf");
+    let report = crate::backup::backup(dirs.clone(), &dir.path().join("copy")).unwrap();
+    let home = dir.path().join("restored");
+    crate::restore::restore(&report.directory, &home).unwrap();
+    let restored = AssistantDirs::under(&home).unwrap().data_dir;
+    assert!(
+        restored
+            .join("extensions/extension-handover/note")
+            .is_file()
+    );
+    assert!(!restored.join("extension-handover").exists());
 }
 
 // Given data of an extension in service, of a removed one and of a draft's trials, each with a
@@ -675,3 +723,68 @@ mod news;
 mod refusals;
 mod trials;
 mod unfinished;
+
+// Given the statements of the other tests, as UTF-8 and as French banks write them, then bytes
+//   that are no text past the first kilobytes, without a zero, and ones with a control character
+// When each is given
+// Then the first read as before, and the others are no text
+#[test]
+fn a_file_is_text_only_when_the_whole_of_it_is() {
+    let text = |bytes: &[u8]| {
+        given::given("releve.csv", bytes)
+            .unwrap()
+            .value
+            .get("text")
+            .map(|text| text.as_str().unwrap().to_owned())
+    };
+    let windows = b"Libell\xe9;Montant\r\nAlo\xe8s;12\x80;\x93ok\x94\t\n";
+    assert_eq!(
+        text(windows).unwrap(),
+        "Libellé;Montant\r\nAloès;12€;“ok”\t\n"
+    );
+    assert_eq!(
+        text("\u{feff}nom;jours\nThym;4\n".as_bytes()).unwrap(),
+        "nom;jours\nThym;4\n"
+    );
+    let long = "a;b\n".repeat(2_000).into_bytes();
+    for tail in [&b"\x00"[..], b"\x01\x02", b"\xff\x1b"] {
+        let mut bytes = long.clone();
+        bytes.extend_from_slice(tail);
+        assert_eq!(text(&bytes), None, "{tail:?}");
+    }
+    assert_eq!(text(b"PK\x03\x04\x14\xff\x06rest"), None);
+}
+
+// Given files waiting from the page, and a tool that takes two files at once
+// When more bytes of text than may wait are dropped, then two large files are given to one call
+// Then the oldest are gone, and the call is refused
+#[test]
+fn texts_count_and_the_files_of_a_call_are_bounded() {
+    let home = Home::new();
+    let text = vec![b'a'; MAX_GIVEN];
+    let inputs: Vec<rules::Input> = ["one", "two"]
+        .into_iter()
+        .map(|name| rules::Input {
+            name: name.to_owned(),
+            label: None,
+            kind: Kind::File,
+            optional: true,
+        })
+        .collect();
+    let take = |with: Value| {
+        let with = with.as_object().unwrap().clone();
+        home.extensions
+            .given_files(&inputs, &with, given::From::Page, true)
+    };
+    let tokens: Vec<String> = (0..14)
+        .map(|_| home.extensions.drop_file("a.csv", &text).unwrap())
+        .collect();
+    let gone = take(json!({"one": tokens[0]})).err().unwrap();
+    assert!(gone.contains("déposez-le de nouveau"), "{gone}");
+    assert!(take(json!({"one": tokens[13]})).is_ok());
+    let large = vec![0; 6_000_000];
+    let one = home.extensions.drop_file("a.pdf", &large).unwrap();
+    let two = home.extensions.drop_file("b.pdf", &large).unwrap();
+    let why = take(json!({"one": one, "two": two})).err().unwrap();
+    assert!(why.contains("dépassent 10 Mo ensemble"), "{why}");
+}

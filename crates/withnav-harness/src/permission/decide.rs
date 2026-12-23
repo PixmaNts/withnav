@@ -24,6 +24,9 @@ use crate::provider::ToolCall;
 
 /// Identical consecutive calls in one turn that count as a loop.
 pub const DOOM_LOOP_THRESHOLD: usize = 3;
+/// The same call this many times in a row asks even when each result differs: a clock or a
+/// counter in the output must not hide a loop for good.
+pub const DOOM_LOOP_CEILING: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -188,29 +191,93 @@ pub struct Decision {
     pub trace: Trace,
 }
 
-/// Counts identical consecutive calls (same tool, identical arguments) in one turn.
+/// Counts identical consecutive calls (same tool, identical arguments, same result) in one turn.
+/// The same call that brings another result is work in progress, such as reading the next batch:
+/// the owner of an assistant was asked five times in one answer for that (2026-12-23).
 #[derive(Debug, Default)]
 pub struct DoomTracker {
-    last: Option<(String, Value)>,
-    count: usize,
+    last: Option<LastCall>,
+}
+
+#[derive(Debug)]
+struct LastCall {
+    id: String,
+    name: String,
+    args: Value,
+    /// Its calls in a row, this one included.
+    total: usize,
+    /// How many of the settled ones, ending at the latest, gave the same result.
+    alike: usize,
+    /// The latest result read; the inner `None` is a call that left none.
+    result: Option<Option<String>>,
+    /// Up to this total the Captain already let it run.
+    let_run: usize,
 }
 
 impl DoomTracker {
-    /// Record the next call of the turn and return how many identical calls end here.
-    pub fn observe(&mut self, call: &ToolCall) -> usize {
-        let same = self
+    /// Records the next call of the turn and returns how many identical calls end here.
+    /// `result_of` gives the result of a call that ran, by its id.
+    pub fn observe(
+        &mut self,
+        call: &ToolCall,
+        result_of: impl FnOnce(&str) -> Option<String>,
+    ) -> usize {
+        let Some(last) = self
             .last
-            .as_ref()
-            .is_some_and(|(name, args)| *name == call.name && *args == call.args);
-        self.count = if same { self.count + 1 } else { 1 };
-        if !same {
-            self.last = Some((call.name.clone(), call.args.clone()));
+            .as_mut()
+            .filter(|last| last.name == call.name && last.args == call.args)
+        else {
+            self.last = Some(LastCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                args: call.args.clone(),
+                total: 1,
+                alike: 0,
+                result: None,
+                let_run: 0,
+            });
+            return 1;
+        };
+        let result = Some(result_of(&last.id));
+        last.alike = if last.result == result {
+            last.alike + 1
+        } else {
+            1
+        };
+        last.result = result;
+        last.id = call.id.clone();
+        last.total += 1;
+        if last.total <= last.let_run {
+            1
+        } else if last.total >= DOOM_LOOP_CEILING {
+            last.total
+        } else {
+            last.alike + 1
         }
-        self.count
+    }
+
+    /// The Captain let the call run although it repeats: it is not asked about again before
+    /// another [`DOOM_LOOP_CEILING`] of them.
+    pub fn let_run(&mut self) {
+        if let Some(last) = &mut self.last {
+            last.let_run = last.total + DOOM_LOOP_CEILING;
+        }
     }
 
     pub fn new_turn(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// Why a repeated call is stopped, in one sentence.
+fn loop_reason(tool: &str, repeats: usize) -> String {
+    if repeats >= DOOM_LOOP_CEILING {
+        format!("{tool} was called {repeats} times in a row with the same arguments")
+    } else {
+        format!(
+            "{tool} gave the same result {} times in a row for the same arguments",
+            repeats - 1
+        )
     }
 }
 
@@ -436,10 +503,7 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
             Some(rule) if rule.effect == Effect::Deny => {
                 trace.rule_id = Some(rule.id);
                 trace.effect = Some(Effect::Deny);
-                let message = format!(
-                    "{} was called {} times in a row with the same arguments",
-                    input.call.name, input.repeats
-                );
+                let message = loop_reason(&input.call.name, input.repeats);
                 return Decision {
                     verdict: Verdict::Deny {
                         rule: Some(rule),
@@ -452,10 +516,7 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
             _ if input.control == Control::Bypass && input.store.is_some() => {}
             _ => {
                 return ask(
-                    format!(
-                        "{} was called {} times in a row with the same arguments",
-                        input.call.name, input.repeats
-                    ),
+                    loop_reason(&input.call.name, input.repeats),
                     Vec::new(),
                     trace,
                 );
@@ -2320,24 +2381,66 @@ mod tests {
     }
 
     #[test]
-    fn the_tracker_counts_identical_calls_and_resets() {
+    fn the_tracker_counts_the_same_call_with_the_same_result_and_resets() {
         let mut tracker = DoomTracker::default();
+        let mut observe = |call: &ToolCall| tracker.observe(call, |_| Some("same".into()));
         let a = bash("ls");
         let b = bash("ls -a");
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&a), 2);
-        assert_eq!(tracker.observe(&a), 3);
-        assert_eq!(tracker.observe(&b), 1);
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&file("read", "x")), 1);
+        assert_eq!(observe(&a), 1);
+        assert_eq!(observe(&a), 2);
+        assert_eq!(observe(&a), 3);
+        assert_eq!(observe(&b), 1);
+        assert_eq!(observe(&a), 1);
+        assert_eq!(observe(&file("read", "x")), 1);
         // Same arguments under another tool is a different call.
         let same_args = call("write", a.args.clone());
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&same_args), 1);
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&a), 2);
+        assert_eq!(observe(&a), 1);
+        assert_eq!(observe(&same_args), 1);
+        assert_eq!(observe(&a), 1);
+        assert_eq!(observe(&a), 2);
         tracker.new_turn();
-        assert_eq!(tracker.observe(&a), 1);
+        assert_eq!(tracker.observe(&a, |_| Some("same".into())), 1);
+    }
+
+    #[test]
+    fn a_call_whose_result_changes_is_no_loop_until_the_ceiling() {
+        let mut tracker = DoomTracker::default();
+        let a = bash("next-batch");
+        let mut results = 0;
+        let mut next = |tracker: &mut DoomTracker| {
+            results += 1;
+            tracker.observe(&a, |_| Some(format!("batch {results}")))
+        };
+        for n in 1..DOOM_LOOP_CEILING {
+            assert!(next(&mut tracker) < DOOM_LOOP_THRESHOLD, "call {n}");
+        }
+        assert_eq!(next(&mut tracker), DOOM_LOOP_CEILING);
+        // It moved, then stopped moving: only the calls that gave the same result count.
+        let mut tracker = DoomTracker::default();
+        let answers = ["1", "2", "3", "3", "3"];
+        let counts: Vec<_> = (0..answers.len() + 1)
+            .map(|n| tracker.observe(&a, |_| Some(answers[n - 1].into())))
+            .collect();
+        assert_eq!(counts, [1, 2, 2, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_loop_the_captain_let_run_is_not_asked_again_at_the_next_call() {
+        let mut tracker = DoomTracker::default();
+        let a = bash("ls");
+        let same = |_: &str| Some("same".to_string());
+        assert_eq!((0..3).map(|_| tracker.observe(&a, same)).last(), Some(3));
+        tracker.let_run();
+        for _ in 0..DOOM_LOOP_CEILING {
+            assert!(tracker.observe(&a, same) < DOOM_LOOP_THRESHOLD);
+        }
+        assert!(tracker.observe(&a, same) >= DOOM_LOOP_THRESHOLD);
+        // The word was for that call only.
+        let mut tracker = DoomTracker::default();
+        assert_eq!((0..3).map(|_| tracker.observe(&a, same)).last(), Some(3));
+        tracker.let_run();
+        let b = bash("ls -a");
+        assert_eq!((0..3).map(|_| tracker.observe(&b, same)).last(), Some(3));
     }
 
     #[test]

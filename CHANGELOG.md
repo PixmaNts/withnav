@@ -22,6 +22,9 @@ requests land in `develop`.
 
 ### Changed
 
+- `nav` and Bosco: a tool called again with the same arguments asks for a decision only when it also gave
+  the same result, or from the twentieth call in a row. One answer stands for the next twenty. Bosco
+  asks in French, and says what each answer does.
 - Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short
   sentences; the definition, or its differences, the rights as written and the version's digits are
   folded under « Le détail exact ». A modification recalls what the current version does. What the

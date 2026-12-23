@@ -742,6 +742,46 @@ async fn the_same_call_three_times_in_a_turn_asks_and_a_new_turn_resets() {
     assert_eq!(request.tool_call_id, "b3");
 }
 
+/// The owner of an assistant was asked five times in one answer, on 2026-12-23, for a call that read
+/// the next batch each time.
+#[tokio::test]
+async fn the_same_call_with_another_result_runs_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("n");
+    let command = format!("echo x >> '{0}'; wc -l < '{0}'", file.display());
+    let mut actor = actor_with(Some(Arc::new(FakeFlows::new("allow"))));
+    let five: Vec<_> = (1..=5).map(|n| bash(&format!("b{n}"), &command)).collect();
+    script(&mut actor, vec![owned(&five), done("ok")]).await;
+    assert!(matches!(run(&mut actor).await, RunOutcome::Done(_)));
+    assert_eq!(std::fs::read_to_string(file).unwrap().lines().count(), 5);
+}
+
+#[tokio::test]
+async fn a_loop_the_captain_allows_is_asked_once() {
+    let mut actor = actor_with(Some(Arc::new(FakeFlows::new("allow"))));
+    let six: Vec<_> = (1..=6)
+        .map(|n| bash(&format!("b{n}"), "echo same"))
+        .collect();
+    script(&mut actor, vec![owned(&six), done("ok")]).await;
+    let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
+        panic!("the third call with the same result asks");
+    };
+    assert_eq!(request.tool_call_id, "b3");
+    assert_eq!(
+        request.reason,
+        "bash gave the same result 2 times in a row for the same arguments"
+    );
+    let outcome = resolve_permission(
+        &mut actor,
+        request.id,
+        PermissionDecision::AllowOnce,
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, RunOutcome::Done(_)));
+}
+
 /// Answers every instinct question yes and counts the protected ones.
 struct CountingInstinct {
     protected: AtomicUsize,
@@ -1685,7 +1725,7 @@ async fn unavailable_rules_still_stop_identical_calls_under_bypass() {
     };
     assert_eq!(request.tool_call_id, "b3");
     assert!(request.requires_captain && request.always_label.is_none());
-    assert!(request.reason.contains("3 times"));
+    assert!(request.reason.contains("same result 2 times"));
 }
 
 /// Makes every new rule fail to save, with a secret in the database's error.

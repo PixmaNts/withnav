@@ -800,6 +800,16 @@ pub async fn resolve_permission_with_origin(
         actor.state = AgentState::Idle;
         return Ok(RunOutcome::Interrupted);
     }
+    // One word for a call that repeats stands for the calls that follow it.
+    if !bypass
+        && request.repeats >= crate::permission::decide::DOOM_LOOP_THRESHOLD
+        && matches!(
+            decision,
+            PermissionDecision::AllowOnce | PermissionDecision::AllowAlways
+        )
+    {
+        actor.doom.let_run();
+    }
     let one = match decision {
         // Bypass decides the call again under its own control level, so a
         // deny rule written since the question still stops it.
@@ -1410,7 +1420,17 @@ async fn run_calls(
             actor.state = AgentState::Idle;
             return Calls::Interrupted;
         }
-        let repeats = actor.doom.observe(&call);
+        let transcript = &actor.transcript;
+        let repeats = actor.doom.observe(&call, |id| {
+            transcript.iter().rev().find_map(|message| match message {
+                ChatMessage::Tool {
+                    tool_call_id,
+                    content,
+                    ..
+                } if tool_call_id == id => Some(content.clone()),
+                _ => None,
+            })
+        });
         match run_decided(actor, &call, observe, repeats, None).await {
             One::Settled => {}
             One::Ask(request, destination) => {

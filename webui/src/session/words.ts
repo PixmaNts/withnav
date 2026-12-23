@@ -120,6 +120,8 @@ export const NAV_WORDS = {
     watchdog: (reason: string) => `Paused by the watchdog: ${reason}`,
   },
   permission: {
+    /** The runtime's reason for a question, as the product says it. */
+    reason: (reason: string) => reason,
     group: (agent: string, tool: string) => `Permission: ${agent} wants to use ${tool}`,
     shortened: "Arguments shortened by the server; the full call is not shown.",
     run: "Run",

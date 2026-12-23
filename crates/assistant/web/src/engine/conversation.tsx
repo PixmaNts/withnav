@@ -30,6 +30,7 @@ import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
+import { Drawings, placed } from "./drawn"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
@@ -107,8 +108,9 @@ function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "clie
 /**
  * Renders its children in a shadow root holding nav's stylesheet and the token bridge, so nav's rules and this page's
  * Tailwind base never meet. React context crosses the portal: the chat's hooks still find this persona's client.
+ * `outside` keeps this page's own styles: the root shows it where it has a slot for it.
  */
-function ShadowScope({ children, style, host }: { children: ReactNode; style?: CSSProperties; host: RefObject<HTMLDivElement | null> }) {
+function ShadowScope({ children, outside, style, host }: { children: ReactNode; outside: ReactNode; style?: CSSProperties; host: RefObject<HTMLDivElement | null> }) {
   const [root, setRoot] = useState<ShadowRoot | null>(null)
   useLayoutEffect(() => {
     const element = host.current!
@@ -120,7 +122,7 @@ function ShadowScope({ children, style, host }: { children: ReactNode; style?: C
     }
     setRoot(shadow)
   }, [])
-  return <div ref={host} data-chat-host="" style={style} className="flex min-h-0 flex-1 flex-col">{root && createPortal(children, root)}</div>
+  return <div ref={host} data-chat-host="" style={style} className="flex min-h-0 flex-1 flex-col">{outside}{root && createPortal(children, root)}</div>
 }
 
 /** The chat's words for a persona and its conversations. */
@@ -198,7 +200,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     if (report) setUnsent((all) => (all.some((r) => r.seq === report.seq) ? all : [...all, report]))
   }, [])
   const chat = useSessionChat(client, id, onCreated, { onEnvelope })
-  const thread = useMemo(() => withUnsentImages(chat.view, unsent), [chat.view, unsent])
+  const thread = useMemo(() => placed(withUnsentImages(chat.view, unsent)), [chat.view, unsent])
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)
@@ -342,7 +344,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
           </Button>
         </header>
         {workflow && <WorkflowPrompt key={`${workflow}:${id ?? ""}`} workflow={workflow} composer={composer} host={host} />}
-        <ShadowScope style={identity} host={host}>
+        <ShadowScope style={identity} host={host} outside={id && <Drawings view={chat.view} host={host} persona={persona} conversation={id} />}>
           <div className="wn-chat">
             {/* The page's own <main> holds this tab: one main landmark. */}
             <div className="main">

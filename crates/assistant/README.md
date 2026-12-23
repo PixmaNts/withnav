@@ -655,6 +655,30 @@ Only the owner's `POST` of that body schedules the mission, which stays the owne
 `missions_read {state?: "active"|"all"}` returns `{"missions": [MissionItem]}`; neither tool stops
 or changes a mission.
 
+The `displays` group (`display`, `display_keep`) may be granted to any persona; the Coordinator holds
+it by default. `display` draws an answer in the owner's conversation from the five blocks of
+`assistant_core::display`. A list, a table or a chart may name, in `from`, an answer read since the
+owner's last message and the path of its values: Bosco takes them itself (`display::fill`) and each
+block says who gave it, one origin per block: a goal, a state or a remark of the model beside figures
+read by Bosco is refused. Only the engine's reads, the native reads and the MCP tools whose server
+declares `readOnlyHint: true` can be named: any other call may act, and its answer only repeats what
+the model sent. Words from outside are drawn as a quotation. A fault is returned with its place and
+nothing is drawn. The drawing is the call's
+own result (`metadata.display`, with in `metadata.seals` the fingerprint of each MCP tool read), so
+the conversation holds it. `display_keep` prepares the box in
+which the owner keeps one; only `POST /api/v1/displays` keeps. Both run only in the owner's own
+conversations and without a question, by an allow rule (`display*`) written at the first start; one
+he withdraws in Administration stays withdrawn.
+
+A kept display is read again only through those same reads, each under the unattended decision of the
+permission rules, checked when the ways are offered and at every reading (`displays/reads.rs`): a
+written `allow` rule, also for the engine's. An MCP tool is not called again once the fingerprint of
+its server and declaration changed. Asking again also checks `display` itself before any call to the
+model. A recomputed display keeps no word of the model: its names are those of the data, and a unit
+of measure it keeps is marked as the model's. One asked again on a rhythm is a mission (`mission_display`): the same worker, one task per firing, put off
+while its persona is paused and skipped after a restore. A refresh replaces the whole answer or
+leaves it, with its date and the reason. A row whose answer is damaged is listed as `unreadable`.
+
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 
 ```json
@@ -878,7 +902,7 @@ Help compare shopping choices using available information; ...
 
 The body is the persona's contract, its sessions' first system message. `description`, `model`,
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
-tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `tasks`, `reminders`, and
+tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `displays`, `tasks`, `reminders`, and
 for the Coordinator alone `workflows` and `introspection`), including tools a later version adds to it, while the
 `tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `memory`, `system`, and
 the Coordinator's `delegation`, `missions` and `workflow_notes` are never granted whole, only by name;

@@ -41,6 +41,7 @@ mod clock_wake;
 mod cron_wake;
 mod definitions;
 mod delegation;
+mod displays;
 mod missions;
 mod owner_done_wake;
 mod persona;
@@ -68,6 +69,7 @@ pub use delegation::{
     AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits, AutoTaskWaitReason, DelegatedTask,
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
+pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use restored::{RestoreSettled, RestoredHome, restored_position};

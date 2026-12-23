@@ -1,9 +1,9 @@
 //! A display as text, for Telegram and for whoever does not see it: the same data, in the order it
 //! is drawn, cut honestly when it is too long.
 
-use super::words::{number, words};
+use super::words::{number, origin, words};
 use crate::time::zone::Zone;
-use assistant_api::display::{Block, Chart, ChartKind, Display, Item, Scalar, State, Tone};
+use assistant_api::display::{Answer, Block, Chart, ChartKind, Display, Item, Scalar, State, Tone};
 
 /// The most entries of one block before the rest is counted: a phone shows about this many.
 const ENTRIES: usize = 20;
@@ -14,19 +14,70 @@ const CONTINUED: &str = "La suite est dans Bosco.";
 
 /// `display` in at most `max` UTF-16 units, which is how Telegram counts.
 pub fn text(display: &Display, zone: &dyn Zone, max: usize) -> String {
-    write(display, zone, max, plain)
+    write(display, zone, max, plain, &[])
+}
+
+/// The same for an answer: it opens with who composed it, which a long one never loses, and each
+/// block ends with who gave it. An answer without an author was read again without a model.
+pub fn answer_text(answer: &Answer, zone: &dyn Zone, max: usize) -> String {
+    let named = !answer.author.is_empty();
+    let head = match answer.author.as_str() {
+        "" => String::new(),
+        author => {
+            let author = if author == "coordinator" {
+                "Coordinateur"
+            } else {
+                author
+            };
+            format!("Réponse composée par {author}, {}\n\n", answer.model)
+        }
+    };
+    let mut display = answer.display.clone();
+    // Bosco's own warnings open with « ⚠️ ». Until 23 December 2026 the model's did too, so a mail
+    // it repeated (« Votre compte est bloqué ») read on the phone as one of them.
+    for block in &mut display.blocks {
+        if let Block::Text(text) = block
+            && text.tone.take().is_some()
+        {
+            let label = text.label.take();
+            let label = label.map_or(String::new(), |label| format!(" : {label}"));
+            text.label = Some(format!("Avertissement du modèle{label}"));
+        }
+    }
+    let marks: Vec<String> = answer
+        .reads
+        .iter()
+        .enumerate()
+        .map(|(index, read)| {
+            let unit = display.blocks.get(index).is_some_and(has_unit);
+            format!("({})", origin(read.as_deref(), named, unit))
+        })
+        .collect();
+    let room = max.saturating_sub(size(&head));
+    head + &write(&display, zone, room, plain, &marks)
+}
+
+/// Whether a unit stands in `block`. The page says it the same way (`hasUnit` in `display.tsx`).
+fn has_unit(block: &Block) -> bool {
+    match block {
+        Block::List(list) => list.items.iter().any(|item| item.unit.is_some()),
+        Block::Table(table) => table.columns.iter().any(|column| column.unit.is_some()),
+        Block::Chart(chart) => chart.unit.is_some(),
+        Block::Text(_) | Block::Drawing(_) => false,
+    }
 }
 
 /// The same for data nobody laid out ([`super::of_data`]), whose texts are kept letter for letter:
 /// without its marks, « 2**3 » reads « 23 ».
 pub fn literal_text(display: &Display, zone: &dyn Zone, max: usize) -> String {
-    write(display, zone, max, str::to_owned)
+    write(display, zone, max, str::to_owned, &[])
 }
 
 /// How the text of a block is written: without its marks, or as it is.
 type Marks = fn(&str) -> String;
 
-fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks) -> String {
+/// `ends` closes each block with a line of its own, when there is one for it.
+fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks, ends: &[String]) -> String {
     let mut out = Out {
         text: String::new(),
         left: max,
@@ -34,7 +85,11 @@ fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks) -> String
     let mut blocks = display
         .blocks
         .iter()
-        .map(|block| lines(block, zone, marks))
+        .enumerate()
+        .map(|(index, block)| Lines {
+            end: ends.get(index).map(|end| format!("\n{end}")),
+            ..lines(block, zone, marks)
+        })
         .collect::<Vec<_>>();
     let head: Vec<String> = [&display.title, &display.summary]
         .into_iter()
@@ -46,7 +101,7 @@ fn write(display: &Display, zone: &dyn Zone, max: usize, marks: Marks) -> String
             0,
             Lines {
                 head: head.join("\n"),
-                entries: vec![],
+                ..Lines::default()
             },
         );
     }
@@ -74,9 +129,12 @@ fn size(text: &str) -> usize {
 }
 
 /// A block as text: what stands first, then entries that are counted when they do not fit.
+#[derive(Default)]
 struct Lines {
     head: String,
     entries: Vec<String>,
+    /// Its last line, written even when entries had to be counted.
+    end: Option<String>,
 }
 
 struct Out {
@@ -100,7 +158,8 @@ impl Out {
     /// Write `block`, keeping `reserve` units; false when a part of it had to be left out for
     /// want of room, after which nothing else fits either.
     fn block(&mut self, block: &Lines, apart: bool, reserve: usize) -> bool {
-        let room = self.left.saturating_sub(reserve);
+        let end = block.end.as_deref().unwrap_or_default();
+        let room = self.left.saturating_sub(reserve + size(end));
         let gap = if apart { "\n\n" } else { "" };
         let mut written = format!("{gap}{}", block.head);
         if size(&written) > room {
@@ -117,6 +176,7 @@ impl Out {
             }
             if keep > 0 {
                 cut.push('…');
+                cut.push_str(end);
                 self.push(&cut);
             }
             return false;
@@ -135,11 +195,13 @@ impl Out {
             let fits = size(&written) + size(&line) + tail <= room;
             if !fits || index == most {
                 written.push_str(&others(total - index));
+                written.push_str(end);
                 self.push(&written);
                 return fits;
             }
             written.push_str(&line);
         }
+        written.push_str(end);
         self.push(&written);
         true
     }
@@ -163,7 +225,7 @@ fn lines(block: &Block, zone: &dyn Zone, marks: Marks) -> Lines {
             };
             Lines {
                 head: format!("{label}{body}"),
-                entries: vec![],
+                ..Lines::default()
             }
         }
         Block::List(list) => {
@@ -242,7 +304,7 @@ fn lines(block: &Block, zone: &dyn Zone, marks: Marks) -> Lines {
             let label = drawing.label.as_deref().unwrap_or("Dessin");
             Lines {
                 head: format!("{label} : {}", drawing.alt),
-                entries: vec![],
+                ..Lines::default()
             }
         }
     }
@@ -254,12 +316,13 @@ fn block_of(label: Option<&str>, entries: Vec<String>) -> Lines {
         let gap = if label.is_empty() { "" } else { "\n" };
         return Lines {
             head: format!("{label}{gap}Rien."),
-            entries,
+            ..Lines::default()
         };
     }
     Lines {
         head: label.to_owned(),
         entries,
+        end: None,
     }
 }
 

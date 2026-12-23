@@ -109,7 +109,7 @@ fn lookup(core: &HostCore, id: &str, server: &str, name: &str) -> Lookup {
 
 /// What the engine records of a refusal, with its kind: withheld (a grant, a rule, the
 /// ceiling), unreachable (the server, the rules), or a request the host does not send.
-fn failure(refusal: &UnattendedRefusal) -> ToolFailure {
+pub(crate) fn failure(refusal: &UnattendedRefusal) -> ToolFailure {
     let reason = reason(refusal);
     match refusal {
         UnattendedRefusal::NotAdmitted
@@ -371,70 +371,73 @@ pub(crate) fn agent_step_fetch(
     })))
 }
 
+/// What the caller is told of a call the written rules withhold.
+fn withheld(withheld: Withheld) -> ToolFailure {
+    match withheld {
+        Withheld::Refused(reason) | Withheld::NoRule(reason) => ToolFailure::Refused(reason),
+        Withheld::Unreadable => {
+            ToolFailure::Unavailable("the permission rules could not be read".into())
+        }
+    }
+}
+
+/// Whether the outside tool `wire` could be called now with `args`, nobody watching: granted to
+/// `persona` by the exact pair, and covered by a written `allow` rule. Nothing is called.
+pub(crate) async fn may_call_mcp(
+    core: &Arc<HostCore>,
+    persona: &Persona,
+    server: &str,
+    name: &str,
+    wire: &str,
+    args: &Value,
+) -> Result<(), ToolFailure> {
+    if !matches!(
+        lookup(core, persona.id(), server, name),
+        Lookup::Granted(..)
+    ) {
+        return Err(ToolFailure::Refused(
+            "the persona is not granted this exact tool now".into(),
+        ));
+    }
+    may_call_alone(core, persona, wire, args).await
+}
+
+/// Whether a written `allow` rule covers a call of `tool` with `args`, nobody watching. The rules
+/// alone: the caller has checked that `persona` holds the tool. Nothing is called.
+pub(crate) async fn may_call_alone(
+    core: &Arc<HostCore>,
+    persona: &Persona,
+    tool: &str,
+    args: &Value,
+) -> Result<(), ToolFailure> {
+    match decide_unattended(core, persona, "check", (tool, args, None)).await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(ToolFailure::Refused("no written rule allows it".into())),
+        Err(refusal) => Err(withheld(refusal)),
+    }
+}
+
+/// Whether the native tool `request` names could be called now. Nothing is called.
+pub(crate) async fn may_call_native(
+    core: &Arc<HostCore>,
+    request: &ToolRequest,
+) -> Result<(), ToolFailure> {
+    prepare_native(core, request, true).await.map(|_| ())
+}
+
 /// Calls the native tool `request` names once, if every check allows it now.
-async fn call_native(
+pub(crate) async fn call_native(
     core: &Arc<HostCore>,
     request: &ToolRequest,
 ) -> Result<TextAnswer, ToolFailure> {
     let refused = |reason: &str| ToolFailure::Refused(reason.into());
-    let tool = native_tool(&request.name)
-        .ok_or_else(|| refused("a workflow step calls no such native tool"))?;
-    let persona = native_holder(core, &request.persona, &request.name)
-        .ok_or_else(|| refused("the persona does not hold this native tool now"))?;
-    let (Some(root), Some(files)) = (core.roots.get(&persona), core.files.get(&persona).cloned())
-    else {
-        return Err(refused("the persona has no working folder"));
-    };
-    let mut args = Value::Object(request.arguments.clone());
-    let target = FILE_TOOLS
-        .contains(&request.name.as_str())
-        .then(|| {
-            let spelled = match args.get("path").and_then(Value::as_str) {
-                Some(path) => path.to_owned(),
-                None if request.name == "read" => return None,
-                None => root.to_string_lossy().into_owned(),
-            };
-            let cx = FloorContext {
-                workspace: root.clone(),
-                home: std::env::var_os("HOME").map(PathBuf::from),
-                ..FloorContext::default()
-            };
-            floor::resolve_path(&spelled, &cx)
-                .filter(|path| request.name != "read" || !path.is_dir())
-        })
-        .flatten();
-    let call = NativeCall {
-        core,
-        request,
-        files,
-        args: args.clone(),
-        target,
-    };
-    let persona = call.gate(GatePoint::Admission)?;
-    let tool = if request.name == "fetch" {
-        // Decided for each request it makes, the first included.
-        Box::new(FetchTool::guarded(Arc::new(WrittenRules {
-            core: Arc::clone(core),
-            persona,
-            requester: request.requester.clone(),
-            held: true,
-        })))
-    } else {
-        let decided = (request.name.as_str(), &call.args, call.target.as_deref());
-        decide_unattended(core, &persona, &request.requester, decided)
-            .await
-            .map_err(|withheld| match withheld {
-                Withheld::Refused(reason) | Withheld::NoRule(reason) => {
-                    ToolFailure::Refused(reason)
-                }
-                Withheld::Unreadable => {
-                    ToolFailure::Unavailable("the permission rules could not be read".into())
-                }
-            })?;
-        tool
-    };
+    let (tool, call) = prepare_native(core, request, false).await?;
     // Read again right before the call: a grant withdrawn during the decision stops it.
-    call.gate(GatePoint::Dispatch)?;
+    let root = core
+        .roots
+        .get(&call.gate(GatePoint::Dispatch)?)
+        .ok_or_else(|| refused("the persona has no working folder"))?;
+    let mut args = call.args.clone();
     // The tool opens the path that was judged, not the spelling, and checks again that it lies in
     // the only folder it is given.
     if let Some(target) = &call.target {
@@ -473,6 +476,72 @@ async fn call_native(
             })
         }
     }
+}
+
+/// The native tool `request` names and its judged call, once every check but the last allows it.
+/// A `fetch` judges its addresses itself as it goes; `asking` judges the first one now.
+async fn prepare_native<'a>(
+    core: &'a Arc<HostCore>,
+    request: &'a ToolRequest,
+    asking: bool,
+) -> Result<(Box<dyn Tool>, NativeCall<'a>), ToolFailure> {
+    let refused = |reason: &str| ToolFailure::Refused(reason.into());
+    let tool = native_tool(&request.name)
+        .ok_or_else(|| refused("a workflow step calls no such native tool"))?;
+    let persona = native_holder(core, &request.persona, &request.name)
+        .ok_or_else(|| refused("the persona does not hold this native tool now"))?;
+    let (Some(root), Some(files)) = (core.roots.get(&persona), core.files.get(&persona).cloned())
+    else {
+        return Err(refused("the persona has no working folder"));
+    };
+    let args = Value::Object(request.arguments.clone());
+    let target = FILE_TOOLS
+        .contains(&request.name.as_str())
+        .then(|| {
+            let spelled = match args.get("path").and_then(Value::as_str) {
+                Some(path) => path.to_owned(),
+                None if request.name == "read" => return None,
+                None => root.to_string_lossy().into_owned(),
+            };
+            let cx = FloorContext {
+                workspace: root.clone(),
+                home: std::env::var_os("HOME").map(PathBuf::from),
+                ..FloorContext::default()
+            };
+            floor::resolve_path(&spelled, &cx)
+                .filter(|path| request.name != "read" || !path.is_dir())
+        })
+        .flatten();
+    let call = NativeCall {
+        core,
+        request,
+        files,
+        args,
+        target,
+    };
+    let persona = call.gate(GatePoint::Admission)?;
+    let tool = if request.name == "fetch" {
+        // Decided for each request it makes, the first included; whoever only asks is told now.
+        if asking {
+            let first = json!({"url": call.args["url"]});
+            decide_unattended(core, &persona, &request.requester, ("fetch", &first, None))
+                .await
+                .map_err(withheld)?;
+        }
+        Box::new(FetchTool::guarded(Arc::new(WrittenRules {
+            core: Arc::clone(core),
+            persona,
+            requester: request.requester.clone(),
+            held: true,
+        })))
+    } else {
+        let decided = (request.name.as_str(), &call.args, call.target.as_deref());
+        decide_unattended(core, &persona, &request.requester, decided)
+            .await
+            .map_err(withheld)?;
+        tool
+    };
+    Ok((tool, call))
 }
 
 /// A native result as a step reads it. A picture, or a page that sends to another site, comes with

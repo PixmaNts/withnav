@@ -44,6 +44,27 @@ requests land in `develop`.
   fewer beside the chat; on a narrow one they stay one list. The first ones to answer make the top of the
   columns, and a card keeps its column as long as their number does not change.
 
+- Bosco: the Coordinator draws its answers in the conversation, by itself or when asked: charts, tables,
+  lists, drawings. Bosco takes the figures itself from what was read for the request. The answer opens
+  with its author and its model, and each block says whether its values were read by Bosco or given by
+  the model, never both in one block. Words Bosco takes from outside are drawn as a quotation; a
+  warning written by the model is named as the model's and does not look like one of Bosco's. Only
+  Bosco's own reads, and the MCP tools whose server declares them read-only, can fill a figure. On
+  Telegram the same answer is text. New group « Réponses dessinées » in Personas; a Coordinator whose definition file
+  already exists is not granted it by itself: tick it once.
+- Bosco: « Garde ça », under a drawn answer or said in the conversation, keeps it on Aujourd'hui or on a
+  page of its own, in one of three ways: as it is, recomputed (the same reads, no model and none of its
+  words but a unit such as €, said to be its own; the box says what disappears) or asked again (the same reads, then up to five calls to the
+  model, every hour, day or week). Bosco proposes the one that fits and says why another is closed. A
+  read is made again only under a rule that always allows it; an MCP tool also needs its server to
+  declare it read-only, and is no longer called once that server or its declaration changed.
+  « Actualiser » replaces the whole answer, or leaves it with its date and the reason. That date is the
+  one of the figures, not of the day the answer was kept. One that can no longer be read is named and
+  can be removed. A kept answer can be renamed, moved and removed. On a
+  phone, the first page of its own moves Administration under « Plus ».
+- Bosco: `GET`, `POST`, `PATCH` and `DELETE /api/v1/displays`, and their `offer` and `refresh`. A mission
+  that asks a kept answer again carries `display_id`.
+
 ### Changed
 
 - Bosco, conversations: the questions about a call that repeats and about one that no rule covers are asked

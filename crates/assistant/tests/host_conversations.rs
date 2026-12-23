@@ -3790,6 +3790,7 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     assert_eq!(
         names,
         [
+            "display-authoring",
             "persona-authoring",
             "workflow-authoring",
             "workflow-steps",
@@ -6100,8 +6101,10 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
 /// tools and the engine's four reads and two writes.
-const COORDINATOR_OFFERED: [&str; 14] = [
+const COORDINATOR_OFFERED: [&str; 16] = [
     "cards_read",
+    "display",
+    "display_keep",
     "edit",
     "glob",
     "grep",
@@ -6546,7 +6549,8 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
     host.personas.close().await;
 }
 
-/// Every permission rule of the shared store, revoked ones included.
+/// Every permission rule of the shared store, revoked ones included, but the one Bosco ships for
+/// its own drawings.
 fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
     withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
         .unwrap()
@@ -6555,6 +6559,9 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
             scope: None,
         })
         .unwrap()
+        .into_iter()
+        .filter(|rule| rule.action != "display*")
+        .collect()
 }
 
 impl Host {
@@ -9724,7 +9731,9 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
 
     let listed = host.rights().await;
     let rules = listed["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 1, "{listed}");
+    // Newest first; the last one is Bosco's own, for its drawings.
+    assert_eq!(rules.len(), 2, "{listed}");
+    assert_eq!(rules[1]["action"], "display*");
     let rule = &rules[0];
     assert_eq!(rule["action"], "write");
     assert!(
@@ -9761,7 +9770,9 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         host.withdraw_rule(rule).await.status(),
         StatusCode::NOT_FOUND
     );
-    assert_eq!(host.rights().await["rules"], json!([]));
+    let left = host.rights().await["rules"].as_array().unwrap().clone();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["action"], "display*");
     let again = host.turn("coordinator", &id, &said).await;
     assert_eq!(
         payloads(&again, "permission.requested").len(),

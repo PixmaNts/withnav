@@ -31,6 +31,7 @@ pub mod delegation;
 pub mod demo_home;
 pub mod dirs;
 pub mod disk;
+pub mod displays;
 pub mod engine_tools;
 pub mod grants;
 pub mod health;

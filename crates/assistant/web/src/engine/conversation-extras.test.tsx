@@ -162,7 +162,7 @@ describe("images in a persona's conversation", () => {
     expect(sendButton().disabled).toBe(false)
   })
 
-  it("says after the answer which pictures the model was not shown, again only when it saw them meanwhile", async () => {
+  it("says after the answer which pictures the model was not shown, each time the host names them", async () => {
     const missed = (id: string, name: string, reason: string) => ({ attachment_id: id, name, reason })
     const answer = (seq: number, turn: string, images?: unknown[]) =>
       event(seq, "llm.response", { turn_id: turn, step_id: `s${seq}`, message: { text: `Réponse ${seq}` }, ...(images ? { images_not_sent: images } : {}) })
@@ -172,14 +172,14 @@ describe("images in a persona's conversation", () => {
         event(1, "turn.start", { turn_id: "t1", task_id: "k" }),
         answer(2, "t1", blind),
         event(3, "turn.end", { turn_id: "t1", outcome: "done" }),
-        // Announced again after a resume: the owner already read it above.
+        // Named again after a resume: it may have been shown just before, which nothing says.
         event(4, "session.bypass", { enabled: false, by: "system:resume" }),
         event(5, "turn.start", { turn_id: "t2", task_id: "l" }),
         answer(6, "t2", [...blind, missed("a", "a.png", "support_unknown"), missed("b", "", "support_unknown"), missed("c", "c.png", "request_limit"), missed("d", "d.png", "unavailable")]),
         event(7, "turn.end", { turn_id: "t2", outcome: "done" }),
         event(8, "turn.start", { turn_id: "t3", task_id: "m" }),
         answer(9, "t3"),
-        // Named again with no restart in between: the model had been shown it meanwhile.
+        // Named again with no resume in between: the model had been shown it meanwhile.
         answer(10, "t3", blind),
         event(11, "turn.end", { turn_id: "t3", outcome: "done" }),
       ].join(""),
@@ -192,6 +192,7 @@ describe("images in a persona's conversation", () => {
       "Réponse 2",
       BLIND,
       "Réponse 6",
+      BLIND,
       "Le modèle n’a pas vu « a.png » et une image sans nom : ses réglages ne disent pas s’il lit les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles : Bosco essaiera de les lui envoyer à votre prochain message. Sinon, choisissez un modèle qui les lit.",
       "Le modèle n’a pas vu « c.png » : cette conversation porte trop d’images, et les plus récentes passent d’abord. Joignez de nouveau celles dont il a besoin.",
       "Le modèle n’a pas vu « d.png » : Bosco n’a pas pu la relire. Joignez-la de nouveau.",

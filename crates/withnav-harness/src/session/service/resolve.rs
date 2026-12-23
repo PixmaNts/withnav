@@ -406,6 +406,11 @@ impl Service {
         let mut resolved = resolved;
         resolved.model.context_window = Some(snapshot.bounds.context_window);
         resolved.model.max_input_tokens = snapshot.bounds.max_input_tokens;
+        // Today's output limit may not fit the window the conversation had either: it opens
+        // without one, and its turns are refused until the settings leave room.
+        if resumed.is_some() && settings_limits(alias, &snapshot, &resolved).is_err() {
+            resolved.model.max_output_tokens = None;
+        }
         let recorded = (!snapshot.provenance.images.is_empty())
             .then_some(snapshot.images)
             .flatten();

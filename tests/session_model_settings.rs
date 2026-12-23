@@ -407,6 +407,34 @@ async fn impossible_limits_never_keep_a_conversation_closed() {
     assert_eq!(end(&events)["outcome"], "done");
 }
 
+// Given a conversation that took a small window while it was open, then stopped
+// When its model is given limits that leave no room, whose output does not fit the window it had
+//   either
+// Then it still opens; the turn is refused with the reason and, the limits corrected, the next answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn impossible_limits_do_not_close_a_conversation_on_a_small_window() {
+    let provider = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
+    let env = env(&provider, 128_000);
+    let id = env
+        .state
+        .create_session(&env.ws, None, false)
+        .await
+        .unwrap();
+    limits(&env.models, (20_000, 1_000, 0));
+    turn(&env.state, id, "hello").await;
+    env.state.close_session(id).await.unwrap();
+    limits(&env.models, (128_000, 24_000, 5_000));
+
+    resume(&env, id).await;
+    let events = turn(&env.state, id, "hello again").await;
+    let why = end(&events)["error"]["message"].as_str().unwrap();
+    assert!(why.contains("leaves no room for input"), "{why}");
+    limits(&env.models, (64_000, 2_000, 0));
+    let events = turn(&env.state, id, "and now").await;
+    assert_eq!(end(&events)["outcome"], "done");
+    assert_eq!(body(&provider, 1)["max_tokens"], 2_000);
+}
+
 // Given an open conversation on a model whose provider lists nothing
 // When the model's window is removed from models.json and its output limit changed
 // Then the next turn keeps the window it had and takes the new limit

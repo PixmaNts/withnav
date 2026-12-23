@@ -268,12 +268,20 @@ pub(super) fn session_problem(error: ServerError) -> Response {
             return problem::internal();
         }
     };
+    // The page leads to this field; the message is `nav`'s own and names a file to edit.
+    let path = match &error {
+        ServerError::NoContextWindow { alias, .. }
+        | ServerError::ImpossibleBudget { alias, .. } => {
+            format!("/models/{alias}/context_window")
+        }
+        _ => String::new(),
+    };
     problem::problem(
         status,
         code,
         vec![assistant_api::web::Diagnostic {
             code: code.to_owned(),
-            path: String::new(),
+            path,
             step_id: None,
             message: error.to_string(),
         }],

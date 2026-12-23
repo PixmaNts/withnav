@@ -5,6 +5,7 @@
 # Get started
 
 - [Install Bosco](install.md)
+- [Install Bosco on NixOS](nixos.md)
 - [Open Bosco in a browser](devices.md)
 - [Sign in with a password](sign-in.md)
 - [Put Bosco behind an HTTPS proxy](behind-a-proxy.md)

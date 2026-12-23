@@ -4,7 +4,7 @@ import { ArrowRightIcon, CheckCircleIcon, CheckIcon } from "@phosphor-icons/reac
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { H2, Observed, Pill, plural } from "../ui"
-import { EngineError, finishTask, finishable, type CardChoice, type EngineCard, type EngineTask } from "./api"
+import { EngineError, finishTask, finishable, reasonOf, type CardChoice, type EngineCard, type EngineTask } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
@@ -12,7 +12,7 @@ import { showWork } from "./work"
 import { useReminders } from "./reminders"
 import { NoticeCard } from "./reminder-views"
 
-const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
+const describe = (e: unknown) => reasonOf(e)
 const dateTimeFr = (iso: string | undefined) => {
   if (!iso) return null
   const d = new Date(iso)

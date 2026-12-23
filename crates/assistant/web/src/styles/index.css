@@ -78,7 +78,9 @@
 /* Mobile baseline (Emil's mobile-native) and native-first defaults (Modern Web Guidance). */
 @layer base {
   /* The page itself never scrolls: the app shell fills the viewport and its main panel is the one scroll container. */
-  html, body { height: 100%; overflow: hidden; }
+  html, body { height: 100%; }
+  /* Only the shell, and the frame of the notice, scroll by themselves; any other screen is taller than a small window. */
+  html:has(.wn-shell, .wn-open), html:has(.wn-shell, .wn-open) body { overflow: hidden; }
   html {
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;

@@ -344,3 +344,28 @@ fn health_says_whether_the_channel_is_enabled_and_running() {
     drop(mark);
     assert_eq!(read()["running"], false);
 }
+
+// Given a mark whose open file is also held by a process started meanwhile
+// When the host releases it
+// Then the health no longer reads it as running, though that process still holds the file
+#[cfg(target_os = "linux")]
+#[test]
+fn a_released_mark_is_not_kept_up_by_a_process_that_inherited_it() {
+    use std::os::fd::BorrowedFd;
+    let root = tempfile::tempdir().unwrap();
+    let mark = assistant::health::mark_authentication_off(root.path()).unwrap();
+    let path = root.path().join("authentication-off.lock");
+    let inherited = std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .find(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == path))
+        .and_then(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .unwrap();
+    let _inherited = unsafe { BorrowedFd::borrow_raw(inherited) }
+        .try_clone_to_owned()
+        .unwrap();
+    let off = || assistant::health::authentication_off(root.path(), root.path());
+    assert!(off());
+    drop(mark);
+    assert!(!off());
+}

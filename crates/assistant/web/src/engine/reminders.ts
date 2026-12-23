@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react"
-import { EngineError, listNotices, listTimers, type EngineNotice, type EngineTimer } from "./api"
+import { EngineError, listNotices, listTimers, reasonOf, type EngineNotice, type EngineTimer } from "./api"
 
 /**
  * The page's one read of the reminders: active timers and unread notices, shared by Aujourd'hui, Travail and the
@@ -41,7 +41,7 @@ export function refreshReminders(): Promise<void> {
       emit({ timers, notices: onePerTimer(notices), at: new Date(), error: null })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { signedOut(); return }
-      emit({ ...state, error: e instanceof EngineError ? e.code ?? e.message : String(e) })
+      emit({ ...state, error: reasonOf(e) })
     } finally {
       inflight = null
       schedule()

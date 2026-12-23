@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { Pill } from "../ui"
-import { EngineError, createMission, listMissions, stopMission, type EngineMission, type NewMission } from "./api"
+import { EngineError, createMission, listMissions, stopMission, reasonOf, type EngineMission, type NewMission } from "./api"
 import { PersonaAvatar, nameOf } from "./persona"
 import { AFTER_DUE_MS, REMINDERS_POLL_MS } from "./reminders"
 import { atFr, durationFr, everyFr, inFr, timingOfValue, TimingFields, type TimingValue } from "./reminder-views"
@@ -39,7 +39,7 @@ export function refreshMissions(): Promise<void> {
       emit({ missions: await listMissions(), at: new Date(), error: null })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { signedOut(); return }
-      emit({ ...state, error: e instanceof EngineError ? e.code ?? e.message : String(e) })
+      emit({ ...state, error: reasonOf(e) })
     } finally {
       inflight = null
       if (timer) clearTimeout(timer)
@@ -67,7 +67,7 @@ export function useMissionsPolling(onSignedOut: () => void) {
 const SCHEDULE_FR: Record<string, string> = { active: "Programmée", done: "Programme terminé", stopped: "Arrêtée" }
 const LAST_TONE: Record<string, "ok" | "warn" | "bad" | undefined> = { done: "ok", blocked: "warn", failure: "bad", cancelled: "warn" }
 
-const say = (e: unknown) => (e instanceof EngineError ? e.code ?? e.message : String(e))
+const say = (e: unknown) => reasonOf(e)
 
 /** The French field name for a refused path. */
 const FIELD_FR: Record<string, string> = { persona: "Persona", goal: "But", title: "Titre", in_minutes: "Quand", at: "Quand", every_minutes: "Quand" }

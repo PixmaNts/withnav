@@ -1,5 +1,8 @@
 /** Translate only the fixed turn diagnostics the host returns; preserve all other reasons verbatim. */
 export function turnFailureFr(reason: string): string {
+  if (reason.startsWith("the conversation outgrew the model's context window")) {
+    return "La conversation ne tient plus dans le contexte du modèle. Commencez-en une nouvelle, choisissez un modèle au contexte plus grand, ou corrigez sa taille dans Administration › Modèles."
+  }
   switch (reason) {
     case "The model provider's quota is exhausted.":
       return "Quota du fournisseur épuisé. Choisissez un autre modèle pour ce persona ou attendez le renouvellement du quota."

@@ -51,7 +51,7 @@ What may surprise you in version 0.12.0, and what to do instead.
 **Backups are on the same disk as Bosco.**\
 → Copy them elsewhere, and the vault key separately.
 
-**The `pair` commands shown by the program and the page forget `--home`.** As they are, they answer `run serve first`.\
+**The `pair` command the program writes in its log forgets `--home`.** As it is, it answers `run serve first`.\
 → Use the one on [this page](devices.md#the-first-browser).
 
 **The webhook source works only on `127.0.0.1`.** You cannot use it together with direct access from a phone.\

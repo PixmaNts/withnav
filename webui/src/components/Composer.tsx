@@ -71,7 +71,8 @@ interface Props {
   serverCommands: CommandInfo[];
   /** Everything when absent (nav web). */
   capabilities?: Partial<ComposerCapabilities>;
-  error: string | null;
+  /** What the last attempt was refused for; a node when the product offers a way to put it right. */
+  error: ReactNode;
   /** Shown above the message: why it cannot go, or what to know before sending it. */
   notice?: ReactNode;
   /** Send is held back; `notice` says why. */

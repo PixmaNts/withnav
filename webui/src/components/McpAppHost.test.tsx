@@ -91,13 +91,13 @@ describe("a tool call of the app", () => {
     const { mcpCall, replies, call } = await open();
     await call(1);
     const question = card()!;
-    expect(question.getAttribute("aria-label")).toBe("Permission: the app of draw wants to use save");
+    expect(question.getAttribute("aria-label")).toBe("Permission: the draw app wants to use save");
     expect(question.textContent).toContain("draw");
     expect(question.textContent).toContain("no permission rule covers this call");
     expect(question.querySelector(".preview")!.textContent).toBe('{\n  "x": 1\n}');
-    expect([...question.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Once", "For this tool while this app is open", "Reject"]);
+    expect([...question.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Allow once", "For this tool while this app is open", "Reject"]);
     expect(replies).toEqual([]);
-    await press("Once");
+    await press("Allow once");
     expect(card()).toBeNull();
     expect(replies).toEqual([{ jsonrpc: "2.0", id: 1, result: { ran: "save" } }]);
     // The next call of the same tool asks again.
@@ -148,7 +148,7 @@ describe("a tool call of the app", () => {
     expect(replies.find((r) => r.id === 3)?.result).toBeDefined();
     await press("Reject");
     expect(card()!.getAttribute("aria-label")).toContain("second");
-    await press("Once");
+    await press("Allow once");
     expect(card()).toBeNull();
     expect(replies.find((r) => r.id === 2)?.result).toEqual({ ran: "second" });
   });
@@ -160,7 +160,7 @@ describe("a tool call of the app", () => {
     await act(async () => host.querySelector<HTMLElement>('[aria-label="Reload MCP App"]')!.click());
     expect(card()).toBeNull();
     expect(replies.map((r) => r.error)).toEqual([REFUSED, REFUSED]);
-    expect(approvals(mcpCall).slice(2)).toEqual([["save", "refused"], ["save", "refused"]]);
+    expect(approvals(mcpCall).slice(2)).toEqual([["save", "closed"], ["save", "closed"]]);
   });
 
   it("refuses a call whose question comes back after the app closed", async () => {
@@ -172,15 +172,15 @@ describe("a tool call of the app", () => {
     root = undefined;
     await act(async () => answer(asks()));
     expect(replies).toEqual([{ jsonrpc: "2.0", id: 1, error: REFUSED }]);
-    expect(approvals(mcpCall)).toEqual([["save", undefined], ["save", "refused"]]);
+    expect(approvals(mcpCall)).toEqual([["save", undefined], ["save", "closed"]]);
   });
 
   it("passes on a refusal of the server without a question", async () => {
     const { mcpCall, replies, call } = await open();
-    mcpCall.mockRejectedValue(new HttpError(403, "denied by the permission rule mcp__draw__save *", "mcp_permission_denied"));
+    mcpCall.mockRejectedValue(new HttpError(403, "Denied by your rule mcp__draw__save *", "mcp_permission_denied"));
     await call(1);
     expect(card()).toBeNull();
-    expect(replies[0]?.error).toEqual({ code: -32000, message: "denied by the permission rule mcp__draw__save *" });
+    expect(replies[0]?.error).toEqual({ code: -32000, message: "Denied by your rule mcp__draw__save *" });
     expect(mcpCall).toHaveBeenCalledTimes(1);
   });
 
@@ -191,9 +191,9 @@ describe("a tool call of the app", () => {
     await call(2);
     // On a button, a key typed in the app when the question appears would answer it.
     expect(document.activeElement).toBe(card());
-    await press("Once");
+    await press("Allow once");
     expect(document.activeElement).toBe(card());
-    await press("Once");
+    await press("Allow once");
     expect(document.activeElement).toBe(frame());
   });
 
@@ -224,8 +224,8 @@ describe("a tool call of the app", () => {
     const { call, frame, mcpCall } = await open(descriptor({ html: undefined, url: "http://127.0.0.1:9/app" }));
     expect(frame().getAttribute("src")).toBe("http://127.0.0.1:9/app");
     await call(1);
-    expect(answers()).toEqual(["Once", "Reject"]);
-    await press("Once");
+    expect(answers()).toEqual(["Allow once", "Reject"]);
+    await press("Allow once");
     await call(2);
     expect(card()).not.toBeNull();
     expect(approvals(mcpCall)).toEqual([["save", undefined], ["save", "once"], ["save", undefined]]);
@@ -235,14 +235,14 @@ describe("a tool call of the app", () => {
     const read = vi.spyOn(api, "mcpResource").mockResolvedValue({ uri: "ui://draw/app", mime_type: "text/html", text: "<p>one</p>" });
     const { call, attach, frame } = await open(descriptor({ html: undefined, resourceUri: "ui://draw/app", url: "http://127.0.0.1:9/app" }));
     await call(1);
-    expect(answers()).toEqual(["Once", OPEN, "Reject"]);
+    expect(answers()).toEqual(["Allow once", OPEN, "Reject"]);
     await press(OPEN);
     read.mockRejectedValue(new Error("gone"));
     await act(async () => host.querySelector<HTMLElement>('[aria-label="Reload MCP App"]')!.click());
     expect(frame().getAttribute("src")).toBe("http://127.0.0.1:9/app");
     attach();
     await call(2);
-    expect(answers()).toEqual(["Once", "Reject"]);
+    expect(answers()).toEqual(["Allow once", "Reject"]);
   });
 
   it("wraps a long tool name instead of cutting it", async () => {
@@ -268,7 +268,7 @@ describe("a tool call of the app", () => {
     expect(replies.map((r) => r.id)).toEqual([1]);
     await load();
     expect(card()).toBeNull();
-    expect(approvals(mcpCall).at(-1)).toEqual(["delete", "refused"]);
+    expect(approvals(mcpCall).at(-1)).toEqual(["delete", "closed"]);
     await act(async () => answered({ secret: 1 }));
     // The page that asked is gone: the new one hears nothing meant for it.
     expect(replies.map((r) => r.id)).toEqual([1]);
@@ -300,19 +300,19 @@ describe("a tool call of the app", () => {
     const disabled = () => [...card()!.querySelectorAll("button")].map((b) => b.disabled);
     expect(disabled()).toEqual([true, true, true]);
     await elapse(499);
-    await act(async () => buttonOf("Once").click());
+    await act(async () => buttonOf("Allow once").click());
     expect(replies).toEqual([]);
-    await press("Once");
+    await press("Allow once");
     // The second click of a double click lands on the next question, drawn at the same place.
     expect(card()!.getAttribute("aria-label")).toContain("delete");
     expect(disabled()).toEqual([true, true, true]);
-    await act(async () => buttonOf("Once").click());
+    await act(async () => buttonOf("Allow once").click());
     await elapse(499);
-    await act(async () => buttonOf("Once").click());
+    await act(async () => buttonOf("Allow once").click());
     expect(replies.map((r) => r.id)).toEqual([1]);
     await elapse(1);
     expect(disabled()).toEqual([false, false, false]);
-    await act(async () => buttonOf("Once").click());
+    await act(async () => buttonOf("Allow once").click());
     expect(replies.map((r) => r.id)).toEqual([1, 2]);
   });
 
@@ -356,8 +356,8 @@ describe("a tool call of the app", () => {
       box.focus();
       await call(1);
       expect(document.activeElement).toBe(box);
-      expect(status.textContent).toBe("Permission: the app of draw wants to use save");
-      await press("Once");
+      expect(status.textContent).toBe("Permission: the draw app wants to use save");
+      await press("Allow once");
       expect(document.activeElement).toBe(box);
       expect(status.textContent).toBe("");
       // Nowhere: the question takes it, and nothing is said twice.
@@ -380,7 +380,7 @@ describe("a tool call of the app", () => {
     expect(approvals(mcpCall).filter((c) => c[1] === "refused")).toEqual([["save", "refused"], ["save", "refused"]]);
     expect(card()!.getAttribute("aria-label")).toContain("other");
     // Nothing is remembered: the tool asks again.
-    await press("Once");
+    await press("Allow once");
     await call(4);
     expect(card()!.getAttribute("aria-label")).toContain("save");
   });

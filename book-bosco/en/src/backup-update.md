@@ -2,7 +2,7 @@
 
 ## Back up
 
-Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in **« Administration »** (administration), **« Réglages »** (settings), **« Sauvegarde »** (backup).
+Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in **« Administration »** (administration), **« Réglages »** (settings), **« Sauvegardes »** (backups).
 
 **« Sauvegarder maintenant »** (back up now) makes one right away. Only the automatic copies are erased over time.
 
@@ -71,6 +71,13 @@ An HTTP source, or a workflow that reads a mailbox, may handle a second time wha
 
 Keep `~/bosco-before` until everything works. Never run both folders at the same time.
 
+Your old backups are still in it. Before you delete it, move them:
+
+```sh
+mkdir -p -m 700 ~/bosco-home/backups
+mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
+```
+
 ## Restore on a new machine
 
 1. Stop Bosco of the old machine, if it still works: both would answer the same Telegram bot. Then download and check the archive, steps 1 and 2 of the [installation](install.md).
@@ -100,6 +107,12 @@ Keep `~/bosco-before` until everything works. Never run both folders at the same
 3. Click the **« Installer »** (install) button followed by the version number.
 
 Bosco checks the signature, restarts and reloads the page. If the new version does not answer, it puts the old one back.
+
+If the machine lost power during the installation and Bosco no longer starts, put the old version back yourself. `ls ~/bosco-home/bin` lists the versions present. Replace `OLD_VERSION` with the previous one:
+
+```sh
+ln -sfn OLD_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
+```
 
 The page looks for a new version once a day and never installs anything without you. Updates are offered only if Bosco runs as a [service](install.md#4-prepare-the-service).
 

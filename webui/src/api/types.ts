@@ -178,7 +178,8 @@ export interface OpenMcpApp extends McpAppDescriptor {
 }
 
 /** The Captain's answer to a tool call an MCP App asks for. */
-export type McpAppApproval = "once" | "while_open" | "refused";
+/** `closed`: the app closed while the question waited, so the Captain decided nothing. */
+export type McpAppApproval = "once" | "while_open" | "refused" | "closed";
 
 /** The `question` of a 409 `mcp_approval_required`; `permission` is the tool's name in the rules. */
 export interface McpAppQuestion {

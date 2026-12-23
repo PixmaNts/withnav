@@ -116,6 +116,7 @@ test("budget, watchdog and question yields stay distinct", () => {
   const budget = eventView(envelope("agent.yield", { kind: "budget", question: "budget" }));
   assert.equal(budget.kind, "budget");
   assert.equal(budget.text, "Out of steps");
+  assert.equal(eventView(envelope("agent.yield", { kind: "budget", details: { limit: 500 } })).text, "Out of steps (limit: 500)");
   const watchdog = eventView(envelope("agent.yield", { kind: "watchdog", question: "No progress", details: { pause_token: token } }));
   assert.equal(watchdog.kind, "watchdog");
   assert.equal(watchdog.text, "Paused by the watchdog: No progress");

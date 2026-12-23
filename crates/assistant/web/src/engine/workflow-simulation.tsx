@@ -1,7 +1,7 @@
 import { ownerZone } from "./owner-zone"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
-import { EngineError, previewCard, type CardPreview, type EngineCard, type PreviewEvent } from "./api"
+import { EngineError, previewCard, reasonOf, type CardPreview, type EngineCard, type PreviewEvent } from "./api"
 
 /** What the offline preview shows for a pending workflow modification; it never blocks approval. */
 
@@ -88,7 +88,7 @@ function previewErrorFr(error: unknown): string {
   if (error instanceof EngineError) {
     if (error.code && PREVIEW_REFUSED[error.code]) return PREVIEW_REFUSED[error.code]
     if (error.status === 401) return "session expirée : re-pairez le navigateur pour prévisualiser."
-    return `prévisualisation indisponible (${error.code ?? error.message})`
+    return `prévisualisation indisponible (${reasonOf(error)})`
   }
   return "prévisualisation indisponible"
 }

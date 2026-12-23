@@ -432,6 +432,8 @@ impl PublicLimits {
 pub struct HostState {
     engine: Engine,
     browser_db: PathBuf,
+    /// Under this many free bytes, an internal error is one of a full disk.
+    full_below: u64,
     /// Told each time this host revokes a browser session, so open event streams check theirs.
     /// Sent where the revocation is written, not by the handler: a caller that hangs up drops it.
     revocations: Arc<tokio::sync::watch::Sender<()>>,
@@ -498,6 +500,7 @@ impl HostState {
         Ok(Self {
             engine,
             browser_db,
+            full_below: crate::disk::FULL_BELOW,
             revocations: Default::default(),
             config_dir: None,
             data_dir: None,
@@ -590,6 +593,12 @@ impl HostState {
         if let Some(backups) = self.automatic_backups() {
             backups.look().await;
         }
+    }
+
+    /// Take the disk for full under `bytes` free (tests).
+    pub fn with_full_disk_below(mut self, bytes: u64) -> Self {
+        self.full_below = bytes;
+        self
     }
 
     /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
@@ -829,6 +838,7 @@ pub fn router(state: HostState) -> Router {
         .fallback(|| async { problem::not_found() })
         // A mounted path with another method is an unclassified route too.
         .method_not_allowed_fallback(|| async { problem::not_found() })
+        .layer(from_fn_with_state(state.clone(), name_full_disk))
         .layer(middleware::from_fn(no_store_api))
         .layer(from_fn_with_state(state.clone(), known_client))
         // Outermost: a request under another name learns nothing, not even which paths exist.
@@ -837,6 +847,32 @@ pub fn router(state: HostState) -> Router {
             no_authentication::own_names_only,
         ))
         .with_state(state)
+}
+
+/// An internal error while the disk of the home is full becomes `507 disk_full`, and the journal
+/// gets the line that names it: the stores fail in many ways for that one cause, the sessions of
+/// the browsers among them, so every request ends here.
+async fn name_full_disk(State(state): State<HostState>, request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if response.status() != axum::http::StatusCode::INTERNAL_SERVER_ERROR {
+        return response;
+    }
+    let folder = state.browser_db.parent().unwrap_or(&state.browser_db);
+    if !crate::disk::is_full(folder, state.full_below) {
+        return response;
+    }
+    let sentence = crate::disk::sentence(folder);
+    tracing::error!("{sentence}");
+    problem::problem(
+        axum::http::StatusCode::INSUFFICIENT_STORAGE,
+        "disk_full",
+        vec![assistant_api::web::Diagnostic {
+            code: "disk_full".to_owned(),
+            path: String::new(),
+            step_id: None,
+            message: "the disk of Bosco is full".to_owned(),
+        }],
+    )
 }
 
 /// Any method other than the route's declared one is an unclassified route: `404 not_found`.

@@ -134,6 +134,8 @@ impl From<crate::store::StoreError> for EngineError {
     fn from(error: crate::store::StoreError) -> Self {
         match error {
             crate::store::StoreError::InUse(path) => Self::InUse(path.display().to_string()),
+            // SQLite's own words can name something else: « disk I/O error ».
+            other if other.disk_full() => Self::Store(format!("the disk is full ({other})")),
             other => Self::Store(other.to_string()),
         }
     }

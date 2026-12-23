@@ -51,20 +51,72 @@ impl FlowEffects for Effects {
                 .map_err(ApplyError)
         })
     }
-    fn instinct_unavailable(&self) {
-        self.notice(json!({"warning":"instinct unavailable"}));
+    fn audience(&self) -> Option<ulid::Ulid> {
+        self.notices().audience()
+    }
+    fn instinct_unavailable(&self, message: &str) {
+        self.notices().instinct_unavailable(message);
     }
     fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
-        self.notice(json!({"warning":"instinct rejected","status":status,"reason":reason}));
+        self.notices().instinct_rejected(status, reason);
     }
 }
 impl Effects {
+    fn notices(&self) -> Notices<'_> {
+        Notices(&self.sequencer)
+    }
+}
+
+/// The effects of a subagent's flows: none, but for what they say about Instinct, which goes to
+/// the parent's conversation since nobody reads the subagent's own.
+pub(crate) struct ChildEffects {
+    pub parent: crate::bus::sequencer::Sequencer,
+}
+impl FlowEffects for ChildEffects {
+    fn effect<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a ProposedAction,
+        _: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ApplyError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn audience(&self) -> Option<ulid::Ulid> {
+        Notices(&self.parent).audience()
+    }
+    fn instinct_unavailable(&self, message: &str) {
+        Notices(&self.parent).instinct_unavailable(message);
+    }
+    fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
+        Notices(&self.parent).instinct_rejected(status, reason);
+    }
+}
+
+/// What the clients of one conversation are told about Instinct.
+struct Notices<'a>(&'a crate::bus::sequencer::Sequencer);
+impl Notices<'_> {
+    /// Nobody once the conversation is closed: it can be opened again.
+    fn audience(&self) -> Option<ulid::Ulid> {
+        (!self.0.is_closed()).then(|| self.0.session_id())
+    }
+    fn instinct_unavailable(&self, message: &str) {
+        self.publish(message, json!({"warning":"instinct unavailable"}));
+    }
+    fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
+        let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
+        self.publish(
+            &format!("Instinct refused the request (HTTP {status}){why}"),
+            json!({"warning":"instinct rejected","status":status,"reason":reason}),
+        );
+    }
     /// Tell the Captain's clients about Instinct through a failed
     /// `command.result` named `flow_notice`, the one shape they render for it.
-    fn notice(&self, data: serde_json::Value) {
-        let _ = self.sequencer.publish(crate::bus::sequencer::Candidate::new(
+    /// Clients show `error` as the text of a failed result.
+    fn publish(&self, error: &str, data: serde_json::Value) {
+        let _ = self.0.publish(crate::bus::sequencer::Candidate::new(
             crate::bus::event::EventKind::CommandResult,
-            json!({"operation_id":ulid::Ulid::generate(),"name":"flow_notice","ok":false,"data":data}),
+            json!({"operation_id":ulid::Ulid::generate(),"name":"flow_notice","ok":false,"error":error,"data":data}),
         ));
     }
 }
@@ -260,6 +312,10 @@ mod tests {
                 .await;
         assert_eq!(payload["name"], "flow_notice");
         assert_eq!(payload["ok"], false);
+        assert_eq!(
+            payload["error"],
+            "Instinct refused the request (HTTP 400): model x has no systemone API"
+        );
         assert!(payload["operation_id"].is_string());
         assert_eq!(
             payload["data"],
@@ -279,7 +335,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_outage_notice_keeps_its_payload() {
-        let payload = notice(|effects| effects.instinct_unavailable()).await;
+        let payload = notice(|effects| {
+            effects.instinct_unavailable("Instinct did not answer: provider unreachable")
+        })
+        .await;
+        assert_eq!(
+            payload["error"],
+            "Instinct did not answer: provider unreachable"
+        );
         assert_eq!(payload["name"], "flow_notice");
         assert_eq!(payload["ok"], false);
         assert_eq!(payload["data"], json!({"warning": "instinct unavailable"}));

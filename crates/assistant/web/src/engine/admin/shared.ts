@@ -1,16 +1,19 @@
 import { ownerZone } from "../owner-zone"
 import { plural } from "../../ui"
-import { EngineError } from "../api"
+import { EngineError, reasonOf } from "../api"
 import { CAPABILITIES } from "../admin-api"
 import type {
-  AdminAssignment, AdminState, AdminDiscoveredModel, AdminModel, AdminProvider, AssignmentsDocument, CapabilityKey, CapabilitySource, CapabilitySources, CatalogueDocument, ModelDraft,
+  AdminAssignment, AdminConnectionTest, AdminState, AdminDiscoveredModel, AdminModel, AdminProvider, AssignmentsDocument, CapabilityKey, CapabilitySource, CapabilitySources, CatalogueDocument, ModelDraft,
   ProviderDraft,
 } from "../admin-api"
 
 /** The screens of the Administration sub-navigation, in the order the owner reads them. */
 export type Screen = "providers" | "models" | "roles" | "secrets" | "settings" | "updates"
 
-export const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
+export const describe = (e: unknown) => reasonOf(e)
+
+/** The address of a model's size of context in Administration › Modèles, for a refusal that asks for it. */
+export const modelHref = (alias: string) => `#administration/modeles/${encodeURIComponent(alias)}`
 
 /** A refusal as the owner reads it, plus the server's per-field problems so a screen can place them next to the field. */
 export type Refusal = { text: string; fields: { path: string; message: string }[] }
@@ -148,6 +151,39 @@ export const MAX_MODELS = 512
 /** The alias a provider draft and upstream id make, so a form can offer what exists. */
 export const aliasFor = (provider: string, model: string) => `${provider.trim()}/${model.trim()}`
 
+/** A number of tokens as the owner types it (« 128 000 »); undefined for anything else. */
+export function tokensTyped(text: string): number | undefined {
+  const digits = text.replace(/\s/g, "")
+  return /^[1-9]\d{0,9}$/.test(digits) ? Number(digits) : undefined
+}
+
+/** Where the size of a model's context is found: the words of the first run and of Modèles. */
+export const CONTEXT_HELP = {
+  what: "C’est tout ce que le modèle peut lire en une fois : la conversation, les outils et sa réponse.",
+  where: "Service en ligne : la page du modèle la donne, souvent 128 000 ou plus. Serveur local : c’est celle avec laquelle vous l’avez lancé (OLLAMA_CONTEXT_LENGTH pour Ollama, --ctx-size pour llama.cpp).",
+  doubt: "Dans le doute, mettez une taille plus petite, mais pas sous 16 000 : Bosco résumera seulement la conversation plus tôt.",
+}
+
+/** The smallest context the Coordinator's instructions and tools leave room in for a message (measured 2026-12-22). */
+export const MIN_CONTEXT = 8192
+
+/**
+ * Why a connection's test failed, and what to do. `key`: whether the test sent one, and otherwise whether the form has a
+ * field for it.
+ */
+export function testFailureFr({ reason, status }: Pick<AdminConnectionTest, "reason" | "status">, key: "sent" | "field" | "none"): string {
+  if (reason === "no_key") return "Aucune clé n’est enregistrée pour ce fournisseur. Ajoutez-la, puis retestez."
+  if (reason === "unusable") return "Cette connexion n’est pas utilisable. Vérifiez l’adresse."
+  if (reason === "not_a_list") return "La réponse n’est pas une liste de modèles. Vérifiez l’adresse : elle finit souvent par /v1."
+  if (status === 401 || status === 403) {
+    return key === "sent" ? `Clé refusée (${status}). Vérifiez-la, sans espace autour, puis retestez.`
+      : `Ce serveur demande une clé (${status}). ${key === "field" ? "Ajoutez-la, puis retestez." : "Choisissez « Compatible OpenAI (personnalisé) » pour en donner une."}`
+  }
+  if (status === 404) return "Aucune liste de modèles à cette adresse (404). Vérifiez-la : elle finit souvent par /v1."
+  if (status !== undefined) return `Le serveur a répondu par une erreur (${status}). Réessayez plus tard.`
+  return `${reason === "timeout" ? "Le serveur n’a pas répondu à temps" : "Serveur injoignable"}. Vérifiez l’adresse et que le serveur est lancé, puis retestez.`
+}
+
 /** One message per row the catalogue cannot be sent with, by row index. */
 export type CatalogueProblems = { providers: Record<number, string>; models: Record<number, string> }
 
@@ -283,7 +319,10 @@ export function modelProblem(models: AdminModel[], alias: string): string | null
  * all. A keyless local server has no credential to show, so its absence only counts against a connection that
  * says it needs one.
  */
-export const reachable = (provider: AdminProvider) => provider.enabled && (provider.credential !== "missing" || !provider.api_key_env)
+export const reachable = (provider: AdminProvider) => provider.enabled && !lacksKey(provider)
+
+/** A connection that says it needs a key and has none; one that names no key variable needs none. */
+export const lacksKey = (provider: AdminProvider) => provider.credential === "missing" && Boolean(provider.api_key_env)
 
 /** Whether a call to `alias` can be served as a chat turn: declared, a chat model, switched on, on a reachable connection. */
 export function servesChat(state: AdminState, alias: string): boolean {

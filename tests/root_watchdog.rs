@@ -479,8 +479,10 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
     service.close_all().await;
 }
 
+// An optional layer left out of the configuration has not failed: the cap applies and the
+// budget park says so when it is reached, with no watchdog notice before it.
 #[tokio::test]
-async fn absent_instinct_caps_at_five_hundred_and_announces_once() {
+async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -514,9 +516,13 @@ async fn absent_instinct_caps_at_five_hundred_and_announces_once() {
             .iter()
             .filter(|e| e.payload["name"] == "watchdog")
             .count(),
-        1
+        0
     );
-    assert!(events.iter().any(|e| e.payload["kind"] == "budget"));
+    let pause = events
+        .iter()
+        .find(|e| e.payload["kind"] == "budget")
+        .expect("the cap pauses the turn");
+    assert_eq!(pause.payload["details"]["limit"], 500);
     service.continue_child(id, id).await.unwrap();
     service.close_all().await;
 }

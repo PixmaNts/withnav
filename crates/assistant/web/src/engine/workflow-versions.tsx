@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowClockwiseIcon, ArrowRightIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Loading, Pill } from "../ui"
-import { EngineError, getWorkflowVersions, proposeRollback, type WorkflowVersion } from "./api"
+import { EngineError, getWorkflowVersions, proposeRollback, reasonOf, type WorkflowVersion } from "./api"
 
 type Read = { status: "loading" } | { status: "ready"; items: WorkflowVersion[] } | { status: "missing" } | { status: "error"; error: string }
 type Note = { bad: boolean; text: string; card?: boolean }
@@ -13,7 +13,7 @@ const CARD_STATE: Record<string, string> = {
 }
 const CARD_TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = { pending: "warn", approved: "ok", refused: "bad", expired: "muted", withdrawn: "muted" }
 
-const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
+const describe = (e: unknown) => reasonOf(e)
 
 const dateFr = (iso: string | undefined) => {
   if (!iso) return null

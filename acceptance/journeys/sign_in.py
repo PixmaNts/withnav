@@ -1,11 +1,11 @@
-"""The ways in: a link, a password, behind an HTTPS proxy, after a restore, and with none at all."""
+"""The ways in: a link, a password, an identity provider, behind an HTTPS proxy, after a restore, and with none at all."""
 
 import http.cookiejar
 import json
 import ssl
 import urllib.request
 
-from harness import proxy
+from harness import provider, proxy
 from harness.browser import drive, missing
 from harness.fakes import Call, Model
 from harness.world import Assistant, write_config
@@ -36,7 +36,11 @@ def run(report, world):
     # What one browser holds, handed to later ones: a browser that stays connected.
     connected = world.folder / "connected-browser.json"
 
-    source = home(world, "home", model).start()
+    source = home(world, "home", model)
+    # The provider's client secret is kept in the vault, which needs its key.
+    code, _, err = source.run("vault", "init")
+    report.require("the secrets vault is created", code == 0, err)
+    source.start()
     report.equal("the password is off at first: the one way in is a link", ways(source), ["link"])
     drive(
         report,
@@ -53,6 +57,10 @@ def run(report, world):
     )
     report.require("a browser stayed connected", connected.is_file(), "the browser saved nothing")
 
+    # What a browser signed in at the provider holds.
+    linked = world.folder / "provider-browser.json"
+    identity = at_a_provider(report, world, source, linked)
+
     behind_a_proxy(report, world, model)
 
     backup = world.folder / "backup"
@@ -62,6 +70,10 @@ def run(report, world):
     code, _, err = world.run("restore", backup, "--home", copy.home)
     report.require("restore fills a new home", code == 0, err)
     copy.start()
+    if identity:
+        identity.start()
+        # A copy at another address is one more callback address to register.
+        identity.callbacks.append(callback(copy.url))
     drive(
         report,
         world,
@@ -72,11 +84,67 @@ def run(report, world):
         email=EMAIL,
         second=SECOND,
         state=str(connected),
+        linked=str(linked) if identity else None,
+        owner=provider.OWNER,
     )
     copy.stop()
 
     without_authentication(report, world, source, connected)
     report.equal("the fakes got only expected requests", world.unexpected(), [])
+
+
+def callback(url):
+    return f"{url}/api/v1/sign-in/oidc/callback"
+
+
+def at_a_provider(report, world, assistant, linked):
+    """Sets a provider up and signs in there, then stops it; returns it, to be started again."""
+    # The same `openssl` as the proxy's certificate signs the provider's tokens.
+    reason = proxy.missing()
+    if reason:
+        report.skip("signing in at an identity provider", reason)
+        return None
+    identity = world.fake(provider.Provider(world.folder))
+    identity.callbacks.append(callback(assistant.url))
+    drive(
+        report,
+        world,
+        "identityProvider",
+        "a provider is set up, an identity linked and used in a browser",
+        url=assistant.url,
+        link=assistant.pairing_link(),
+        issuer=identity.url,
+        clientId=provider.CLIENT,
+        secret=provider.SECRET,
+        callback=callback(assistant.url),
+        owner=provider.OWNER,
+        other=provider.OTHER,
+        state=str(linked),
+    )
+    report.require("a browser signed in at the provider", linked.is_file(), "it saved nothing")
+    identity.stop()
+    drive(
+        report,
+        world,
+        "providerStopped",
+        "with the provider stopped the other ways still work",
+        url=assistant.url,
+        link=assistant.pairing_link(),
+        issuer=identity.url,
+        email=EMAIL,
+        second=SECOND,
+    )
+    # Started again, Bosco knows nothing of the provider any more.
+    assistant.stop()
+    assistant.start()
+    drive(
+        report,
+        world,
+        "providerStillStopped",
+        "Bosco starts without its provider",
+        url=assistant.url,
+    )
+    return identity
 
 
 def behind_a_proxy(report, world, model):

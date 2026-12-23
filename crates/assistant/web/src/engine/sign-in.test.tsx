@@ -221,6 +221,8 @@ describe("signing in", () => {
     expect(link.textContent).toMatch(/bosco pair --url http:\/\/localhost/)
     const forgotten = screen.getByText("Mot de passe oublié ?").closest("details")!
     expect(forgotten.textContent).toMatch(/bosco pair --url http:\/\/localhost/)
+    // The guide's installation puts the program out of the PATH and the home where `--home` names it.
+    expect(forgotten.textContent).toContain("~/bosco-home/bin/current/bosco --home ~/bosco-home pair")
     expect(forgotten.textContent).toMatch(/dix minutes.*Administration › Connexion.*sans donner l’ancien/)
   })
 

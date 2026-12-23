@@ -106,11 +106,71 @@ describe("the first-run flow", () => {
     const saved = (saveModel.body as { catalogue: { providers: Record<string, unknown>; models: Record<string, unknown>[] } }).catalogue
     expect(Object.keys(saved.providers)).toEqual(["omniroute"])
     // Only what the provider announced is written: the other capabilities stay unknown.
-    expect(saved.models).toEqual([{ provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", enabled: true, supports_tools: true, capability_sources: { supports_tools: "provider" } }])
+    expect(saved.models).toEqual([{ provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", enabled: true, context_window: 200000, supports_tools: true, capability_sources: { context_window: "provider", supports_tools: "provider" } }])
     expect(post(calls, "/assignments")[0].body).toEqual({
       revision: 3,
       assignments: { version: 1, default_agent: "assistant", agents: { assistant: { model: SONNET }, coordinator: { model: SONNET } }, layers: {} },
     })
+  })
+
+  it("asks for the size of the context when the provider does not state it, and only then", async () => {
+    const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }] } })
+    await pickSonnet()
+    expect(screen.queryByLabelText(/Taille du contexte/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /^gpt/ }))
+    fireEvent.click(await screen.findByRole("radio", { name: /^gpt-6.2-sol/ }))
+    const field = screen.getByLabelText("Taille du contexte de gpt-6.2-sol, en jetons")
+    const described = () => field.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!.textContent).join(" ")
+    const help = described()
+    for (const words of ["Ce fournisseur ne la donne pas", "la page du modèle la donne", "--ctx-size pour llama.cpp", "Dans le doute"]) expect(help).toContain(words)
+    expect(button("Continuer").disabled).toBe(true)
+    expect(screen.getByText("Indiquez la taille du contexte.")).toBeTruthy()
+    for (const wrong of ["beaucoup", "0", "128,5"]) {
+      fireEvent.change(field, { target: { value: wrong } })
+      expect(button("Continuer").disabled).toBe(true)
+      expect(screen.getByText("La taille est un nombre entier, par exemple 128 000.", { normalizer: (text) => text })).toBeTruthy()
+    }
+    // What a server such as Ollama starts with can be under what the Coordinator needs to answer at all.
+    fireEvent.change(field, { target: { value: "4096" } })
+    expect(button("Continuer").disabled).toBe(true)
+    expect(described()).toContain("Trop petit pour le Coordinateur")
+    fireEvent.change(field, { target: { value: "128 000" } })
+    fireEvent.click(button("Continuer"))
+    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    const saved = (post(calls, "/catalogue")[0].body as { catalogue: { models: unknown[] } }).catalogue.models
+    expect(saved).toEqual([{ provider: "omniroute", model: "gpt-6.2-sol", api: "chat", enabled: true, context_window: 128000, capability_sources: { context_window: "owner" } }])
+  })
+
+  it("asks for the size of a model already declared without one, and keeps what the declaration held", async () => {
+    const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "gpt-6.2-sol", { label: "Le mien" }), chatModel("omniroute", "other")] } })
+    fireEvent.click(await screen.findByRole("button", { name: /^gpt/ }))
+    fireEvent.click(await screen.findByRole("radio", { name: /^gpt-6.2-sol/ }))
+    fireEvent.change(screen.getByLabelText(/^Taille du contexte de/), { target: { value: "32000" } })
+    fireEvent.click(button("Continuer"))
+    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    const saved = (post(calls, "/catalogue")[0].body as { catalogue: { models: Record<string, unknown>[] } }).catalogue.models
+    expect(saved.map((model) => [model.model, model.label, model.context_window])).toEqual([["gpt-6.2-sol", "Le mien", 32000], ["other", undefined, undefined]])
+  })
+
+  it.each([4096, 8191])("refuses an announced context of %i", async (context_window) => {
+    const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }] },
+      announced: [{ id: "combo/claude-sonnet-5-5", prefix: "combo", context_window, supports_tools: true, declared: false }] })
+    await pickSonnet()
+    expect(button("Continuer").disabled).toBe(true)
+    expect(screen.getByText(/^Trop petit pour le Coordinateur : ce serveur annonce .* relancez votre serveur avec un contexte plus grand\.$/)).toBeTruthy()
+    expect(post(calls, "/assignments")).toHaveLength(0)
+  })
+
+  it("refuses a context declared too small, says where to correct it, and takes the smallest one that works", async () => {
+    const { home } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }],
+      models: [chatModel("omniroute", "combo/claude-sonnet-5-5", { context_window: 4096 }), chatModel("omniroute", "combo/gpt-6.2-sol", { context_window: 8192 })] } })
+    await pickSonnet()
+    expect(button("Continuer").disabled).toBe(true)
+    expect(screen.getByText(/^Trop petit pour le Coordinateur : ce modèle est déclaré avec .* corrigez sa taille dans Administration › Modèles\.$/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("radio", { name: /combo\/gpt-6.2-sol/ }))
+    fireEvent.click(button("Continuer"))
+    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    expect(home.agents[0]).toMatchObject({ model: "omniroute/combo/gpt-6.2-sol" })
   })
 
   it("opens the Coordinator's conversation from the last step, and states that the decision layer is optional", async () => {
@@ -156,7 +216,7 @@ describe("the first-run flow", () => {
     typeKey("sk-wrong")
     fireEvent.click(button("Tester la connexion"))
     const result = await screen.findByText(/401/)
-    expect(result.textContent).toContain("clé refusée")
+    expect(result.textContent).toBe("Clé refusée (401). Vérifiez-la, sans espace autour, puis retestez.")
     expect(button("Continuer").disabled).toBe(true)
     expect(calls.some((c) => c.path.endsWith("/models"))).toBe(false)
     expect(screen.getByRole("heading", { name: "Connectez un fournisseur" })).toBeTruthy()
@@ -172,6 +232,103 @@ describe("the first-run flow", () => {
     fireEvent.click(button("Tester la connexion"))
     await screen.findByText(/Connexion réussie/)
     expect(sent(calls)).toEqual(["POST /catalogue", "POST /providers/ollama/test"])
+  })
+
+  it.each([
+    [{ reason: "unreachable" }, "Serveur injoignable. Vérifiez l’adresse et que le serveur est lancé, puis retestez."],
+    [{ reason: "timeout" }, "Le serveur n’a pas répondu à temps. Vérifiez l’adresse et que le serveur est lancé, puis retestez."],
+    [{ reason: "status", status: 401 }, "Ce serveur demande une clé (401). Choisissez « Compatible OpenAI (personnalisé) » pour en donner une."],
+    [{ reason: "status", status: 404 }, "Aucune liste de modèles à cette adresse (404). Vérifiez-la : elle finit souvent par /v1."],
+    [{ reason: "status", status: 500 }, "Le serveur a répondu par une erreur (500). Réessayez plus tard."],
+    [{ reason: "not_a_list" }, "La réponse n’est pas une liste de modèles. Vérifiez l’adresse : elle finit souvent par /v1."],
+    [{ reason: "unusable" }, "Cette connexion n’est pas utilisable. Vérifiez l’adresse."],
+  ])("says in French why a server without a key failed its test: %o", async (testFailure, words) => {
+    await start({ testOk: false, testFailure: { ...testFailure, error: "english detail" } })
+    await preset(/Ollama/)
+    fireEvent.click(button("Tester la connexion"))
+    await waitFor(() => expect(document.querySelector("[role=status][data-tone=bad]")?.textContent).toBe(words))
+  })
+
+  it("saves nothing of a connection whose test failed, and keeps what was typed for the next try", async () => {
+    const host = await start({ testOk: false })
+    await preset(/OmniRoute/)
+    typeKey("sk-wrong")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    expect(host.home.providers).toEqual([])
+    expect(sent(host.calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test", "POST /providers/omniroute/key/clear", "POST /catalogue"])
+    expect((screen.getByLabelText(/^Clé/) as HTMLInputElement).value).toBe("sk-wrong")
+    expect(button("Tester la connexion").disabled).toBe(false)
+  })
+
+  it("saves nothing either when the key is refused before the test", async () => {
+    const host = await start({ keyRefused: true })
+    await preset(/OmniRoute/)
+    typeKey("mauvaise clé")
+    fireEvent.click(button("Tester la connexion"))
+    expect(await screen.findByRole("alert")).toBeTruthy()
+    await waitFor(() => expect(host.home.providers).toEqual([]))
+    expect(host.calls.some((c) => c.path.endsWith("/test"))).toBe(false)
+  })
+
+  it.each<[string, NonNullable<Options["duringTest"]>, { address?: string; models?: number }]>([
+    ["changed its address", (home) => { home.providers[0].base_url = "https://autre.example/v1"; home.revision += 1 }, { address: "https://autre.example/v1" }],
+    ["replaced its key", (_, keys) => { keys.omniroute = "sk-autre" }, {}],
+    ["declared a model on it", (home) => { home.models.push(chatModel("omniroute", "m")); home.revision += 1 }, { models: 1 }],
+  ])("leaves a connection alone when another tab %s during its failed test", async (_, duringTest, { address = "https://omniroute.example/v1", models = 0 }) => {
+    const host = await start({ testOk: false, duringTest })
+    await preset(/OmniRoute/)
+    typeKey("sk-wrong")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.home.providers).toMatchObject([{ id: "omniroute", base_url: address, credential: "stored" }])
+    expect(host.home.models).toHaveLength(models)
+    expect(post(host.calls, "/catalogue")).toHaveLength(1)
+  })
+
+  it.each<[string, NonNullable<Options["afterClear"]>, string[], string | undefined]>([
+    ["edits the connection", () => {}, ["omniroute"], "sk-wrong"],
+    ["edits the connection and stores its own key", (home, keys) => { home.providers[0].credential = "stored"; keys.omniroute = "sk-autre" }, ["omniroute"], "sk-autre"],
+    ["deletes the connection", (home) => { home.providers = [] }, [], undefined],
+  ])("gives the key back when another tab %s between the key and the connection taken back", async (_, edit, left, held) => {
+    const host = await start({ testOk: false, afterClear: (home, keys) => { home.providers[0].base_url = "https://autre.example/v1"; edit(home, keys); home.revision += 1 } })
+    await preset(/OmniRoute/)
+    typeKey("sk-wrong")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.home.providers).toMatchObject(left.map((id) => ({ id, base_url: "https://autre.example/v1", credential: "stored" })))
+    expect(host.keys.omniroute).toBe(held)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(host.calls.at(-1)).toMatchObject({ method: "GET", path: "/api/v1/admin" })
+  })
+
+  it("leaves a connection without a key when another tab gives it one during its failed test", async () => {
+    const host = await start({ testOk: false, duringTest: (home) => { home.providers[0].credential = "stored" } })
+    await preset(/Ollama/)
+    fireEvent.click(button("Tester la connexion"))
+    await waitFor(() => expect(post(host.calls, "/providers/ollama/test")).toHaveLength(1))
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.home.providers).toMatchObject([{ id: "ollama", credential: "stored" }])
+  })
+
+  it("leaves a connection saved before as it is when its test fails", async () => {
+    const host = await start({ testOk: false, home: { providers: [OMNIROUTE] } })
+    await preset(/OmniRoute/)
+    typeKey("sk-wrong")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    expect(host.home.providers.map((provider) => provider.id)).toEqual(["omniroute"])
+  })
+
+  it("counts one model in the singular", async () => {
+    await start({ testModels: 1, announced: [{ id: "seul", prefix: "seul", supports_tools: true, declared: false }] })
+    await preset(/Ollama/)
+    fireEvent.click(button("Tester la connexion"))
+    expect((await screen.findByText(/Connexion réussie/)).textContent).toContain("· 1 modèle trouvé ·")
+    fireEvent.click(button("Continuer"))
+    expect(await screen.findByPlaceholderText("Chercher parmi 1 modèle")).toBeTruthy()
   })
 
   it("starts a custom connection from a blank form: the owner names it and gives its address", async () => {
@@ -244,7 +401,7 @@ describe("resuming the first-run flow", () => {
   })
 
   it("does not declare a model twice: choosing the one already saved only assigns the roles", async () => {
-    const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "combo/claude-sonnet-5-5")] } })
+    const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "combo/claude-sonnet-5-5", { context_window: 200000 })] } })
     await screen.findByRole("heading", { name: "Choisissez un modèle" })
     await pickSonnet()
     fireEvent.click(button("Continuer"))

@@ -160,11 +160,12 @@ def labels(question):
 
 
 class Call:
-    """A model's answer that calls one tool."""
+    """A model's answer that calls one tool, then says `then` once the tool answered."""
 
-    def __init__(self, name, arguments):
+    def __init__(self, name, arguments, then="Terminé."):
         self.name = name
         self.arguments = arguments
+        self.then = then
 
 
 class Model(Fake):
@@ -172,13 +173,15 @@ class Model(Fake):
 
     `replies` maps a piece of the last user message to a text or a `Call`; after the tool answered,
     the model says « Terminé. ». `decide` answers a workflow's decision from the state it is given.
-    The questions of the permission flow are answered « acts outside », so a call is asked about.
+    The questions of the permission flow are answered « acts outside », so a call is asked about;
+    with `permission = "requested"` they are answered « the owner asked for it », so it is not.
     """
 
     KEY = "synthetic-acceptance-provider-key"
 
     def __init__(self, decide=None):
         self.replies = {}
+        self.permission = "external_effect"
         self.decide = decide
         self.decisions = []
         self.prompts = []
@@ -197,7 +200,7 @@ class Model(Fake):
         answers = {}
         for name, question in body["questions"].items():
             if question.get("type") != "choice":
-                answers[name] = {"type": "noul", "noul": float(name == "external_effect")}
+                answers[name] = {"type": "noul", "noul": float(name == self.permission)}
                 continue
             state = json.loads(body["state"])
             choice = self.decide(state)
@@ -221,10 +224,9 @@ class Model(Fake):
         prompt = content
         with self.changed:
             self.prompts.append(prompt)
+        reply = next((r for piece, r in self.replies.items() if piece in prompt), None)
         if any(m["role"] == "tool" for m in messages[last + 1 :]):
-            reply = "Terminé."
-        else:
-            reply = next((r for piece, r in self.replies.items() if piece in prompt), None)
+            reply = reply.then if isinstance(reply, Call) else "Terminé."
         if reply is None:
             raise ValueError(f"no scripted reply for: {prompt[:300]}")
         if isinstance(reply, Call):

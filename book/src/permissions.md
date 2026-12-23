@@ -56,7 +56,7 @@ configuration. A message from the agent alone never counts, whatever it says you
 the agent wrote after your last message (reading a file, reasoning, announcing the command it is
 about to run) is not read at all: if you ask it to "apply" a file, a command found in that file
 is not your request until you have seen it and said yes.
-9. **You**: Once, Always or Reject.
+9. **You**: Allow once, Always or Reject.
 
 There are no default rules: on a new project you answer more often at first, and each **Always**
 makes the list of questions shorter.
@@ -94,7 +94,7 @@ request and the call at the same time as your card is shown. It answers one of t
   came from you, not that they cover the call — quoting you is narrowed injection, not its
   absence. The quote is also at least 8 characters of your request: a very short acceptance such
   as "ok" cannot be quoted, so a call after such a message always waits for you. The call runs
-  once, as if you had answered **Once**; nothing is saved, and it reads the
+  once, as if you had answered **Allow once**; nothing is saved, and it reads the
   rules again first, so a `deny` you wrote meanwhile still stops it.
 - **Wait**: the call goes beyond what your request needs. The card stays open with a short
   conclusion, the words of your request it relied on, and the consequence, one line each.
@@ -178,7 +178,7 @@ this mode.** Fix the database and start a new session to restore them. Yolo rema
 
 | Answer | Meaning |
 |---|---|
-| **Once** | Run this call. |
+| **Allow once** (`once` in the terminal) | Run this call. |
 | **Always** | Save the `allow` rule shown on the button, then run the call. Calls of the same turn that the new rule covers run too. Not offered for credentials, WithNav's own configuration, a command WithNav cannot split, or a command that deletes or changes files, processes or history. |
 | **Reject** | Do not run it. You can add a message that the model reads; every other waiting call of the turn is rejected with it. |
 | **Validate this skill** | Offered the first time a skill (or a changed version of it) is loaded. **Always** keeps the validation for this exact content. |
@@ -203,7 +203,7 @@ permissions, kills processes or rewrites history: `rm`, `rmdir`, `mv`, `cp`, `dd
 `truncate`, `chmod`, `chown`, `ln`, `tee`, `install`, `sed -i`, `perl -i`, `sqlite3` without
 `-readonly`, `git push`, `git reset`, `git clean`, `git checkout`, `git restore`, `git rebase`,
 `git branch -D`, `git tag -d`, `kill`, `killall`, `pkill`, and any command that writes to a file
-with `>` or `>>`. A rule such as `rm *` would allow every future deletion. Answer **Once**, or
+with `>` or `>>`. A rule such as `rm *` would allow every future deletion. Answer **Allow once**, or
 write a narrower rule yourself with `nav permissions add`. Reads keep their prefix rule
 (`sqlite3 -readonly *` saves `sqlite3 *`, `git status` saves `git status *`).
 
@@ -222,8 +222,10 @@ WithNav's configuration or database.
 An MCP App is a page supplied by an MCP server; it can call that server's tools, never another's.
 Each call is decided by your rules for that tool, in the conversation the app was opened from: a
 `deny` rule stops it unless yolo is on, an `allow` rule, bypass or yolo lets it run. Otherwise you are asked, next to
-the app and never inside it: **Once**, for this tool while the app stays open (nothing is saved), or
-**Reject**. An app opened from a web address can change page freely, so only **Once** and **Reject**
+the app and never inside it: **Allow once**, for this tool while the app stays open (nothing is saved), or
+**Reject**. Closing the app while the question waits records the call as cancelled, not as your
+refusal. This needs an extension and a `nav` that are both from 0.12.0 or later: an older extension records your
+refusal, and an older `nav` records nothing. The call never runs. An app opened from a web address can change page freely, so only **Allow once** and **Reject**
 are offered for it; a rule of yours is the way to allow one of its tools for good. The permission flow is not consulted: you made no request it could compare the call with.
 **Reject** also refuses the calls of that tool already waiting. Closing or reloading the app rejects
 everything that waits. `nav permissions history` marks these decisions
@@ -235,7 +237,7 @@ these calls without any check.
 A skill or a flow runs only after you validate it once. The validation is bound to a hash of its
 content: a changed file asks again.
 
-- **Skills**: the first time a skill (or a new version of it) is loaded, Nav asks you. **Once**
+- **Skills**: the first time a skill (or a new version of it) is loaded, Nav asks you. **Allow once**
   loads it for this turn, **Always** keeps the validation, **Reject** does not load it. A validated
   skill still obeys your rules: `nav permissions add skill <name> deny` refuses it.
 - **Flows**: a global or workspace flow does not run until you validate it, in the Studio

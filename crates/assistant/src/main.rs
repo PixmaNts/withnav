@@ -226,7 +226,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let home = explicit_home(cli.home.clone())?;
             let mut dirs = dirs(cli.home)?;
             dirs.authentication_off |= dangerously_disable_authentication;
-            assistant::web::serve(dirs, home, listen, access.into()).await?;
+            let data_dir = dirs.data_dir.clone();
+            assistant::web::serve(dirs, home, listen, access.into())
+                .await
+                .map_err(|error| assistant::disk::name_in(&data_dir, error))?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -255,7 +258,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::Pair { url, revoke_all } => {
             let dirs = dirs(cli.home)?;
-            anyhow::ensure!(dirs.engine_db().is_file(), "run serve first");
+            anyhow::ensure!(
+                dirs.engine_db().is_file(),
+                "run serve first: nothing was ever started in {}; if Bosco has another home, name \
+                 it with --home",
+                dirs.data_dir.display()
+            );
             let mut store = assistant::pairing::PairingStore::open(&dirs.browser_db())?;
             if revoke_all {
                 let (sessions, _) = store.clear()?;
@@ -557,7 +565,7 @@ fn main() -> ExitCode {
                 )
                 .add_directive("rmcp=off".parse().expect("static log directive")),
         )
-        .with_writer(std::io::stderr)
+        .with_writer(assistant::journal::Journal::stderr())
         // Colour codes are noise in the journal of a service or in a file.
         .with_ansi(
             std::io::IsTerminal::is_terminal(&std::io::stderr())

@@ -57,9 +57,10 @@ report when configuration may be involved.
 
 ## Common problems
 
-### `Error: cannot load startup models.json`
+### `no models.json found` or `cannot load startup models.json`
 
-WithNav found no catalogue, or it is invalid. It looks for `models.json` in this order: the path
+WithNav found no catalogue (the first message names the file to create), or the one it found is
+invalid (the second says why). It looks for `models.json` in this order: the path
 you gave with `--models`, the workspace, then `~/.config/withnav/`. Create one; see the
 [Quick start](quick-start.md). A catalogue key that does not equal `<provider>/<model>`, a gateway
 that is not declared, or a duplicate key is rejected.

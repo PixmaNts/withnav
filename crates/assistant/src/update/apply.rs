@@ -90,12 +90,27 @@ pub(crate) trait Operations {
     /// Whether the host answers its health route from the binary in `release_dir`, within the
     /// deadline.
     async fn healthy(&mut self, release_dir: &Path) -> bool;
+    /// Says `line` in the journal of the helper's own unit.
+    fn say(&mut self, line: &str);
 }
 
 /// Applies `plan` and returns the final status, written to the status file at every step.
+/// Its end is one line of the journal, whatever it was.
 /// `own_release` is the helper's own [`super::RELEASE`]: it installs only a strictly newer stable
 /// release, whatever the host asked, so a stale or forged request can never downgrade.
 pub(crate) async fn apply(
+    plan: &Plan,
+    layout: &Layout,
+    key: &PublicKey,
+    own_release: &str,
+    ops: &mut impl Operations,
+) -> UpdateStatus {
+    let status = steps(plan, layout, key, own_release, ops).await;
+    ops.say(&ending(&status));
+    status
+}
+
+async fn steps(
     plan: &Plan,
     layout: &Layout,
     key: &PublicKey,
@@ -268,6 +283,34 @@ async fn roll_back(
     };
     restored.previous_running = ops.healthy(&previous_dir).await;
     restored
+}
+
+/// How the update ended, in one line.
+fn ending(status: &UpdateStatus) -> String {
+    let unknown = || "an unknown version".to_owned();
+    let from = status.from.clone().unwrap_or_else(unknown);
+    let version = status.version.clone().unwrap_or_else(unknown);
+    if status.step == Step::Done {
+        return format!("update from {from} to {version} done");
+    }
+    let step = match status.failed_step {
+        Some(Step::Signature) => "signature",
+        Some(Step::Install) => "install",
+        Some(Step::Restart) => "restart",
+        Some(Step::Health) => "health",
+        _ => "download",
+    };
+    // One line whatever the reason holds: the error of `systemctl` can span several.
+    let reason = status.reason.as_deref().unwrap_or("no reason given");
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let running = match &status.restored {
+        Some(restored) if restored.previous_running => format!("; {from} runs again"),
+        _ if matches!(status.failed_step, Some(Step::Restart | Step::Health)) => {
+            format!("; {from} does not answer")
+        }
+        _ => format!("; {from} was left as it is"),
+    };
+    format!("update from {from} to {version} failed at {step}: {reason}{running}")
 }
 
 fn record(layout: &Layout, status: &UpdateStatus) {
@@ -583,7 +626,17 @@ impl SystemOperations {
     }
 }
 
+/// Printed on stderr rather than logged: `BOSCO_LOG` keeps only warnings by default, and a success
+/// matters as much as a failure to whoever reads the journal later.
+fn say(line: &str) {
+    eprintln!("{line}");
+}
+
 impl Operations for SystemOperations {
+    fn say(&mut self, line: &str) {
+        say(line);
+    }
+
     async fn download(&mut self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
         download(&self.client, url, limit).await
     }
@@ -692,6 +745,7 @@ pub async fn run(home: &Path, plan: Plan, health_url: String) -> anyhow::Result<
             status.reason = Some(error.to_string());
             status.restored = Some(Restored::default());
             record(&layout, &status);
+            say(&ending(&status));
             return Ok(false);
         }
     };

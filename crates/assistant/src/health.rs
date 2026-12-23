@@ -90,13 +90,25 @@ const RUNNING_MARK: &str = "telegram-running.lock";
 /// The same for a host that runs without authentication, which its command line alone may say.
 const OPEN_MARK: &str = "authentication-off.lock";
 
-/// Marks the channel of this home as running until the returned file is dropped.
-pub fn mark_telegram_running(data_dir: &Path) -> std::io::Result<fs::File> {
+/// A mark held by this process. Dropping it unlocks the file before closing it: a process forked
+/// meanwhile shares the lock until it runs its program, and would keep the mark up after its end.
+pub struct Mark(fs::File);
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(%error, "a mark of the running host was not released");
+        }
+    }
+}
+
+/// Marks the channel of this home as running until the returned mark is dropped.
+pub fn mark_telegram_running(data_dir: &Path) -> std::io::Result<Mark> {
     hold(&data_dir.join(RUNNING_MARK))
 }
 
-/// Marks this home as served without authentication until the returned file is dropped.
-pub fn mark_authentication_off(data_dir: &Path) -> anyhow::Result<fs::File> {
+/// Marks this home as served without authentication until the returned mark is dropped.
+pub fn mark_authentication_off(data_dir: &Path) -> anyhow::Result<Mark> {
     let mark = data_dir.join(OPEN_MARK);
     hold(&mark).map_err(|error| {
         anyhow::anyhow!(
@@ -112,10 +124,10 @@ pub fn authentication_off(config_dir: &Path, data_dir: &Path) -> bool {
     crate::settings::read_authentication_off(config_dir) || held(&data_dir.join(OPEN_MARK))
 }
 
-fn hold(mark: &Path) -> std::io::Result<fs::File> {
+fn hold(mark: &Path) -> std::io::Result<Mark> {
     let mark = fs::File::create(mark)?;
     mark.lock()?;
-    Ok(mark)
+    Ok(Mark(mark))
 }
 
 /// [`HealthDetail::authentication`] in words.

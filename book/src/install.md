@@ -15,7 +15,7 @@ Download a package from the
 [GitHub Releases page](https://github.com/PixmaNts/withnav/releases) and install it:
 
 ```sh
-code --install-extension withnav-linux-x64-<version>.vsix
+code --install-extension withnav-linux-x64-0.12.0.vsix   # the version you downloaded
 ```
 
 Pick the package that matches your machine:
@@ -36,8 +36,27 @@ To check which binary the extension runs, open the **WithNav** output channel. I
 ## `nav` without the extension
 
 Each release also publishes Linux `nav` binaries as tarballs, a Windows x64 ZIP, and a
-`SHA256SUMS` file for all release files. Unpack the archive and put `nav` (or `nav.exe`) on your
-`PATH`, for example in `~/.local/bin/` on Linux.
+`SHA256SUMS` file for all release files. On Linux x64, in the folder of the download (on arm64,
+write `aarch64` for `x86_64`):
+
+```sh
+version=0.12.0   # the one you downloaded
+tar xzf nav-$version-x86_64-unknown-linux-musl.tar.gz
+mkdir -p ~/.local/bin
+install -m755 nav-$version-x86_64-unknown-linux-musl/nav ~/.local/bin/
+nav --version
+```
+
+If the last command answers `command not found`, `~/.local/bin` is not on your `PATH`. Add it for
+your shell, then open a new terminal:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc   # bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc    # zsh
+fish_add_path ~/.local/bin                                 # fish
+```
+
+For Windows, see [Native Windows x64](#native-windows-x64).
 
 ## Nix
 

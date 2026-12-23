@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use withnav_harness::provider::auth;
 use withnav_harness::provider::client::ModelClient;
 use withnav_harness::provider::config::{ModelsConfig, ResolvedModel};
+use withnav_harness::provider::error::ProviderError;
 use withnav_harness::provider::openai::ClientCache;
 
 use crate::personas::{Persona, Roster};
@@ -306,6 +307,41 @@ fn capabilities_of(model: &Value) -> Value {
     Value::Object(fields)
 }
 
+/// Why a connection did not give its list of models.
+struct ProbeFailure {
+    /// Stable, for the page to say in its own words ([`AdminConnectionTest::reason`]).
+    reason: &'static str,
+    /// The status the server answered with, when that is the failure.
+    status: Option<u16>,
+    message: String,
+}
+
+impl ProbeFailure {
+    fn new(reason: &'static str, message: String) -> Self {
+        Self {
+            reason,
+            status: None,
+            message,
+        }
+    }
+
+    fn of(error: &ProviderError) -> Self {
+        let (reason, status) = match error {
+            // The provider client gives its own deadline the status 0.
+            ProviderError::Api { status: 0, .. } => ("timeout", None),
+            ProviderError::Api { status, .. } => ("status", Some(*status)),
+            ProviderError::MalformedResponse(_) => ("not_a_list", None),
+            ProviderError::Http(error) if error.is_timeout() => ("timeout", None),
+            _ => ("unreachable", None),
+        };
+        Self {
+            reason,
+            status,
+            message: format!("the model list could not be read: {error}"),
+        }
+    }
+}
+
 pub struct HostAdmin {
     core: Option<std::sync::Weak<crate::persona_host::HostCore>>,
     config_dir: PathBuf,
@@ -316,6 +352,8 @@ pub struct HostAdmin {
     roster: Roster,
     conversations: BTreeMap<String, PathBuf>,
     clients: ClientCache,
+    /// Held around each change of the stored keys: it reads the whole file, then replaces it.
+    keys: std::sync::Mutex<()>,
 }
 
 impl HostAdmin {
@@ -335,7 +373,14 @@ impl HostAdmin {
             roster,
             conversations,
             clients: ClientCache::new(),
+            keys: std::sync::Mutex::new(()),
         }
+    }
+
+    fn lock_keys(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn lock_settings(&self) -> Result<withnav_harness::settings::SettingsLock, String> {
@@ -419,24 +464,31 @@ impl HostAdmin {
     }
 
     /// A client for `provider`, with the key the runtime would use, ready to read its catalogue.
-    fn client(&self, provider: &str, entry: &Provider) -> Result<(ModelClient, Duration), String> {
-        let catalogue = self.resolved(&probe_catalogue(provider, entry))?;
+    fn client(
+        &self,
+        provider: &str,
+        entry: &Provider,
+    ) -> Result<(ModelClient, Duration), ProbeFailure> {
+        let unusable = |message| ProbeFailure::new("unusable", message);
+        let catalogue = self
+            .resolved(&probe_catalogue(provider, entry))
+            .map_err(unusable)?;
         let alias = format!("{provider}/probe");
         let resolved: ResolvedModel = catalogue
             .resolve(&alias)
-            .map_err(|error| format!("this connection cannot be used: {error}"))?;
+            .map_err(|error| unusable(format!("this connection cannot be used: {error}")))?;
         let key = auth::resolve_key(
             &self.config_dir,
             provider,
             resolved.provider.api_key_env.as_deref(),
         )
         .map_err(|_| {
-            format!(
+            ProbeFailure::new("no_key", format!(
                 "no key is available for {provider}: store one, or set the environment variable it names"
-            )
+            ))
         })?;
         let client = ModelClient::for_catalog(provider, &resolved.provider, key, &self.clients)
-            .map_err(|error| format!("this connection cannot be used: {error}"))?;
+            .map_err(|error| unusable(format!("this connection cannot be used: {error}")))?;
         Ok((
             client,
             Duration::from_millis(resolved.provider.connect_timeout_ms.max(1)),
@@ -447,14 +499,14 @@ impl HostAdmin {
         &self,
         provider: &str,
         entry: &Provider,
-    ) -> Result<Vec<AnnouncedModel>, String> {
+    ) -> Result<Vec<AnnouncedModel>, ProbeFailure> {
         let (client, budget) = self.client(provider, entry)?;
         let announced = client
             .get_json("models", budget, &CancellationToken::new())
             .await
-            .map_err(|error| format!("the model list could not be read: {error}"))?;
+            .map_err(|error| ProbeFailure::of(&error))?;
         let announced: Value = serde_json::from_slice(&announced)
-            .map_err(|_| "the model list is not JSON".to_owned())?;
+            .map_err(|_| ProbeFailure::new("not_a_list", "the model list is not JSON".into()))?;
         if !announced
             .get("data")
             .and_then(Value::as_array)
@@ -467,7 +519,10 @@ impl HostAdmin {
                 })
             })
         {
-            return Err("the response is not a valid model list".to_owned());
+            return Err(ProbeFailure::new(
+                "not_a_list",
+                "the response is not a valid model list".into(),
+            ));
         }
         Ok(announced_models(&announced))
     }
@@ -486,14 +541,16 @@ impl HostAdmin {
                 status: Some(200),
                 models: Some(count),
                 error: None,
+                reason: None,
                 elapsed_ms,
             },
-            Err(error) => AdminConnectionTest {
+            Err(failure) => AdminConnectionTest {
                 provider: provider.to_owned(),
                 ok: false,
-                status: None,
+                status: failure.status,
                 models: None,
-                error: Some(error),
+                error: Some(failure.message),
+                reason: Some(failure.reason.to_owned()),
                 elapsed_ms,
             },
         }
@@ -771,6 +828,7 @@ impl AdminEnvironment for HostAdmin {
     }
 
     fn store_key(&self, provider: &str, key: &str) -> Result<bool, String> {
+        let _keys = self.lock_keys();
         let replaced = auth::load_store(&self.config_dir)
             .map(|store| store.providers.contains_key(provider))
             .unwrap_or(false);
@@ -779,7 +837,20 @@ impl AdminEnvironment for HostAdmin {
         Ok(replaced)
     }
 
-    fn clear_key(&self, provider: &str) -> Result<bool, String> {
+    fn clear_key(&self, provider: &str, only: Option<&str>) -> Result<bool, String> {
+        let _keys = self.lock_keys();
+        if let Some(only) = only {
+            let store = auth::load_store(&self.config_dir)
+                .map_err(|error| format!("the key could not be cleared: {error}"))?;
+            if store
+                .providers
+                .get(provider)
+                .map(|entry| entry.api_key.as_str())
+                != Some(only)
+            {
+                return Ok(false);
+            }
+        }
         match auth::remove_key(&self.config_dir, provider) {
             Ok(()) => Ok(true),
             Err(withnav_harness::provider::error::ProviderError::MissingApiKey) => Ok(false),
@@ -792,7 +863,11 @@ impl AdminEnvironment for HostAdmin {
         provider: &'a str,
         entry: &'a Provider,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<AnnouncedModel>, String>> + Send + 'a>> {
-        Box::pin(self.discover_now(provider, entry))
+        Box::pin(async move {
+            self.discover_now(provider, entry)
+                .await
+                .map_err(|failure| failure.message)
+        })
     }
 
     fn test_connection<'a>(
@@ -829,6 +904,25 @@ impl AdminEnvironment for HostAdmin {
     }
 }
 
+/// The context size a model's entry states, under the name its server gives it. Seen in their
+/// answers, documentation or source on 2026-12-22: `context_length` (OpenRouter; OmniRoute too),
+/// `context_window` (Groq, DeepSeek), `max_context_length` (Mistral), `max_model_len` (vLLM),
+/// `max_input_tokens` (Anthropic; LiteLLM for the models it knows) and `meta.n_ctx` (llama.cpp, the
+/// size it was started with). llama.cpp's `n_ctx_train` is what the model could take, not what the
+/// server accepts, so it is never read.
+fn announced_window(model: &Value) -> Option<u64> {
+    [
+        "/context_length",
+        "/context_window",
+        "/max_context_length",
+        "/max_model_len",
+        "/max_input_tokens",
+        "/meta/n_ctx",
+    ]
+    .iter()
+    .find_map(|name| model.pointer(name)?.as_u64().filter(|size| *size > 0))
+}
+
 /// What one connection announced, as the discovery body shows it.
 fn announced_models(announced: &Value) -> Vec<AnnouncedModel> {
     announced
@@ -841,10 +935,7 @@ fn announced_models(announced: &Value) -> Vec<AnnouncedModel> {
                     let id = model.get("id")?.as_str()?.to_owned();
                     Some(AnnouncedModel {
                         id,
-                        context_window: model
-                            .get("context_length")
-                            .or_else(|| model.get("context_window"))
-                            .and_then(Value::as_u64),
+                        context_window: announced_window(model),
                         max_output_tokens: model
                             .pointer("/top_provider/max_completion_tokens")
                             .or_else(|| model.get("max_output_tokens"))

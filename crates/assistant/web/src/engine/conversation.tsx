@@ -27,6 +27,7 @@ import { MissionDraftItem, MissionDraftSheet, isOpenDraft, missionDraftsIn, miss
 import { DraftItem, DraftSheet, draftsIn, outcomeOf, useDraftOutcomes, type DraftOutcome, type PersonaDraft } from "./persona-drafts"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
+import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
@@ -71,18 +72,20 @@ export function EngineConversation({ onSignedOut, work, reread, docked = false, 
   return <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} onUnauthorized={onUnauthorized} work={work} reread={reread} docked={docked} workflow={workflow} query={query} onQuery={setQuery} onWaitingChange={onWaitingChange} />
 }
 
-type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void; work: EngineWork; reread: () => void; docked: boolean; workflow: string | null; query: string; onQuery: (query: string) => void; folderQuestion: ReactNode; composer: RefObject<ComposerHandle | null>; stored: ReturnType<typeof useStoredFiles>; onWaitingChange?: Props["onWaitingChange"] }
+type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void; work: EngineWork; reread: () => void; docked: boolean; workflow: string | null; query: string; onQuery: (query: string) => void; folderQuestion: ReactNode; toSize: string | null; composer: RefObject<ComposerHandle | null>; stored: ReturnType<typeof useStoredFiles>; onWaitingChange?: Props["onWaitingChange"] }
 
 /**
  * One persona's conversations: its own transport and its own query cache, both dropped with their streams when another
  * persona is picked, so nothing of one persona's lists, transcripts or events reaches another's.
  */
-function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "client" | "labels" | "folderQuestion" | "composer" | "stored">) {
+function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "client" | "labels" | "folderQuestion" | "toSize" | "composer" | "stored">) {
   const { id } = useThread(rest.docked)
   const folder = useFolderQuestion(persona, id)
   const composer = useRef<ComposerHandle>(null)
   const stored = useStoredFiles(persona, composer, onUnauthorized)
-  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized, folder.ask, stored.onStored), [persona, onUnauthorized, folder.ask, stored.onStored])
+  // The model whose context size the host last asked for: the error leads to that field.
+  const [toSize, setToSize] = useState<string | null>(null)
+  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized, folder.ask, stored.onStored, setToSize), [persona, onUnauthorized, folder.ask, stored.onStored])
   // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: (count, error) => !(error instanceof HttpError && error.status >= 400 && error.status < 500) && count < 2 } },
@@ -92,7 +95,7 @@ function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "clie
     <QueryClientProvider client={queries}>
       <SessionClientContext.Provider value={client}>
         <ChatLabelsContext.Provider value={labels}>
-          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={folder.question} composer={composer} stored={stored} onUnauthorized={onUnauthorized} {...rest} />
+          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={folder.question} toSize={toSize} composer={composer} stored={stored} onUnauthorized={onUnauthorized} {...rest} />
         </ChatLabelsContext.Provider>
       </SessionClientContext.Provider>
     </QueryClientProvider>
@@ -146,7 +149,7 @@ type SheetSide = null | "threads" | "context"
 /** The events after which the open conversation's offer may differ (besides an `mcp_tools` command result). */
 const OFFER_KINDS = new Set(["session.start", "session.end", "model.changed", "session.agent_changed"])
 
-function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, docked, workflow, query, onQuery, folderQuestion, composer, stored, onWaitingChange }: ChatProps) {
+function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, docked, workflow, query, onQuery, folderQuestion, toSize, composer, stored, onWaitingChange }: ChatProps) {
   const qc = useQueryClient()
   const { id, message } = useThread(docked)
   const go = useCallback((p: string, to: string | null, replace = false) => goThread({ persona: p, id: to }, { docked, replace }), [docked])
@@ -355,7 +358,9 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 scope={draft}
                 prepareFiles={images.prepare}
                 onAttachments={setFiles}
-                error={chat.error}
+                error={toSize !== null && chat.error?.includes(`« ${toSize} »`)
+                  ? <>{chat.error} <a href={modelHref(toSize)}>Indiquer cette taille</a></>
+                  : chat.error}
                 onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
                 onToggleAgent={() => {}}
                 onSend={async (content, carried = []) => {

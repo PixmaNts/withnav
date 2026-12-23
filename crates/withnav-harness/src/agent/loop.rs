@@ -444,7 +444,19 @@ async fn run_steps_inner(
             .await
         {
             Ok(m) => m,
-            Err(ProviderError::Canceled { .. }) => {
+            Err(ProviderError::Canceled { partial }) => {
+                // What the reader already saw stays in the conversation: the pieces themselves
+                // are never stored. A tool call cut with it never ran, so none is shown.
+                if let Some(mut partial) =
+                    partial.filter(|p| !p.text.is_empty() || !p.thinking.is_empty())
+                {
+                    partial.tool_calls.clear();
+                    if let Some(secrets) = &actor.tool_context.secrets {
+                        secrets.redact_in_place(&mut partial.text);
+                        secrets.redact_in_place(&mut partial.thinking);
+                    }
+                    observe(AgentEvent::Response(&partial));
+                }
                 actor.state = AgentState::Idle;
                 return Ok(RunOutcome::Interrupted);
             }

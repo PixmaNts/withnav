@@ -1506,7 +1506,7 @@ function renderPermission(event: Extract<HostToWebview, { type: "permission" }>)
   denyMessage.rows = 2;
   denyMessage.placeholder = "Reject message (optional)";
   denyMessage.setAttribute("aria-label", `Optional reject message for ${card.tool}`);
-  const messageFeedback = el("div", "control-meta", "0 / 2048 UTF-8 bytes");
+  const messageFeedback = el("div", "control-meta");
   messageFeedback.setAttribute("role", "status");
   let previousMessage = "";
   denyMessage.addEventListener("input", () => {
@@ -1516,7 +1516,7 @@ function renderPermission(event: Extract<HostToWebview, { type: "permission" }>)
       messageFeedback.textContent = "Reject message must be at most 2048 UTF-8 bytes";
     } else {
       previousMessage = denyMessage.value;
-      messageFeedback.textContent = `${bytes} / 2048 UTF-8 bytes`;
+      messageFeedback.textContent = bytes ? `${bytes} / 2048 UTF-8 bytes` : "";
     }
   });
   const buttons = el("div", "control-actions");
@@ -1532,7 +1532,7 @@ function renderPermission(event: Extract<HostToWebview, { type: "permission" }>)
     post({ type: "answerPermission", sessionId, requestId: card.requestId, decision,
       ...(decision === "reject" && denyMessage.value.trim() ? { message: denyMessage.value.trim() } : {}) });
   };
-  buttons.append(actionButton("Allow", () => answer("allow_once"), true));
+  buttons.append(actionButton("Allow once", () => answer("allow_once"), true));
   if (card.alwaysLabel !== undefined) buttons.append(actionButton(card.alwaysLabel, () => answer("allow_always")));
   buttons.append(actionButton("Reject", () => answer("reject")));
   // "Hold for me" stops the review and keeps the card; it is not an answer, so nothing is disabled.

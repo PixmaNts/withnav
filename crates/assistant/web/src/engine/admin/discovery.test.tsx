@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
 
@@ -29,6 +29,7 @@ function serve(route: Route) {
       status: reply.status,
       headers: new Headers(reply.problem ? { "content-type": "application/problem+json" } : { "content-type": "application/json" }),
       json: async () => reply.body ?? null,
+      text: async () => JSON.stringify(reply.body ?? null),
     } as Response
   }))
 }
@@ -44,7 +45,7 @@ const STATE = {
   revision: 7,
   providers: [
     { id: "omniroute", label: "OmniRoute", base_url: "https://omniroute.example/v1", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", proxy: true, enabled: true, credential: "stored", models: 3 },
-    { id: "mistral", label: "Mistral", base_url: "https://api.mistral.ai/v1", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true, credential: "missing", models: 0 },
+    { id: "mistral", label: "Mistral", base_url: "https://api.mistral.ai/v1", api_key_env: "MISTRAL_API_KEY", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true, credential: "missing", models: 0 },
   ],
   models: [
     { alias: FLASH, provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.assistant"], capability_sources: KNOWN },
@@ -87,6 +88,8 @@ const discoveryRoute = (body: unknown = DISCOVERY) => (call: Call): Reply | unde
 
 beforeEach(() => { Element.prototype.getAnimations ??= () => [] })
 afterEach(() => {
+  // Each screen of the menu has its address: the next test starts on none.
+  location.hash = ""
   cleanup()
   vi.unstubAllGlobals()
   signedOut.mockReset()
@@ -165,6 +168,7 @@ describe("Modèles › Découvrir", () => {
     expect(within(row("cx/gpt-5.6-terra-high")).getByText("Disparu")).toBeTruthy()
     expect(within(row("combo/beta")).queryByText("Nouveau")).toBeNull()
     cleanup()
+    location.hash = ""
     await openDiscover(discoveryRoute({ ...DISCOVERY, new: ANNOUNCED.map((model) => model.id), gone: [] }))
     expect(screen.queryByText("Nouveau")).toBeNull()
     expect(screen.queryByText("Votre sélection a été conservée.")).toBeNull()
@@ -387,6 +391,41 @@ describe("Capacités et leur source", () => {
     expect(detail.getByRole("button", { name: "Compléter" })).toBeTruthy()
     expect(detail.queryByRole("button", { name: "Chercher sur models.dev" })).toBeNull()
     expect(calls.some((call) => call.path.endsWith("/capability-suggestion"))).toBe(false)
+  })
+
+  const unsized = (call: Call): Reply | undefined => call.path === "/api/v1/personas/coordinator/models"
+    ? { status: 200, body: { models: [{ name: SONNET, disabled_reason: "model context window unavailable" }, { name: FLASH, disabled_reason: null }] } } : readState(call)
+
+  it("shows a model whose context size nobody states, and says what it prevents and where to find it", async () => {
+    const detail = await open(SONNET, unsized)
+    expect(await within(modelRow(SONNET)).findByText("Taille du contexte inconnue")).toBeTruthy()
+    expect(within(modelRow(FLASH)).queryByText("Taille du contexte inconnue")).toBeNull()
+    expect(detail.getByText("Taille du contexte inconnue : aucune conversation ne peut utiliser ce modèle.")).toBeTruthy()
+    expect(detail.getByText(/Serveur local : c’est celle avec laquelle vous l’avez lancé/)).toBeTruthy()
+    fireEvent.change(detail.getByLabelText("Contexte"), { target: { value: "128000" } })
+    expect(document.querySelector("[data-section=context-missing]")).toBeNull()
+    expect(within(modelRow(SONNET)).queryByText("Taille du contexte inconnue")).toBeNull()
+  })
+
+  it("marks no model when its provider gives the size at each start, or when the host cannot say", async () => {
+    await open(SONNET)
+    expect(source("context_window")).toBe("inconnu")
+    expect(screen.queryByText("Taille du contexte inconnue")).toBeNull()
+  })
+
+  it("opens a model on its size from the address a refused message gives", async () => {
+    location.hash = `#administration/modeles/${encodeURIComponent(SONNET)}`
+    serve(unsized)
+    render(<Admin onSignedOut={signedOut} />)
+    const detail = within(await screen.findByRole("complementary", { name: "Détail de combo/claude-sonnet-5-5" }))
+    await waitFor(() => expect(document.activeElement).toBe(detail.getByLabelText("Contexte")))
+  })
+
+  it("leaves « Découvrir » for the list when an address asks for a model's size", async () => {
+    await openDiscover()
+    await act(async () => { location.hash = `#administration/modeles/${encodeURIComponent(SONNET)}`; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    const detail = within(await screen.findByRole("complementary", { name: "Détail de combo/claude-sonnet-5-5" }))
+    expect(document.activeElement).toBe(detail.getByLabelText("Contexte"))
   })
 
   it("offers the models.dev lookup on a direct connection, with no proxy line", async () => {

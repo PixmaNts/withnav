@@ -26,6 +26,7 @@ Puis demandez-lui son état :
 | `run serve first` | Il manque `--home ~/bosco-home`, ou Bosco n’a jamais démarré. |
 | `is in use by another process` | Bosco tourne déjà sur ce dossier. Arrêtez-le d’abord. |
 | `secrets vault: locked:key_missing` | Le coffre n’existe pas encore ou sa clé manque : [étape 6](install.md#6-créer-le-coffre-des-secrets). Le reste marche. |
+| `the disk that holds … is full` | Le disque est plein. Libérez de la place : Bosco démarre de lui-même dans les cinq minutes. Pour ne pas attendre, redémarrez-le. |
 | `already exists; pass --force` | Le service est déjà écrit. Ajoutez `--force` pour le remplacer. |
 
 ## Dans la page
@@ -39,6 +40,9 @@ Puis demandez-lui son état :
 | « Coffre verrouillé : clé absente. » | Remettez `~/.config/bosco/vault.key`, ou créez le coffre. |
 | Une phrase commence par « Quota du fournisseur épuisé. » | Changez de modèle, ou attendez le renouvellement de votre quota. |
 | Une phrase commence par « Authentification refusée par le fournisseur. » | Remplacez la clé dans « Fournisseurs ». |
+| Une phrase contient « le disque de Bosco est plein » | Rien ne peut être enregistré. Libérez de la place sur la machine, puis réessayez. |
+| « La taille du contexte de … est inconnue » ou « trop petite » | Cliquez sur « Indiquer cette taille » et remplissez le champ « Contexte ». [Où la trouver](first-start.md#2--choisissez-un-modèle-). |
+| « Réponse interrompue avant la fin. » | Vous l’avez arrêtée, ou Bosco s’est arrêté. Ce qui était reçu est gardé. Envoyez un autre message pour continuer. |
 | Un persona créé n’apparaît pas | Redémarrez Bosco. |
 
 ## Un workflow n’est pas parti

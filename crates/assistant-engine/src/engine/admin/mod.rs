@@ -72,6 +72,8 @@ pub enum AdminKeyOutcome {
         replaced: bool,
     },
     Cleared,
+    /// The stored key is not the one the caller wanted to clear: it was left.
+    Changed,
     /// The connection does not exist, or has no key to clear.
     Missing,
     /// The host refused: its message names the path or the permission problem, never a secret.
@@ -480,13 +482,19 @@ impl Engine {
         }
     }
 
-    /// Remove one connection's stored key. The environment variable it may name keeps working.
-    pub fn clear_admin_key(&self, provider: &str) -> Result<AdminKeyOutcome, EngineError> {
+    /// Remove one connection's stored key, or only the key `only` when it is given. The environment
+    /// variable the connection may name keeps working.
+    pub fn clear_admin_key(
+        &self,
+        provider: &str,
+        only: Option<&str>,
+    ) -> Result<AdminKeyOutcome, EngineError> {
         let Some(environment) = self.admin() else {
             return Ok(AdminKeyOutcome::Unavailable);
         };
-        match environment.clear_key(provider) {
+        match environment.clear_key(provider, only.map(str::trim)) {
             Ok(true) => Ok(AdminKeyOutcome::Cleared),
+            Ok(false) if only.is_some() => Ok(AdminKeyOutcome::Changed),
             Ok(false) => Ok(AdminKeyOutcome::Missing),
             Err(error) => Ok(AdminKeyOutcome::Failed(error)),
         }

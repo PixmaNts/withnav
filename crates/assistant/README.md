@@ -161,7 +161,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   Administration › Droits after a restore.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/bosco.service`: this binary, this home, `serve
-  --listen`, `Restart=on-failure`), creates the private credentials folder
+  --listen`, `Restart=on-failure`, 5 s after a failure, then up to 5 minutes when it
+  goes on failing), creates the private credentials folder
   (`$XDG_CONFIG_HOME/bosco/credentials`, 0700) and, if absent, an environment file
   (`$XDG_CONFIG_HOME/bosco/env`, 0600; the unit names its absolute path) with
   commented placeholders for the variables the host reads, never a value. For every
@@ -180,6 +181,9 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   kept from the unit being replaced, read as systemd reads it, and `--from-settings` writes neither of
   the last two. A command that cannot be read for certain (a variable, a specifier or a shell where an
   option stands, an option unknown here) leaves the unit as it is and says which options to give.
+- `serve` on a full disk ends with the sentence that names the disk; while it runs, the
+  requests that fail for it answer `507 disk_full`. An error or a warning that comes back word
+  for word within a minute is written once, then once an hour for as long as it lasts.
 - `ask` asks one question in a new session with the model `config.json` assigns to the
   `assistant` agent, or `--model`, and prints the answer.
 
@@ -1093,6 +1097,9 @@ the restart. The helper writes each step to `data/update/status.json`, which the
    folder is never overwritten) and switches `bin/current` to it in one rename;
 4. `systemctl --user restart bosco`, then waits up to 60 s for the health route to
    answer from the new binary (the unit's main process must run from that folder).
+
+The helper's end is one line of its own journal (`journalctl --user -u bosco-update`), with both
+versions: `update from 0.12.0 to 0.12.1 done`, or `… failed at <step>: <reason>` and what runs now.
 
 The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
 only. If the restart fails or the new release never answers, the helper stops the unit, points

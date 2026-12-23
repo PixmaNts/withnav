@@ -385,6 +385,9 @@ pub enum McpAppApproval {
     WhileOpen,
     /// The call is not made; sent so that the permission history has the refusal.
     Refused,
+    /// The call is not made because its app closed while the question waited: the history has
+    /// it as cancelled, since the Captain decided nothing.
+    Closed,
 }
 
 /// What the client shows, with the arguments it sent, when an MCP App's tool call needs the

@@ -436,12 +436,13 @@ impl Extensions {
             Ok(worker) => worker.to_owned(),
             Err(why) => return Done::failed(why),
         };
+        let until = std::time::Instant::now() + call::PATIENCE;
         let tools = if version.manifest.reach.read.is_empty() {
             Tools::new()
         } else {
             // A server that never lists its tools would hold the call, its guards and the turn of
             // a rendez-vous without end.
-            match tokio::time::timeout(call::PATIENCE, self.tools()).await {
+            match tokio::time::timeout_at(until.into(), self.tools()).await {
                 Ok(tools) => tools,
                 Err(_) => return Done::failed("the tools did not answer in time".to_owned()),
             }
@@ -509,6 +510,7 @@ impl Extensions {
                 now: &now,
                 writes: writes.as_ref(),
                 root,
+                until,
             };
             let done = run(&call, &path, &mut world);
             Done {

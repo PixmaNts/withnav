@@ -1096,6 +1096,7 @@ async fn a_success_takes_off_only_the_failure_of_the_same_request() {
         now: "2026-12-23T07:30:00+01:00",
         writes: None,
         root: home.dirs.data_dir.clone(),
+        until: Instant::now() + super::super::call::PATIENCE,
     };
     let done = run(&call, &path, &mut Half);
     assert_eq!(
@@ -1104,6 +1105,12 @@ async fn a_success_takes_off_only_the_failure_of_the_same_request() {
         "{:?}",
         done.result
     );
+    // The time spent before it, waiting for its tools, is not given back.
+    let late = Call {
+        until: Instant::now(),
+        ..call
+    };
+    assert!(run(&late, &path, &mut Half).result.is_err());
 }
 
 // Given a source that only `after` reads, and that is silent

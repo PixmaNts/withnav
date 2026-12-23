@@ -139,6 +139,10 @@ pub(super) struct Call<'a> {
     pub writes: Option<&'a Writes>,
     /// Where the extensions' folders are, whose moment a commit takes part in.
     pub root: PathBuf,
+    /// When it is over, whatever it still does: [`PATIENCE`] from the moment it was asked for, the
+    /// wait for its tools included. Two waits of three minutes one after the other outlived the turn
+    /// a rendez-vous holds (found by reading on 2026-12-23).
+    pub until: Instant,
 }
 
 #[derive(Debug)]
@@ -348,7 +352,7 @@ impl Host<'_> {
 /// Blocking: it waits for the process and for the outside.
 pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
     let failed = Done::failed;
-    let until = Instant::now() + PATIENCE;
+    let until = call.until;
     let mut data = match Data::existing(path) {
         Ok(data) => data,
         Err(why) => return failed(why),

@@ -7,7 +7,7 @@ use assistant_api::web::{
     CallableWorkflowItem, CardChange, CardItem, CardSubject, Diagnostic, KindRef, SourceItem,
     WithdrawnRight, WorkflowCallable, WorkflowVersionItem,
 };
-use assistant_core::definitions;
+use assistant_core::{definitions, display};
 use serde_json::Value;
 
 use super::{Engine, EngineError, fresh_id, workflows};
@@ -453,6 +453,9 @@ fn subscriptions(value: &Value) -> Vec<KindRef> {
 pub(super) fn render(record: CardRecord) -> CardItem {
     let CardRecord { mut item, change } = record;
     item.change = change.and_then(|change| change_view(&item, change));
+    if matches!(item.subject, CardSubject::Step { .. }) {
+        item.display = item.request.get("context").map(display::of_data);
+    }
     item
 }
 
@@ -463,29 +466,43 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
     {
         return None;
     }
-    let base_definition = change
+    let base = change
         .base_definition
         .as_deref()
         .and_then(|text| definitions::parse(text.as_bytes()).ok())
-        .and_then(|(base, _)| serde_json::to_string_pretty(&base).ok());
-    let (sentence, schedule) = match (change.target_kind.as_str(), value["kind"].as_str()) {
+        .map(|(base, _)| base);
+    let read = |value: &Value| match (change.target_kind.as_str(), value["kind"].as_str()) {
         ("workflow", Some("workflow")) => {
-            (workflows::sentence(&value, &subscriptions(&value)), None)
+            let (starts, does) = workflows::reading(value, &subscriptions(value));
+            Some((
+                workflows::sentence(value, &subscriptions(value)),
+                starts,
+                does,
+            ))
         }
-        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => (
-            crate::source::sentence(&value),
-            crate::source::schedule_sentence(&value),
-        ),
-        _ => return None,
+        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => {
+            let (starts, does) = crate::source::reading(value);
+            Some((crate::source::sentence(value), starts, does))
+        }
+        _ => None,
     };
+    let (sentence, starts, does) = read(&value)?;
     // Approving a version does not bring a retired workflow back.
-    let sentence = if change.target_retired && item.state == "pending" {
+    let retired = change.target_retired && item.state == "pending";
+    let sentence = if retired {
         format!(
             "{sentence} Ce workflow est retiré : approuver cette version ne le remet pas en service."
         )
     } else {
         sentence
     };
+    let base_sentence = base
+        .as_ref()
+        .and_then(read)
+        .map(|(sentence, _, _)| sentence);
+    let schedule = (change.target_kind == crate::source::TARGET_KIND)
+        .then(|| crate::source::schedule_sentence(&value))
+        .flatten();
     Some(CardChange {
         target_kind: change.target_kind,
         target_id: change.target_id,
@@ -499,10 +516,14 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
             .unwrap_or(Value::Null),
         affected_readers: None,
         sentence,
+        does,
+        starts,
+        base_sentence,
+        retired,
         schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,
         withdrawn_rights: Vec::new(),
-        base_definition,
+        base_definition: base.and_then(|base| serde_json::to_string_pretty(&base).ok()),
         test_report: None,
     })
 }

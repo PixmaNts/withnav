@@ -388,7 +388,7 @@ impl Tool for EngineTool {
                         |e, q| e.cards(q),
                         |e, id| e.card(id),
                         Shape {
-                            quote: None,
+                            quote: Some(drop_reading),
                             shrink: Some(compact_card),
                         },
                     )
@@ -1004,6 +1004,19 @@ pub(crate) fn bounded(text: &str, max: usize) -> String {
     let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
     cut.push('…');
     cut
+}
+
+/// A card without what is only there for the page to draw: the same words a second time would
+/// push the older cards out of a result's 32 KiB.
+fn drop_reading(card: &mut Value) {
+    if let Some(card) = card.as_object_mut() {
+        card.remove("display");
+    }
+    if let Some(change) = card.get_mut("change").and_then(Value::as_object_mut) {
+        for repeated in ["does", "starts", "base_sentence"] {
+            change.remove(repeated);
+        }
+    }
 }
 
 /// A card without what makes it large: the definition (the owner sees it whole in Aujourd'hui),

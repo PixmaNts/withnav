@@ -32,7 +32,7 @@ Le workflow part une seule fois, quand vous terminez cette tâche. Si vous modif
 Une **source HTTP** lit une adresse web publique à intervalle régulier. Chaque nouvel élément lance le workflow.
 
 1. Donnez l’adresse et la fréquence au Coordinateur.
-2. Approuvez la carte « Source HTTP ». Elle montre l’adresse exacte.
+2. Approuvez la carte « nouvelle source ». « Ce qu’elle peut faire » montre l’adresse exacte.
 3. Demandez le workflow qui réagit à cette source, puis approuvez sa carte.
 
 L’adresse doit commencer par `https://`, répondre en JSON et ne demander aucune clé. Une adresse de votre réseau est refusée. La première lecture traite aussi l’élément déjà publié.

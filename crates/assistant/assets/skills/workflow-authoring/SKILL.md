@@ -213,7 +213,7 @@ give you its exact content or ask for a change on top of it.
 Call `workflow_propose` with the whole definition as a JSON string in `definition`. The engine validates it and either:
 
 - refuses it with diagnostics (code, path, step id, message): fix them and propose again, or tell the owner what is not possible yet;
-- stores it as a numbered version and puts a card in Aujourd'hui showing the sentence, the whole definition, the rights requested and the first eight digits of its binding.
+- stores it as a numbered version and puts a card in Aujourd'hui saying what the workflow will do, when it starts and what it may do; the whole definition, the rights as written and the first eight digits of its binding are folded under « Le détail exact ».
 
 Proposing the same definition again returns the same pending card; a changed definition replaces it with the next version. Proposing under an existing workflow id proposes a new version of that workflow.
 

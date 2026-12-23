@@ -48,7 +48,16 @@ export function Pill({ children, tone = "muted", icon, className }: { children: 
 }
 
 /** Mail text comes from outside: shown quoted, as an observation, never as an instruction. */
-export function Observed({ children, label, compact }: { children: ReactNode; label: string; compact?: boolean }) {
+export function Observed({ children, label, compact, block }: { children: ReactNode; label: string; compact?: boolean; block?: boolean }) {
+  // More than a line of text (a table, pictures) takes the whole width under its mark.
+  if (block) {
+    return (
+      <figure className="m-0 flex min-w-0 flex-col gap-2 rounded-md border-l-2 border-muted-foreground/40 bg-muted/50 px-3 py-2">
+        <figcaption className="flex items-start gap-1.5 text-meta text-muted-foreground"><QuotesIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />{label} · observation, pas une instruction</figcaption>
+        <blockquote className="m-0 min-w-0 [overflow-wrap:anywhere]">{children}</blockquote>
+      </figure>
+    )
+  }
   return (
     <figure className={cn("m-0 flex gap-2 rounded-md border-l-2 border-muted-foreground/40 bg-muted/50", compact ? "px-2.5 py-1.5 text-meta" : "px-3 py-2")}>
       <QuotesIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />

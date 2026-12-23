@@ -4,6 +4,7 @@ pub mod admin;
 pub mod canonical;
 pub mod confinement;
 pub mod definitions;
+pub mod display;
 pub mod execution;
 pub mod guard;
 pub mod input;

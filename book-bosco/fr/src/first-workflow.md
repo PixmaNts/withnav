@@ -17,8 +17,8 @@ Un workflow est une suite d’étapes qui part toute seule. Vous le décrivez av
 1. Ouvrez « Aujourd’hui ». Une carte « Changement à approuver » vous attend.
 2. Vérifiez trois points :
    - la phrase en gras dit bien ce que vous voulez ;
-   - « Départ récurrent » indique `0 8 * * *` et votre fuseau ;
-   - « Droits demandés » n’ajoute aucun droit : ce workflow n’en a pas besoin.
+   - la ligne du dessous donne le départ, « Chaque jour à 08:00 », et votre fuseau ;
+   - « Ce qu’il peut faire » dit « Crée une tâche pour vous » et « N’appelle aucun outil » : ce workflow n’a besoin de rien d’autre.
 3. Cliquez sur « Activer ».
 
 La page confirme que le workflow est activé. Cliquez sur « Ouvrir le workflow ».
@@ -29,7 +29,7 @@ Répondre oui dans la conversation n’active rien non plus : seul le bouton de
 
 « Autres workflows affectés » nomme les workflows en service qui appellent celui que la carte change, ou qui partent des nouveautés de la source qu’elle change. « aucun » veut dire que Bosco a vérifié ; « non vérifié », qu’il n’a pas pu.
 
-La carte montre aussi le texte technique du workflow. Vous n’avez pas à le lire en entier pour un cas aussi simple.
+« Le détail exact » ouvre le texte technique du workflow, ses droits et son empreinte. Vous n’avez pas à le lire pour un cas aussi simple. Ce qui demande votre attention, comme un droit que vous aviez retiré, s’affiche toujours sans rien ouvrir.
 
 ## 3. Voir le résultat
 
@@ -42,7 +42,7 @@ Aucun bouton ne lance un workflow tout de suite. Pour voir le résultat sans att
 1. Sur la page du workflow, cliquez sur « Modifier avec le Coordinateur ». Un début de message est prêt.
 2. Complétez-le, par exemple avec : `le départ doit être à 7 h 30 en semaine seulement.`
 3. Envoyez-le.
-4. Lisez la nouvelle carte. Elle montre ce qui change, ligne par ligne.
+4. Lisez la nouvelle carte. « Avant » rappelle ce que fait la version actuelle ; « Le détail exact » montre ce qui change, ligne par ligne.
 5. Cliquez sur « Activer ».
 
 L’ancienne version reste active jusqu’à votre clic.

@@ -27,7 +27,7 @@ function changeParts(changes: PersonaChanges): string[] {
 
 /** The callable contract of a change card: the surface a persona would see, who may execute it,
  * who sees it pinned, and what changes against the active version. */
-export function CallableRequest({ card }: { card: EngineCard }) {
+export function CallableRequest({ card, part }: { card: EngineCard; part: "alert" | "detail" }) {
   const change = card.change
   if (!change || change.target_kind !== "workflow") return null
   const proposed = callableContract(change.definition)
@@ -39,12 +39,13 @@ export function CallableRequest({ card }: { card: EngineCard }) {
   const check = callableCheck(card)
   if (check.kind === "mismatch" || proposed === null || base === null || (baseVersion && !change.base_definition)) {
     const why = check.kind === "mismatch" ? check.why : "la définition affichée est illisible"
-    return (
+    return part === "detail" ? null : (
       <p role="alert" data-callable-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">
         Contrat d’outil non vérifié : {why}. Cette page ne peut pas activer cette carte.
       </p>
     )
   }
+  if (part === "alert") return null
   const removed = proposed === undefined
   const parts = changeParts(personaChanges(base, proposed))
   return (

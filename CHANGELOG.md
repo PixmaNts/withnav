@@ -15,9 +15,26 @@ requests land in `develop`.
   the reason. `GET /api/v1/outages` serves the same.
 - Bosco, Telegram: an HTTP source that fails three checks in a row is told once, with its reason in
   words and since when. Its return is not announced.
+- Bosco: a display, information as data in five blocks (text, list, table, chart, drawing), drawn the same
+  way everywhere, on a phone as on a computer, in the four palettes, and written as text for Telegram.
+  An item of a list may link to a web page, shown by its site. The questions of a workflow are laid out
+  with it.
 
 ### Changed
 
+- Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short
+  sentences; the definition, or its differences, the rights as written and the version's digits are
+  folded under « Le détail exact ». A modification recalls what the current version does. What the
+  version adds or loses in rights, what waits and for what, what no answer does, how much a loop or a
+  persona step may do, what may be billed or done again, and what the page cannot read stay in sight.
+  The sentence says where a branch ends. The sentence of a workflow no longer shows an expression: «
+  'Arroser les plantes' » reads « Arroser les plantes ». Cards carry `does`, `starts`, `base_sentence`
+  and `retired`.
+- Bosco: a workflow's question shows its data as text, named facts or a table instead of JSON, on the page
+  and on Telegram, always marked as data of the run and drawn letter for letter: no bold, heading, link
+  or picture of its own. Telegram draws it as a quotation, without link previews. The exact data is one
+  click away on the page. The deadline reads « le 16 décembre 2026 à 11:00 ». A step card carries
+  `display`.
 - Bosco: a service that does not answer a workflow's `fetch` (address not found, connection refused or
   cut, no answer in time, HTTP 429, 502, 503 or 504) no longer counts towards the three failures that
   stop a workflow, as an MCP server that is not connected already did not. Telegram names it

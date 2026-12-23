@@ -32,7 +32,7 @@ The workflow starts only once, when you finish that task. If you change the task
 An **HTTP source** reads a public web address at regular intervals. Each new item starts the workflow.
 
 1. Give the Coordinator the address and the frequency.
-2. Approve the **« Source HTTP »** (HTTP source) card. It shows the exact address.
+2. Approve the **« nouvelle source »** (new source) card. **« Ce qu’elle peut faire »** (what it can do) shows the exact address.
 3. Ask for the workflow that reacts to this source, then approve its card.
 
 The address must start with `https://`, answer in JSON and require no key. An address on your own network is refused. The first read also handles the item already published.

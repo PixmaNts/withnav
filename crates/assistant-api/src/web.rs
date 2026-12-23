@@ -1,6 +1,7 @@
 //! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, cards, workflows, runs,
 //! the session and RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
 
+use crate::display::Display;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -310,6 +311,11 @@ pub struct CardItem {
     /// absent for a step card, and for a change whose stored bytes no longer match its digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<CardChange>,
+    /// For a step card, its request's `context` laid out for reading: the context itself when it
+    /// is a valid display, else its facts. Data of the run, never words of Bosco; the page and
+    /// Telegram both draw this. `request` still holds the exact value the binding covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
 }
 
 /// The structural change a card asks the owner to approve.
@@ -338,8 +344,18 @@ pub struct CardChange {
     /// source's event. Absent when they could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected_readers: Option<Vec<String>>,
-    /// The proposed definition in one sentence.
+    /// The proposed definition in one sentence: `starts`, then `does`.
     pub sentence: String,
+    /// What the proposed version does, in one sentence.
+    pub does: String,
+    /// When it starts, in one sentence.
+    pub starts: String,
+    /// The `sentence` of the active version a modification replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sentence: Option<String>,
+    /// The workflow is retired: approving this version does not bring it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
     /// For a source change, its schedule in one sentence (the cron sentence the server renders);
     /// absent for a workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]

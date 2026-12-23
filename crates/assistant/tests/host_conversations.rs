@@ -6798,7 +6798,7 @@ async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tas
         card["change"]["sentence"]
             .as_str()
             .unwrap()
-            .contains("vous crée une tâche"),
+            .contains("vous crée la tâche"),
         "{card}"
     );
     let answered = host
@@ -9701,7 +9701,7 @@ async fn a_withdrawn_native_right_comes_back_only_by_a_card_that_names_it() {
         card["change"]["sentence"]
             .as_str()
             .unwrap()
-            .contains("appelle l’outil natif read"),
+            .contains("lit avec l’outil read"),
         "{card}"
     );
     assert_eq!(host.activate(&workflow).await, Vec::<String>::new());

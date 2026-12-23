@@ -109,8 +109,8 @@ pub(super) async fn add(
     }
 }
 
-/// `DELETE /api/v1/personas/{persona}/memory/{id}`: removes one of the persona's facts from
-/// what its next sessions read; the register keeps its versions. `200` with the fact and
+/// `DELETE /api/v1/personas/{persona}/memory/{id}`: erases one of the persona's facts, every
+/// version of it. `200` with the fact as it was and
 /// `"removed": true`; `404` for another persona's fact or one already removed.
 pub(super) async fn remove(
     State(state): State<HostState>,

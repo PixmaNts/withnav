@@ -29,6 +29,8 @@ pub(super) enum Fault {
     Provider,
     Timeout,
     Malformed,
+    /// The owner switched the learning off meanwhile: no fault, and never told as one.
+    Stopped,
 }
 
 impl Fault {
@@ -38,6 +40,7 @@ impl Fault {
             Self::Provider => "provider",
             Self::Timeout => "timeout",
             Self::Malformed => "malformed",
+            Self::Stopped => "stopped",
         }
     }
 }
@@ -89,12 +92,14 @@ fn chosen(core: &std::sync::Arc<HostCore>, persona: &Persona) -> Result<Assigned
     assigned(&models, &Value::String(own))
 }
 
-/// Asks the model that reads `persona`'s conversations, once. Never retried here.
+/// Asks the model that reads `persona`'s conversations, once. Never retried here; dropped as soon
+/// as `stops` changes, the request with it.
 pub(super) async fn ask(
     core: &std::sync::Arc<HostCore>,
     persona: &Persona,
     system: String,
     input: String,
+    mut stops: tokio::sync::watch::Receiver<u64>,
 ) -> Answer {
     let assigned = match chosen(core, persona) {
         Ok(assigned) => assigned,
@@ -113,7 +118,11 @@ pub(super) async fn ask(
         tokens: None,
     };
     let call = call(core, &assigned, system, input);
-    match tokio::time::timeout(TIMEOUT, call).await {
+    let called = tokio::select! {
+        called = tokio::time::timeout(TIMEOUT, call) => called,
+        _ = stops.changed() => Ok(Err(Fault::Stopped)),
+    };
+    match called {
         Err(_) => {}
         Ok(Err(fault)) => answer.text = Err(fault),
         Ok(Ok(message)) => {

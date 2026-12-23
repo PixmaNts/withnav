@@ -636,7 +636,7 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(
         shown,
-        json!({"persona": "notes", "builtin": false, "conversations": 1, "facts": 2,
+        json!({"persona": "notes", "builtin": false, "conversations": 1, "facts": 1,
             "folder": {"path": host.folder("notes"), "files": 2, "bytes": 8, "links": 1},
             "kept": [], "open_tasks": 1, "blockers": []})
     );

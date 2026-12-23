@@ -71,6 +71,23 @@ describe("Ce que Bosco sait de vous", () => {
     expect(screen.getByText(/Budget ne la lit pas/)).toBeTruthy()
   })
 
+  it("tells what Bosco refuses from what it only asks of the model, and what forgetting does", async () => {
+    render(<MemoryPage onUnauthorized={() => {}} />)
+    await screen.findByText("Préfère des résumés courts.")
+    const said = [...document.querySelectorAll("p")].map((p) => p.textContent ?? "")
+    const refused = said.find((p) => /refuse ce qui ressemble/.test(p))!
+    expect(refused).toMatch(/mot de passe.*clé.*carte.*compte/)
+    expect(refused).not.toMatch(/santé|montants/)
+    const asked = said.find((p) => /santé/.test(p))!
+    expect(asked).toMatch(/demandé au modèle.*montants.*peut se tromper/)
+    const forgetting = said.find((p) => /« Oublier » efface/.test(p))!
+    expect(forgetting).toMatch(/anciennes versions/)
+    expect(forgetting).toMatch(/Si vous la redites, Bosco peut l’apprendre de nouveau/)
+    expect(forgetting).toMatch(/sauvegarde plus ancienne la contient encore/)
+    expect(said.join(" ")).not.toMatch(/n’est pas réapprise|une fois, quand/)
+    expect(said.join(" ")).toMatch(/vos nouveaux messages si vous la reprenez/)
+  })
+
   it("forgets, corrects and adds at once, one request each", async () => {
     render(<MemoryPage onUnauthorized={() => {}} />)
     await screen.findByText("Préfère des résumés courts.")

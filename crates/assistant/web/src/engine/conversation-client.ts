@@ -286,7 +286,7 @@ export const getMemory = (persona: string, onUnauthorized: () => void, q?: strin
 /** Remembers one fact for `persona`; 201 with it. */
 export const addFact = (persona: string, text: string, onUnauthorized: () => void) =>
   request<MemoryFact>(onUnauthorized, "POST", `${personaPath(persona)}/memory`, { text })
-/** Removes one fact from what `persona`'s next conversations read; the register keeps its versions. */
+/** Erases one of `persona`'s facts, every version of it. */
 export const removeFact = (persona: string, id: string, onUnauthorized: () => void) =>
   request<MemoryFact & { removed: boolean }>(onUnauthorized, "DELETE", `${personaPath(persona)}/memory/${encodeURIComponent(id)}`)
 

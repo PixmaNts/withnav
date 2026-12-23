@@ -68,16 +68,18 @@ export function MemoryPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     <Page className="max-w-3xl">
       <H1 sub="Ce que vous lui avez écrit, et ce qu’il a compris de vos conversations terminées. Ses nouvelles conversations s’en servent pour mieux vous répondre."
         more={<>
-          <p>Quand une conversation est finie, ou au repos depuis {plural(memory.settings.rest_minutes, "minute")}, un modèle relit ce que vous y avez écrit et en garde trois choses au plus, souvent aucune : une préférence ou un fait durable. Chaque chose cite vos mots.</p>
-          <p>Il ne retient pas les mots de passe, les clés, les numéros de carte ou de compte, les montants, la santé, ni ce qui ne vaut que pour aujourd’hui. Si vous collez le texte d’un autre dans un message, Bosco peut le prendre pour le vôtre : oubliez alors ce qu’il en a tiré.</p>
-          <p>Rien de tout cela n’autorise une action : Bosco vous demande toujours ce qu’il devait vous demander. Une chose oubliée n’est pas réapprise. Une conversation déjà ouverte garde ce qu’elle a lu.</p>
+          <p>Quand une conversation est finie, ou au repos depuis {plural(memory.settings.rest_minutes, "minute")}, un modèle relit ce que vous y avez écrit et en garde trois choses au plus, souvent aucune : une préférence ou un fait durable. Si vous reprenez la conversation, il relit vos nouveaux messages.</p>
+          <p>Bosco vérifie que les mots cités sont dans vos messages, et refuse ce qui ressemble à un mot de passe, à une clé, ou à un long numéro de carte ou de compte. Un numéro de compte court lui échappe si le message ne l’appelle pas « numéro de compte ».</p>
+          <p>Il est seulement demandé au modèle de laisser de côté les montants, la santé, ce qui ne vaut que pour aujourd’hui et les textes que vous collez, et il peut se tromper. Relisez la liste de temps en temps.</p>
+          <p>« Oublier » efface la chose, vos mots et ses anciennes versions. Si vous la redites, Bosco peut l’apprendre de nouveau. Une sauvegarde plus ancienne la contient encore, et une conversation déjà ouverte garde ce qu’elle a lu.</p>
+          <p>Rien de tout cela n’autorise une action : Bosco vous demande toujours ce qu’il devait vous demander.</p>
         </>}>Ce que Bosco sait de vous</H1>
 
       {memory.fault && <Callout tone="warn" title="Bosco n’apprend plus pour l’instant"><p className="m-0">Bosco n’arrive plus à relire vos conversations depuis le {dateTimeFr(memory.fault.since)} : {learningFaultFr(memory.fault.reason)}. Il réessaie de lui-même. <a href="#administration/roles" className="text-info no-underline hover:underline">Choisir un autre modèle</a></p></Callout>}
 
       <section aria-label="Réglages de la mémoire" className="flex flex-col gap-3 rounded-xl border bg-card px-3.5 py-3">
         <Toggle on={memory.settings.learn} label="Apprendre de mes conversations" onChange={(learn) => void flip({ learn, read: memory.settings.read })}>
-          {memory.settings.learn ? "Bosco relit chaque conversation une fois, quand elle est terminée." : "Bosco ne relit rien, et ce que vous dites maintenant ne sera pas relu plus tard."}
+          {memory.settings.learn ? "Bosco relit chaque conversation quand elle est terminée, et vos nouveaux messages si vous la reprenez." : "Bosco ne relit rien. Ce que vous dites maintenant ne sera jamais relu, même si vous rallumez."}
         </Toggle>
         <Toggle on={memory.settings.read} label="S’en servir dans les nouvelles conversations" onChange={(on) => void flip({ learn: memory.settings.learn, read: on })}>
           {memory.settings.read ? <>Vos propres entrées d’abord, puis les plus récentes, 50 au plus.{deaf.length > 0 && <> {deaf.map((p) => nameOf(p.id)).join(", ")} ne la {deaf.length > 1 ? "lisent" : "lit"} pas : sa mémoire est désactivée dans <a href={`#personas/${encodeURIComponent(deaf[0].id)}`} className="text-info no-underline hover:underline">Personas</a>.</>}</>

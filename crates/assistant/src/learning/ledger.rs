@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS learning_state (
 
 /// Since when conversations are read, in Unix milliseconds: what was said before is not.
 const SINCE: &str = "since";
+/// There while the learning is off, so that it starts from the moment it is on again.
+const STOPPED: &str = "stopped";
 const FAULT: &str = "fault";
 
 /// Where one conversation stands.
@@ -55,6 +57,11 @@ pub(crate) struct Held {
     /// The owner showed he had what he wanted: kept at once, else when the conversation rests.
     pub done: bool,
     pub lessons: Vec<Lesson>,
+    /// What was known when the model was asked ([`crate::persona_memory::BeforeReading`]): the
+    /// lessons were chosen against it.
+    pub known: String,
+    /// The reading was already made a second time because that changed: it is not made a third.
+    pub again: bool,
 }
 
 /// The readings fail since `since`, for the last `reason`.
@@ -190,9 +197,32 @@ impl Ledger {
                 )
                 .map_err(text)?;
         }
+        self.empty_journal()
+    }
+
+    /// The entry `id` was erased: a held lesson that would have replaced it says it again, so it is
+    /// dropped, and its conversation read anew. The journal is emptied.
+    pub(crate) fn erased(&self, id: &str) -> Result<(), String> {
         self.0
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            .map_err(text)
+            .execute(
+                "UPDATE learning_conversations SET held = NULL WHERE instr(held, ?1) > 0",
+                [id],
+            )
+            .map_err(text)?;
+        self.empty_journal()
+    }
+
+    /// Empties the database's journal, which holds the pages as they were before what was erased
+    /// last, whichever connection erased it.
+    pub(crate) fn empty_journal(&self) -> Result<(), String> {
+        let busy: bool = self
+            .0
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(text)?;
+        if busy {
+            tracing::warn!("what was erased stays in the memory's journal until its next emptying");
+        }
+        Ok(())
     }
 
     fn state(&self, key: &str) -> Result<Option<String>, String> {
@@ -220,13 +250,40 @@ impl Ledger {
     pub(crate) fn since(&self, now: i64) -> Result<i64, String> {
         match self.state(SINCE)?.and_then(|since| since.parse().ok()) {
             Some(since) => Ok(since),
-            None => self.start_from(now).map(|()| now),
+            None => self.set_state(SINCE, &now.to_string()).map(|()| now),
         }
     }
 
-    /// Nothing said before `now` is ever read.
-    pub(crate) fn start_from(&self, now: i64) -> Result<(), String> {
-        self.set_state(SINCE, &now.to_string())
+    /// The learning is off: what waited to be read or kept is dropped, its words erased.
+    pub(crate) fn stop(&self) -> Result<(), String> {
+        if self.state(STOPPED)?.is_some() {
+            return Ok(());
+        }
+        self.0
+            .execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 INSERT OR REPLACE INTO learning_state (key, value) VALUES ('{STOPPED}', '1');
+                 UPDATE learning_conversations
+                    SET held = NULL, mark_seq = NULL, mark_at = NULL, attempts = 0, next_at = 0;
+                 COMMIT;"
+            ))
+            .map_err(text)?;
+        self.empty_journal()
+    }
+
+    /// The learning is on at `now`: after a stop, nothing said before is ever read.
+    pub(crate) fn resume(&self, now: i64) -> Result<(), String> {
+        if self.state(STOPPED)?.is_none() {
+            return Ok(());
+        }
+        self.0
+            .execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 INSERT OR REPLACE INTO learning_state (key, value) VALUES ('{SINCE}', '{now}');
+                 DELETE FROM learning_state WHERE key = '{STOPPED}';
+                 COMMIT;"
+            ))
+            .map_err(text)
     }
 
     pub(crate) fn fault(&self) -> Result<Option<LearningFault>, String> {

@@ -140,7 +140,7 @@ pub(super) async fn correct(
     }
 }
 
-/// `DELETE /api/v1/memory/{id}`: forgets one entry, whoever wrote it. `200` with it.
+/// `DELETE /api/v1/memory/{id}`: erases one entry, whoever wrote it. `200` with what it was.
 pub(super) async fn forget(
     State(state): State<HostState>,
     id: Params<String>,
@@ -174,8 +174,8 @@ pub(super) async fn learned(
     }
 }
 
-/// `PUT /api/v1/admin/memory` `{"revision", "learn", "read"}`: the two switches, at once. `409
-/// settings_changed` when `bosco.json` moved.
+/// `PUT /api/v1/admin/memory` `{"revision", "learn", "read"}`: the two switches, at once; switching
+/// the learning off ends the reading under way. `409 settings_changed` when `bosco.json` moved.
 pub(super) async fn put_settings(
     State(state): State<HostState>,
     raw: Result<Bytes, BytesRejection>,
@@ -183,7 +183,7 @@ pub(super) async fn put_settings(
     let served = try_response!(conversations(&state));
     let request: AdminMemoryWrite = try_response!(body(raw));
     let _guard = state.settings_lock.lock().await;
-    match crate::settings::write_memory(&served.host.dirs.config_dir, &request) {
+    match crate::learning::switch(&served.host, &request).await {
         Ok(None) => {}
         Ok(Some(current)) => {
             return problem::problem(

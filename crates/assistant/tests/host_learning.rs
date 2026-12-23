@@ -5,7 +5,6 @@
 //! requests the provider received. Every directory is temporary and no port is opened.
 
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -360,6 +359,16 @@ impl Host {
             .collect()
     }
 
+    /// Waits until the reading model was asked `count` times, ten seconds at most.
+    async fn reading_number(&self, count: usize) {
+        for _ in 0..200 {
+            if self.readings().await.len() >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     async fn known(&self) -> Vec<Value> {
         self.read("/api/v1/memory").await["lessons"]
             .as_array()
@@ -405,6 +414,28 @@ impl Host {
             body[key] = value.clone();
         }
         self.owner("PUT", "/api/v1/admin/memory", &body).await
+    }
+
+    /// Sets the clock moved by hand to the time messages are dated with, plus `later`.
+    fn catch_up(&self, later: Duration) {
+        self.clock.set(SystemTime::now() + later);
+    }
+
+    /// Whether a file of the memory still holds `text`, its journal included.
+    fn memory_holds(&self, text: &str) -> bool {
+        ["withnav.db", "withnav.db-wal"].iter().any(|name| {
+            std::fs::read(self.dirs.data_dir.join(name)).is_ok_and(|bytes| {
+                bytes
+                    .windows(text.len())
+                    .any(|window| window == text.as_bytes())
+            })
+        })
+    }
+
+    async fn forgets(&self, entry: &Value) {
+        let path = format!("/api/v1/memory/{}", entry["id"].as_str().unwrap());
+        let (status, body) = self.owner("DELETE", &path, &json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     async fn close(self) {
@@ -641,13 +672,13 @@ async fn a_conversation_teaches_three_things_at_most() {
     host.close().await;
 }
 
-// Given a lesson the owner forgets from the page
-// When the same conversation goes on and another one brings the same words, before and after a
-//   restart
-// Then no new conversation is told it, the reading model is given it among the things not to
-//   keep, and the same sentence is refused whatever its case and its last point
+// Given a lesson the owner reworded, then forgets from the page
+// When the server looks again and restarts, and he says the same thing in another conversation
+// Then no file of the memory holds its text, its first wording or his words; no new conversation is
+//   told it, the messages it came from are not read again, no reading model is given it, and
+//   what he says anew may be learned anew
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_forgotten_lesson_is_not_learned_again() {
+async fn a_forgotten_lesson_is_erased_and_may_be_learned_anew() {
     let host = Host::new().await;
     let id = host.conversation("budget", &[WANTS, "Merci"]).await;
     host.will_read(reading(
@@ -655,17 +686,25 @@ async fn a_forgotten_lesson_is_not_learned_again() {
         &[lesson(SHORT, "je veux des résumés courts")],
     ));
     host.look_after(3 * MINUTE).await;
-    let known = host.known().await;
-    let path = format!("/api/v1/memory/{}", known[0]["id"].as_str().unwrap());
-    let (status, _) = host.owner("DELETE", &path, &json!({})).await;
-    assert_eq!(status, StatusCode::OK);
+    let known = host.known().await[0].clone();
+    let path = format!("/api/v1/memory/{}", known["id"].as_str().unwrap());
+    let mine = "Veut trois lignes au plus.";
+    let fix = json!({"text": mine, "version": known["version"], "persona": "budget"});
+    assert_eq!(host.owner("PUT", &path, &fix).await.0, StatusCode::OK);
+    assert!(host.memory_holds(SHORT) && host.memory_holds(mine));
+
+    let (status, gone) = host.owner("DELETE", &path, &json!({})).await;
+    assert_eq!((status, &gone["text"]), (StatusCode::OK, &json!(mine)));
     assert!(host.known().await.is_empty());
     assert!(host.learned_in("budget", &id).await.is_empty());
     assert_eq!(
         host.owner("DELETE", &path, &json!({})).await.0,
         StatusCode::NOT_FOUND
     );
-    assert!(!host.system_of_new("budget").await.contains(SHORT));
+    for text in [SHORT, mine, "je veux des résumés courts"] {
+        assert!(!host.memory_holds(text), "{text}");
+    }
+    assert!(!host.system_of_new("budget").await.contains(mine));
 
     host.look_after(30 * MINUTE).await;
     let host = host.restart().await;
@@ -675,15 +714,40 @@ async fn a_forgotten_lesson_is_not_learned_again() {
     host.conversation("ops", &[WANTS]).await;
     host.will_read(reading(
         true,
-        &[lesson(
-            "préfère des résumés courts aux pavés de texte",
-            "je veux des résumés courts",
-        )],
+        &[lesson(SHORT, "je veux des résumés courts")],
     ));
     host.look_after(3 * MINUTE).await;
-    let read = host.readings().await.pop().unwrap();
-    assert_eq!(read["forgotten"], json!([SHORT]), "{read}");
-    assert!(host.known().await.is_empty());
+    let readings = host.readings().await;
+    let of_the_first = |read: &&Value| read["messages"].to_string().contains("Merci");
+    assert_eq!(readings.iter().filter(of_the_first).count(), 1);
+    let given = readings.last().unwrap().to_string();
+    assert!(
+        !given.contains(mine) && !given.contains(SHORT) && !given.contains("forgotten"),
+        "{given}"
+    );
+    assert_eq!(host.texts().await, [SHORT]);
+    host.close().await;
+}
+
+// Given a fact the owner wrote for one persona on its own page
+// When he removes it there
+// Then no file of the memory holds it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fact_removed_from_a_personas_page_is_erased() {
+    let host = Host::new().await;
+    let path = "/api/v1/personas/budget/memory";
+    let (_, fact) = host
+        .owner(
+            "POST",
+            path,
+            &json!({"text": "La cantine est prélevée le 5"}),
+        )
+        .await;
+    assert!(host.memory_holds("La cantine"));
+    let one = format!("{path}/{}", fact["id"].as_str().unwrap());
+    let (status, body) = host.owner("DELETE", &one, &json!({})).await;
+    assert_eq!((status, &body["removed"]), (StatusCode::OK, &json!(true)));
+    assert!(!host.memory_holds("La cantine"));
     host.close().await;
 }
 
@@ -824,6 +888,172 @@ async fn a_lesson_replaces_another_and_never_the_owners_own() {
     host.close().await;
 }
 
+// Given a lesson shared by every persona, and one for Budget alone
+// When a reading would replace the first by a lesson for Budget alone, and the second by one for all
+// Then both stay as they were, for whom they were, with the two new ones beside them
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lesson_never_replaces_one_for_another_audience() {
+    let host = Host::new().await;
+    host.conversation("budget", &["J'aime les tableaux, et classer par mois"])
+        .await;
+    let mut months = lesson("Classe ses dépenses par mois.", "classer par mois");
+    months["for"] = json!("persona");
+    host.will_read(reading(
+        true,
+        &[lesson("Aime les tableaux.", "J'aime les tableaux"), months],
+    ));
+    host.look_after(3 * MINUTE).await;
+    let before = host.known().await;
+    assert_eq!(before.len(), 2);
+
+    host.conversation("budget", &["Des listes ici, et tout par semaine"])
+        .await;
+    // A reading of the same knowledge gives each entry the name the model must use.
+    host.look_after(3 * MINUTE).await;
+    let read = host.readings().await.pop().unwrap();
+    let named = |text: &str| {
+        let known = read["known"].as_array().unwrap();
+        known.iter().find(|k| k["text"] == text).unwrap()["ref"].clone()
+    };
+    host.conversation("budget", &["Des listes ici, et tout par semaine"])
+        .await;
+    let mut lists = lesson("Veut des listes pour son budget.", "Des listes ici");
+    lists["for"] = json!("persona");
+    lists["replaces"] = named("Aime les tableaux.");
+    let mut weeks = lesson("Range tout par semaine.", "tout par semaine");
+    weeks["replaces"] = named("Classe ses dépenses par mois.");
+    host.will_read(reading(true, &[lists, weeks]));
+    host.look_after(3 * MINUTE).await;
+
+    let known = host.known().await;
+    assert_eq!(known.len(), 4, "{known:?}");
+    for entry in &before {
+        assert!(known.contains(entry), "{entry} changed: {known:?}");
+    }
+    let whom = |text: &str| known.iter().find(|k| k["text"] == text).unwrap()["persona"].clone();
+    assert_eq!(whom("Veut des listes pour son budget."), json!("budget"));
+    assert_eq!(whom("Range tout par semaine."), Value::Null);
+    host.close().await;
+}
+
+// Given two conversations read at the same time, both unfinished, that teach the same taste in
+//   other words
+// When both have rested, and the owner writes something down during the second reading of one
+// Then the first is kept; the other is read again with that lesson among what is known, once only,
+//   and what it answers then replaces the first
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_is_read_again_once_when_what_is_known_changed() {
+    let host = Host::new().await;
+    host.conversation("ops", &["Je suis la Formule 1 chaque week-end"])
+        .await;
+    host.conversation("shopper", &["La Formule 1, ça m'intéresse"])
+        .await;
+    let taste = |text: &str, quote: &str| reading(false, &[lesson(text, quote)]);
+    // The order the two are looked at does not matter: each quote is in one conversation.
+    let answers = |first: bool| {
+        if first {
+            taste("Suit la Formule 1.", "Je suis la Formule 1")
+        } else {
+            taste(
+                "S'intéresse à la Formule 1.",
+                "La Formule 1, ça m'intéresse",
+            )
+        }
+    };
+    let ops_first = {
+        host.will_read(counted("pas une réponse"));
+        host.look_after(3 * MINUTE).await;
+        let read = host.readings().await.pop().unwrap()["messages"].to_string();
+        read.contains("week-end")
+    };
+    host.will_read(answers(ops_first));
+    host.will_read(answers(!ops_first));
+    host.look_after(6 * MINUTE).await;
+    assert_eq!(host.readings().await.len(), 3);
+    assert!(host.known().await.is_empty(), "both are held");
+
+    let quote = if ops_first {
+        "La Formule 1, ça m'intéresse"
+    } else {
+        "Je suis la Formule 1"
+    };
+    let mut merged = lesson("Suit la Formule 1 de près.", quote);
+    merged["replaces"] = json!("k1");
+    host.will_read(reading(true, &[merged]).set_delay(Duration::from_secs(2)));
+    host.clock.advance(20 * MINUTE);
+    let writes = async {
+        host.reading_number(4).await;
+        let text = json!({"text": "Tutoie-moi"});
+        host.owner("POST", "/api/v1/memory", &text).await.0
+    };
+    let ((), written) = tokio::join!(host.look(), writes);
+    assert_eq!(written, StatusCode::CREATED);
+    let readings = host.readings().await;
+    assert_eq!(readings.len(), 4, "read again once, not twice");
+    assert_eq!(readings[2]["known"], json!([]));
+    assert_eq!(readings[3]["known"].as_array().unwrap().len(), 1);
+    let mut texts = host.texts().await;
+    texts.sort();
+    assert_eq!(texts, ["Suit la Formule 1 de près.", "Tutoie-moi"]);
+    host.look_after(60 * MINUTE).await;
+    assert_eq!(host.readings().await.len(), 4);
+    host.close().await;
+}
+
+// Given a lesson another conversation would replace by a sentence that repeats it
+// When the owner forgets it while that sentence is held; and, for a second one, while the
+//   conversation is being read for the second time
+// Then no file of the memory holds the sentence, and it is never kept
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forgotten_lesson_does_not_come_back_in_the_one_that_replaced_it() {
+    let host = Host::new().await;
+    let teach = async || {
+        host.conversation("ops", &["J'aime le laiton"]).await;
+        let brass = lesson("Aime le laiton.", "J'aime le laiton");
+        host.will_read(reading(true, &[brass]));
+        host.look_after(3 * MINUTE).await;
+        host.known().await[0].clone()
+    };
+    let merged = |done: bool, entry: &str| {
+        let mut both = lesson("Aime le laiton et le chêne.", "le chêne, c'est bien");
+        both["replaces"] = json!(entry);
+        reading(done, &[both])
+    };
+
+    let brass = teach().await;
+    host.conversation("budget", &["le chêne, c'est bien"]).await;
+    host.will_read(merged(false, "k1"));
+    host.look_after(3 * MINUTE).await;
+    assert!(host.memory_holds("laiton et le chêne"), "held");
+    host.forgets(&brass).await;
+    assert!(!host.memory_holds("laiton"));
+    host.look_after(30 * MINUTE).await;
+    assert!(host.known().await.is_empty());
+
+    host.catch_up(Duration::ZERO);
+    host.settings(json!({"learn": false})).await;
+    host.settings(json!({"learn": true})).await;
+    let brass = teach().await;
+    host.conversation("budget", &["le chêne, c'est bien"]).await;
+    let before = host.readings().await.len();
+    let slow = Duration::from_secs(2);
+    host.will_read(merged(true, "k1").set_delay(slow));
+    host.will_read(merged(true, "k2").set_delay(slow));
+    host.clock.advance(3 * MINUTE);
+    let owner = async {
+        host.reading_number(before + 1).await;
+        let text = json!({"text": "Tutoie-moi"});
+        host.owner("POST", "/api/v1/memory", &text).await;
+        host.reading_number(before + 2).await;
+        host.forgets(&brass).await;
+    };
+    tokio::join!(host.look(), owner);
+    assert_eq!(host.readings().await.len(), before + 2);
+    assert_eq!(host.texts().await, ["Tutoie-moi"]);
+    assert!(!host.memory_holds("laiton"));
+    host.close().await;
+}
+
 // Given a mission nobody attends, and a turn that waits for its answer
 // When the server looks long after
 // Then neither is read: the first holds no message of the owner, the second is running
@@ -919,8 +1149,9 @@ async fn the_owner_stops_learning_and_reading() {
 }
 
 // Given a conversation at rest for a minute, and another whose reading is held
-// When the owner stops the learning, then starts it again, and both have rested
-// Then neither teaches anything: what he said before stopping is not read behind his back
+// When the owner stops the learning, then starts it again before the server looks, and both have
+//   rested
+// Then neither teaches anything, and the held lesson is in no file of the memory
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_the_learning_drops_what_was_waiting() {
     let host = Host::new().await;
@@ -932,13 +1163,82 @@ async fn stopping_the_learning_drops_what_was_waiting() {
     host.look_after(3 * MINUTE).await;
     host.conversation("ops", &["J'habite à Lyon"]).await;
     host.look().await;
+    assert!(host.memory_holds(SHORT), "held");
     let before = host.readings().await.len();
     host.settings(json!({"learn": false})).await;
-    host.look_after(MINUTE).await;
+    assert!(!host.memory_holds(SHORT));
     host.settings(json!({"learn": true})).await;
     host.look_after(60 * MINUTE).await;
     assert_eq!(host.readings().await.len(), before);
     assert!(host.known().await.is_empty());
+    host.close().await;
+}
+
+// Given a learning switched off
+// When the owner says something, switches it on ten seconds later, and thirty minutes pass; then
+//   says something else
+// Then no model is given what he said while it was off, in that conversation or later; what he says
+//   once it is on is read
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_between_switches_never_reach_the_reader() {
+    let host = Host::new().await;
+    host.settings(json!({"learn": false})).await;
+    let id = host.conversation("ops", &[WANTS]).await;
+    host.catch_up(Duration::from_secs(10));
+    host.settings(json!({"learn": true})).await;
+    host.look_after(30 * MINUTE).await;
+    assert!(host.readings().await.is_empty());
+    assert!(host.known().await.is_empty());
+
+    // Off and on again at the present time: the next message is said after the second switch.
+    host.catch_up(Duration::ZERO);
+    host.settings(json!({"learn": false})).await;
+    host.settings(json!({"learn": true})).await;
+    host.says("ops", &id, "J'habite à Lyon").await;
+    host.look_after(30 * MINUTE).await;
+    let readings = host.readings().await;
+    assert_eq!(readings.len(), 1);
+    let said = readings[0]["messages"].to_string();
+    assert!(said.contains("Lyon") && !said.contains("pavés"), "{said}");
+    host.close().await;
+}
+
+// Given a conversation being read by a slow model
+// When the owner switches the learning off; and, for another, off and on again
+// Then the reading ends at once, without waiting for the model; nothing it would have said is kept,
+//   now or later, and no fault is listed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_off_cancels_the_reading_under_way() {
+    let host = Host::new().await;
+    for back_on in [false, true] {
+        host.conversation("budget", &[WANTS]).await;
+        let before = host.readings().await.len();
+        let slow = reading(true, &[lesson(SHORT, "je veux des résumés courts")]);
+        host.will_read(slow.set_delay(Duration::from_secs(30)));
+        host.catch_up(3 * MINUTE);
+        let switch = async {
+            host.reading_number(before + 1).await;
+            host.settings(json!({"learn": false})).await;
+            if back_on {
+                host.settings(json!({"learn": true})).await;
+            }
+        };
+        let stopped = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(host.look(), switch)
+        });
+        stopped.await.expect("the reading was cancelled");
+        assert!(host.known().await.is_empty());
+        if !back_on {
+            host.settings(json!({"learn": true})).await;
+        }
+        host.look_after(60 * MINUTE).await;
+        assert_eq!(host.readings().await.len(), before + 1);
+        assert!(host.known().await.is_empty());
+        assert_eq!(host.read("/api/v1/outages").await["learning"], Value::Null);
+        host.catch_up(Duration::ZERO);
+        host.settings(json!({"learn": false})).await;
+        host.settings(json!({"learn": true})).await;
+    }
     host.close().await;
 }
 
@@ -964,41 +1264,66 @@ async fn a_conversation_deleted_while_it_is_read_teaches_nothing() {
     host.close().await;
 }
 
-// Given a lesson drawn from a conversation
-// When the owner deletes that conversation, and restarts
-// Then the lesson is still known, without his words nor a link; no file of the home still holds
-//   the quote
+// Given three lessons drawn from a conversation: one the owner reworded and gave to one
+//   persona, one replaced since from another conversation, and one he forgot
+// When he deletes that conversation, and restarts
+// Then the first two are still known, without those words nor a link to it; no file of the memory
+//   holds a quote of it, of an earlier version or of the forgotten one
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deleting_a_conversation_keeps_the_lesson_without_its_words() {
+async fn deleting_a_conversation_keeps_the_lessons_without_its_words() {
     let host = Host::new().await;
-    let id = host
-        .conversation("budget", &["Zébulon dort, je veux des résumés courts"])
-        .await;
+    let said = [
+        "Zébulon dort, je veux des résumés courts",
+        "Zébulon mange, et moi j'habite à Lyon",
+        "Zébulon joue, tutoie-moi",
+    ];
+    let id = host.conversation("budget", &said).await;
     host.will_read(reading(
         true,
-        &[lesson(SHORT, "Zébulon dort, je veux des résumés courts")],
+        &[
+            lesson(SHORT, said[0]),
+            lesson("Vit à Lyon.", said[1]),
+            lesson("Préfère le tutoiement.", said[2]),
+        ],
     ));
     host.look_after(3 * MINUTE).await;
-    assert_eq!(host.learned_in("budget", &id).await.len(), 1);
+    let learned = host.learned_in("budget", &id).await;
+    assert_eq!(learned.len(), 3);
+    let of = |text: &str| learned.iter().find(|l| l["text"] == text).unwrap().clone();
+
+    let other = host.conversation("ops", &["J'ai déménagé à Nantes"]).await;
+    host.look_after(3 * MINUTE).await;
+    let read = host.readings().await.pop().unwrap();
+    let lyon = read["known"].as_array().unwrap().iter();
+    let lyon = lyon.clone().find(|k| k["text"] == "Vit à Lyon.").unwrap()["ref"].clone();
+    host.says("ops", &other, "Oui, j'ai déménagé à Nantes")
+        .await;
+    let mut nantes = lesson("Vit à Nantes.", "j'ai déménagé à Nantes");
+    nantes["replaces"] = lyon;
+    host.will_read(reading(true, &[nantes]));
+    host.look_after(3 * MINUTE).await;
+
+    let short = of(SHORT);
+    let path = format!("/api/v1/memory/{}", short["id"].as_str().unwrap());
+    let fix = json!({"text": "Trois lignes.", "version": short["version"], "persona": "budget"});
+    assert_eq!(host.owner("PUT", &path, &fix).await.0, StatusCode::OK);
+    host.forgets(&of("Préfère le tutoiement.")).await;
+    assert!(!host.memory_holds("Zébulon joue"), "forgotten");
+    assert!(host.memory_holds("Zébulon dort") && host.memory_holds("Zébulon mange"));
+
     let path = format!("/api/v1/personas/budget/conversations/{id}");
     let (status, _) = host.owner("DELETE", &path, &json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let known = host.known().await;
-    assert_eq!(known[0]["text"], SHORT);
-    assert_eq!(known[0]["quote"], Value::Null);
-    assert_eq!(known[0]["conversation"], Value::Null);
+    assert!(!host.memory_holds("Zébulon"));
     let host = host.restart().await;
-    assert_eq!(host.texts().await, [SHORT]);
-    let holds = |path: &Path| {
-        std::fs::read(path).is_ok_and(|bytes| {
-            bytes
-                .windows("Zébulon".len())
-                .any(|w| w == "Zébulon".as_bytes())
-        })
-    };
-    for name in ["withnav.db", "withnav.db-wal"] {
-        assert!(!holds(&host.dirs.data_dir.join(name)), "{name}");
-    }
+    let known = host.known().await;
+    let one = |text: &str| known.iter().find(|l| l["text"] == text).unwrap();
+    assert_eq!(known.len(), 2, "{known:?}");
+    assert_eq!(one("Trois lignes.")["quote"], Value::Null);
+    assert_eq!(one("Trois lignes.")["conversation"], Value::Null);
+    assert_eq!(one("Vit à Nantes.")["quote"], "j'ai déménagé à Nantes");
+    assert_eq!(one("Vit à Nantes.")["conversation"]["id"], json!(other));
+    assert!(!host.memory_holds("Zébulon"));
     host.close().await;
 }
 

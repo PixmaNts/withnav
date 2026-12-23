@@ -24,12 +24,22 @@ const MAX_OWNER_CHARS: usize = 4_000;
 const MAX_PERSONA_CHARS: usize = 600;
 /// One short sentence.
 const MAX_LESSON_CHARS: usize = 240;
-/// The most texts of each list of what is known and of what was forgotten.
+/// The most entries given of what is known.
 const MAX_LISTED: usize = 60;
 /// A quote with fewer letters and digits is in any conversation, and proves nothing.
 const MIN_QUOTE_CHARS: usize = 6;
-/// A card number has 13 digits or more, a bank account 11 or more; a phone number has 10.
+/// A card number has 13 digits or more, a bank account mostly 11 or more; a phone number has 10.
 const ACCOUNT_DIGITS: usize = 11;
+/// Some banks number accounts with 8 digits, as many as a date or an amount: such a number counts
+/// only beside one of these names. Without it, it goes through; the guides say so.
+const NAMED_ACCOUNT_DIGITS: usize = 8;
+const ACCOUNT_NAMES: [&str; 5] = [
+    "numéro de compte",
+    "n° de compte",
+    "compte n°",
+    "compte numéro",
+    "account number",
+];
 
 /// One message of a conversation.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,10 +141,12 @@ understood without the conversation, without his name, starting with a verb abou
 - `kind`: `preference` or `fact`;\n\
 - `for`: `everyone`, or `persona` when it only makes sense for this persona's own field of work. A \
 taste about how things are written or shown is for `everyone`;\n\
-- `replaces`: the `ref` of the entry of `known` that it corrects or makes more precise, else null.\n\n\
-`known` is what is already remembered: never repeat it. `forgotten` is what the owner chose to have \
-forgotten: never bring it back, not even in other words. At most {most} lessons, the most useful \
-first.\n\n\
+- `replaces`: the `ref` of the entry of `known` it takes the place of, else null.\n\n\
+`known` is what is already remembered. Compare each lesson with every entry of it by meaning, not by \
+words: two entries must never say the same thing, or nearly, in different words. When an entry is \
+about the same taste or the same fact, either it already says enough and the lesson is left out, or \
+the lesson corrects it or says more: then give its `ref` in `replaces` and write in `text` one sentence \
+that holds what is still true of both. At most {most} lessons, the most useful first.\n\n\
 `done` says whether the owner's last message shows that he has what he wanted: he thanks, approves, \
 says he is satisfied or takes his leave. It is false when he asks for something more, reports a \
 problem or waits for a result.\n\n\
@@ -144,9 +156,9 @@ Answer with this JSON object alone:\n\
     )
 }
 
-/// The question's input: `said`, the latest messages within the bound, what is known (each entry
-/// under a short name, `k1` for the first) and what was forgotten.
-pub(super) fn input(said: &[Said], known: &[(String, String)], forgotten: &[String]) -> String {
+/// The question's input: `said`, the latest messages within the bound, and what is known, each entry
+/// under a short name, `k1` for the first.
+pub(super) fn input(said: &[Said], known: &[(String, String)]) -> String {
     let mut left = MAX_INPUT_CHARS;
     let mut messages = Vec::new();
     for message in said.iter().rev() {
@@ -172,8 +184,7 @@ pub(super) fn input(said: &[Said], known: &[(String, String)], forgotten: &[Stri
         .enumerate()
         .map(|(at, (_, text))| json!({"ref": format!("k{}", at + 1), "text": text}))
         .collect();
-    let forgotten: Vec<&String> = forgotten.iter().take(MAX_LISTED).collect();
-    json!({"messages": messages, "known": known, "forgotten": forgotten}).to_string()
+    json!({"messages": messages, "known": known}).to_string()
 }
 
 /// `text` with each line that looks like a secret left out: the learning's model may be another
@@ -189,7 +200,8 @@ fn hide_secrets(text: &str) -> String {
 }
 
 /// Whether `text` holds what must never be kept and can be told without understanding it: a
-/// provider's key, a long random word, a number as long as an account's, or the name of a secret.
+/// provider's key, a long random word, a number as long as an account's or named as one, or the
+/// name of a secret.
 pub(super) fn looks_secret(text: &str) -> bool {
     if withnav_harness::flows::redaction::contains_secret(&Value::from(text)) {
         return true;
@@ -205,18 +217,22 @@ pub(super) fn looks_secret(text: &str) -> bool {
     if text.split_whitespace().any(random) {
         return true;
     }
-    let mut digits = 0;
+    let (mut digits, mut longest) = (0, 0);
     for c in text.chars() {
         match c {
             c if c.is_ascii_digit() => digits += 1,
             ' ' | '\u{a0}' | '\u{202f}' | '-' | '.' => {}
             _ => digits = 0,
         }
-        if digits >= ACCOUNT_DIGITS {
-            return true;
-        }
+        longest = longest.max(digits);
     }
     let lower = text.to_lowercase();
+    if longest >= ACCOUNT_DIGITS
+        || (longest >= NAMED_ACCOUNT_DIGITS
+            && ACCOUNT_NAMES.iter().any(|name| lower.contains(name)))
+    {
+        return true;
+    }
     [
         "mot de passe",
         "mots de passe",
@@ -343,6 +359,9 @@ mod tests {
             "sk-abcdefghijklmnopqrst",
             "a1b2c3d4e5f6a7b8c9d0e1f2a3b4",
             "Mon mot de passe est Soleil",
+            "Mon numéro de compte est le 12345678",
+            "Compte n° 12 34 56 78, à la banque B",
+            "My account number is 1234-5678",
         ] {
             assert!(looks_secret(secret), "{secret}");
         }
@@ -350,6 +369,9 @@ mod tests {
             "Habite au 12 rue des Lilas, 44000 Nantes",
             "Se lève à 6 h 30 depuis 2019",
             "Utilise claude-opus-5-5 avec 1 000 000 de tokens",
+            "Compte 12 000 000 de lecteurs, et 12345678 lignes",
+            "Veut le compte rendu du 23 12 2026",
+            "Veut voir le numéro de compte sur chaque relevé des 12 derniers mois",
         ] {
             assert!(!looks_secret(plain), "{plain}");
         }
@@ -367,7 +389,7 @@ mod tests {
         }];
         said.extend((0..20).map(|n| owner(&format!("{n} {}", "o".repeat(5000)))));
         said.push(owner("ma carte :\n4970 1012 3456 7890\nmerci"));
-        let asked: Value = serde_json::from_str(&input(&said, &[], &[])).unwrap();
+        let asked: Value = serde_json::from_str(&input(&said, &[])).unwrap();
         let messages = asked["messages"].as_array().unwrap();
         assert!(messages.len() < 8, "{}", messages.len());
         assert!(asked.to_string().chars().count() < MAX_INPUT_CHARS + 1000);

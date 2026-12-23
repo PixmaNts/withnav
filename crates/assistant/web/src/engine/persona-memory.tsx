@@ -236,7 +236,7 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
               })}
             </ul>
           )}
-          <p className="m-0 text-meta text-muted-foreground">Supprimer retire le fait de ce que liront les prochaines conversations ; l’historique de la mémoire le garde, et les conversations passées gardent ce qu’elles ont vu.</p>
+          <p className="m-0 text-meta text-muted-foreground">Supprimer efface le fait et ses anciennes versions. Une sauvegarde plus ancienne le contient encore, et les conversations passées gardent ce qu’elles ont vu.</p>
         </>
       )}
       {e?.notice && <p role="status" className={cn("m-0 text-meta", /non enregistré|non relue/.test(e.notice) ? "text-destructive" : "text-accent-text")}>{e.notice}</p>}

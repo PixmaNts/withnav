@@ -203,6 +203,8 @@ pub(crate) struct HostCore {
     /// Whether any persona's next sessions read them: the owner's switch for all, over each
     /// persona's own.
     pub(crate) memory_read: std::sync::atomic::AtomicBool,
+    /// Where the owner's switch over the learning meets the readings under way.
+    pub(crate) learning: crate::learning::Switch,
 }
 
 impl PersonaHost {
@@ -406,6 +408,7 @@ impl PersonaHost {
             memory,
             facts: std::sync::RwLock::new(facts),
             memory_read: memory_settings.read.into(),
+            learning: crate::learning::Switch::default(),
         });
         let _ = introspected.set(Arc::downgrade(&core));
         // The engine's tool and agent steps run through these services from now on; the ports

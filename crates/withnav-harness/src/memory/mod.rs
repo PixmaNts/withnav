@@ -5,7 +5,8 @@
 //! the sessions of a group's projects, those of one project, or one session. An item is never
 //! rewritten: each change (a new wording, an invalidation, a restoration, a move to another
 //! scope) appends a dated version that names its author and source session, and a writer states
-//! the version it read, so two sessions cannot silently supersede each other.
+//! the version it read, so two sessions cannot silently supersede each other. Only what the
+//! personal assistant remembers, in scopes of its own, can be erased with its history.
 //!
 //! A **project** is one repository whatever the checkout: linked git worktrees share it, a
 //! separate clone or a folder outside git is its own. A **group** shares knowledge between some
@@ -73,6 +74,7 @@ mod items;
 mod projects;
 mod store;
 
+pub use items::ASSISTANT_SCOPE;
 pub use items::{
     ItemFilter, ItemStatus, Kind, MAX_BODY_CHARS, MAX_QUOTE_CHARS, MAX_REASON_CHARS,
     MAX_TITLE_CHARS, MAX_WHY_CHARS, MIN_ID_PREFIX_CHARS, MemoryItem, MemoryVersion, NewItem,

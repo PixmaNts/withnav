@@ -619,7 +619,7 @@ Deleting a persona is refused while a turn or task of it runs, or while an appro
 active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
 its open tasks become the owner's. Its data is erased at the next start, before any persona is
 served, because its conversation database stays open until the process ends: conversations,
-remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
+remembered facts (those removed before 0.13, which stayed, included), its « Toujours » rules, its model in the administration's
 assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills
 Bosco installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
 is never erased: any other `root`, a `persona_roots` moved in `bosco.json`, a symbolic link, a
@@ -958,15 +958,21 @@ is 2 minutes old and holds words of the owner it has not read. One call of a mod
 layer's, else the persona's; no tool, at most 4000 tokens of answer) is given the owner's messages
 and the persona's answers shortened, never a tool's result, and answers whether he is done and up to
 three lessons, each quoting him. The host drops a lesson whose quote is in none of his messages
-(spaces apart), or that looks like a key, a password, a card or an account number, and keeps the
-others at once when he is done, else once the conversation has rested for 20 minutes, without another
-call. Anything said meanwhile drops the held lessons and is read with the rest. Messages whose
+(spaces apart), or that looks like a key, a password, a card or an account number (11 digits or more,
+or 8 beside « numéro de compte »); health, amounts and pasted texts rest on the model's instructions
+alone. It keeps the others at once when he is done, else once the conversation has rested for 20
+minutes, without another call, unless what is known changed since the call: the reading is then made
+again, once. A lesson replaces only one for the same audience, and never an entry the owner wrote.
+Anything said meanwhile drops the held lessons and is read with the rest. Messages whose
 lessons were kept are never read again (`learning_*` tables of `data/withnav.db`, copied by
 backups). A failed reading is tried again after 5 minutes, 30 minutes and 2 hours, then given up;
 `GET /api/v1/outages` lists it meanwhile. What was said before the first look, or while the learning
-is off, is never read. The owner sees, corrects and forgets each lesson in the conversation and on
-« Ce que Bosco sait de vous » (`#memoire`); one he forgot is given to the next readings as not to be
-kept. Deleting a conversation keeps its lessons and erases its quotes and links.
+is off, is never read: switching it off ends the reading under way and drops what waited, and
+switching it on writes the date to read from. The owner sees, corrects and forgets each lesson in the
+conversation and on « Ce que Bosco sait de vous » (`#memoire`). Forgetting erases it with its quote and
+its versions, so nothing of it is given to a model and, said again, it may be learned again; an older
+backup still holds it. Deleting a conversation keeps its lessons and erases its quotes, in every
+version, and its links.
 `config/bosco.json`'s `memory` key, `{"learn", "read", "rest_minutes"}` (true, true and 20), holds
 the two switches of that page, applied at once; `rest_minutes`, 1 to 1440, is set by hand and
 followed at the next look. A release older than this one refuses to start on that key, which is

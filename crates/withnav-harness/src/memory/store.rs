@@ -185,8 +185,9 @@ pub(super) fn new_id() -> Result<String, Error> {
 // `ALTER TABLE … ADD COLUMN` after this batch, guarded by `pragma_table_info`.
 //
 // `memory_versions` is the history the Captain was promised ("préservation de l'historique",
-// 2026-11-25): triggers refuse to change or drop a row whatever code runs the statement.
-// Removing sensitive text for good will need its own operation that lifts them on purpose.
+// 2026-11-25): triggers refuse to change or drop a row whatever code runs the statement. Two
+// operations lift them on purpose: `forget_source`, for the words of an erased session, and `erase`,
+// for the personal assistant's own items alone.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL,

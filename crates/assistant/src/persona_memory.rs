@@ -14,9 +14,9 @@
 //! children) read its active entries and the shared ones at the end of their first system
 //! message, after the role, in a bounded block marked as the owner's information ([`block`]); a
 //! session already running keeps what it was built with. Off, the entries stay and nothing reads
-//! them. Forgetting one invalidates it in the register, where its versions stay: later sessions no
-//! longer read it, earlier conversations keep what they saw, and the learning is told not to
-//! bring it back.
+//! them. Forgetting one erases it, every version and quote with it: later sessions no longer read
+//! it, earlier conversations keep what they saw, and nothing of it is left to tell a model, so
+//! what the owner says again later may be learned again.
 //!
 //! The block never reaches the permission decision: an entry informs, it never allows an action.
 
@@ -57,6 +57,7 @@ pub enum Audience {
     App(String),
 }
 
+// Each begins with `withnav_harness::memory::ASSISTANT_SCOPE`: the register erases nothing else.
 const SHARED: &str = "assistant-shared";
 const PERSONA: &str = "assistant-persona:";
 const APP: &str = "assistant-app:";
@@ -104,19 +105,15 @@ fn filter(audience: &Audience) -> ItemFilter {
     }
 }
 
-/// The entries of `status` a session of `persona` may read, its own and the shared ones, the
-/// latest changed first.
+/// The active entries a session of `persona` may read, its own and the shared ones, the latest
+/// changed first.
 fn readable(
     store: &MemoryStore,
     persona: &Persona,
-    status: ItemStatus,
 ) -> Result<Vec<MemoryItem>, withnav_harness::memory::Error> {
     let mut items = Vec::new();
     for audience in [Audience::Everyone, Audience::of(persona)] {
-        items.extend(store.list(&ItemFilter {
-            status: Some(status),
-            ..filter(&audience)
-        })?);
+        items.extend(store.list(&filter(&audience))?);
     }
     items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(items)
@@ -125,7 +122,7 @@ fn readable(
 /// What `persona`'s sessions read, at most [`MAX_FACTS`]: the owner's own entries first, since he
 /// chose their words, then the latest; none when unreadable.
 pub(crate) fn active_facts(store: &MemoryStore, persona: &Persona) -> Vec<String> {
-    match readable(store, persona, ItemStatus::Active) {
+    match readable(store, persona) {
         Ok(mut items) => {
             items.sort_by_key(|item| source(item) != Source::Owner);
             items.truncate(MAX_FACTS);
@@ -138,62 +135,35 @@ pub(crate) fn active_facts(store: &MemoryStore, persona: &Persona) -> Vec<String
     }
 }
 
-/// How many facts of `persona` the register holds, those the owner removed included: removing one
-/// keeps its text there.
+/// Every fact of `persona` the register holds. Up to 0.12.1, removing one only retired it: those
+/// still there are included.
+fn all_of(
+    store: &MemoryStore,
+    persona: &Persona,
+) -> Result<Vec<MemoryItem>, withnav_harness::memory::Error> {
+    store.list(&ItemFilter {
+        status: None,
+        ..filter(&Audience::of(persona))
+    })
+}
+
+/// How many facts [`erase_all`] would erase.
 pub(crate) fn count_all(
     store: &MemoryStore,
     persona: &Persona,
 ) -> Result<u64, withnav_harness::memory::Error> {
-    let items = store.list(&ItemFilter {
-        status: None,
-        ..filter(&Audience::of(persona))
-    })?;
-    Ok(items.len() as u64)
+    Ok(all_of(store, persona)?.len() as u64)
 }
 
-/// Erases every fact of `persona` for good, its history included. The register refuses to drop a
-/// version, so that no code loses the owner's history by accident; deleting the persona is the
-/// owner asking for exactly that, so the refusal is lifted for these rows alone, in the
-/// transaction that drops them.
+/// Erases every fact of `persona` for good, its history included.
 pub(crate) fn erase_all(data_dir: &std::path::Path, persona: &Persona) -> Result<(), MemoryError> {
-    let failed = |error: String| MemoryError::Store(error);
-    // Creates the tables when this home never remembered anything.
-    drop(MemoryStore::open(data_dir).map_err(|e| failed(e.to_string()))?);
-    let reference = Audience::of(persona).reference();
-    let erase = || -> rusqlite::Result<()> {
-        use rusqlite::OptionalExtension;
-        let mut db = rusqlite::Connection::open(data_dir.join("withnav.db"))?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        // The freed pages are overwritten, not only unlinked.
-        db.pragma_update(None, "secure_delete", "ON")?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let guard: Option<String> = tx
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='memory_versions_no_delete'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if guard.is_some() {
-            tx.execute_batch("DROP TRIGGER memory_versions_no_delete")?;
-        }
-        tx.execute(
-            "DELETE FROM memory_versions WHERE item_id IN
-               (SELECT id FROM memory_items WHERE scope='session' AND scope_ref=?1)",
-            [&reference],
-        )?;
-        tx.execute(
-            "DELETE FROM memory_items WHERE scope='session' AND scope_ref=?1",
-            [&reference],
-        )?;
-        if let Some(guard) = guard {
-            tx.execute_batch(&guard)?;
-        }
-        tx.commit()?;
-        // The write-ahead log still holds the old pages until it is emptied.
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-    };
-    erase().map_err(|e| failed(e.to_string()))
+    let store = MemoryStore::open(data_dir)?;
+    let ids: Vec<String> = all_of(&store, persona)?
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    store.erase(&ids)?;
+    empty_journal(data_dir).map_err(MemoryError::Store)
 }
 
 /// Drops the owner's words and the link that `sessions`, deleted conversations, left on what was
@@ -381,7 +351,7 @@ pub(crate) struct Lesson {
     pub fact: bool,
     /// For the persona of the conversation alone.
     pub only_persona: bool,
-    /// The entry it replaces.
+    /// The entry it replaces, if that one is for the same audience.
     pub replaces: Option<String>,
 }
 
@@ -473,6 +443,7 @@ impl PersonaMemory {
     ) -> Result<MemoryItem, MemoryError> {
         let text = checked(text)?;
         let store = self.store()?;
+        let _write = WRITES.lock().await;
         let item = store
             .run(move |store| {
                 store.remember(NewItem {
@@ -543,6 +514,7 @@ impl PersonaMemory {
         audience: Audience,
     ) -> Result<Known, MemoryError> {
         let text = checked(text)?;
+        let _write = WRITES.lock().await;
         let item = self
             .store()?
             .run(move |store| {
@@ -572,67 +544,73 @@ impl PersonaMemory {
         self.show(item).await
     }
 
-    /// Forgets entry `id`, whomever it is for: no later conversation reads it, and the learning is
-    /// told not to bring it back.
+    /// Erases entry `id`, whomever it is for, and returns it as it was.
     pub async fn forget(&self, id: String) -> Result<Known, MemoryError> {
-        let item = self.invalidate(id, None).await?;
+        let item = self.erase(id, None).await?;
         self.show(item).await
     }
 
-    /// What the learning is shown of what `persona` may read: the active entries, then the
-    /// texts the owner forgot, the latest first.
+    /// What the learning is shown: the active entries `persona` may read, the latest first.
     pub(crate) async fn before_reading(
         &self,
         persona: &Persona,
-    ) -> Result<(Vec<(String, String)>, Vec<String>), MemoryError> {
+    ) -> Result<BeforeReading, MemoryError> {
         let persona = persona.clone();
         Ok(self
             .store()?
             .run(move |store| {
-                let active = readable(store, &persona, ItemStatus::Active)?;
-                let forgotten = readable(store, &persona, ItemStatus::Invalidated)?;
-                Ok((
-                    active
+                let active = readable(store, &persona)?;
+                Ok(BeforeReading {
+                    stamp: stamp(&active),
+                    entries: active
                         .into_iter()
                         .map(|item| (item.id, item.current.body))
                         .collect(),
-                    forgotten
-                        .into_iter()
-                        .map(|item| item.current.body)
-                        .collect(),
-                ))
+                })
             })
             .await?)
     }
 
     /// Keeps `lessons`, drawn from `persona`'s conversation `session`, and returns how many were
-    /// new or changed something. A lesson already known in the same words, or that the owner
-    /// forgot, is left out; so keeping the same ones twice, after a stop in between, changes
-    /// nothing. One that replaces a lesson becomes its next version; what the owner wrote himself is
-    /// never replaced, the lesson is kept beside it.
+    /// new or changed something; `None`, and nothing kept, when what is known is no longer what
+    /// `chosen_against` says. A lesson already known in the same words is left out. One that
+    /// replaces a lesson for the same audience becomes its next version. What the owner wrote
+    /// himself is never replaced, nor a lesson for others: the new one is kept beside it, so a
+    /// lesson for one persona never takes from all what they share, nor the reverse.
     pub(crate) async fn learn(
         &self,
         persona: &Persona,
         session: String,
         lessons: Vec<Lesson>,
-    ) -> Result<u32, MemoryError> {
+        chosen_against: Option<String>,
+    ) -> Result<Option<u32>, MemoryError> {
         let store = self.store()?;
         let reader = persona.clone();
         let _write = WRITES.lock().await;
         let kept = store
             .run(move |store| {
+                if let Some(chosen_against) = chosen_against
+                    && stamp(&readable(store, &reader)?) != chosen_against
+                {
+                    return Ok(None);
+                }
                 let mut kept = 0;
                 for lesson in lessons {
                     let words = same_words(&lesson.text);
                     let said = |item: &MemoryItem| same_words(&item.current.body) == words;
-                    let active = readable(store, &reader, ItemStatus::Active)?;
-                    if active.iter().any(said)
-                        || readable(store, &reader, ItemStatus::Invalidated)?
-                            .iter()
-                            .any(said)
-                    {
+                    let active = readable(store, &reader)?;
+                    // One that replaces an entry repeats what it said: erased since, it stays gone.
+                    let erased = lesson
+                        .replaces
+                        .as_ref()
+                        .is_some_and(|id| !active.iter().any(|item| item.id == *id));
+                    if erased || active.iter().any(said) {
                         continue;
                     }
+                    let audience = match lesson.only_persona {
+                        true => Audience::of(&reader),
+                        false => Audience::Everyone,
+                    };
                     let by = Provenance {
                         source_actor: Actor::Captain,
                         drafted_by: Actor::Host,
@@ -641,9 +619,11 @@ impl PersonaMemory {
                         event_seq: Some(lesson.seq),
                     };
                     let replaced = lesson.replaces.as_ref().and_then(|id| {
-                        active
-                            .iter()
-                            .find(|item| item.id == *id && source(item) != Source::Owner)
+                        active.iter().find(|item| {
+                            item.id == *id
+                                && source(item) != Source::Owner
+                                && item.scope == audience.scope()
+                        })
                     });
                     if let Some(item) = replaced {
                         store.supersede(
@@ -655,10 +635,6 @@ impl PersonaMemory {
                             &by,
                         )?;
                     } else {
-                        let audience = match lesson.only_persona {
-                            true => Audience::of(&reader),
-                            false => Audience::Everyone,
-                        };
                         store.remember(NewItem {
                             kind: match lesson.fact {
                                 true => Kind::Environment,
@@ -674,10 +650,10 @@ impl PersonaMemory {
                     }
                     kept += 1;
                 }
-                Ok(kept)
+                Ok(Some(kept))
             })
             .await?;
-        if kept > 0 {
+        if kept.is_some_and(|kept| kept > 0) {
             self.refresh().await;
         }
         Ok(kept)
@@ -752,20 +728,21 @@ impl PersonaMemory {
         })
     }
 
-    /// Removes `persona`'s active fact `id`: invalidated in the register, its versions kept.
+    /// Erases `persona`'s active fact `id`, and returns it as it was.
     /// A fact of another persona, or already removed, is [`MemoryError::NotFound`].
     pub async fn remove(&self, persona: &Persona, id: String) -> Result<Fact, MemoryError> {
-        self.invalidate(id, Some(Audience::of(persona)))
-            .await
-            .map(fact)
+        self.erase(id, Some(Audience::of(persona))).await.map(fact)
     }
 
-    /// Invalidates the active entry `id`, if it is for `audience` when one is given.
-    async fn invalidate(
+    /// Erases the active entry `id`, if it is for `audience` when one is given. Its text is in no
+    /// file of the memory once this returns.
+    async fn erase(
         &self,
         id: String,
         audience: Option<Audience>,
     ) -> Result<MemoryItem, MemoryError> {
+        let data_dir = self.core.dirs.data_dir.clone();
+        let _write = WRITES.lock().await;
         let removed = self
             .store()?
             .run(move |store| {
@@ -775,13 +752,13 @@ impl PersonaMemory {
                 if audience.is_some_and(|audience| item.scope != audience.scope()) {
                     return Ok(None);
                 }
-                store
-                    .invalidate_current(
-                        &id,
-                        Some("removed by the owner"),
-                        &Provenance::captain(None, None),
-                    )
-                    .map(Some)
+                store.erase(std::slice::from_ref(&id))?;
+                let rest = crate::learning::ledger::Ledger::open(&data_dir)
+                    .and_then(|ledger| ledger.erased(&id));
+                if let Err(error) = rest {
+                    tracing::warn!(%error, "what was erased could not be taken out of the journal");
+                }
+                Ok(Some(item))
             })
             .await?
             .ok_or(MemoryError::NotFound)?;
@@ -832,6 +809,30 @@ impl PersonaMemory {
             .definition(persona)
             .is_some_and(|d| d.memory)
     }
+}
+
+/// What a reading is given of the memory.
+pub(crate) struct BeforeReading {
+    /// Each entry's id and text.
+    pub entries: Vec<(String, String)>,
+    /// Says these entries at these versions, without their words: another one, or another version
+    /// of one, says something else.
+    pub stamp: String,
+}
+
+fn stamp(items: &[MemoryItem]) -> String {
+    use sha2::Digest;
+    let mut entries: Vec<_> = items
+        .iter()
+        .map(|item| format!("{}:{};", item.id, item.current_version))
+        .collect();
+    entries.sort();
+    hex::encode(sha2::Sha256::digest(entries.concat()))
+}
+
+/// Empties the journal of `data/withnav.db`, where what was just erased still is.
+fn empty_journal(data_dir: &std::path::Path) -> Result<(), String> {
+    crate::learning::ledger::Ledger::open(data_dir)?.empty_journal()
 }
 
 /// The active entry `id`, when it is one of those shown to the owner.

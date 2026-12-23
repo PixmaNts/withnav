@@ -123,7 +123,11 @@ For each tool call, in this order:
    Captain explicitly asked for it; otherwise it asks. Rules, bypass and a generic flow `allow`
    never stand in for it.
 5. **Loop check**: from the third identical call in a row, the call asks, unless a doom-loop rule
-   allows or denies it, or the session is in bypass with a permission store.
+   allows or denies it, or the session is in bypass with a permission store. Since 2026-12-23 a
+   tool may declare a call that acts on nothing outside as progressing
+   (`Tool::repeat_is_progress`): it counts as a repeat only when its result repeats, or from the
+   tenth call; an assistant's owner had been asked five times in one answer for a tool that reads
+   the next batch each time. No tool of `nav` declares it.
 6. **Free read or temporary write**: a `read`, `grep` or `glob` inside the readable roots, or a
    native `write`/`edit` inside a temporary directory unless a written `ask` rule covers it, runs
    without the flow. Today the rules are

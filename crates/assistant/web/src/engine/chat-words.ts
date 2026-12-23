@@ -10,6 +10,14 @@ const SOURCE: Record<string, string> = {
   layer_preference: "la préférence de niveau", model_default: "le réglage du modèle", override: "un choix pour cette conversation",
 }
 
+/** The questions asked most, with what each answer does. Any other reason stays as the runtime says it. */
+function permissionReasonFr(reason: string): string {
+  if (reason === "no permission rule covers this call") return "Aucune règle ne dit si cet appel est permis : à vous de décider."
+  const again = /^(\S+) was called (\d+) times in a row with the same arguments$/.exec(reason)
+  if (!again) return reason
+  return `« ${again[1]} » est appelé pour la ${again[2]}e fois de suite avec les mêmes paramètres : la réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » l’arrête, avec ceux prévus juste après lui.`
+}
+
 /** The chat's words, in the assistant: everything nav's chat says besides its labels, in French. */
 export const CHAT_WORDS_FR: ChatWords = {
   agentName: (id) => (id === "captain" ? "Vous" : nameOf(id)),
@@ -107,6 +115,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     watchdog: (reason) => `En pause par la surveillance : ${reason}`,
   },
   permission: {
+    reason: permissionReasonFr,
     group: (agent, tool) => `Autorisation : ${nameOf(agent)} veut utiliser ${tool}`,
     shortened: "Le serveur a raccourci la demande ; elle n’est pas affichée en entier.",
     run: "Exécuter",

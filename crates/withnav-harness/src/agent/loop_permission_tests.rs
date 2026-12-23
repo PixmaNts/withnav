@@ -742,6 +742,69 @@ async fn the_same_call_three_times_in_a_turn_asks_and_a_new_turn_resets() {
     assert_eq!(request.tool_call_id, "b3");
 }
 
+/// A tool that hands out the next batch at each call, `batches` of them, then nothing new.
+struct NextBatch {
+    batches: usize,
+    given: AtomicUsize,
+}
+
+impl crate::tools::Tool for NextBatch {
+    fn name(&self) -> &str {
+        "next_batch"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"name": "next_batch", "description": "", "parameters": {"type": "object", "properties": {}}})
+    }
+    fn repeat_is_progress(&self, args: &serde_json::Value) -> bool {
+        args["sends"] != true
+    }
+    fn call<'a>(
+        &'a self,
+        _: serde_json::Value,
+        _: CancellationToken,
+        _: &'a crate::tools::ToolContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = Result<crate::tools::ToolResult, crate::error::ToolError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let batch = (self.given.fetch_add(1, Ordering::SeqCst) + 1).min(self.batches);
+        Box::pin(async move { Ok(crate::tools::ToolResult::ok(format!("batch {batch}"))) })
+    }
+}
+
+// Given a tool that says that a repeated call is progress, unless it sends
+// When the model calls it six times in a row with the same arguments
+// Then it runs on while each result is new, and asks once a result came back again; a call that
+//      sends asks at the third whatever comes back
+#[tokio::test]
+async fn a_tool_that_reads_the_next_batch_is_not_a_loop() {
+    for (batches, args, asked) in [
+        (6, json!({}), None),
+        (3, json!({}), Some("n5")),
+        (6, json!({"sends": true}), Some("n3")),
+    ] {
+        let mut actor = actor_with(Some(Arc::new(FakeFlows::new("allow"))));
+        actor.registry.register(Box::new(NextBatch {
+            batches,
+            given: AtomicUsize::new(0),
+        }));
+        let six: Vec<_> = (1..=6)
+            .map(|n| (format!("n{n}"), "next_batch".to_string(), args.clone()))
+            .collect();
+        script(&mut actor, vec![owned(&six), done("ok")]).await;
+        match (run(&mut actor).await, asked) {
+            (RunOutcome::Done(_), None) => {}
+            (RunOutcome::PermissionRequired(request), Some(id)) => {
+                assert_eq!(request.tool_call_id, id)
+            }
+            (outcome, _) => panic!("{batches} {args}: {outcome:?}"),
+        }
+    }
+}
+
 /// Answers every instinct question yes and counts the protected ones.
 struct CountingInstinct {
     protected: AtomicUsize,

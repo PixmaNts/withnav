@@ -675,6 +675,11 @@ impl Extensions {
                 }
                 true => None,
             };
+            // Read again: the wait for the guard is taken from the model's time, not added to it.
+            request.timeout = until.saturating_duration_since(Instant::now());
+            if request.timeout.is_zero() {
+                return failed("Le modèle n’a pas fini à temps.");
+            }
             let day = self.now()[..10].to_owned();
             if run.trial {
                 match drafts::count_call(&self.dirs, &run.version.id, &day) {
@@ -705,8 +710,8 @@ impl Extensions {
                 }
             }
             seen.calls += 1;
-            let mut asked = std::pin::pin!(tokio::time::timeout(
-                request.timeout,
+            let mut asked = std::pin::pin!(tokio::time::timeout_at(
+                until.into(),
                 agents.run(request.clone())
             ));
             let started = std::future::poll_fn(|context| {

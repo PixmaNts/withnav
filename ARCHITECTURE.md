@@ -1014,7 +1014,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   functions, the model step and its closed form). The clock is the missions': the transaction that records
   an approval writes one mission per rendez-vous (`mission_meeting`, migration 35), so claim, coalescing of
   missed hours, pause and the task of each firing are not written twice. A run is
-  `extensions/meetings.rs`: `before`, at most one request through the engine's `PersonaAgents` port (the
+  `extensions/meetings.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
   same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
   `after`. Where a run stands and what waits for it are
   in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the

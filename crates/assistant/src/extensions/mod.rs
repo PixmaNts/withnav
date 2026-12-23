@@ -439,7 +439,12 @@ impl Extensions {
         let tools = if version.manifest.reach.read.is_empty() {
             Tools::new()
         } else {
-            self.tools().await
+            // A server that never lists its tools would hold the call, its guards and the turn of
+            // a rendez-vous without end.
+            match tokio::time::timeout(call::PATIENCE, self.tools()).await {
+                Ok(tools) => tools,
+                Err(_) => return Done::failed("the tools did not answer in time".to_owned()),
+            }
         };
         let config = self.dirs.config_dir.clone();
         // A draft has beside its own trials what the version in service was approved with.

@@ -69,8 +69,8 @@ fn reads_for(meeting: &Meeting) -> Option<String> {
     ))
 }
 
-/// The rendez-vous that only changed their name: each old one with the one new one that is equal
-/// to it in all the rest.
+/// The rendez-vous that changed their name and kept their words: each old one with the one new one
+/// of which the card would say the same. What they do may differ ([`changed_meetings`]).
 fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, &'a Meeting)> {
     let mut left: Vec<&Meeting> = new
         .meetings
@@ -81,11 +81,9 @@ fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, 
         .iter()
         .filter(|meeting| new.meeting(&meeting.name).is_none())
         .filter_map(|had| {
-            let at = left.iter().position(|now| {
-                let mut same = (*now).clone();
-                same.name.clone_from(&had.name);
-                same == *had
-            })?;
+            let at = left
+                .iter()
+                .position(|now| runs(now) == runs(had) && reads_for(now) == reads_for(had))?;
             Some((had, left.remove(at)))
         })
         .collect()
@@ -137,6 +135,16 @@ pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<Str
                     .is_some_and(|had| had != *meeting && said(had) == said(meeting))
             })
             .map(|meeting| format!("changer ce que fait le rendez-vous « {} »", meeting.title)),
+    );
+    added.extend(
+        renamed_alone(old, new)
+            .into_iter()
+            .filter(|(had, now)| {
+                let mut same = (*now).clone();
+                same.name.clone_from(&had.name);
+                same != **had
+            })
+            .map(|(_, now)| format!("changer ce que fait le rendez-vous « {} »", now.title)),
     );
     (added, renamed(old, new))
 }

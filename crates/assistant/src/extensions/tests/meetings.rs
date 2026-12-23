@@ -989,25 +989,20 @@ async fn the_card_and_telegram_say_a_changed_program_and_a_renamed_rendez_vous()
         "{text}"
     );
 
-    // Renamed with another instruction: both are named.
+    // Renamed with another instruction: the same words are neither won nor lost, the clock still
+    // starts again and what it does is said to change.
     renamed.insert(
         "extension.toml".into(),
         toml.replace("Pick the lines", "Send the lines"),
     );
     let card = rdv.home.propose(Some(renamed), &[APPROVE]).await;
     let (seen, text) = read(&card);
-    let runs = "lancer seule « Veille du matin » chaque jour à 07:30";
-    assert!(seen.added.iter().any(|a| a == runs), "{:?}", seen.added);
-    assert!(seen.dropped.iter().any(|a| a == runs), "{:?}", seen.dropped);
-    assert!(!seen.abilities.iter().any(|a| a.text == now));
-    assert!(
-        text.contains("permet en plus de : lancer seule « Veille du matin »"),
-        "{text}"
-    );
-    assert!(
-        text.contains("Elle ne pourra plus : lancer seule « Veille du matin »"),
-        "{text}"
-    );
+    let does = "changer ce que fait le rendez-vous « Veille du matin »";
+    assert!(seen.abilities.iter().any(|a| a.text == now && a.warn));
+    assert_eq!(seen.added, [does]);
+    assert_eq!(seen.dropped, Vec::<String>::new());
+    assert!(text.contains(now) && text.contains(does), "{text}");
+    assert!(!text.contains("Elle ne pourra plus"), "{text}");
 }
 
 // Given a digest and the model its persona has today

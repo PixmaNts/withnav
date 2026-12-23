@@ -895,7 +895,8 @@ persona's root, or whose written or resolved path lies under a folder holding a 
 Mail extraction is not configurable: it is compiled and has no tool.
 
 The owner can attach images and files to a message. An image is kept with the conversation and
-shown to the model, which must declare `images`. Any other file (text, PDF, spreadsheet) is written
+shown to the model, which must declare `images`; the thread says which pictures an answer was given
+without, and why. Any other file (text, PDF, spreadsheet) is written
 in the persona's root under `pieces-jointes/<UTC date>/`, 20 MB at most, never replacing one, and
 the message names its path: the persona reads it with its own file tools, so it needs `read`, and
 opens only what those tools can read: `read` shows plain text and images, and the page says when a
@@ -1174,7 +1175,8 @@ each role runs on.
   revision, and materialised into `config/models.json` and `config/config.json` — the files the
   sessions already read. The database is the source of truth: an edit made by hand to one of those
   files is reported on the screen (`files_in_sync: false`) and replaced by the next save, never
-  silently kept. Bosco's keys in `config.json` are replaced; every other key of that shared
+  silently kept. A model's images, context window and limits reach the conversations already open on it
+  at their next turn. Bosco's keys in `config.json` are replaced; every other key of that shared
   file is written back untouched.
 - **First start adopts what exists.** A home configured by hand keeps every connection and every
   alias: the first `serve` reads both files, converts them, and stores them as the first revision.

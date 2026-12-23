@@ -32,6 +32,7 @@ import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
+import { unsentIn, withUnsentImages, type UnsentReport } from "./unsent-images"
 import { CHAT_WORDS_FR } from "./chat-words"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
@@ -186,11 +187,17 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   // What the open conversation offers its model changes with an applied MCP refresh, an agent or model switch, a start
   // or a stop: each bumps the revision the context panel reads the tools again on.
   const [toolsRevision, setToolsRevision] = useState(0)
+  // The pictures the open conversation's model was not shown, told in the thread.
+  const [unsent, setUnsent] = useState<UnsentReport[]>([])
+  useLayoutEffect(() => setUnsent([]), [id])
   const onEnvelope = useCallback((envelope: Envelope) => {
     const payload = envelope.payload as { name?: unknown } | null
     if (OFFER_KINDS.has(envelope.kind) || (envelope.kind === "command.result" && payload?.name === "mcp_tools")) setToolsRevision((n) => n + 1)
+    const report = unsentIn(envelope)
+    if (report) setUnsent((all) => (all.some((r) => r.seq === report.seq) ? all : [...all, report]))
   }, [])
   const chat = useSessionChat(client, id, onCreated, { onEnvelope })
+  const thread = useMemo(() => withUnsentImages(chat.view, unsent), [chat.view, unsent])
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)
@@ -333,7 +340,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
               <PermissionHoldContext.Provider value={chat.holdCard}>
                 <ImageProvider sessionId={id} open={setImage}>
                 <Transcript
-                  view={chat.view}
+                  view={thread}
                   focus={message}
                   agent={chat.summary?.agent}
                   onAnswer={chat.answerCard}

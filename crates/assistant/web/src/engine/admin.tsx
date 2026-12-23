@@ -313,7 +313,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     try {
       const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed, importConfirmed)
       adopt(next, "catalogue")
-      notify({ tone: "ok", text: "Enregistré : les fichiers du service sont à jour, la prochaine session et le prochain run en tiennent compte." })
+      notify({ tone: "ok", text: "Enregistré : les images, le contexte et les limites d’un modèle valent dès votre prochain message, même dans une conversation ouverte ; le reste, à partir de la prochaine conversation et du prochain run." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
         onSignedOut()

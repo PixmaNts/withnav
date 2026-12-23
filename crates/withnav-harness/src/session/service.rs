@@ -3599,6 +3599,7 @@ impl Service {
             session_id,
             workspace.clone(),
             selected_model.clone(),
+            child_parent.is_some(),
         ));
         let limits = limits.with_sources(&actor.rules, &actor.skills);
         // The role is on the actor before the first estimate: a session that

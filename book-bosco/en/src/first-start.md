@@ -33,7 +33,7 @@ The **size of the context** is all the model can read at once, counted in tokens
 
 Below `8192`, the Coordinator cannot answer: start your server again with a larger context.
 
-You can correct it in **« Administration »**, **« Modèles »** (models), **« Contexte »** (context) field.
+You can correct it in **« Administration »**, **« Modèles »** (models), **« Contexte »** (context) field. An open conversation takes the new size at your next message.
 
 One model is enough. Take a model that can use tools: Bosco needs them to create tasks and propose workflows.
 

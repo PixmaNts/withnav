@@ -48,9 +48,10 @@
 //!
 //! `model_resolution` is NULL or the versioned JSON of a
 //! [`ModelResolution`](crate::provider::catalog::ModelResolution): the model
-//! identity and bounds the conversation runs on. It is written once (at
-//! creation, or at the first activation of a row that has none) and never
-//! overwritten: a catalog refresh does not move a conversation.
+//! identity and bounds the conversation runs on. It is written at creation, or
+//! at the first activation of a row that has none; a catalog refresh does not
+//! move a conversation, but settings of the same model changed in models.json
+//! replace it at the next turn.
 //!
 //! `resume_disabled_reason` is NULL for ordinary conversations, or safe text
 //! explicitly marking a read-only archive. Missing model resolution alone never
@@ -372,7 +373,7 @@ enum Write {
         /// The sequenced `model.changed` stored with the new selection.
         envelope: EventEnvelope,
     },
-    FillEndpoint {
+    ReplaceResolution {
         id: Ulid,
         expected: String,
         resolution: String,
@@ -1241,17 +1242,18 @@ impl HistoryStore {
         self.acked(Write::SetResolution { id, resolution }).await
     }
 
-    /// Replaces a saved resolution that lacks its endpoint with the same one
-    /// carrying it. Only when the column still holds exactly `expected`, so a
-    /// concurrent change is never overwritten. Waits for the commit.
-    pub async fn fill_resolution_endpoint(
+    /// Replaces a saved resolution with another of the same model: its endpoint
+    /// filled in, or its settings as changed since. Only when the column still
+    /// holds exactly `expected`, so a concurrent change is never overwritten.
+    /// Waits for the commit.
+    pub async fn replace_model_resolution(
         &self,
         id: Ulid,
         expected: &str,
         resolution: &crate::provider::catalog::ModelResolution,
     ) -> Result<(), String> {
         let resolution = serialize_resolution(resolution)?;
-        self.acked(Write::FillEndpoint {
+        self.acked(Write::ReplaceResolution {
             id,
             expected: expected.to_string(),
             resolution,
@@ -1731,15 +1733,14 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
                 params![id.to_string(), now_rfc3339(), envelope.seq as i64],
             )?;
         }
-        Write::FillEndpoint {
+        Write::ReplaceResolution {
             id,
             expected,
             resolution,
         } => {
-            // Exactly one row: another process that completed the same
-            // legacy resolution first may have recorded a different endpoint,
-            // and this activation must not run against an endpoint that is
-            // not the committed one.
+            // Exactly one row: another process that wrote the same resolution
+            // first may have recorded a different endpoint, and an activation
+            // must not run against an endpoint that is not the committed one.
             let touched = tx.execute(
                 "UPDATE sessions SET model_resolution = ?2
                  WHERE id = ?1 AND model_resolution = ?3",

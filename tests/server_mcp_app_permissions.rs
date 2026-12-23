@@ -383,7 +383,9 @@ async fn a_rule_stays_with_the_tool_the_session_holds_when_a_rival_comes_later()
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(std::fs::read_to_string(&held_log).unwrap(), "y\n");
+    // By lines: Python ends them with CR LF on Windows.
+    let calls = std::fs::read_to_string(&held_log).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["y"]);
 }
 
 // Given another connection writing to the database for as long as it likes

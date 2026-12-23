@@ -38,6 +38,7 @@ use super::{Caller, HostState, problem};
 use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
+use crate::persona_memory::DeletionError;
 use crate::personas::Persona;
 
 /// The personas this host serves, each with its session service and the one workspace its
@@ -641,7 +642,8 @@ pub(super) async fn get(State(state): State<HostState>, raw: Params<(String, Str
 }
 
 /// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
-/// children; `204`. What was learned in it stays known, without its words nor the link.
+/// children; `204`. What was learned in it stays known, without its words nor the link; `503
+/// memory_text_remains` when it is gone and they are not yet.
 pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -652,25 +654,21 @@ pub(super) async fn delete(
     let (persona, raw) = try_response!(params(raw));
     let chat = try_response!(chat(&state, &persona));
     try_response!(empty_body(request));
-    let result = async {
-        let id = chat.reachable(raw).await?;
-        chat.service.delete(id).await?;
-        Ok::<_, ServerError>(id)
-    }
-    .await;
-    match result {
-        Ok(id) => {
-            // The lessons stay known; his words and the link go with the conversation.
-            if let Ok(served) = conversations(&state)
-                && let Err(error) = served.memory.conversation_deleted(id.to_string()).await
-            {
-                tracing::error!(%error, "a deleted conversation is still quoted in the memory");
-                return problem::internal();
-            }
-            StatusCode::NO_CONTENT.into_response()
+    let id = match chat.reachable(raw).await {
+        Ok(id) => id,
+        Err(error) => return session_problem(error),
+    };
+    let memory = try_response!(conversations(&state)).memory.clone();
+    let chat = chat.clone();
+    super::persona_lifecycle::to_the_end(async move {
+        let deleted = memory.delete_conversation(&chat.persona, &chat.service, id);
+        match deleted.await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(DeletionError::Conversation(error)) => session_problem(error),
+            Err(DeletionError::Memory(error)) => super::persona_memory::memory_problem(error),
         }
-        Err(error) => session_problem(error),
-    }
+    })
+    .await
 }
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/messages` body: `nav`'s message without a target, which

@@ -433,15 +433,110 @@ impl Host {
     }
 
     async fn forgets(&self, entry: &Value) {
-        let path = format!("/api/v1/memory/{}", entry["id"].as_str().unwrap());
-        let (status, body) = self.owner("DELETE", &path, &json!({})).await;
+        let (status, body) = self.forget(entry).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    async fn forget(&self, entry: &Value) -> (StatusCode, Value) {
+        let path = format!("/api/v1/memory/{}", entry["id"].as_str().unwrap());
+        self.owner("DELETE", &path, &json!({})).await
+    }
+
+    async fn delete(&self, persona: &str, id: &str) -> (StatusCode, Value) {
+        let path = format!("/api/v1/personas/{persona}/conversations/{id}");
+        self.owner("DELETE", &path, &json!({})).await
+    }
+
+    /// Another connection to the memory's database, as another process would have.
+    fn memory_db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.dirs.data_dir.join("withnav.db")).unwrap()
+    }
+
+    /// Whether the ledger holds a row of conversation `id`.
+    fn ledger_holds(&self, id: &str) -> bool {
+        self.memory_db()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM learning_conversations WHERE session_id = ?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// When `persona`'s conversation `id` recorded the owner's last message, to the millisecond.
+    async fn said_at(&self, persona: &str, id: &str) -> SystemTime {
+        let found = self.personas.roster().persona(persona).cloned().unwrap();
+        let service = self.personas.service(&found).unwrap();
+        let id = id.parse().unwrap();
+        let through = service.session_summary(id).await.unwrap().current_seq;
+        let events = service.history().replay(id, None, through).await.unwrap();
+        let last = events.iter().rfind(|e| e.kind == "message.received");
+        let format = &time::format_description::well_known::Rfc3339;
+        let at = time::OffsetDateTime::parse(&last.unwrap().occurred_at, format).unwrap();
+        let ms = u64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap();
+        SystemTime::UNIX_EPOCH + Duration::from_millis(ms)
+    }
+
+    /// Makes Bosco's settings a pipe: whoever reads them next stops there. A look reads them each
+    /// time before it writes, once it has checked everything else.
+    fn stop_at_settings(&self) -> Stop {
+        let settings = self.dirs.config_dir.join("bosco.json");
+        let pipe = self.dirs.config_dir.join("next.pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        std::fs::rename(&pipe, &settings).unwrap();
+        let (say, reached) = tokio::sync::oneshot::channel();
+        let opened = settings.clone();
+        // Opening it to write waits for a reader: a thread of its own, which no runtime awaits.
+        std::thread::spawn(move || {
+            let writer = std::fs::OpenOptions::new().write(true).open(opened);
+            let _ = say.send(writer.unwrap());
+        });
+        Stop { settings, reached }
     }
 
     async fn close(self) {
         self.personas.close().await;
         drop(self.root);
     }
+}
+
+/// A reader of Bosco's settings, stopped ([`Host::stop_at_settings`]).
+struct Stop {
+    settings: std::path::PathBuf,
+    reached: tokio::sync::oneshot::Receiver<std::fs::File>,
+}
+
+impl Stop {
+    /// Waits until the reader is there; what is given lets it go.
+    async fn reached(&mut self) -> std::fs::File {
+        tokio::time::timeout(Duration::from_secs(20), &mut self.reached)
+            .await
+            .expect("nothing read the settings")
+            .unwrap()
+    }
+
+    /// Lets the reader go on, with the settings by default; they are a plain file again.
+    fn let_go(&self, reader: std::fs::File) {
+        std::fs::remove_file(&self.settings).unwrap();
+        answer_defaults(reader);
+    }
+}
+
+fn answer_defaults(mut reader: std::fs::File) {
+    std::io::Write::write_all(&mut reader, b"{}").unwrap();
+}
+
+/// Makes `statement` fail in `db`, as a full disk or a stop in the middle would.
+fn break_at(db: &rusqlite::Connection, statement: &str) {
+    db.execute_batch(&format!(
+        "CREATE TRIGGER broken BEFORE {statement} BEGIN SELECT RAISE(ABORT, 'broken'); END;"
+    ))
+    .unwrap();
+}
+
+fn mend(db: &rusqlite::Connection) {
+    db.execute_batch("DROP TRIGGER broken").unwrap();
 }
 
 fn configure(dirs: &AssistantDirs, base: &str, more: Value) {
@@ -889,8 +984,10 @@ async fn a_lesson_replaces_another_and_never_the_owners_own() {
 }
 
 // Given a lesson shared by every persona, and one for Budget alone
-// When a reading would replace the first by a lesson for Budget alone, and the second by one for all
-// Then both stay as they were, for whom they were, with the two new ones beside them
+// When a reading would replace the first by a lesson for Budget alone, and the second by one for
+//   all, which joins the two
+// Then both stay as they were, for whom they were, and neither sentence is kept: no other persona is
+//   told what only Budget knew; the model was told whom each entry is for
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lesson_never_replaces_one_for_another_audience() {
     let host = Host::new().await;
@@ -920,19 +1017,30 @@ async fn a_lesson_never_replaces_one_for_another_audience() {
     let mut lists = lesson("Veut des listes pour son budget.", "Des listes ici");
     lists["for"] = json!("persona");
     lists["replaces"] = named("Aime les tableaux.");
-    let mut weeks = lesson("Range tout par semaine.", "tout par semaine");
+    let mut weeks = lesson(
+        "Range ses dépenses et tout par semaine.",
+        "tout par semaine",
+    );
     weeks["replaces"] = named("Classe ses dépenses par mois.");
     host.will_read(reading(true, &[lists, weeks]));
     host.look_after(3 * MINUTE).await;
 
     let known = host.known().await;
-    assert_eq!(known.len(), 4, "{known:?}");
+    assert_eq!(known.len(), 2, "{known:?}");
     for entry in &before {
         assert!(known.contains(entry), "{entry} changed: {known:?}");
     }
-    let whom = |text: &str| known.iter().find(|k| k["text"] == text).unwrap()["persona"].clone();
-    assert_eq!(whom("Veut des listes pour son budget."), json!("budget"));
-    assert_eq!(whom("Range tout par semaine."), Value::Null);
+    let ops = host.system_of_new("ops").await;
+    assert!(
+        ops.contains("tableaux") && !ops.contains("dépenses"),
+        "{ops}"
+    );
+    let whom = |text: &str| {
+        let known = read["known"].as_array().unwrap();
+        known.iter().find(|k| k["text"] == text).unwrap()["for"].clone()
+    };
+    assert_eq!(whom("Aime les tableaux."), "everyone");
+    assert_eq!(whom("Classe ses dépenses par mois."), "persona");
     host.close().await;
 }
 
@@ -1051,6 +1159,130 @@ async fn a_forgotten_lesson_does_not_come_back_in_the_one_that_replaced_it() {
     assert_eq!(host.readings().await.len(), before + 2);
     assert_eq!(host.texts().await, ["Tutoie-moi"]);
     assert!(!host.memory_holds("laiton"));
+    host.close().await;
+}
+
+// Given a lesson, and a conversation whose reading would say it again in a longer sentence, naming it
+//   or not
+// When the owner forgets it while the model still answers, or while the sentence waits for the
+//   conversation to rest
+// Then no file of the memory holds the sentence just after, nor once rested, nor after a restart
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forgotten_lesson_is_in_no_unfinished_reading() {
+    for (named, waiting) in [
+        (json!("k1"), false),
+        (Value::Null, false),
+        (Value::Null, true),
+    ] {
+        let host = Host::new().await;
+        host.conversation("ops", &["J'aime le laiton"]).await;
+        host.will_read(reading(
+            true,
+            &[lesson("Aime le laiton.", "J'aime le laiton")],
+        ));
+        host.look_after(3 * MINUTE).await;
+        let brass = host.known().await[0].clone();
+        host.conversation("budget", &["le chêne, c'est bien"]).await;
+        let mut both = lesson("Aime le laiton et le chêne.", "le chêne, c'est bien");
+        both["replaces"] = named.clone();
+        let merged = reading(false, &[both]);
+        if waiting {
+            host.will_read(merged);
+            host.look_after(3 * MINUTE).await;
+            assert!(host.memory_holds("laiton et le chêne"), "held");
+            host.forgets(&brass).await;
+        } else {
+            let before = host.readings().await.len();
+            host.will_read(merged.set_delay(Duration::from_secs(2)));
+            host.clock.advance(3 * MINUTE);
+            let forgets = async {
+                host.reading_number(before + 1).await;
+                host.forgets(&brass).await;
+            };
+            tokio::join!(host.look(), forgets);
+        }
+        assert!(!host.memory_holds("laiton"), "{named} {waiting}");
+        host.look_after(30 * MINUTE).await;
+        let host = host.restart().await;
+        host.look_after(30 * MINUTE).await;
+        assert!(host.known().await.is_empty());
+        assert!(!host.memory_holds("laiton"), "{named} {waiting}");
+        host.close().await;
+    }
+}
+
+// Given a lesson, and a reading that waits
+// When the owner forgets the lesson and what waits cannot be cleared; then when the lesson goes but
+//   another reader of the database keeps its journal from being emptied
+// Then he is told each time that it is not done, and never that it is: the first time the entry is
+//   still there to forget again; the second, asking again says the same, and Bosco finishes by itself
+//   at its next look
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_is_never_told_something_is_forgotten_while_its_text_remains() {
+    let host = Host::new().await;
+    host.conversation("ops", &["J'aime le laiton"]).await;
+    host.will_read(reading(
+        true,
+        &[lesson("Aime le laiton.", "J'aime le laiton")],
+    ));
+    host.look_after(3 * MINUTE).await;
+    let brass = host.known().await[0].clone();
+    host.conversation("budget", &["le chêne, c'est bien"]).await;
+    let mut both = lesson("Aime le laiton et le chêne.", "le chêne, c'est bien");
+    both["replaces"] = json!("k1");
+    host.will_read(reading(false, &[both]));
+    host.look_after(3 * MINUTE).await;
+
+    let db = host.memory_db();
+    break_at(&db, "UPDATE ON learning_conversations");
+    let (status, body) = host.forget(&brass).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "memory_not_erased");
+    assert_eq!(
+        host.known().await,
+        std::slice::from_ref(&brass),
+        "still there"
+    );
+    mend(&db);
+
+    db.execute_batch("BEGIN").unwrap();
+    let count = "SELECT count(*) FROM memory_items";
+    db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap();
+    for _ in 0..2 {
+        let (status, body) = host.forget(&brass).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["code"], "memory_text_remains");
+    }
+    assert!(host.memory_holds("laiton"));
+    assert!(!host.system_of_new("shopper").await.contains("laiton"));
+    db.execute_batch("COMMIT").unwrap();
+    host.look().await;
+    assert!(!host.memory_holds("laiton"));
+    assert_eq!(host.forget(&brass).await.0, StatusCode::NOT_FOUND);
+    host.close().await;
+}
+
+// Given forty entries of all lengths, enough for the database to move them from page to page
+// When the owner forgets half of them
+// Then no file holds any of them just after: SQLite leaves a copy of what it moved in the unused
+//   part of a page (seen on 2026-12-23 for one erasure in five)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_forgotten_is_in_no_unused_part_of_the_database() {
+    let host = Host::new().await;
+    let mut entries = Vec::new();
+    for n in 0..40 {
+        let text = format!("Repère{n:02} {}", "x".repeat(20 + n * 131 % 900));
+        let (status, entry) = host
+            .owner("POST", "/api/v1/memory", &json!({ "text": text }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{entry}");
+        entries.push((format!("Repère{n:02}"), entry));
+    }
+    for (mark, entry) in entries.iter().step_by(2) {
+        host.forgets(entry).await;
+        assert!(!host.memory_holds(mark), "{mark}");
+    }
+    assert_eq!(host.known().await.len(), 20);
     host.close().await;
 }
 
@@ -1203,6 +1435,30 @@ async fn messages_between_switches_never_reach_the_reader() {
     host.close().await;
 }
 
+// Given a learning switched off, and a message said meanwhile
+// When it is switched on in the very millisecond the message was recorded; or on a clock set back a
+//   minute since
+// Then the message is never read, and the next one is
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_said_while_off_is_not_read_whatever_the_clock_says() {
+    for back in [Duration::ZERO, MINUTE] {
+        let host = Host::new().await;
+        host.settings(json!({"learn": false})).await;
+        let id = host.conversation("ops", &[WANTS]).await;
+        host.clock.set(host.said_at("ops", &id).await - back);
+        host.settings(json!({"learn": true})).await;
+        host.look_after(30 * MINUTE).await;
+        assert!(host.readings().await.is_empty(), "{back:?}");
+        host.says("ops", &id, "J'habite à Lyon").await;
+        host.look_after(30 * MINUTE).await;
+        let readings = host.readings().await;
+        assert_eq!(readings.len(), 1);
+        let said = readings[0]["messages"].to_string();
+        assert!(said.contains("Lyon") && !said.contains("pavés"), "{said}");
+        host.close().await;
+    }
+}
+
 // Given a conversation being read by a slow model
 // When the owner switches the learning off; and, for another, off and on again
 // Then the reading ends at once, without waiting for the model; nothing it would have said is kept,
@@ -1261,6 +1517,164 @@ async fn a_conversation_deleted_while_it_is_read_teaches_nothing() {
     assert_eq!(deleted, StatusCode::NO_CONTENT);
     assert_eq!(host.readings().await.len(), 1);
     assert!(host.known().await.is_empty());
+    host.close().await;
+}
+
+/// A look over one conversation of Budget, stopped after its last check, just before it writes for
+/// the `writes`th time since the model answered; the owner deletes the conversation there. `then` is
+/// given the memory's database before the look goes on. What is left after both are done is checked
+/// here, then after a restart and a look.
+async fn deleted_before_a_write(done: bool, writes: u32, then: impl FnOnce(&Host)) {
+    let host = Arc::new(Host::new().await);
+    let id = host.conversation("budget", &[WANTS]).await;
+    let taught = reading(done, &[lesson(SHORT, "je veux des résumés courts")]);
+    host.will_read(taught.set_delay(Duration::from_secs(2)));
+    host.clock.advance(3 * MINUTE);
+    let looks = tokio::spawn({
+        let host = Arc::clone(&host);
+        async move { host.look().await }
+    });
+    host.reading_number(1).await;
+    let mut stop = host.stop_at_settings();
+    let mut reader = stop.reached().await;
+    for _ in 1..writes {
+        stop = host.stop_at_settings();
+        answer_defaults(reader);
+        reader = stop.reached().await;
+    }
+    let mut deletes = tokio::spawn({
+        let (host, id) = (Arc::clone(&host), id.clone());
+        async move { host.delete("budget", &id).await }
+    });
+    // Either it ends here, before the write, or it has to wait for the look.
+    let ended = tokio::time::timeout(Duration::from_secs(3), &mut deletes).await;
+    then(&host);
+    stop.let_go(reader);
+    looks.await.unwrap();
+    let (status, body) = match ended {
+        Ok(ended) => ended.unwrap(),
+        Err(_) => deletes.await.unwrap(),
+    };
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let gone = |host: &Host, when: &str| {
+        assert!(!host.memory_holds("je veux des résumés"), "a quote {when}");
+        assert!(!host.ledger_holds(&id), "a row is left {when}");
+    };
+    let host = Arc::into_inner(host).unwrap();
+    let host = host
+        .restart_after(|dirs| {
+            let db = rusqlite::Connection::open(dirs.data_dir.join("withnav.db")).unwrap();
+            db.execute_batch("DROP TRIGGER IF EXISTS broken").unwrap();
+        })
+        .await;
+    gone(&host, "after a restart");
+    host.look_after(30 * MINUTE).await;
+    gone(&host, "after a look");
+    assert_eq!(host.readings().await.len(), 1);
+    host.close().await;
+}
+
+// Given an unfinished conversation whose reading passed its last check
+// When the owner deletes it before what was read is stored
+// Then neither a row nor a quote of it is left, a restart included
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conversation_deleted_while_its_reading_is_stored_leaves_nothing() {
+    deleted_before_a_write(false, 1, |_| {}).await;
+}
+
+// Given a finished conversation whose lesson is about to be published
+// When the owner deletes it there; and when, besides, Bosco stops just after the publication
+// Then neither a row nor a quote of it is left, a restart included
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conversation_deleted_while_its_lesson_is_published_leaves_no_quote() {
+    deleted_before_a_write(true, 2, |_| {}).await;
+    deleted_before_a_write(true, 2, |host| {
+        // The ledger's write that follows the lesson's never happens.
+        break_at(
+            &host.memory_db(),
+            "INSERT ON learning_conversations WHEN EXISTS (SELECT 1 FROM memory_items)",
+        );
+    })
+    .await;
+}
+
+// Given a conversation that taught something, then went on
+// When the owner deletes it and Bosco stops before its words are erased, the learning off or not; or
+//   before its history is
+// Then he is not told it is done; once restarted, the first look finishes, before it reads anything:
+//   the conversation, its row and its quote are gone, what it taught is still known
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deletion_cut_short_is_finished_at_the_next_start() {
+    for (history_back, learn) in [(false, true), (false, false), (true, true)] {
+        let host = Host::new().await;
+        let id = host.conversation("budget", &[WANTS]).await;
+        host.will_read(reading(
+            true,
+            &[lesson(SHORT, "je veux des résumés courts")],
+        ));
+        host.look_after(3 * MINUTE).await;
+        host.says("budget", &id, "Et le digest de demain ?").await;
+        host.settings(json!({ "learn": learn })).await;
+        let history = host.dirs.data_dir.join("personas/budget.db");
+        let copy = host.root.path().join("budget-before.db");
+        rusqlite::Connection::open(&history)
+            .unwrap()
+            .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+            .unwrap();
+
+        break_at(&host.memory_db(), "UPDATE ON memory_versions");
+        let (status, body) = host.delete("budget", &id).await;
+        assert!(host.memory_holds("je veux des résumés"));
+        let host = host
+            .restart_after(|dirs| {
+                mend(&rusqlite::Connection::open(dirs.data_dir.join("withnav.db")).unwrap());
+                if history_back {
+                    // The last connection to close takes the journal away with it.
+                    let journal = history.with_file_name("budget.db-wal");
+                    for _ in 0..200 {
+                        if !journal.exists() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    assert!(!journal.exists(), "the history is still open");
+                    std::fs::copy(&copy, &history).unwrap();
+                }
+            })
+            .await;
+        host.look_after(30 * MINUTE).await;
+        assert_eq!(host.readings().await.len(), 1, "it is not read again");
+        assert!(!host.memory_holds("je veux des résumés"), "a quote is left");
+        assert!(!host.ledger_holds(&id), "a row is left");
+        assert_eq!(host.texts().await, [SHORT]);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["code"], "memory_text_remains");
+        let path = format!("/api/v1/personas/budget/conversations/{id}");
+        let (status, _) = host.owner("GET", &path, &Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        host.close().await;
+    }
+}
+
+// Given a conversation whose history cannot be deleted
+// When the owner tries to
+// Then he is told so, the conversation is still there, and it teaches as any other
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_could_not_be_deleted_still_teaches() {
+    let host = Host::new().await;
+    let id = host.conversation("budget", &[WANTS]).await;
+    let history = host.dirs.data_dir.join("personas/budget.db");
+    let history = rusqlite::Connection::open(history).unwrap();
+    break_at(&history, "DELETE ON sessions");
+    let (status, _) = host.delete("budget", &id).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    mend(&history);
+    host.will_read(reading(
+        true,
+        &[lesson(SHORT, "je veux des résumés courts")],
+    ));
+    host.look_after(3 * MINUTE).await;
+    assert_eq!(host.learned_in("budget", &id).await.len(), 1);
     host.close().await;
 }
 

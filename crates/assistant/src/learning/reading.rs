@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use withnav_harness::bus::event::EventEnvelope;
 
-use crate::persona_memory::{Lesson, same_words};
+use crate::persona_memory::{Entry, Lesson, same_words};
 
 /// The most a conversation teaches, all its readings together.
 pub(super) const MAX_LESSONS: u32 = 3;
@@ -50,6 +50,9 @@ pub(super) struct Said {
     pub owner: bool,
     pub text: String,
 }
+
+/// Whom a lesson or an entry is for, when it is not for `everyone`.
+const PERSONA: &str = "persona";
 
 /// The line the page adds under the owner's words for each file he attached: its own words.
 const ATTACHED: &str = "[Fichier joint : ";
@@ -146,7 +149,9 @@ taste about how things are written or shown is for `everyone`;\n\
 words: two entries must never say the same thing, or nearly, in different words. When an entry is \
 about the same taste or the same fact, either it already says enough and the lesson is left out, or \
 the lesson corrects it or says more: then give its `ref` in `replaces` and write in `text` one sentence \
-that holds what is still true of both. At most {most} lessons, the most useful first.\n\n\
+that holds what is still true of both. This holds only when both are `for` the same: an entry whose \
+`for` is `persona` is private to this persona, so what it says never goes in a lesson for `everyone`, \
+and a lesson that names an entry `for` another is refused. At most {most} lessons, the most useful first.\n\n\
 `done` says whether the owner's last message shows that he has what he wanted: he thanks, approves, \
 says he is satisfied or takes his leave. It is false when he asks for something more, reports a \
 problem or waits for a result.\n\n\
@@ -157,8 +162,8 @@ Answer with this JSON object alone:\n\
 }
 
 /// The question's input: `said`, the latest messages within the bound, and what is known, each entry
-/// under a short name, `k1` for the first.
-pub(super) fn input(said: &[Said], known: &[(String, String)]) -> String {
+/// under a short name, `k1` for the first, with whom it is for as a lesson says it.
+pub(super) fn input(said: &[Said], known: &[Entry]) -> String {
     let mut left = MAX_INPUT_CHARS;
     let mut messages = Vec::new();
     for message in said.iter().rev() {
@@ -182,7 +187,14 @@ pub(super) fn input(said: &[Said], known: &[(String, String)]) -> String {
         .iter()
         .take(MAX_LISTED)
         .enumerate()
-        .map(|(at, (_, text))| json!({"ref": format!("k{}", at + 1), "text": text}))
+        .map(|(at, entry)| {
+            let whom = if entry.only_persona {
+                PERSONA
+            } else {
+                "everyone"
+            };
+            json!({"ref": format!("k{}", at + 1), "for": whom, "text": entry.text})
+        })
         .collect();
     json!({"messages": messages, "known": known}).to_string()
 }
@@ -282,7 +294,7 @@ struct Proposed {
 
 /// The answer's lessons the host accepts, in order; `None` when it is no answer. `known` is what
 /// [`input`] was given. A lesson that breaks a rule is left out, never repaired.
-pub(super) fn accept(answer: &str, said: &[Said], known: &[(String, String)]) -> Option<Read> {
+pub(super) fn accept(answer: &str, said: &[Said], known: &[Entry]) -> Option<Read> {
     let shaped = |value: &Value| value["lessons"].is_array() && value["done"].is_boolean();
     let objects = withnav_harness::answer_json::answer_objects(answer, shaped);
     let answer: Value = serde_json::from_str(objects.last()?).ok()?;
@@ -319,17 +331,24 @@ pub(super) fn accept(answer: &str, said: &[Said], known: &[(String, String)]) ->
         {
             continue;
         }
+        let only_persona = proposed.audience == PERSONA;
         let replaces = proposed.replaces.and_then(|name| {
             let at: usize = name.strip_prefix('k')?.parse().ok()?;
-            Some(known.get(at.checked_sub(1)?)?.0.clone())
+            known.get(at.checked_sub(1)?)
         });
+        // Its sentence holds what that entry says: kept, even beside it, it would tell every persona
+        // what one alone may know (observed on 2026-12-23).
+        if replaces.is_some_and(|entry| entry.only_persona != only_persona) {
+            tracing::debug!("a lesson was left out: it joins what is for others");
+            continue;
+        }
         lessons.push(Lesson {
             text,
             quote,
             seq: source.seq,
             fact: proposed.kind == "fact",
-            only_persona: proposed.audience == "persona",
-            replaces,
+            only_persona,
+            replaces: replaces.map(|entry| entry.id.clone()),
         });
     }
     Some(Read {
@@ -404,7 +423,11 @@ mod tests {
     #[test]
     fn an_answer_is_read_through_its_wrapping_and_checked() {
         let said = [owner("J’aime les listes   courtes, vraiment")];
-        let known = [("id-1".to_owned(), "x".to_owned())];
+        let known = [Entry {
+            id: "id-1".into(),
+            text: "x".into(),
+            only_persona: false,
+        }];
         let lesson = |text: &str, replaces: &str| json!({"text": text, "quote": "J'aime les listes courtes", "replaces": replaces});
         let answer = |lessons: Value| json!({"done": false, "lessons": lessons}).to_string();
         let fenced = format!(

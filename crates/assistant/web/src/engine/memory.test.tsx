@@ -124,6 +124,18 @@ describe("Ce que Bosco sait de vous", () => {
     expect((within(row("a1")).getByLabelText("Ce que Bosco doit retenir") as HTMLTextAreaElement).value).toBe("Autre.")
   })
 
+  it("never says « Oublié » while the text may remain, and keeps the entry in sight", async () => {
+    render(<MemoryPage onUnauthorized={() => {}} />)
+    await screen.findByText("Préfère des résumés courts.")
+    for (const [code, said] of [["memory_not_erased", /^Non oublié : rien n’a été effacé, réessayez\.$/], ["memory_text_remains", /^Non oublié : .*encore sur le disque ; Bosco réessaie seul/]] as const) {
+      refuse = (c) => (c.method === "DELETE" ? json({ status: 503, code, title: "Service Unavailable" }, 503) : undefined)
+      fireEvent.click(within(row("a1")).getByRole("button", { name: /^Oublier/ }))
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(said))
+      expect(row("a1").textContent).toContain("Préfère des résumés courts.")
+      expect(screen.queryByText(/^Oublié/)).toBeNull()
+    }
+  })
+
   it("stops learning and reading with two switches, and says what fails", async () => {
     known = page([], { fault: { since: "2026-12-23T08:00:00Z", reason: "provider" } })
     render(<MemoryPage onUnauthorized={() => {}} />)

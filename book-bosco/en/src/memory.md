@@ -25,6 +25,8 @@ A conversation without a message of yours, such as a mission or a workflow, teac
 
 If you delete a conversation, what Bosco learned from it stays, without your words or the link. Forget it separately if you no longer want it.
 
+If Bosco answers that part of the text may still be on the disk, it tries again by itself to erase it.
+
 ## What it does not keep
 
 **What Bosco itself refuses**: what looks like a password, a key, or a long card or account number. An account number of fewer than eleven digits goes through, unless it has at least eight and your message calls it “account number”.

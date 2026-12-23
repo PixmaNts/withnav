@@ -23,20 +23,18 @@
 use std::sync::Arc;
 
 use serde::Serialize;
+use withnav_harness::error::ServerError;
 use withnav_harness::memory::{
     Actor, ItemFilter, ItemStatus, Kind, MemoryItem, MemoryStore, NewItem, Provenance, Revision,
     Scope, ScopeKind,
 };
 
+use crate::learning::ledger::Ledger;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
 
 /// The native tool a persona remembers a fact with, granted by name (`memory` group).
 pub const TOOL: &str = "memory_remember";
-
-/// Serializes the checks for an identical fact with the write that follows them, so two
-/// requests to remember the same text never store it twice.
-static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The most facts a session reads, newest first.
 pub const MAX_FACTS: usize = 50;
@@ -163,12 +161,14 @@ pub(crate) fn erase_all(data_dir: &std::path::Path, persona: &Persona) -> Result
         .map(|item| item.id)
         .collect();
     store.erase(&ids)?;
-    empty_journal(data_dir).map_err(MemoryError::Store)
+    Ledger::open(data_dir)
+        .and_then(|ledger| ledger.wipe())
+        .map_err(MemoryError::Store)
 }
 
 /// Drops the owner's words and the link that `sessions`, deleted conversations, left on what was
-/// learned from them. What was learned stays. The journal of the database is emptied, so the
-/// words are in no file of the home once this returns.
+/// learned from them. What was learned stays. The words are in no file of the memory once this
+/// returns, and only then are the deletions finished.
 pub(crate) fn forget_sources(
     data_dir: &std::path::Path,
     sessions: &[String],
@@ -180,7 +180,7 @@ pub(crate) fn forget_sources(
             .forget_source(session)
             .map_err(|e| failed(e.to_string()))?;
     }
-    crate::learning::ledger::Ledger::open(data_dir)
+    Ledger::open(data_dir)
         .and_then(|ledger| ledger.forget(sessions))
         .map_err(failed)
 }
@@ -351,7 +351,7 @@ pub(crate) struct Lesson {
     pub fact: bool,
     /// For the persona of the conversation alone.
     pub only_persona: bool,
-    /// The entry it replaces, if that one is for the same audience.
+    /// The entry it replaces, for the same audience.
     pub replaces: Option<String>,
 }
 
@@ -376,6 +376,13 @@ pub enum MemoryError {
     /// The entry changed since the version named.
     #[error("the entry changed since it was read")]
     Changed,
+    /// Nothing was erased: the entry is still known.
+    #[error("nothing was erased: {0}")]
+    NotErased(String),
+    /// Nothing reads it any more, but a file of the memory may still hold its text. The next looks
+    /// of the learning finish ([`PersonaMemory::finish_erasing`]).
+    #[error("its text may still be on the disk: {0}")]
+    TextRemains(String),
     #[error("{0}")]
     Store(String),
 }
@@ -387,6 +394,17 @@ impl From<withnav_harness::memory::Error> for MemoryError {
             error => Self::Store(error.to_string()),
         }
     }
+}
+
+/// Why a conversation is not deleted, or not whole.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DeletionError {
+    /// It is still there.
+    #[error(transparent)]
+    Conversation(#[from] ServerError),
+    /// It is gone, and not yet its words in the memory.
+    #[error(transparent)]
+    Memory(MemoryError),
 }
 
 /// The owner's handle on the personas' facts.
@@ -443,7 +461,7 @@ impl PersonaMemory {
     ) -> Result<MemoryItem, MemoryError> {
         let text = checked(text)?;
         let store = self.store()?;
-        let _write = WRITES.lock().await;
+        let _writes = self.core.memory_writes.lock().await;
         let item = store
             .run(move |store| {
                 store.remember(NewItem {
@@ -489,7 +507,7 @@ impl PersonaMemory {
     async fn describe(&self, items: Vec<MemoryItem>) -> Result<Vec<Known>, MemoryError> {
         let data_dir = self.core.dirs.data_dir.clone();
         tokio::task::spawn_blocking(move || {
-            let personas = crate::learning::ledger::Ledger::open(&data_dir)?.personas()?;
+            let personas = Ledger::open(&data_dir)?.personas()?;
             Ok(known(items, &personas))
         })
         .await
@@ -514,7 +532,7 @@ impl PersonaMemory {
         audience: Audience,
     ) -> Result<Known, MemoryError> {
         let text = checked(text)?;
-        let _write = WRITES.lock().await;
+        let _writes = self.core.memory_writes.lock().await;
         let item = self
             .store()?
             .run(move |store| {
@@ -564,9 +582,32 @@ impl PersonaMemory {
                     stamp: stamp(&active),
                     entries: active
                         .into_iter()
-                        .map(|item| (item.id, item.current.body))
+                        .map(|item| Entry {
+                            only_persona: item.scope != Audience::Everyone.scope(),
+                            id: item.id,
+                            text: item.current.body,
+                        })
                         .collect(),
                 })
+            })
+            .await?)
+    }
+
+    /// Whether `persona` may still read each of the entries `ids`: none was erased since, nor given
+    /// to another.
+    pub(crate) async fn still_read(
+        &self,
+        persona: &Persona,
+        ids: Vec<String>,
+    ) -> Result<bool, MemoryError> {
+        let persona = persona.clone();
+        Ok(self
+            .store()?
+            .run(move |store| {
+                let active = readable(store, &persona)?;
+                Ok(ids
+                    .iter()
+                    .all(|id| active.iter().any(|item| item.id == *id)))
             })
             .await?)
     }
@@ -574,11 +615,14 @@ impl PersonaMemory {
     /// Keeps `lessons`, drawn from `persona`'s conversation `session`, and returns how many were
     /// new or changed something; `None`, and nothing kept, when what is known is no longer what
     /// `chosen_against` says. A lesson already known in the same words is left out. One that
-    /// replaces a lesson for the same audience becomes its next version. What the owner wrote
-    /// himself is never replaced, nor a lesson for others: the new one is kept beside it, so a
-    /// lesson for one persona never takes from all what they share, nor the reverse.
+    /// replaces a lesson for the same audience becomes its next version, and is kept beside an
+    /// entry the owner wrote himself, which is never replaced. One that names an entry erased since,
+    /// or for another audience, is refused whole: its sentence holds what that entry said.
+    ///
+    /// The caller holds [`HostCore::memory_writes`], under which it made its own checks.
     pub(crate) async fn learn(
         &self,
+        _writes: &tokio::sync::MutexGuard<'_, ()>,
         persona: &Persona,
         session: String,
         lessons: Vec<Lesson>,
@@ -586,7 +630,6 @@ impl PersonaMemory {
     ) -> Result<Option<u32>, MemoryError> {
         let store = self.store()?;
         let reader = persona.clone();
-        let _write = WRITES.lock().await;
         let kept = store
             .run(move |store| {
                 if let Some(chosen_against) = chosen_against
@@ -599,18 +642,20 @@ impl PersonaMemory {
                     let words = same_words(&lesson.text);
                     let said = |item: &MemoryItem| same_words(&item.current.body) == words;
                     let active = readable(store, &reader)?;
-                    // One that replaces an entry repeats what it said: erased since, it stays gone.
-                    let erased = lesson
-                        .replaces
-                        .as_ref()
-                        .is_some_and(|id| !active.iter().any(|item| item.id == *id));
-                    if erased || active.iter().any(said) {
-                        continue;
-                    }
                     let audience = match lesson.only_persona {
                         true => Audience::of(&reader),
                         false => Audience::Everyone,
                     };
+                    let named = lesson
+                        .replaces
+                        .as_ref()
+                        .map(|id| active.iter().find(|item| item.id == *id));
+                    let refused = named.is_some_and(|entry| {
+                        entry.is_none_or(|item| item.scope != audience.scope())
+                    });
+                    if refused || active.iter().any(said) {
+                        continue;
+                    }
                     let by = Provenance {
                         source_actor: Actor::Captain,
                         drafted_by: Actor::Host,
@@ -618,14 +663,8 @@ impl PersonaMemory {
                         session_id: Some(session.clone()),
                         event_seq: Some(lesson.seq),
                     };
-                    let replaced = lesson.replaces.as_ref().and_then(|id| {
-                        active.iter().find(|item| {
-                            item.id == *id
-                                && source(item) != Source::Owner
-                                && item.scope == audience.scope()
-                        })
-                    });
-                    if let Some(item) = replaced {
+                    let replaced = named.flatten();
+                    if let Some(item) = replaced.filter(|item| source(item) != Source::Owner) {
                         store.supersede(
                             &item.id,
                             item.current_version,
@@ -659,16 +698,96 @@ impl PersonaMemory {
         Ok(kept)
     }
 
-    /// The conversation `session` was deleted: see [`forget_sources`].
-    pub(crate) async fn conversation_deleted(&self, session: String) -> Result<(), MemoryError> {
+    /// Deletes `persona`'s conversation `id` with the owner's words it left in the memory; what was
+    /// learned from it stays. Run it to its end: dropped half-way, [`Self::finish_erasing`] ends it.
+    ///
+    /// Three steps, each a state a stop can leave: the deletion is noted, the history goes, the
+    /// words go and the note with them. From the first on, nothing is learned from the conversation:
+    /// a reading that stored its quote after the words were erased left it for ever, since nothing
+    /// looks for a conversation that is gone (observed on 2026-12-23).
+    pub(crate) async fn delete_conversation(
+        &self,
+        persona: &Persona,
+        service: &withnav_harness::session::Service,
+        id: withnav_harness::session::SessionId,
+    ) -> Result<(), DeletionError> {
+        let (session, of) = (id.to_string(), persona.id().to_owned());
+        {
+            let _writes = self.core.memory_writes.lock().await;
+            self.ledger(move |ledger| ledger.delete(&session, &of))
+                .await
+                .map_err(ServerError::History)?;
+        }
+        match service.delete(id).await {
+            // Finished by a look, or by the owner in another tab, in between.
+            Ok(()) | Err(ServerError::SessionNotFound(_)) => {}
+            Err(error) => {
+                // He is told it is still there, so it must not go by itself later. When its
+                // history cannot even be read, the note stays: nothing is learned from it.
+                if service.history().exists(id).await == Ok(true) {
+                    let _writes = self.core.memory_writes.lock().await;
+                    if let Err(error) = self
+                        .ledger(move |ledger| ledger.keep(&id.to_string()))
+                        .await
+                    {
+                        tracing::error!(%error, "a failed deletion will be tried again");
+                    }
+                }
+                return Err(error.into());
+            }
+        }
+        self.forget_words(id.to_string())
+            .await
+            .map_err(DeletionError::Memory)
+    }
+
+    /// Erases the owner's words that the deleted conversation `session` left ([`forget_sources`]).
+    async fn forget_words(&self, session: String) -> Result<(), MemoryError> {
         let data_dir = self.core.dirs.data_dir.clone();
+        let _writes = self.core.memory_writes.lock().await;
         tokio::task::spawn_blocking(move || forget_sources(&data_dir, &[session]))
             .await
-            .map_err(|e| MemoryError::Store(e.to_string()))?
+            .map_err(|error| error.to_string())
+            .and_then(|done| done.map_err(|error| error.to_string()))
+            .map_err(MemoryError::TextRemains)
+    }
+
+    /// Finishes what a stop or an error left half-way: the deletions of conversations, then the
+    /// erasing of an entry. What fails is tried again at the next look.
+    pub(crate) async fn finish_erasing(&self) -> Result<(), String> {
+        for (session, persona) in self.ledger(Ledger::deletions).await? {
+            let services = &self.core.services;
+            let service = services.iter().find(|(of, _)| of.id() == persona);
+            // Without its persona, the conversation's history was erased with it.
+            if let (Some((_, service)), Ok(id)) = (service, session.parse()) {
+                match service.delete(id).await {
+                    Ok(()) | Err(ServerError::SessionNotFound(_)) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "a deleted conversation is still there");
+                        continue;
+                    }
+                }
+            }
+            if let Err(error) = self.forget_words(session).await {
+                tracing::error!(%error, "a deleted conversation is still quoted in the memory");
+            }
+        }
+        let _writes = self.core.memory_writes.lock().await;
+        self.ledger(Ledger::finish_erasing).await
+    }
+
+    /// Runs `work` over the learning's ledger, off the runtime.
+    async fn ledger<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Ledger) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        crate::learning::ledger(&self.core, work).await
     }
 
     /// Lets the next conversations read what is known, or stops them.
     pub(crate) async fn set_read(&self, read: bool) {
+        // An entry erased while this rereads them would be told to the next conversations again.
+        let _writes = self.core.memory_writes.lock().await;
         self.core
             .memory_read
             .store(read, std::sync::atomic::Ordering::Release);
@@ -687,7 +806,7 @@ impl PersonaMemory {
         let text = checked(text)?;
         let store = self.store()?;
         let owner = persona.clone();
-        let _write = WRITES.lock().await;
+        let _writes = self.core.memory_writes.lock().await;
         let (item, created) = store
             .run(move |store| {
                 let same = store
@@ -735,38 +854,49 @@ impl PersonaMemory {
     }
 
     /// Erases the active entry `id`, if it is for `audience` when one is given. Its text is in no
-    /// file of the memory once this returns.
+    /// file of the memory once this answers that it is erased. Run it to its end: dropped half-way, a
+    /// reading could store the text again.
     async fn erase(
         &self,
         id: String,
         audience: Option<Audience>,
     ) -> Result<MemoryItem, MemoryError> {
-        let data_dir = self.core.dirs.data_dir.clone();
-        let _write = WRITES.lock().await;
-        let removed = self
-            .store()?
-            .run(move |store| {
-                let Some(item) = shown(store, &id)? else {
-                    return Ok(None);
+        let store = self.store()?;
+        let _writes = self.core.memory_writes.lock().await;
+        let erased = self
+            .ledger(move |ledger| {
+                let not_erased = |error: String| MemoryError::NotErased(error);
+                let item = shown(&store, &id).map_err(|e| e.to_string())?;
+                let Some(item) = item.filter(|item| {
+                    audience
+                        .as_ref()
+                        .is_none_or(|audience| item.scope == audience.scope())
+                }) else {
+                    // Maybe one he is forgetting again, because its text was still there.
+                    let rest = ledger.finish_erasing();
+                    return Ok(rest
+                        .map_err(MemoryError::TextRemains)
+                        .and(Err(MemoryError::NotFound)));
                 };
-                if audience.is_some_and(|audience| item.scope != audience.scope()) {
-                    return Ok(None);
-                }
-                store.erase(std::slice::from_ref(&id))?;
-                let rest = crate::learning::ledger::Ledger::open(&data_dir)
-                    .and_then(|ledger| ledger.erased(&id));
-                if let Err(error) = rest {
-                    tracing::warn!(%error, "what was erased could not be taken out of the journal");
-                }
-                Ok(Some(item))
+                // What waits first: were it to fail, the entry would still be there to forget.
+                Ok(ledger
+                    .erasing()
+                    .and_then(|()| {
+                        store
+                            .erase(std::slice::from_ref(&id))
+                            .map_err(|e| e.to_string())
+                    })
+                    .map_err(not_erased)
+                    .and_then(|_| ledger.wipe().map_err(MemoryError::TextRemains))
+                    .map(|()| item))
             })
-            .await?
-            .ok_or(MemoryError::NotFound)?;
+            .await
+            .map_err(MemoryError::NotErased)?;
         self.refresh().await;
-        Ok(removed)
+        erased
     }
 
-    /// Rereads what each persona may read and recomposes the services' next sessions with it: a
+    /// Under [`HostCore::memory_writes`]. Rereads what each persona may read and recomposes the services' next sessions with it: a
     /// shared entry is everyone's.
     async fn refresh(&self) {
         let Ok(store) = self.store() else {
@@ -813,11 +943,18 @@ impl PersonaMemory {
 
 /// What a reading is given of the memory.
 pub(crate) struct BeforeReading {
-    /// Each entry's id and text.
-    pub entries: Vec<(String, String)>,
+    pub entries: Vec<Entry>,
     /// Says these entries at these versions, without their words: another one, or another version
     /// of one, says something else.
     pub stamp: String,
+}
+
+/// One entry as a reading is given it.
+pub(crate) struct Entry {
+    pub id: String,
+    pub text: String,
+    /// For the persona of the conversation alone.
+    pub only_persona: bool,
 }
 
 fn stamp(items: &[MemoryItem]) -> String {
@@ -828,11 +965,6 @@ fn stamp(items: &[MemoryItem]) -> String {
         .collect();
     entries.sort();
     hex::encode(sha2::Sha256::digest(entries.concat()))
-}
-
-/// Empties the journal of `data/withnav.db`, where what was just erased still is.
-fn empty_journal(data_dir: &std::path::Path) -> Result<(), String> {
-    crate::learning::ledger::Ledger::open(data_dir)?.empty_journal()
 }
 
 /// The active entry `id`, when it is one of those shown to the owner.

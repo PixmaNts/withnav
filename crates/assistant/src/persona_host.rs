@@ -203,8 +203,16 @@ pub(crate) struct HostCore {
     /// Whether any persona's next sessions read them: the owner's switch for all, over each
     /// persona's own.
     pub(crate) memory_read: std::sync::atomic::AtomicBool,
-    /// Where the owner's switch over the learning meets the readings under way.
-    pub(crate) learning: crate::learning::Switch,
+    /// The one lock over all that is written of the owner: an entry, its erasing, a lesson that waits
+    /// or is published, the switch of the learning, the note of a conversation's deletion and the
+    /// erasing of its words. What a writer checked under it still holds when it writes.
+    ///
+    /// Order: it is the last one taken, SQLite's own locks aside. Nothing is awaited under it that may
+    /// itself wait for it: neither a model, nor `Service::delete`, which stops a turn that may be
+    /// waiting here to remember something.
+    pub(crate) memory_writes: tokio::sync::Mutex<()>,
+    /// Counts the times the learning was switched off; a reading under way ends at the next.
+    pub(crate) learning_stops: tokio::sync::watch::Sender<u64>,
 }
 
 impl PersonaHost {
@@ -408,7 +416,8 @@ impl PersonaHost {
             memory,
             facts: std::sync::RwLock::new(facts),
             memory_read: memory_settings.read.into(),
-            learning: crate::learning::Switch::default(),
+            memory_writes: Default::default(),
+            learning_stops: tokio::sync::watch::Sender::new(0),
         });
         let _ = introspected.set(Arc::downgrade(&core));
         // The engine's tool and agent steps run through these services from now on; the ports

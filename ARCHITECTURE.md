@@ -1040,9 +1040,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `learning/model.rs` (the one call, on `layers.learning` or the persona's model) and
   `learning/ledger.rs` (how far each conversation was read, what the calls cost, the current fault:
   `learning_*` tables of `withnav.db`). Only the owner's typed messages teach; a new kind of event is
-  a source only if `reading::said` says so. It writes through `PersonaMemory::learn` alone. The
-  owner's switch goes through `learning::switch`, which a look under way meets before each write
-  (`Look::still`): nothing is kept of a reading that began under other settings.
+  a source only if `reading::said` says so. It writes through `PersonaMemory::learn` alone. All that
+  is written of the owner is written under one lock, `HostCore::memory_writes`, which says what may be
+  awaited under it; a look takes it before each write and checks again there (`Look::hold`) the
+  settings, that the conversation exists and is not being deleted, and what the ledger holds. A
+  conversation is deleted by `PersonaMemory::delete_conversation` alone, which notes it first;
+  `finish_erasing` ends what a stop cut short, at the head of each look. Erasing ends with
+  `Ledger::wipe`.
 
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,

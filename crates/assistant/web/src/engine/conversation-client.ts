@@ -30,9 +30,11 @@ export type PersonaTools = { persona: string; root: string; tools: GrantedTool[]
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
-/** The refusals of a conversation the owner can put right, said as this page says things. */
+/** The refusals the owner can put right, or must not take for a success, said as this page says things. */
 function ownWords(code: string | undefined, body: unknown): string | null {
   if (code === "disk_full") return `Rien n’a été enregistré : ${DISK_FULL_FR}.`
+  if (code === "memory_not_erased") return "rien n’a été effacé, réessayez"
+  if (code === "memory_text_remains") return "une partie du texte est peut-être encore sur le disque ; Bosco réessaie seul de l’effacer"
   const model = modelToSize(code, body)
   if (model === null) return null
   return code === "no_context_window"

@@ -19,6 +19,7 @@ use super::conversations::{
     Conversations, Params, Refused, chat, conversations, empty_body, params, session_problem,
     try_response,
 };
+use super::persona_lifecycle::to_the_end;
 use super::persona_memory::memory_problem;
 use super::{HostState, problem};
 use crate::persona_memory::Audience;
@@ -140,7 +141,8 @@ pub(super) async fn correct(
     }
 }
 
-/// `DELETE /api/v1/memory/{id}`: erases one entry, whoever wrote it. `200` with what it was.
+/// `DELETE /api/v1/memory/{id}`: erases one entry, whoever wrote it. `200` with what it was, once no
+/// file of the memory holds it.
 pub(super) async fn forget(
     State(state): State<HostState>,
     id: Params<String>,
@@ -149,10 +151,14 @@ pub(super) async fn forget(
     let served = try_response!(conversations(&state));
     let id = try_response!(params(id));
     try_response!(empty_body(raw));
-    match served.memory.forget(id).await {
-        Ok(known) => Json(known).into_response(),
-        Err(error) => memory_problem(error),
-    }
+    let memory = served.memory.clone();
+    to_the_end(async move {
+        match memory.forget(id).await {
+            Ok(known) => Json(known).into_response(),
+            Err(error) => memory_problem(error),
+        }
+    })
+    .await
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}/lessons`: `{"lessons"}`, what this

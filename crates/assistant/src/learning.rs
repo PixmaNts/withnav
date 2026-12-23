@@ -12,6 +12,11 @@
 //! held: the next reading covers it all. A message whose lessons were kept is never read
 //! again, a restart included ([`ledger`]).
 //!
+//! Each write is made under [`HostCore::memory_writes`], after the same checks made again there
+//! ([`Look::hold`]): the owner may have switched the learning off, deleted the conversation or
+//! forgotten an entry while the model answered. What a reading brought is dropped when an entry it
+//! was shown is gone since: its sentences may repeat it.
+//!
 //! A model chooses its lessons against what is known when it is asked. Two conversations held
 //! together therefore taught the same taste twice, in other words (seen in a trial, 2026-12-23): when
 //! what is known changed before the lessons are kept, the reading is made again, once, with what is
@@ -19,9 +24,9 @@
 //!
 //! Only a conversation that holds words of the owner is read: a mission, a delegation and a
 //! workflow's agent step hold none. What was said before Bosco first looked is never read. Nor is
-//! what was said while the learning was off: the date to read from is the moment it is switched on
-//! ([`switch`]). Switching it off ends the reading under way and drops what waited, and nothing is
-//! kept of a reading that began under other settings.
+//! what was said while the learning was off: each conversation is read from the event it stood at
+//! when it is switched on ([`start`]). Switching it off ends the reading under way and drops what
+//! waited, and nothing is kept of a reading that began under other settings.
 //!
 //! A reading that fails is tried again after 5 minutes, 30 minutes and 2 hours, then those messages
 //! are given up. The owner is told nothing; the fault is listed with the services that do not
@@ -86,7 +91,7 @@ pub(crate) async fn run(core: Weak<HostCore>) {
 }
 
 /// Runs `work` over the ledger, off the runtime.
-async fn ledger<T: Send + 'static>(
+pub(crate) async fn ledger<T: Send + 'static>(
     core: &HostCore,
     work: impl FnOnce(&Ledger) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -113,22 +118,37 @@ pub(crate) async fn look(core: &Arc<HostCore>) {
     }
 }
 
-/// Where the owner's switch and the readings meet.
-pub(crate) struct Switch {
-    /// Held while the switch moves, and while what a reading brought is written: neither ever
-    /// happens in the middle of the other.
-    moving: tokio::sync::Mutex<()>,
-    /// Counts the times the learning was switched off; a reading under way ends at the next.
-    stops: tokio::sync::watch::Sender<u64>,
+/// The folder `persona`'s conversations are in.
+fn workspace<'a>(core: &'a HostCore, persona: &Persona) -> Option<&'a str> {
+    core.roots.get(persona).and_then(|root| root.to_str())
 }
 
-impl Default for Switch {
-    fn default() -> Self {
-        Self {
-            moving: Default::default(),
-            stops: tokio::sync::watch::Sender::new(0),
-        }
+/// Starts the learning, if it was off, from what is said from now on. A conversation is settled at
+/// its last event, an order no clock can blur: a message recorded in the millisecond of the switch
+/// was read (observed on 2026-12-23). The date alone covers the conversations not listed
+/// here, those of a folder their persona has left.
+async fn start(core: &HostCore) -> Result<(), String> {
+    if !ledger(core, Ledger::stopped).await? {
+        return Ok(());
     }
+    let mut ends = Vec::new();
+    for (persona, service) in &core.services {
+        let Some(workspace) = workspace(core, persona) else {
+            continue;
+        };
+        let listed = service.history().list(workspace).await?;
+        ends.extend(
+            listed
+                .into_iter()
+                .filter(|listed| listed.child_link.is_none())
+                .map(|listed| {
+                    let id = listed.meta.id.to_string();
+                    (id, persona.id().to_owned(), listed.meta.last_seq)
+                }),
+        );
+    }
+    let now = core.engine.current_time_ms();
+    ledger(core, move |ledger| ledger.resume(now, &ends)).await
 }
 
 /// Writes the memory's switches as [`crate::settings::write_memory`] does, and starts or stops the
@@ -137,7 +157,7 @@ pub(crate) async fn switch(
     core: &HostCore,
     request: &AdminMemoryWrite,
 ) -> Result<Option<String>, String> {
-    let _moving = core.learning.moving.lock().await;
+    let _writes = core.memory_writes.lock().await;
     let (was, _) = crate::settings::read_memory(&core.dirs.config_dir)?;
     if !was.learn {
         // Switched off by hand in the file, maybe, since the last look.
@@ -148,19 +168,22 @@ pub(crate) async fn switch(
         return Ok(refused);
     }
     if request.learn {
-        let now = core.engine.current_time_ms();
-        ledger(core, move |ledger| ledger.resume(now)).await?;
+        start(core).await?;
     } else {
-        core.learning.stops.send_modify(|stops| *stops += 1);
+        core.learning_stops.send_modify(|stops| *stops += 1);
         ledger(core, Ledger::stop).await?;
     }
     Ok(None)
 }
 
 async fn look_at_all(core: &Arc<HostCore>) -> Result<(), String> {
+    // Before any reading, and whether the learning is on or not.
+    if let Err(error) = PersonaMemory::new(Arc::clone(core)).finish_erasing().await {
+        tracing::error!(%error, "what the owner erased may still be on the disk");
+    }
     let now = core.engine.current_time_ms();
-    let stops = core.learning.stops.subscribe();
-    let moving = core.learning.moving.lock().await;
+    let stops = core.learning_stops.subscribe();
+    let writes = core.memory_writes.lock().await;
     let (settings, _) = crate::settings::read_memory(&core.dirs.config_dir)?;
     if !settings.learn {
         return ledger(core, |ledger| {
@@ -169,18 +192,16 @@ async fn look_at_all(core: &Arc<HostCore>) -> Result<(), String> {
         })
         .await;
     }
-    let (since, mut rows) = ledger(core, move |ledger| {
-        ledger.resume(now)?;
-        Ok((ledger.since(now)?, ledger.rows()?))
-    })
-    .await?;
-    drop(moving);
+    start(core).await?;
+    let (since, mut rows) =
+        ledger(core, move |ledger| Ok((ledger.since(now)?, ledger.rows()?))).await?;
+    drop(writes);
     for (persona, service) in &core.services {
         // A persona deleted since the start keeps its service until the next one.
         if core.live.current().definition(persona).is_none() {
             continue;
         }
-        let Some(workspace) = core.roots.get(persona).and_then(|root| root.to_str()) else {
+        let Some(workspace) = workspace(core, persona) else {
             continue;
         };
         for listed in service.history().list(workspace).await? {
@@ -212,6 +233,7 @@ async fn look_at_all(core: &Arc<HostCore>) -> Result<(), String> {
 }
 
 enum Went {
+    /// Nothing more to do with this conversation in this look.
     Fine,
     Failed,
     /// The settings are no longer those this look began with: it ends, nothing more is written.
@@ -219,11 +241,12 @@ enum Went {
 }
 
 enum Kept {
-    Yes,
+    Ended(Went),
     /// What is known changed since the model was asked.
     KnownChanged,
-    Stopped,
 }
+
+type Writes<'a> = tokio::sync::MutexGuard<'a, ()>;
 
 struct Look<'a> {
     core: &'a Arc<HostCore>,
@@ -236,26 +259,55 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
-    /// Keeps the owner's switch still while something of this look is written; `None` when the
-    /// settings are no longer those it began with, or the learning was off in between.
-    async fn still(&self) -> Result<Option<tokio::sync::MutexGuard<'_, ()>>, String> {
-        let moving = self.core.learning.moving.lock().await;
+    /// The lock to write something of conversation `id` under, while the ledger holds it as `stored`.
+    /// Else what this look does instead: [`Went::Stopped`] when the settings are no longer those it
+    /// began with, or the learning was off in between; [`Went::Fine`] when the owner deleted the
+    /// conversation, or dropped what waited there by forgetting an entry.
+    async fn hold(&self, id: SessionId, stored: &Row) -> Result<Result<Writes<'_>, Went>, String> {
+        let writes = self.core.memory_writes.lock().await;
         let (settings, _) = crate::settings::read_memory(&self.core.dirs.config_dir)?;
-        let now = self.now;
-        let since = ledger(self.core, move |ledger| ledger.since(now)).await?;
-        Ok((settings == self.settings && since == self.since).then_some(moving))
+        let (now, session) = (self.now, id.to_string());
+        let (since, deleted, row) = ledger(self.core, move |ledger| {
+            Ok((
+                ledger.since(now)?,
+                ledger.is_deleted(&session)?,
+                ledger.row(&session)?,
+            ))
+        })
+        .await?;
+        if settings != self.settings || since != self.since {
+            return Ok(Err(Went::Stopped));
+        }
+        if deleted || row != *stored || !self.service.history().exists(id).await? {
+            return Ok(Err(Went::Fine));
+        }
+        Ok(Ok(writes))
     }
 
-    /// Saves where the conversation stands; `false` when this look has to end.
-    async fn note(&self, id: SessionId, row: &Row) -> Result<bool, String> {
-        let Some(_moving) = self.still().await? else {
-            return Ok(false);
+    /// Saves where the conversation stands, `stored` until now. `shown` are the entries the model
+    /// was given, when `row` holds what it answered: nothing is stored once one is gone.
+    async fn note(
+        &self,
+        id: SessionId,
+        stored: &mut Row,
+        row: &Row,
+        shown: Vec<String>,
+    ) -> Result<Result<(), Went>, String> {
+        let writes = match self.hold(id, stored).await? {
+            Ok(writes) => writes,
+            Err(went) => return Ok(Err(went)),
         };
-        self.save(id, row).await?;
-        Ok(true)
+        let memory = PersonaMemory::new(Arc::clone(self.core));
+        let still = memory.still_read(self.persona, shown).await;
+        if !still.map_err(|error| error.to_string())? {
+            return Ok(Err(Went::Fine));
+        }
+        self.save(&writes, id, row).await?;
+        *stored = row.clone();
+        Ok(Ok(()))
     }
 
-    async fn save(&self, id: SessionId, row: &Row) -> Result<(), String> {
+    async fn save(&self, _writes: &Writes<'_>, id: SessionId, row: &Row) -> Result<(), String> {
         let (persona, row) = (self.persona.id().to_owned(), row.clone());
         ledger(self.core, move |ledger| {
             ledger.save(&id.to_string(), &persona, &row)
@@ -273,7 +325,8 @@ impl Look<'_> {
         Ok(events
             .iter()
             .filter_map(reading::said)
-            .filter(|said| said.at >= self.since)
+            // Not one of the same millisecond: it may have been said while the learning was off.
+            .filter(|said| said.at > self.since)
             .collect())
     }
 
@@ -291,6 +344,7 @@ impl Look<'_> {
         if state == "running" {
             return Ok(Went::Fine);
         }
+        let mut stored = row.clone();
         let mut loaded = None;
         if row.seen_seq != last {
             let said = self.said(id, row.settled_seq, last).await?;
@@ -307,8 +361,8 @@ impl Look<'_> {
             }
             row.mark = mark;
             row.seen_seq = last;
-            if !self.note(id, &row).await? {
-                return Ok(Went::Stopped);
+            if let Err(went) = self.note(id, &mut stored, &row, Vec::new()).await? {
+                return Ok(went);
             }
             loaded = Some(said);
         }
@@ -330,12 +384,18 @@ impl Look<'_> {
                         Some(said) => said,
                         None => self.said(id, row.settled_seq, last).await?,
                     };
-                    let mut held = match self.read(&said, &mut row).await? {
-                        Ok(held) => held,
-                        Err(Went::Failed) if self.note(id, &row).await? => {
-                            return Ok(Went::Failed);
+                    // No model is given what nothing could be kept of.
+                    match self.hold(id, &stored).await? {
+                        Ok(writes) => drop(writes),
+                        Err(went) => return Ok(went),
+                    }
+                    let (mut held, shown) = match self.read(&said, &mut row).await? {
+                        Ok(read) => read,
+                        Err(Went::Failed) => {
+                            let noted = self.note(id, &mut stored, &row, Vec::new()).await?;
+                            return Ok(noted.err().unwrap_or(Went::Failed));
                         }
-                        Err(_) => return Ok(Went::Stopped),
+                        Err(went) => return Ok(went),
                     };
                     // What was said during the reading belongs with it: the next one covers both.
                     let Some(meta) = self.service.history().meta(id).await? else {
@@ -348,8 +408,8 @@ impl Look<'_> {
                     }
                     held.again = again;
                     row.held = Some(held.clone());
-                    if !self.note(id, &row).await? {
-                        return Ok(Went::Stopped);
+                    if let Err(went) = self.note(id, &mut stored, &row, shown).await? {
+                        return Ok(went);
                     }
                     held
                 }
@@ -357,10 +417,12 @@ impl Look<'_> {
             if !held.done && !rested {
                 return Ok(Went::Fine);
             }
-            match self.keep(id, mark, held, &mut row).await? {
-                Kept::Yes => return Ok(Went::Fine),
-                Kept::Stopped => return Ok(Went::Stopped),
-                Kept::KnownChanged => again = true,
+            match self.keep(id, mark, held, &stored, &mut row).await? {
+                Kept::Ended(went) => return Ok(went),
+                Kept::KnownChanged => {
+                    stored = row.clone();
+                    again = true;
+                }
             }
         }
     }
@@ -371,10 +433,13 @@ impl Look<'_> {
         id: SessionId,
         mark: u64,
         held: Held,
+        stored: &Row,
         row: &mut Row,
     ) -> Result<Kept, String> {
-        let Some(_moving) = self.still().await? else {
-            return Ok(Kept::Stopped);
+        // Held to the end: a deletion of the conversation comes before all of this or after it.
+        let writes = match self.hold(id, stored).await? {
+            Ok(writes) => writes,
+            Err(went) => return Ok(Kept::Ended(went)),
         };
         let mut lessons = held.lessons;
         lessons.truncate(reading::MAX_LESSONS.saturating_sub(row.kept) as usize);
@@ -387,10 +452,10 @@ impl Look<'_> {
         row.mark = None;
         row.settled_seq = mark;
         row.kept += brought;
-        self.save(id, row).await?;
-        let memory = PersonaMemory::new(Arc::clone(self.core));
-        let learned = memory
-            .learn(self.persona, id.to_string(), lessons, chosen_against)
+        self.save(&writes, id, row).await?;
+        let session = id.to_string();
+        let learned = PersonaMemory::new(Arc::clone(self.core))
+            .learn(&writes, self.persona, session, lessons, chosen_against)
             .await;
         match learned {
             Ok(Some(kept)) => row.kept = before.kept + kept,
@@ -399,39 +464,34 @@ impl Look<'_> {
                 row.held = None;
             }
             Err(error) => {
-                self.save(id, &before).await?;
+                self.save(&writes, id, &before).await?;
                 return Err(error.to_string());
             }
         }
-        self.save(id, row).await?;
-        if row.kept < before.kept + brought {
-            // A lesson that was not kept may repeat what the owner erased meanwhile.
-            ledger(self.core, Ledger::empty_journal).await?;
-        }
-        if row.mark.is_some() {
-            return Ok(Kept::KnownChanged);
-        }
-        // Deleted meanwhile: its words must not stay behind it.
-        if !self.service.history().exists(id).await? {
-            memory
-                .conversation_deleted(id.to_string())
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(Kept::Yes)
+        self.save(&writes, id, row).await?;
+        Ok(match row.mark {
+            Some(_) => Kept::KnownChanged,
+            None => Kept::Ended(Went::Fine),
+        })
     }
 
-    /// One reading of `said`. [`Went::Failed`] leaves in `row` when to try again, or that these
-    /// messages are given up; [`Went::Stopped`] leaves nothing.
-    async fn read(&self, said: &[Said], row: &mut Row) -> Result<Result<Held, Went>, String> {
+    /// One reading of `said`, with the ids of the entries it was shown. [`Went::Failed`] leaves in
+    /// `row` when to try again, or that these messages are given up; [`Went::Stopped`] leaves
+    /// nothing.
+    async fn read(
+        &self,
+        said: &[Said],
+        row: &mut Row,
+    ) -> Result<Result<(Held, Vec<String>), Went>, String> {
         let most = reading::MAX_LESSONS.saturating_sub(row.kept);
         if most == 0 {
-            return Ok(Ok(Held {
+            let nothing = Held {
                 done: true,
                 lessons: Vec::new(),
                 known: String::new(),
                 again: false,
-            }));
+            };
+            return Ok(Ok((nothing, Vec::new())));
         }
         let before = PersonaMemory::new(Arc::clone(self.core))
             .before_reading(self.persona)
@@ -456,12 +516,14 @@ impl Look<'_> {
         match read {
             Ok(read) => {
                 ledger(self.core, Ledger::recovered).await?;
-                Ok(Ok(Held {
+                let held = Held {
                     done: read.done,
                     lessons: read.lessons,
                     known: before.stamp,
                     again: false,
-                }))
+                };
+                let shown = before.entries.into_iter().map(|entry| entry.id);
+                Ok(Ok((held, shown.collect())))
             }
             Err(model::Fault::Stopped) => Ok(Err(Went::Stopped)),
             Err(fault) => {

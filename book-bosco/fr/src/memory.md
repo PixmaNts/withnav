@@ -25,6 +25,8 @@ Une conversation sans message de vous, comme une mission ou un workflow, n’app
 
 Si vous supprimez une conversation, ce que Bosco y a appris reste, sans vos mots ni le lien. Oubliez-le à part si vous n’en voulez plus.
 
+Si Bosco répond qu’une partie du texte est peut-être encore sur le disque, il réessaie seul de l’effacer.
+
 ## Ce qu’il ne retient pas
 
 **Ce que Bosco refuse lui-même** : ce qui ressemble à un mot de passe, à une clé, ou à un long numéro de carte ou de compte. Un numéro de compte de moins de onze chiffres lui échappe, sauf s’il en a au moins huit et que votre message l’appelle « numéro de compte ».

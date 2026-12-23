@@ -42,7 +42,7 @@ use withnav_harness::permission::rules::{Rule, names_host};
 use withnav_harness::permission::store::PermissionStore;
 use withnav_harness::provider::ToolCall;
 use withnav_harness::session::{AdmittedMcpTool, UnattendedRefusal};
-use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict};
+use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict, UNAVAILABLE};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
@@ -464,9 +464,14 @@ async fn call_native(
             cut: false,
             is_error: true,
         }),
-        Err(_) => Err(ToolFailure::Unavailable(
-            "the native tool did not finish in time".into(),
-        )),
+        Err(_) => {
+            let reason = "the native tool did not finish in time".into();
+            Err(if request.name == "fetch" {
+                ToolFailure::NoAnswer(reason)
+            } else {
+                ToolFailure::Unavailable(reason)
+            })
+        }
     }
 }
 
@@ -474,9 +479,15 @@ async fn call_native(
 /// a sentence for a model instead of the content asked for: a step would take it for the content,
 /// so it counts as an error. A search, a listing or a page that left something out says so in its
 /// metadata and is `cut`; an output cut at the tool's size is longer than any text a step may
-/// declare. An address `fetch` was not allowed to reach is a refusal, not an answer.
+/// declare. An address `fetch` was not allowed to reach is a refusal, not an answer, and a service
+/// that did not answer it is an outage: neither is the workflow's failure.
 fn native_answer(result: ToolResult) -> Result<TextAnswer, ToolFailure> {
     if let Some(error) = &result.error {
+        if result.metadata[UNAVAILABLE] == true {
+            return Err(ToolFailure::NoAnswer(
+                "the outside service did not answer".into(),
+            ));
+        }
         match error.code.as_str() {
             "destination_refused" => {
                 return Err(match result.metadata["needed_rule"].as_str() {

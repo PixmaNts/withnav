@@ -124,6 +124,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The stored definition `text`, when it is one in its canonical form and still hashes to `hash`:
+/// nothing is read from a row altered since its approval.
+pub(crate) fn intact(text: &str, hash: &str) -> Option<Value> {
+    let (value, canonical) = definitions::parse(text.as_bytes()).ok()?;
+    (canonical.bytes == text.as_bytes() && hex(&canonical.sha256) == hash).then_some(value)
+}
+
 fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
     Diagnostic {
         code: code.into(),
@@ -1376,7 +1383,7 @@ fn activate_source(
             configuration.text()
         ],
     )?;
-    Ok(())
+    super::source::restart_failures(tx, &change.target_id)
 }
 
 /// Install the new workflow, enabled at the proposed version and linked to its persona, and its

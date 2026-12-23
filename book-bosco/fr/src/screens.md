@@ -11,7 +11,7 @@ La page a six écrans, dans la barre de navigation.
 | « Personas » | Régler le rôle, le modèle et les droits de chaque persona. |
 | « Administration » | Gérer les clés, les appareils, les sauvegardes, Telegram. |
 
-**Commencez par « Aujourd’hui ».** Le nombre à côté de son nom compte ce qui attend une action de vous. « À débloquer » montre ce qui est coincé. « L’équipe s’en occupe » montre ce qui est confié aux personas.
+**Commencez par « Aujourd’hui ».** Le nombre à côté de son nom compte ce qui attend une action de vous. « À débloquer » montre ce qui est coincé. « En panne » montre les services extérieurs qui ne répondent plus. « L’équipe s’en occupe » montre ce qui est confié aux personas.
 
 La page se relit toutes les 30 secondes. Le bouton « Actualiser » le fait tout de suite.
 

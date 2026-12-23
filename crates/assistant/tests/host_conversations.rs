@@ -8026,7 +8026,6 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
 
 /// A host whose Budget holds `fetch`, under one written rule on `pattern`.
 async fn fetching_host(pattern: &str) -> Host {
-    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
     let model = support::scripted_model().await;
     let base = model.uri();
     let personas = [Persona::Coordinator, Persona::Budget];
@@ -8037,17 +8036,265 @@ async fn fetching_host(pattern: &str) -> Host {
         .replace("  edit: true\n", "  edit: true\n  fetch: true\n");
     std::fs::write(&definition, granted).unwrap();
     let host = host.restart(&personas).await;
-    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
-        .unwrap()
-        .add(
-            "fetch",
-            pattern,
-            Effect::Allow,
-            RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf()),
-            RuleOrigin::Manual,
-        )
-        .unwrap();
+    host.allow_fetch(pattern);
     host
+}
+
+impl Host {
+    /// Writes the owner's rule allowing Budget to fetch `pattern`.
+    fn allow_fetch(&self, pattern: &str) {
+        use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+        withnav_harness::permission::store::PermissionStore::open(&self.dirs.data_dir)
+            .unwrap()
+            .add(
+                "fetch",
+                pattern,
+                Effect::Allow,
+                RuleScope::Project(self.personas.workspace(Persona::Budget).to_path_buf()),
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+    }
+}
+
+/// A local server that answers each path its own way: `/404` and any other number with that status,
+/// `/lent` after a minute, `/coupe` by closing the connection, `/moitie` with half its body,
+/// `/entame` with half a status line, `/statut` and `/entete` with a status and a header that are
+/// not HTTP, `/morceaux` with a body of chunks that are not ones.
+async fn failing_pages() -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = vec![0; 4096];
+                let read = stream.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let answer = match request.split(' ').nth(1).unwrap_or_default() {
+                    "/coupe" => return,
+                    "/lent" => {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        return;
+                    }
+                    "/moitie" => "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\
+                        content-length: 100\r\n\r\nmoitie"
+                        .to_owned(),
+                    "/statut" => "HTTP/1.1 abc X\r\ncontent-length: 0\r\n\r\n".to_owned(),
+                    "/entete" => "HTTP/1.1 200 OK\r\nbad header\r\n\r\n".to_owned(),
+                    "/entame" => "HTTP/1.1 200".to_owned(),
+                    "/morceaux" => "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\
+                        transfer-encoding: chunked\r\n\r\nzz\r\n"
+                        .to_owned(),
+                    "/boucle" => "HTTP/1.1 302 Found\r\nlocation: /boucle\r\n\
+                        content-length: 0\r\nconnection: close\r\n\r\n"
+                        .to_owned(),
+                    path => format!(
+                        "HTTP/1.1 {} X\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\
+                         connection: close\r\n\r\nok",
+                        path.trim_matches('/').split('?').next().unwrap_or_default()
+                    ),
+                };
+                let _ = stream.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    address
+}
+
+/// The port of a local HTTPS server showing a certificate nobody vouches for.
+fn untrusted_https() -> u16 {
+    let made = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let server = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key.into())
+        .unwrap();
+    let server = Arc::new(server);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut tls = rustls::ServerConnection::new(server.clone()).unwrap();
+            while tls.is_handshaking() && tls.complete_io(&mut stream).is_ok() {}
+        }
+    });
+    port
+}
+
+// Given a workflow fetching the address of its note
+// When the server shows a certificate nobody vouches for, then sends a body cut into chunks that
+//   are not ones
+// Then each is a failure of the run: the server answered, and trying again changes nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_certificate_not_trusted_and_a_corrupt_body_are_failures() {
+    let port = untrusted_https();
+    let address = failing_pages().await;
+    let host = fetching_host(&format!("https://localhost:{port}/*")).await;
+    host.allow_fetch(&format!("http://{address}/*"));
+    let workflow = native_workflow("veille", "fetch", "url");
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    for url in [
+        format!("https://localhost:{port}/"),
+        format!("http://{address}/morceaux"),
+    ] {
+        assert_eq!(
+            host.note("veille", &url).await,
+            Err(("failure".into(), "sent/read".into())),
+            "{url}"
+        );
+    }
+    host.personas.close().await;
+}
+
+// Given a workflow fetching the address of its note
+// When the server answers with a status line, then a header, that is not HTTP, and then cuts the
+//   connection before its answer, within its status line and within its body
+// Then the two malformed answers are failures that count; the cut ones are outages that do not
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_answer_is_a_failure_and_a_cut_one_an_outage() {
+    let address = failing_pages().await;
+    let host = fetching_host(&format!("http://{address}/*")).await;
+    let workflow = native_workflow("veille", "fetch", "url");
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    let failure = ("failure", "sent/read", 1);
+    let outage = ("outside_service_unavailable", "failed/read", 0);
+    let mut streak = 0;
+    for (path, (cause, call, counted)) in [
+        ("statut", failure),
+        ("entete", failure),
+        ("coupe", outage),
+        ("entame", outage),
+        ("moitie", outage),
+    ] {
+        assert_eq!(
+            host.note("veille", &format!("http://{address}/{path}"))
+                .await,
+            Err((cause.into(), call.into())),
+            "{path}"
+        );
+        streak += counted;
+        let item = host.engine.workflow("veille").unwrap().unwrap().item;
+        assert_eq!(item.failure_streak, streak, "{path}");
+    }
+    host.personas.close().await;
+}
+
+// Given a workflow whose `fetch` was approved, and permission rules that cannot be read
+// When it runs
+// Then nothing was asked of any server: the call is recorded as refused, and the run, which is not
+//   the workflow's fault, does not count as a failure
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fetch_whose_rules_cannot_be_read_is_refused_before_it_leaves() {
+    let pages = internal_pages().await;
+    let host = fetching_host(&format!("{}/*", pages.uri())).await;
+    let workflow = native_workflow("veille", "fetch", "url");
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    rusqlite::Connection::open(host.dirs.data_dir.join("withnav.db"))
+        .unwrap()
+        .execute_batch("ALTER TABLE permission_rules RENAME COLUMN precision TO lost")
+        .unwrap();
+    assert_eq!(
+        host.note("veille", &format!("{}/ok/page", pages.uri()))
+            .await,
+        Err(("outside_service_unavailable".into(), "refused/read".into()))
+    );
+    assert!(pages.received_requests().await.unwrap().is_empty());
+    let item = host.engine.workflow("veille").unwrap().unwrap().item;
+    assert_eq!(item.failure_streak, 0);
+    host.personas.close().await;
+}
+
+// Given an approved workflow fetching the address of its note, and a service that is closed, not
+//   found, silent, cut off, or answers 429, 502, 503 or 504
+// When it runs on each, then on answers of another kind: a 401, a page redirecting forever, a
+//   broken TLS exchange
+// Then an outage ends the run as an outside service that is unavailable and never counts, however
+//   many follow each other; any other answer is a failure, and the third in a row stops the
+//   workflow
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_that_does_not_answer_is_an_outage_and_another_answer_a_failure() {
+    let address = failing_pages().await;
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let host = fetching_host(&format!("http://{address}/*")).await;
+    for pattern in [
+        format!("http://{closed}/*"),
+        "http://absent.invalid/*".into(),
+    ] {
+        host.allow_fetch(&pattern);
+    }
+    let mut workflow = native_workflow("veille", "fetch", "url");
+    workflow["steps"][0]["tool"]["arguments"]["timeout_secs"] = json!("2");
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    let outage = || {
+        Err((
+            "outside_service_unavailable".to_owned(),
+            "failed/read".to_owned(),
+        ))
+    };
+    for url in [
+        format!("http://{closed}/"),
+        "http://absent.invalid/".into(),
+        format!("http://{address}/lent"),
+        format!("http://{address}/coupe"),
+        format!("http://{address}/moitie"),
+        format!("http://{address}/429"),
+        format!("http://{address}/502"),
+        format!("http://{address}/503"),
+        format!("http://{address}/504"),
+    ] {
+        assert_eq!(host.note("veille", &url).await, outage(), "{url}");
+        let item = host.engine.workflow("veille").unwrap().unwrap().item;
+        assert_eq!(
+            (item.state.as_str(), item.failure_streak),
+            ("enabled", 0),
+            "{url}"
+        );
+    }
+    let failure = || Err(("failure".to_owned(), "sent/read".to_owned()));
+    let page = |path: &str| format!("http://{address}/{path}");
+    assert_eq!(host.note("veille", &page("401")).await, failure());
+    assert_eq!(host.note("veille", &page("boucle")).await, failure());
+    host.allow_fetch(&format!("https://{address}/*"));
+    let broken_tls = format!("https://{address}/200");
+    assert_eq!(host.note("veille", &broken_tls).await, failure());
+    let item = host.engine.workflow("veille").unwrap().unwrap().item;
+    assert_eq!((item.state.as_str(), item.failure_streak), ("invalid", 3));
+    host.personas.close().await;
+}
+
+// Given a workflow fetching the address of its note
+// When it reads a page, fails twice, meets an outage and fails again
+// Then the outage neither counts nor starts the count again: the last failure is the third
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outage_between_failures_neither_counts_nor_clears_the_count() {
+    let address = failing_pages().await;
+    let host = fetching_host(&format!("http://{address}/*")).await;
+    let workflow = native_workflow("veille", "fetch", "url");
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    let failure = || Err(("failure".to_owned(), "sent/read".to_owned()));
+    let page = |path: &str| format!("http://{address}/{path}");
+    assert_eq!(host.note("veille", &page("200")).await, Ok("ok".into()));
+    for (streak, path) in [(1, "404"), (2, "500")] {
+        assert_eq!(host.note("veille", &page(path)).await, failure(), "{path}");
+        let item = host.engine.workflow("veille").unwrap().unwrap().item;
+        assert_eq!(item.failure_streak, streak, "{path}");
+    }
+    assert_eq!(
+        host.note("veille", &page("503")).await.unwrap_err().0,
+        "outside_service_unavailable"
+    );
+    assert_eq!(host.note("veille", &page("404?encore")).await, failure());
+    let item = host.engine.workflow("veille").unwrap().unwrap().item;
+    assert_eq!((item.state.as_str(), item.failure_streak), ("invalid", 3));
+    host.personas.close().await;
 }
 
 /// A local server answering `interne` on `/ok/page`, and on `/ok/out` sending to `/admin`.

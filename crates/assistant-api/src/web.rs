@@ -333,8 +333,11 @@ pub struct CardChange {
     /// they stand when the card is read: approving gives them back to this version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn_rights: Vec<WithdrawnRight>,
-    /// Other definitions whose behaviour the change alters; empty for a new workflow.
-    pub affected_readers: Vec<String>,
+    /// The other workflows whose behaviour the change can alter, by id, as they stand when the
+    /// card is read: those not retired whose active version calls the workflow, or starts on the
+    /// source's event. Absent when they could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected_readers: Option<Vec<String>>,
     /// The proposed definition in one sentence.
     pub sentence: String,
     /// For a source change, its schedule in one sentence (the cron sentence the server renders);
@@ -753,6 +756,36 @@ pub struct SourceItem {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Sources {
     pub sources: Vec<SourceItem>,
+}
+
+/// `GET /api/v1/outages`: what does not answer now.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Outages {
+    pub workflows: Vec<WorkflowOutage>,
+    pub sources: Vec<SourceOutage>,
+}
+
+/// An enabled workflow whose last finished run ended because an outside service did not answer.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowOutage {
+    pub workflow_id: String,
+    /// The step that run stopped at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// When the first of the runs that ended so without another ending since did, RFC 3339 in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+}
+
+/// An active HTTP input source that failed its last three checks or more.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceOutage {
+    pub source_id: String,
+    /// The last failure's short fixed reason, as [`SourceItem::last_error`].
+    pub reason: String,
+    /// When the first of these checks failed, RFC 3339 in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 
 /// `POST /api/v1/sources/webhook`: create the source for a new workflow, or, with `replace` and

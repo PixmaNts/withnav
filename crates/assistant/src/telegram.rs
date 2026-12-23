@@ -61,8 +61,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use assistant_api::web::{
-    CardItem, CardQuery, CardSubject, FinishedRun, MAX_LIMIT, TaskDetail, TaskItem, TaskQuery,
-    WorkflowItem, WorkflowQuery,
+    CardItem, CardQuery, CardSubject, FinishedRun, MAX_LIMIT, SourceOutage, TaskDetail, TaskItem,
+    TaskQuery, WorkflowItem, WorkflowQuery,
 };
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{OwnerZone, Zone, to_local};
@@ -2143,7 +2143,8 @@ pub(crate) fn skip_replayed(
 
 /// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the
 /// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
-/// workflows disabled after three failures, a webhook source the owner stopped, each workflow
+/// workflows disabled after three failures, a webhook source the owner stopped, each source that
+/// failed its last three checks (keyed by when that began, so once per episode), each workflow
 /// whose daily cap stopped something on one of the owner's days, running runs whose claim expired long ago
 /// with no taker, the tasks whose creation asked for their result on Telegram, and the terminal
 /// tasks whose last attempt the board started.
@@ -2257,6 +2258,16 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
             key: format!("webhook-stopped:{}", source.generation),
             line: "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service."
                 .to_owned(),
+        });
+    }
+    for outage in engine.source_outages().map_err(failed)? {
+        found.lines.push(Alert {
+            key: format!(
+                "source-failing:{}:{}",
+                outage.source_id,
+                outage.since.as_deref().unwrap_or_default()
+            ),
+            line: source_outage_line(&outage, engine.owner_zone().1),
         });
     }
     for hit in engine.cap_hits().map_err(failed)? {
@@ -2824,6 +2835,54 @@ fn apply_finished_runs(
             _ => {}
         }
     }
+}
+
+/// ` depuis le JJ/MM à HH:MM` in `zone`: an outage may be days old. Nothing for no instant.
+fn since_text(iso: Option<&str>, zone: &dyn Zone) -> String {
+    iso.and_then(|iso| OffsetDateTime::parse(iso, &Rfc3339).ok())
+        .and_then(|instant| to_local(instant, zone).ok())
+        .map(|local| {
+            format!(
+                " depuis le {:02}/{:02} à {:02}:{:02}",
+                local.day(),
+                u8::from(local.month()),
+                local.hour(),
+                local.minute()
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// The line of a source that failed its last checks.
+fn source_outage_line(outage: &SourceOutage, zone: &dyn Zone) -> String {
+    format!(
+        "{} : lecture impossible{} ({})",
+        clip(&outage.source_id, 60),
+        since_text(outage.since.as_deref(), zone),
+        source_failure_french(&outage.reason)
+    )
+}
+
+/// Why a source's check failed, in the words the page uses for the same code.
+fn source_failure_french(reason: &str) -> String {
+    if let Some(status) = reason.strip_prefix("fetch:status_") {
+        return format!(
+            "le serveur a répondu par une erreur HTTP {}",
+            clip(status, 3)
+        );
+    }
+    match reason {
+        "fetch:timeout" => "le serveur n'a pas répondu à temps",
+        "fetch:transport" => "le serveur est injoignable",
+        "fetch:address_not_public" => "son adresse n'est pas sur Internet",
+        "fetch:not_json" => "la réponse n'est pas du JSON",
+        "fetch:body_too_large" => "la réponse est trop grosse",
+        "request_too_large" => "la réponse et le programme de la source sont trop gros ensemble",
+        "program_failed" => "son programme n'a pas su lire la réponse",
+        "payload_invalid" => "la réponse n'a pas la forme attendue",
+        _ => "la vérification a échoué",
+    }
+    .to_owned()
 }
 
 /// `HH:MM` in `zone` at `seconds` since the Unix epoch.
@@ -3704,6 +3763,33 @@ mod tests {
         };
         assert_eq!(recovery_line(&recovery), "tri fonctionne de nouveau");
         assert_eq!(recovery_key(&recovery), "recovered:tri:1796806800");
+    }
+
+    #[test]
+    fn a_failed_sources_reason_is_told_in_words() {
+        for (reason, words) in [
+            (
+                "fetch:status_404",
+                "le serveur a répondu par une erreur HTTP 404",
+            ),
+            ("fetch:timeout", "le serveur n'a pas répondu à temps"),
+            ("fetch:transport", "le serveur est injoignable"),
+            (
+                "fetch:address_not_public",
+                "son adresse n'est pas sur Internet",
+            ),
+            ("fetch:not_json", "la réponse n'est pas du JSON"),
+            ("fetch:body_too_large", "la réponse est trop grosse"),
+            (
+                "request_too_large",
+                "la réponse et le programme de la source sont trop gros ensemble",
+            ),
+            ("program_failed", "son programme n'a pas su lire la réponse"),
+            ("payload_invalid", "la réponse n'a pas la forme attendue"),
+            ("fetch:source_url", "la vérification a échoué"),
+        ] {
+            assert_eq!(source_failure_french(reason), words, "{reason}");
+        }
     }
 
     fn finished_run(

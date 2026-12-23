@@ -189,6 +189,14 @@ fn status_of(
     }
 }
 
+/// `GET /api/v1/outages`: the workflows whose last run met an outside service that did not
+/// answer, and the sources that failed three checks in a row.
+pub(super) async fn outages(State(state): State<HostState>) -> Response {
+    super::handlers::json(
+        super::handlers::engine_read(state.engine, |engine| engine.outages()).await,
+    )
+}
+
 /// `GET /api/v1/sources`: the home's approved HTTP input sources, ordered by id, with their
 /// active version, generation, state and health.
 pub(super) async fn sources(State(state): State<HostState>) -> Response {

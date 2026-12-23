@@ -37,7 +37,7 @@ Une **source HTTP** lit une adresse web publique à intervalle régulier. Chaque
 
 L’adresse doit commencer par `https://`, répondre en JSON et ne demander aucune clé. Une adresse de votre réseau est refusée. La première lecture traite aussi l’élément déjà publié.
 
-« Sources HTTP », dans « Workflows », dit si la dernière lecture a réussi. « Arrêter » met fin à la source.
+« Sources HTTP », dans « Workflows », dit si la dernière lecture a réussi. Après trois échecs de suite, « Aujourd’hui » montre la source dans « En panne » et Telegram vous le dit une fois, avec la raison. « Arrêter » met fin à la source.
 
 ## Une note de vous
 

@@ -67,10 +67,6 @@ pub enum CardAnswered {
     Missing,
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 impl Engine {
     /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow or as a
     /// new version of the existing workflow its id names. The bytes go to the strict parser as
@@ -120,7 +116,7 @@ impl Engine {
                 base,
             )
             .await?;
-        self.naming_withdrawn(proposal(proposed)?)
+        self.completed(proposal(proposed)?)
     }
 
     /// Propose `bytes`, the JSON text of a lang 1 source definition: one fixed https fetch, a
@@ -151,7 +147,7 @@ impl Engine {
                 self.host(),
             )
             .await?;
-        proposal(proposed)
+        self.completed(proposal(proposed)?)
     }
 
     /// The home's approved HTTP input sources, ordered by id.
@@ -226,7 +222,7 @@ impl Engine {
                 "/version",
                 "this version is the active one, or has exactly its content",
             ),
-            RolledBack::Proposed(proposed) => self.naming_withdrawn(proposal(proposed)?),
+            RolledBack::Proposed(proposed) => self.completed(proposal(proposed)?),
         }
     }
 
@@ -280,16 +276,43 @@ impl Engine {
             .persona_callables(persona.to_owned(), self.now_ms())?)
     }
 
-    fn naming_withdrawn(&self, mut proposal: Proposal) -> Result<Proposal, EngineError> {
+    fn completed(&self, mut proposal: Proposal) -> Result<Proposal, EngineError> {
         if let Proposal::Proposed { card, .. } = &mut proposal {
-            self.name_withdrawn(card)?;
+            self.complete(std::slice::from_mut(card))?;
         }
         Ok(proposal)
     }
 
+    /// Fill what change cards show of the home as it stands now, stored nowhere: the withdrawn
+    /// rights they ask for and the other workflows they affect.
+    pub(super) fn complete(&self, cards: &mut [CardItem]) -> Result<(), EngineError> {
+        if cards.iter().all(|card| card.change.is_none()) {
+            return Ok(());
+        }
+        // A home that cannot be read this way still shows its cards, which say so.
+        let readers = self
+            .store
+            .readers()
+            .inspect_err(|error| tracing::warn!(%error, "reading the workflows a card affects"))
+            .ok();
+        for card in cards {
+            self.name_withdrawn(card)?;
+            if let Some(change) = &mut card.change {
+                change.affected_readers = readers.as_ref().map(|readers| {
+                    readers
+                        .iter()
+                        .filter(|reader| reader.reads(&change.target_kind, &change.target_id))
+                        .map(|reader| reader.id.clone())
+                        .collect()
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Fill a pending workflow change card's withdrawn rights as they stand now, so a
     /// withdrawal made after the proposal is shown too.
-    pub(super) fn name_withdrawn(&self, card: &mut CardItem) -> Result<(), EngineError> {
+    fn name_withdrawn(&self, card: &mut CardItem) -> Result<(), EngineError> {
         if card.state != "pending" {
             return Ok(());
         }
@@ -369,7 +392,7 @@ impl Engine {
                 .ok_or_else(|| {
                     EngineError::Store("an answered card could not be read back".into())
                 })?;
-            self.name_withdrawn(&mut item)?;
+            self.complete(std::slice::from_mut(&mut item))?;
             Ok::<_, EngineError>(item)
         };
         Ok(match answered {
@@ -434,12 +457,9 @@ pub(super) fn render(record: CardRecord) -> CardItem {
 }
 
 fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
-    let (value, canonical) = definitions::parse(change.definition.as_bytes()).ok()?;
-    let digest = hex(&canonical.sha256);
-    if canonical.bytes != change.definition.as_bytes()
-        || digest != change.proposed_hash
-        || digest != change.stored_hash
-        || item.request["proposed_hash"] != digest.as_str()
+    let value = crate::store::definitions::intact(&change.definition, &change.stored_hash)?;
+    if change.proposed_hash != change.stored_hash
+        || item.request["proposed_hash"] != change.stored_hash.as_str()
     {
         return None;
     }
@@ -477,7 +497,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
             .get("rights_delta")
             .cloned()
             .unwrap_or(Value::Null),
-        affected_readers: vec![],
+        affected_readers: None,
         sentence,
         schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,

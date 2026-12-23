@@ -186,3 +186,32 @@ async fn a_stopped_source_claims_nothing_until_a_new_approval() {
         Some("2026-12-15T10:20:00Z")
     );
 }
+
+// Given a source release 0.12.0 left failing, which kept only its last failure
+// When it fails twice more under this release, the engine reopened between
+// Then the failure from before the update counts, and is when the outage began
+#[tokio::test]
+async fn a_source_already_failing_at_the_update_counts_that_failure() {
+    let home = Home::new("2026-12-23T10:00:00Z");
+    home.approve(&source_definition("prices", "*/5 * * * *"))
+        .await;
+    let fail = async |home: &Home| {
+        home.engine
+            .record_source_unhealthy("source.prices", 1, "fetch:timeout")
+            .await
+            .unwrap();
+    };
+    fail(&home).await;
+    home.engine
+        .store
+        .execute_batch_for_test("DELETE FROM kv_entry WHERE owner_kind='source.failing'".into())
+        .await;
+    home.clock.advance(std::time::Duration::from_secs(300));
+    fail(&home).await;
+    assert_eq!(home.engine.outages().unwrap().sources, []);
+    let home = home.reopen();
+    fail(&home).await;
+    let outages = home.engine.outages().unwrap().sources;
+    assert_eq!(outages.len(), 1);
+    assert_eq!(outages[0].since.as_deref(), Some("2026-12-23T10:00:00Z"));
+}

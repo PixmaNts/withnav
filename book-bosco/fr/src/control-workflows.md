@@ -35,11 +35,19 @@ Un workflow ne se supprime pas : retirez-le.
 
 Une étape qui échoue arrête l’exécution. Il n’y a pas de nouvel essai automatique : le workflow repart à son prochain départ.
 
+## Quand un service extérieur est en panne
+
+Un service qui ne répond pas arrête l’exécution, mais ce n’est pas la faute du workflow : cela ne compte pas dans les trois échecs, et il réessaie à son prochain départ. C’est le cas d’une adresse introuvable, d’une connexion refusée ou coupée, d’une réponse trop lente, des réponses HTTP 429, 502, 503 et 504, et d’un serveur MCP non connecté.
+
+Tant que la dernière exécution d’un workflow s’est arrêtée ainsi, « En panne » le montre dans « Aujourd’hui », avec l’étape et depuis quand. [Telegram](telegram.md#recevoir-les-alertes) vous prévient dès la première exécution, puis quand le workflow fonctionne de nouveau.
+
+Toute autre réponse, comme une page introuvable (404) ou un accès refusé (401), est un échec.
+
 ## Réparer un workflow arrêté après trois échecs
 
 Après trois échecs de suite, le workflow passe à l’état « Invalide » et ne part plus. Un incident apparaît dans « Travail ».
 
-1. Corrigez la cause : service arrêté, clé expirée, droit retiré.
+1. Corrigez la cause : page déplacée, clé expirée, réponse qui a changé de forme.
 2. Cliquez sur « Modifier avec le Coordinateur » et demandez une version corrigée.
 3. Approuvez la carte. Le compte des échecs repart de zéro.
 

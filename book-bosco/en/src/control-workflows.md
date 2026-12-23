@@ -35,11 +35,19 @@ A workflow cannot be deleted: retire it.
 
 A step that fails stops the run. There is no automatic retry: the workflow starts again at its next start.
 
+## When an outside service is down
+
+A service that does not answer stops the run, but the workflow is not at fault: it does not count towards the three failures, and the workflow tries again at its next start. This covers an address that is not found, a connection refused or cut, an answer that is too slow, the HTTP answers 429, 502, 503 and 504, and an MCP server that is not connected.
+
+As long as the last run of a workflow stopped this way, **« En panne »** (down) shows it in **« Aujourd’hui »** (today), with the step and since when. [Telegram](telegram.md#receive-alerts) warns you at the first run, then when the workflow works again.
+
+Any other answer, such as a page not found (404) or a refused access (401), is a failure.
+
 ## Repair a workflow stopped after three failures
 
 After three failures in a row, the workflow goes to the **« Invalide »** (invalid) state and no longer starts. An incident appears in **« Travail »** (work).
 
-1. Fix the cause: stopped service, expired key, removed permission.
+1. Fix the cause: moved page, expired key, answer whose shape changed.
 2. Click **« Modifier avec le Coordinateur »** (change with the Coordinator) and ask for a fixed version.
 3. Approve the card. The failure count starts again from zero.
 

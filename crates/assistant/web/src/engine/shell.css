@@ -5,7 +5,10 @@
 .wn-shell {
   --dock-w: 400px;
   --side-w: 14rem;
-  --dock: clamp(320px, var(--dock-w), calc(100vw - 416px));
+  /* The bar of the owner's applications: what it takes beside, or above, the screen. */
+  --apps-w: 0px;
+  --apps-h: 0px;
+  --dock: clamp(320px, var(--dock-w), calc(100vw - 416px - var(--apps-w)));
   position: relative;
   display: flex;
   flex-direction: column;
@@ -13,6 +16,7 @@
   overflow: hidden;
 }
 .wn-shell > .wn-nav,
+.wn-shell > .wn-apps,
 .wn-shell > .wn-dock {
   display: none;
 }
@@ -53,6 +57,30 @@
     min-height: 0;
   }
   .wn-shell > [data-section="nav-bar"] { min-height: 52px; }
+  /* The applications share the screen's own grid area, and the screen leaves them their room: the areas of every
+     position of the nav and of the chat stay as they are. */
+  .wn-shell[data-apps="left"] { --apps-w: 13rem; }
+  .wn-shell[data-apps="folded"] { --apps-w: 3.5rem; }
+  .wn-shell[data-apps="top"] { --apps-h: 3rem; }
+  .wn-shell > .wn-apps {
+    display: flex;
+    grid-area: main;
+    justify-self: start;
+    width: var(--apps-w);
+    min-width: 0;
+    min-height: 0;
+  }
+  .wn-shell > [data-section="apps-top"] {
+    justify-self: stretch;
+    align-self: start;
+    width: auto;
+    height: var(--apps-h);
+  }
+  .wn-shell > main:not(.wn-dock),
+  .wn-shell > .wn-chat-full {
+    margin-inline-start: var(--apps-w);
+    margin-block-start: var(--apps-h);
+  }
   .wn-shell > main,
   .wn-shell > .wn-chat-full {
     grid-area: main;
@@ -77,7 +105,7 @@
     grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) var(--dock);
     grid-template-areas: "main dock" "nav nav";
   }
-  .wn-shell:is([data-nav="left"], [data-nav="right"]) { --dock: clamp(320px, var(--dock-w), calc(100vw - 416px - var(--side-w))); }
+  .wn-shell:is([data-nav="left"], [data-nav="right"]) { --dock: clamp(320px, var(--dock-w), calc(100vw - 416px - var(--side-w) - var(--apps-w))); }
   .wn-shell[data-nav="left"] {
     grid-template: minmax(0, 1fr) / var(--side-w) minmax(0, 1fr);
     grid-template-areas: "nav main";

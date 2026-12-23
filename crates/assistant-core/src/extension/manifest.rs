@@ -14,6 +14,9 @@ pub struct Manifest {
     pub tools: Vec<Tool>,
     /// Its `schema.sql` makes tables: it keeps what it is given.
     pub keeps: bool,
+    /// How it proposes its pages look in the owner's bar; his own choice wins.
+    pub icon: Option<String>,
+    pub color: Option<String>,
 }
 
 /// Everything outside its own data that the program may ask Bosco for.
@@ -241,8 +244,10 @@ impl Faults {
             top,
             &known,
             &["id", "title", "api"],
-            &["reach", "views", "tools"],
+            &["reach", "views", "tools", "icon", "color"],
         );
+        let icon = self.one_of(table, "icon", "icons", &super::look::ICONS);
+        let color = self.one_of(table, "color", "colours", &super::look::COLORS);
         if table
             .get("api")
             .is_some_and(|api| api.as_integer() != Some(1))
@@ -306,7 +311,21 @@ impl Faults {
             views,
             tools,
             keeps: false,
+            icon,
+            color,
         }
+    }
+
+    fn one_of(&mut self, table: &Table, key: &str, many: &str, set: &[&str]) -> Option<String> {
+        let value = table.get(key)?;
+        let known = value.as_str().filter(|name| set.contains(name));
+        if known.is_none() {
+            self.say(format!(
+                "{key} = {value} is not one of Bosco's {many}; they are {}",
+                set.join(", ")
+            ));
+        }
+        known.map(str::to_owned)
     }
 
     fn section(&mut self, table: &Table, name: &str) -> Vec<(String, Table)> {

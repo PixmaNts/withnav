@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react"
-import { DownloadSimpleIcon, PuzzlePieceIcon } from "@phosphor-icons/react"
+import { ChatsCircleIcon, DownloadSimpleIcon, PuzzlePieceIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Page, useHashArg } from "../app"
+import { discuss } from "../engine/chat-route"
 import type { With } from "../display/read"
 import { visible } from "../display/values"
 import { Callout, Loading, plural } from "../ui"
@@ -32,6 +33,9 @@ export function ExtensionScreen() {
       {of.state === "suspended"
         ? <Callout tone="warn" title={`L’extension « ${of.title} » est suspendue`}><p className="m-0 [overflow-wrap:anywhere]">{of.reason}</p><p className="m-0">Ses données sont intactes. Regardez-la de nouveau, revenez à une version d’avant, ou demandez au Coordinateur de la réparer.</p></Callout>
         : at && <Guard key={`${id}/${at}/${JSON.stringify(given)}`}><ViewBox of={of} view={at} given={given} page /></Guard>}
+      <Button variant="outline" size="sm" className="self-start" data-action="extension-discuss" onClick={() => discuss({ id: of.id, title: of.title })}>
+        <ChatsCircleIcon aria-hidden />Modifier avec le Coordinateur
+      </Button>
       <Manage of={of} open={of.state === "suspended"} />
     </Page>
   )

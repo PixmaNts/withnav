@@ -95,7 +95,15 @@ pub(super) fn shown(value: &Value, manifest: &Manifest) -> Result<Option<Display
     if value.is_null() {
         return Ok(None);
     }
-    read_view(value, manifest).map(Some).map_err(|problems| {
+    // `new` is for the bar's badge, not a part of the display.
+    let mut value = std::borrow::Cow::Borrowed(value);
+    if value.get("new").is_some() {
+        news(&value)?;
+        if let Some(display) = value.to_mut().as_object_mut() {
+            display.remove("new");
+        }
+    }
+    read_view(&value, manifest).map(Some).map_err(|problems| {
         problems
             .iter()
             .take(12)
@@ -103,6 +111,21 @@ pub(super) fn shown(value: &Value, manifest: &Manifest) -> Result<Option<Display
             .collect::<Vec<_>>()
             .join("\n")
     })
+}
+
+/// The keys a view's `new` names, each once; `None` without one. A program that meets more than it
+/// was written for keeps its page: what is over the bounds is cut, as for the lines of a display.
+pub(super) fn news(value: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(new) = value.get("new").filter(|new| !new.is_null()) else {
+        return Ok(None);
+    };
+    let keys: Option<Vec<&str>> = new
+        .as_array()
+        .and_then(|keys| keys.iter().map(Value::as_str).collect());
+    keys.map(|keys| Some(crate::apps::keys(keys)))
+        .ok_or_else(|| {
+            "new: a list of at most 200 keys, each a text such as a line's own id".to_owned()
+        })
 }
 
 /// The arguments of a view opened from the bar: none, so every input is null.

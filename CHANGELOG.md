@@ -8,6 +8,14 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: your own pages have a bar of their own, apart from Bosco's screens: a column on the left that
+  folds to its icons, or a second bar at the top, chosen with the theme button. On a phone, an « Apps »
+  tab opens them as tiles. « Organiser » makes folders and puts them in your order, by drag or by
+  buttons, and chooses each one's icon and colour. Bosco keeps this for all your devices and in its
+  backups.
+- Bosco, extensions: a page may show how many new things it has since you last opened it, and may
+  propose an icon and a colour. « Modifier avec le Coordinateur » on its page starts a conversation
+  about it beside; nothing is sent before you write.
 - Bosco learns from a conversation once it is over: when you say it is fine, or after 20 minutes at
   rest, a model reads your messages again and keeps three lasting things about you at most, often
   none, each with your words. A discreet line under the conversation, « Bosco a retenu 2 choses »,

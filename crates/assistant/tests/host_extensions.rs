@@ -165,6 +165,20 @@ impl Server {
         answer.json().await.unwrap()
     }
 
+    async fn put(&self, path: &str, body: &Value) -> (u16, Value) {
+        let request = self.client.put(format!("{}{path}", self.address));
+        let request = request
+            .header("origin", &self.address)
+            .header("x-assistant-request", "1")
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        let answer = request.send().await.unwrap();
+        (
+            answer.status().as_u16(),
+            answer.json().await.unwrap_or_default(),
+        )
+    }
+
     async fn post(&self, path: &str, body: impl Into<reqwest::Body>) -> (u16, Value) {
         let request = self.client.post(format!("{}{path}", self.address));
         let request = request
@@ -1039,4 +1053,108 @@ async fn a_replaced_draft_never_acts_and_new_results_raise_no_question() {
     assert_eq!(results.len(), 4, "{results:?}");
     assert!(results[3].to_string().contains("5 notes"), "{results:?}");
     assert_eq!(support::calls(&mcp).await, ["mine"]);
+}
+
+/// The owner's bar of pages: kept by the host, so that every device reads the same one.
+#[tokio::test]
+async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
+    let home = Home::new();
+    let toml = TOML.replace("api = 1\n", "api = 1\nicon = \"book\"\ncolor = \"green\"\n");
+    std::fs::write(home.folder().join("extension.toml"), toml).unwrap();
+    let program = PROGRAM.replace(
+        r#"return {"title": "Notes","#,
+        r#"return {"new": [r["text"] for r in rows], "title": "Notes","#,
+    );
+    std::fs::write(home.folder().join("main.py"), program).unwrap();
+    let server = home.serve();
+    let proposed = home.ext("propose", &["--sentence", "Des notes."]);
+    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
+    let cards = server.get("/api/v1/cards").await;
+    let card = &cards["items"][0];
+    let answer = json!({"option": "approve", "binding": card["binding"]});
+    let id = card["id"].as_str().unwrap();
+    let (status, _) = server
+        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
+        .await;
+    assert_eq!(status, 200);
+
+    let view = server.get("/api/v1/extensions").await["items"][0]["views"][0].clone();
+    assert_eq!(
+        (&view["icon"], &view["color"]),
+        (&json!("book"), &json!("green"))
+    );
+
+    let bar = server.get("/api/v1/apps").await;
+    assert_eq!((&bar["items"], &bar["looks"]), (&json!([]), &json!({})));
+    assert_eq!(bar.get("damaged"), None);
+
+    let badges = || async { server.get("/api/v1/apps/badges").await["badges"].clone() };
+    assert_eq!(badges().await, json!({"notes/page": 0}));
+    server
+        .press("add", json!({"text": "Lait"}), "press-0001")
+        .await;
+    server
+        .press("add", json!({"text": "Pain"}), "press-0002")
+        .await;
+    assert_eq!(badges().await, json!({"notes/page": 2}));
+    let page = server.page().await;
+    assert_eq!(page["new"], json!(["Lait", "Pain"]));
+    let seen = json!({"page": "notes/page", "keys": page["new"]});
+    let (status, _) = server.post("/api/v1/apps/seen", seen.to_string()).await;
+    assert_eq!(status, 204);
+    assert_eq!(badges().await, json!({"notes/page": 0}));
+    server
+        .press("add", json!({"text": "Sel"}), "press-0003")
+        .await;
+    assert_eq!(badges().await, json!({"notes/page": 1}));
+
+    let write = json!({
+        "revision": bar["revision"],
+        "items": [{"folder": "f1", "name": "Maison", "pages": ["notes/page", "gone/page"]}],
+        "looks": {"notes/page": {"icon": "money", "color": "gold"}},
+    });
+    let (status, kept) = server.put("/api/v1/apps", &write).await;
+    assert_eq!(status, 200, "{kept}");
+    assert_ne!(kept["revision"], bar["revision"]);
+    assert_eq!(server.get("/api/v1/apps").await, kept);
+
+    // A second device that read before this change is told, and nothing of it is written.
+    let (status, stale) = server.put("/api/v1/apps", &write).await;
+    assert_eq!((status, &stale["code"]), (409, &json!("apps_changed")));
+    for refused in [
+        json!([{"page": "a/b"}, {"folder": "f", "name": "F", "pages": ["a/b"]}]),
+        json!([{"folder": "f", "name": " ", "pages": []}]),
+        json!([{"folder": "f", "name": "F", "pages": []}, {"folder": "f", "name": "G", "pages": []}]),
+    ] {
+        let write = json!({"revision": kept["revision"], "items": refused, "looks": {}});
+        let (status, said) = server.put("/api/v1/apps", &write).await;
+        assert_eq!((status, &said["code"]), (400, &json!("invalid")), "{write}");
+    }
+    let looks = json!({"notes/page": {"icon": "rocket"}});
+    let write = json!({"revision": kept["revision"], "items": [], "looks": looks});
+    assert_eq!(server.put("/api/v1/apps", &write).await.0, 400);
+    assert_eq!(server.get("/api/v1/apps").await, kept);
+
+    let target = home.root.path().join("backup");
+    let backup = home.command().arg("backup").arg(&target).output().unwrap();
+    assert!(backup.status.success(), "{}", text(&backup.stderr));
+    for name in ["apps.json", "apps-seen.json"] {
+        assert_eq!(
+            std::fs::read(target.join("data").join(name)).unwrap(),
+            std::fs::read(home.data().join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    drop(server);
+
+    std::fs::write(home.data().join("apps.json"), "{\"items\": [").unwrap();
+    let server = home.serve();
+    let bar = server.get("/api/v1/apps").await;
+    assert_eq!((&bar["items"], &bar["damaged"]), (&json!([]), &json!(true)));
+    let write =
+        json!({"revision": bar["revision"], "items": [{"page": "notes/page"}], "looks": {}});
+    let (status, mended) = server.put("/api/v1/apps", &write).await;
+    assert_eq!((status, mended.get("damaged")), (200, None), "{mended}");
+    let aside = std::fs::read_to_string(home.data().join("apps.json.damaged")).unwrap();
+    assert_eq!(aside, "{\"items\": [");
 }

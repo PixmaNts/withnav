@@ -1011,7 +1011,11 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   backup sees one moment.
 
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
-  of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the navigation reads.
+  of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the bar of applications
+  reads. That bar (`web/src/apps/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
+  in `data/apps.json` and `data/apps-seen.json` (`crates/assistant/src/apps.rs`); its badges are
+  `extensions/news.rs`. The icons and colours are closed sets (`assistant-core` `extension/look.rs`,
+  drawn by `web/src/apps/looks.tsx`).
 
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
   holds a run's content must be added to it, and to the rows its ADR says are kept
@@ -1047,8 +1051,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `values.ts`, on the same cases of `values.json`. On the page, `display/display.tsx`'s `AnswerView`
   signs an answer,
   `engine/drawn.tsx` puts it in the thread, `engine/kept-views.tsx` shows a kept one, and
-  `engine/pages.tsx` holds the one list of the owner's own pages the navigation reads: whatever adds
-  a page joins `useOwnPages`.
+  `engine/pages.tsx` holds the one list of the owner's own pages the bar of applications reads: whatever
+  adds a page joins `useOwnPages`.
 
 - A card's sentences come from `assistant-engine`'s `engine/workflows.rs` and `engine/reading.rs`
   (what a definition does, without an expression) and from the page's `engine/card-abilities.tsx`

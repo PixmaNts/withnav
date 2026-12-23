@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from "react"
-import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, SignOutIcon, SquaresFourIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Page, useHashArg, useHashHead } from "../app"
@@ -24,15 +24,19 @@ import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, readLayout, setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
-import { IN_BAR, MorePages, MoreTab, OwnPageScreen, useOwnPages } from "./pages"
+import { OwnPageScreen, useOwnPages } from "./pages"
+import { AppsBar } from "../apps/bar"
+import { AppsGrid } from "../apps/grid"
+import { Badge, useBar } from "../apps/use"
 import "./shell.css"
 
 export { PairingPrompt } from "./sign-in"
 
 /**
- * The page's own screens, in the order of the nav; the owner's pages (`page`) follow them (pages.tsx). Mail reading is not served by the engine, so it has no tab here.
+ * The page's own screens, in the order of the nav. The owner's pages (`page`) have a bar of their own, and on a phone
+ * their grid (`apps`). Mail reading is not served by the engine, so it has no tab here.
  */
-type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "memoire" | "administration" | "page"
+type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "memoire" | "administration" | "page" | "apps"
 type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
 export const ENGINE_ITEMS: Item[] = [
   { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
@@ -45,7 +49,7 @@ export const ENGINE_ITEMS: Item[] = [
 const useEngineScreen = (): EngineScreen => {
   const head = useHashHead()
   // A page of the owner's own: its address says which (`pages.tsx`).
-  if (head === "page" || head === MEMORY) return head
+  if (head === "page" || head === "apps" || head === MEMORY) return head
   return ENGINE_ITEMS.find((i) => i.id === head)?.id ?? "aujourdhui"
 }
 /** What Bosco knows of the owner: opened from Personas, which holds its place in the nav, and from a conversation. */
@@ -108,7 +112,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   }, [onSignedOut])
   const at = useHashArg().split("?")[0]
   const own = useOwnPages().find((p) => p.id === at)?.label ?? "Page"
-  const label = screen === MEMORY ? "Ce que Bosco sait de vous" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
+  const label = screen === MEMORY ? "Ce que Bosco sait de vous" : screen === "apps" ? "Apps" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
   useEffect(() => { document.title = `${label} — Bosco` }, [label])
   const signOut = async () => {
     if (authenticationOff) return askSignOut()
@@ -125,6 +129,11 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const dockOn = canDock && layout.dock && screen !== "conversation"
   const fullChat = screen === "conversation"
   const chatVisible = dockOn || fullChat
+  // Below 761 px the applications are a tab, not a bar.
+  const wide = useMedia("(min-width: 761px)")
+  const apps = useBar()
+  const hasApps = apps.pages.length > 0
+  const appsBar = wide && hasApps ? layout.apps ?? "left" : null
   const badges = { open, chatWaiting: chatVisible ? chatWaiting : 0 }
   useFollowConversation()
   const chatHref = threadHref(useCurrentThread())
@@ -140,6 +149,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell"
+      data-apps={appsBar === "left" && layout.appsFolded ? "folded" : appsBar ?? undefined}
       style={layout.dockW ? { "--dock-w": `${layout.dockW}px` } as CSSProperties : undefined}>
       <RefusedHere />
       {side
@@ -150,12 +160,15 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         <Brand />
         <span className="ml-auto" />
         {update && <UpdatePill version={update} compact />}
+        {/* With an « Apps » tab there is no room for Administration's. */}
+        {hasApps && <Button variant="ghost" size="sm" className={cn(screen === "administration" && "text-accent-text")} render={<a href="#administration" aria-label="Administration" aria-current={screen === "administration" ? "page" : undefined} />}><GearSixIcon aria-hidden /></Button>}
         <ThemePicker compact side="bottom" />
         <Button variant="ghost" size="sm" onClick={reload} disabled={busy} aria-label="Actualiser">
           <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />
         </Button>
         <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
       </header>
+      {appsBar && <AppsBar bar={apps} place={appsBar} folded={!!layout.appsFolded} at={screen === "page" ? at : ""} />}
       {!fullChat && <main id="contenu" tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 min-w-0 flex-col overflow-auto outline-none">
         <Screen screen={screen} load={load} retry={refresh} onSignedOut={onSignedOut} />
       </main>}
@@ -227,15 +240,14 @@ function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPr
 
 function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps, "screen" | "open" | "chatWaiting" | "chatHref"> & { variant: "side" | "bar" | "tabs" }) {
   const tabs = variant === "tabs"
-  const pages = useOwnPages(), at = useHashArg().split("?")[0]
-  // Six tabs fill a phone: the first page moves Administration under « Plus » with it.
-  const more = tabs && pages.length > 0
-  const shown = tabs ? [] : variant === "bar" ? pages.slice(0, IN_BAR) : pages
+  const { pages, total } = useBar()
+  // Six tabs fill a phone: with applications, « Apps » takes Administration's place, which moves to the header.
+  const withApps = tabs && pages.length > 0
   const tab = (on: boolean) => cn("flex min-h-14 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-meta leading-tight no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
   const entry = (on: boolean) => cn(variant === "bar" ? "flex min-h-9 items-center gap-2 rounded-md px-2.5" : "flex min-h-9 items-center gap-2.5 rounded-md px-2", "text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
-      {(more ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
+      {(withApps ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
         const on = placeOf(screen) === it.id
         const badge = it.id === "aujourdhui" ? open : it.id === "conversation" ? chatWaiting : 0
         // The Conversation screen opens on the conversation the owner is in, the one the dock shows.
@@ -253,19 +265,14 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
           </li>
         )
       })}
-      {shown.map((p) => {
-        const on = screen === "page" && p.id === at
-        return (
-          <li key={p.id} className={cn(variant === "bar" && "shrink-0")}>
-            <a href={p.href} aria-current={on ? "page" : undefined} data-own-page={p.id}
-              className={cn("flex min-h-9 items-center rounded-md text-muted-foreground no-underline hover:bg-muted hover:text-foreground", variant === "bar" ? "max-w-44 gap-2 px-2.5" : "gap-2.5 px-2", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")}>
-              <p.icon aria-hidden weight={on ? "fill" : "regular"} className="size-4 shrink-0" /><span className="min-w-0 truncate">{p.label}</span>
-            </a>
-          </li>
-        )
-      })}
-      {variant === "bar" && pages.length > IN_BAR && <li className="shrink-0"><MorePages pages={pages.slice(IN_BAR)} at={screen === "page" ? at : ""} /></li>}
-      {more && <li className="flex-1"><MoreTab pages={pages} on={screen === "page" || screen === "administration"} /></li>}
+      {withApps && (
+        <li className="flex-1">
+          <a href="#apps" aria-current={screen === "apps" || screen === "page" ? "page" : undefined} className={tab(screen === "apps" || screen === "page")}>
+            <SquaresFourIcon aria-hidden weight={screen === "apps" || screen === "page" ? "fill" : "regular"} className="size-5" />
+            <span className="relative">Apps<Badge n={total} className="absolute -top-6 -right-1" /></span>
+          </a>
+        </li>
+      )}
     </ul>
   )
 }
@@ -316,7 +323,8 @@ function DockEdge() {
   const sign = nav === "right" ? 1 : -1
   const pane = () => edge.current?.parentElement?.getBoundingClientRect().width ?? DOCK_MIN_PX
   const frame = () => edge.current?.closest<HTMLElement>(".wn-shell")
-  const room = () => (frame()?.clientWidth || window.innerWidth) - (nav === "left" || nav === "right" ? frame()?.querySelector(".wn-nav")?.getBoundingClientRect().width ?? 0 : 0)
+  const taken = (part: string) => frame()?.querySelector(part)?.getBoundingClientRect().width ?? 0
+  const room = () => (frame()?.clientWidth || window.innerWidth) - (nav === "left" || nav === "right" ? taken(".wn-nav") : 0) - taken('[data-section="apps-column"]')
   const [now, setNow] = useState({ width: dockW ?? DOCK_MIN_PX, max: DOCK_MIN_PX })
   useLayoutEffect(() => {
     const read = () => setNow({ width: Math.round(pane()), max: dockWidth(Infinity, room()) })
@@ -374,6 +382,7 @@ function ChatContainer({ docked, ...props }: ComponentProps<"main"> & { docked: 
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
   if (screen === MEMORY) return <MemoryPage onUnauthorized={onSignedOut} />
   if (screen === "page") return <OwnPageScreen />
+  if (screen === "apps") return <AppsGrid />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
   if (screen === "administration") return <Admin onSignedOut={onSignedOut} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} cards={load.status === "ready" ? load.data.cards : []} />

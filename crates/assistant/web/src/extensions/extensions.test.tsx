@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { EngineCard } from "../engine/api"
 import { CardView, answerAndDescribe } from "../engine/cards"
-import { MoreTab, useOwnPages } from "../engine/pages"
+import { useOwnPages } from "../engine/pages"
 import { EngineToday } from "../engine/today"
 import { forgetExtensions } from "./client"
 import { ExtensionScreen, pageOf } from "./screen"
@@ -335,11 +335,10 @@ describe("the card of an extension", () => {
 })
 
 describe("the owner’s own pages", () => {
-  it("are one list, that the last tab of a phone opens", async () => {
-    const Probe = () => <MoreTab pages={useOwnPages()} on={false} className="" />
+  it("are one list, with the address of each", async () => {
+    const Probe = () => <p data-testid="pages">{useOwnPages().map((p) => `${p.label} ${p.href}`).join(", ")}</p>
     await act(async () => { render(<Probe />) })
-    fireEvent.click(screen.getByRole("button", { name: "Plus" }))
-    expect((await screen.findByRole("link", { name: "Budget", hidden })).getAttribute("href")).toBe("#page/budget/page")
+    expect((await screen.findByTestId("pages")).textContent).toBe("Budget #page/budget/page")
     expect(pageHref("budget", "page", { month: null })).toBe("#page/budget/page")
   })
 })

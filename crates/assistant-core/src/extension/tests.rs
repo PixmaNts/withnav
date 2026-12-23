@@ -428,3 +428,34 @@ fn dates_inside_a_sentence_are_written_in_french() {
     assert_eq!(item.quote.as_deref(), Some("le 2026-11-02"));
     assert_eq!(item.url.as_deref(), Some("https://a.example/2026-11/x"));
 }
+
+// Given a manifest that proposes how its page looks in the owner's bar
+// When it is read
+// Then an icon and a colour of Bosco's own are kept, and another name is refused with the whole set
+#[test]
+fn a_manifest_proposes_an_icon_and_a_colour_of_boscos_own() {
+    let proposed = TOML.replace(
+        "api = 1\n",
+        "api = 1\nicon = \"money\"\ncolor = \"green\"\n",
+    );
+    let manifest = super::read("garden", &files(&proposed)).unwrap();
+    assert_eq!(
+        (manifest.icon.as_deref(), manifest.color.as_deref()),
+        (Some("money"), Some("green"))
+    );
+    let bare = super::read("garden", &files(TOML)).unwrap();
+    assert_eq!((bare.icon, bare.color), (None, None));
+
+    let said = faults(&TOML.replace(
+        "api = 1\n",
+        "api = 1\nicon = \"rocket\"\ncolor = \"pink\"\n",
+    ));
+    assert!(
+        said.contains("icon = \"rocket\" is not one of Bosco's icons; they are apps, chart, money"),
+        "{said}"
+    );
+    assert!(
+        said.contains("color = \"pink\" is not one of Bosco's colours; they are blue, gold, red, green, purple, indigo"),
+        "{said}"
+    );
+}

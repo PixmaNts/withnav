@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Buttons, DisplayView, type Acts } from "../display/display"
 import type { Open, Press, With } from "../display/read"
 import { typo } from "../display/values"
+import { markSeen } from "../apps/client"
 import { createTask } from "../engine/api"
 import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
@@ -43,10 +44,17 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [task, setTask] = useState<Press["task"]>()
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
+  const bar = of.views.some((v) => v.name === view && v.place === "bar")
   const load = useCallback(async (again = false) => {
     setBusy(true)
-    try { setShown(await openView(of.id, view, JSON.parse(key) as With, again)); setError(null) } catch (e) { setError(why(e)) } finally { setBusy(false) }
-  }, [of.id, view, key])
+    try {
+      const read = await openView(of.id, view, JSON.parse(key) as With, again)
+      setShown(read)
+      setError(null)
+      // The page of the bar opened on itself, under his eyes: what it calls new is seen.
+      if (page && key === "{}" && read.new && bar && document.visibilityState === "visible") void markSeen(`${of.id}/${view}`, read.new)
+    } catch (e) { setError(why(e)) } finally { setBusy(false) }
+  }, [of.id, view, key, page, bar])
   useEffect(() => { void load() }, [load, of.version])
   // Left open since the morning, a card still told the walk of 14 h at 17 h (2026-12-23). A view with a rhythm answers
   // from its last reading when that is recent enough.

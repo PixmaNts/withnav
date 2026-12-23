@@ -273,6 +273,8 @@ fn views(manifest: &Manifest) -> Vec<ViewItem> {
                     Place::Today => "today",
                 }
                 .to_owned(),
+                icon: manifest.icon.clone(),
+                color: manifest.color.clone(),
             })
         })
         .collect()

@@ -20,6 +20,7 @@ mod drafts;
 mod files;
 mod folder;
 mod given;
+mod news;
 mod proposal;
 mod reach;
 mod reads;
@@ -552,14 +553,14 @@ impl Extensions {
             let done = self.real(&version, name, args, None, data, None).await;
             let shown = done.result.and_then(|value| {
                 let value = self.pictures(value, &version.manifest.reach.fetch);
-                check::shown(&value, &version.manifest)
+                Ok((check::shown(&value, &version.manifest)?, check::news(&value)?))
             });
             let entry = match shown {
-                Ok(display) => {
-                    json!({"display": display, "at": self.now(), "read": read_at, "stamp": stamp, "error": null})
+                Ok((display, new)) => {
+                    json!({"display": display, "new": new, "at": self.now(), "read": read_at, "stamp": stamp, "error": null})
                 }
                 Err(why) => {
-                    json!({"display": had["display"], "at": had["at"], "read": read_at, "stamp": stamp, "error": why})
+                    json!({"display": had["display"], "new": had["new"], "at": had["at"], "read": read_at, "stamp": stamp, "error": why})
                 }
             };
             keep_shown(&path, &key, &entry);
@@ -570,6 +571,7 @@ impl Extensions {
             display: serde_json::from_value(entry["display"].clone()).unwrap_or_default(),
             at: entry["at"].as_str().map(str::to_owned),
             error: entry["error"].as_str().map(str::to_owned),
+            new: serde_json::from_value(entry["new"].clone()).unwrap_or_default(),
         })
         })
         .await

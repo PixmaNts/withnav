@@ -4,13 +4,13 @@ import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../
 import { EngineError } from "../engine/api"
 
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
-export type ViewItem = { name: string; title: string; place: string }
+export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string }
 export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
 export type ExtensionItem = { id: string; title: string; state: string; version?: number; reason?: string; card_id?: string; views: ViewItem[]; drops: ToolItem[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
 export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[] }
-export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string }
+export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string; new?: string[] }
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
 /** What an answer does to the data, in Bosco’s sentences; `rows` are the owner’s own. */
 export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
@@ -32,7 +32,7 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string =>
 
 const item = (o: Json): ExtensionItem => ({
   id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), reason: str(o.reason), card_id: str(o.card_id),
-  views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place) })),
+  views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place), icon: str(v.icon), color: str(v.color) })),
   drops: list(o.drops, (t) => ({ name: text(t.name), label: text(t.label), description: text(t.description), fields: list(t.fields, fieldOf).filter((f) => f !== null) })),
 })
 const ability = (o: Json): Ability => ({ about: text(o.about), text: text(o.text), warn: o.warn === true })
@@ -53,7 +53,7 @@ const of = (id: string, what = "") => `/api/v1/extensions/${encodeURIComponent(i
 
 export async function openView(id: string, view: string, given: With, again = false): Promise<ViewShown> {
   const o = await post(of(id, "/view"), { view, with: given, again }).then(read)
-  return { version: num(o.version) ?? 0, display: displayOf(o.display), at: str(o.at), error: str(o.error) }
+  return { version: num(o.version) ?? 0, display: displayOf(o.display), at: str(o.at), error: str(o.error), new: Array.isArray(o.new) ? strings(o.new) : undefined }
 }
 
 /** A name for one press. `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */

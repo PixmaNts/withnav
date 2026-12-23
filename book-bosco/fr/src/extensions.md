@@ -43,7 +43,7 @@ La carte attend sept jours. Sur Telegram, quand elle est trop longue pour un mes
 
 ## S’en servir
 
-La page est dans la barre, ou sous « Plus » sur un téléphone.
+La page est parmi vos applications, à gauche, ou sous l’onglet « Apps » sur un téléphone.
 
 - **Touchez** un mois, une barre ou une ligne en couleur pour en voir le détail. « Retour » ramène à la page.
 - **Déposez** un fichier n’importe où sur la page si elle en lit. Seul un fichier que vous donnez vous-même est lu comme un fichier. Le même fichier donné deux fois ne doit pas compter double : c’est au Coordinateur d’y veiller, et la carte montre ses essais.
@@ -55,7 +55,19 @@ Bosco ne garde pas le fichier déposé sur la page. Il garde ce que l’extensio
 
 Vous pouvez aussi donner le fichier au Coordinateur, ou lui poser une question : il ouvre l’extension pour répondre.
 
+## Vos applications
+
+Vos pages sont rassemblées dans une colonne à gauche, que le bouton en haut de la colonne replie à ses icônes. Le bouton du thème peut les mettre plutôt dans une seconde barre en haut.
+
+« Organiser » crée des dossiers, les renomme, les vide ou les supprime, range une page dans un dossier ou l’en sort, et change l’ordre : en glissant les lignes, ou avec leurs boutons. Supprimer un dossier ne supprime aucune page. Chaque page et chaque dossier a son icône et sa couleur : votre choix l’emporte sur celui de l’extension, même après une nouvelle version ; « D’origine » le retire.
+
+Bosco garde ce classement : le même sur votre ordinateur et sur votre téléphone, et dans les sauvegardes. Si deux appareils le changent en même temps, le second en est averti et recommence sur l’état à jour. Une page retirée ne laisse pas de trou ; si elle revient, elle retrouve sa place.
+
+Une pastille compte ce que la page appelle nouveau depuis votre dernière visite, et un dossier additionne les siennes, jusqu’à « 99+ ». Une page qui ne dit rien de nouveau n’en a pas. La lire n’appelle aucun modèle. Elle est à part de ce qui vous attend sur Aujourd’hui.
+
 ## La changer
+
+Sur la page d’une extension, « Modifier avec le Coordinateur » ouvre une conversation à côté, qui nomme l’extension au-dessus de votre message. Vous pouvez retirer cette mention ; rien n’est envoyé avant que vous écriviez.
 
 Dites au Coordinateur ce qui ne va pas : « mets les restaurants à part ». Une carte montre la différence, et les droits en plus s’il y en a.
 

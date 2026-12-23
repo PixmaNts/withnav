@@ -140,3 +140,11 @@
     display: none;
   }
 }
+/* Tiles in two or three columns, each placed by lanes.tsx; one column is a plain list. 4 px rows, as there. */
+.wn-lanes:is([data-lanes="2"], [data-lanes="3"]) {
+  display: grid;
+  grid-template-columns: repeat(var(--lanes), minmax(0, 1fr));
+  grid-auto-rows: 4px;
+  gap: 0 1.5rem;
+  align-items: start;
+}

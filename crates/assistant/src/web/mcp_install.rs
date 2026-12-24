@@ -62,6 +62,20 @@ fn refused(status: StatusCode, code: &'static str, message: impl Into<String>) -
     problem::problem(status, code, vec![diagnostic])
 }
 
+/// A save taken back at its very end. The rights already withdrawn from `workflows` stay so: only
+/// the owner's approval of a version gives them, so they are named.
+fn incomplete(workflows: &[String]) -> Response {
+    if workflows.is_empty() {
+        let why = "the save could not be completed and was taken back";
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, "mcp_rolled_back", why);
+    }
+    refused(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "mcp_rights_withdrawn",
+        workflows.join(", "),
+    )
+}
+
 fn body<T: for<'de> Deserialize<'de>>(body: Result<Bytes, BytesRejection>) -> Option<T> {
     let body = body.ok()?;
     if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
@@ -566,24 +580,25 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
     let Some(rights) = workflow_rights(&state, &id).await else {
         return save.take_back(problem::internal());
     };
+    let mut withdrawn = Vec::new();
     for (workflow, target) in rights {
-        let withdrawn = state
+        let done = state
             .engine
             .withdraw_workflow_right(&workflow, WorkflowRightKind::Tool, &target)
             .await;
-        if let Err(error) = withdrawn {
-            tracing::error!(%error, "withdrawing a workflow right failed");
-            return save.take_back(problem::internal());
+        match done {
+            Ok(false) => {}
+            Ok(true) if withdrawn.last() == Some(&workflow) => {}
+            Ok(true) => withdrawn.push(workflow),
+            Err(error) => {
+                tracing::error!(%error, "withdrawing a workflow right failed");
+                return save.take_back(incomplete(&withdrawn));
+            }
         }
     }
     if let Err(error) = save.journal.finish(dir) {
         tracing::error!(%error, "closing an MCP save failed");
-        let rolled_back = refused(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "mcp_rolled_back",
-            "the save could not be completed and was taken back",
-        );
-        return save.take_back(rolled_back);
+        return save.take_back(incomplete(&withdrawn));
     }
     // A replaced server, or a grant written before it was declared, may be another persona's too.
     let not_in_service = core.put_all_in_service(save.held).await;

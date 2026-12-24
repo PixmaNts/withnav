@@ -693,3 +693,52 @@ async fn a_workflow_does_not_run_blindly_on_a_replaced_server() {
     assert_eq!(state, "failed");
     assert!(support::calls(&other).await.is_empty());
 }
+
+// Given two approved workflows that call a tool of a server
+// When the owner replaces the server and the right of the second cannot be withdrawn
+// Then the former server stays, and the refusal names the workflow that lost its right
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_types)] // Only outside of the store can a write be made to fail.
+async fn a_replacement_that_fails_at_its_end_names_the_workflows_it_touched() {
+    let (host, _) = coordinator().await;
+    let former = fixture(&[support::SEARCH]).await;
+    let url = format!("{}/mcp", former.uri());
+    let budget = json!({"persona": "budget", "tools": [support::SEARCH]});
+    let (status, saved) = install(&host, &url, TOKEN_TYPED, budget.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let service = host.personas.service(Persona::Budget).unwrap();
+    service.wait_for_mcp().await;
+    for id in ["alpha", "beta"] {
+        host.activate(&json!({
+            "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+            "mode": "parallel", "sensitivity": "private", "inputs": [],
+            "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+            "outputs": {"body": {"type": "string"}},
+            "steps": [
+                {"id": "page", "tool": {"server": "camofox", "name": support::SEARCH,
+                    "arguments": {"text": "'q'"},
+                    "text": {"max_bytes": 200, "too_long": "refuse"}}},
+                {"id": "say", "output": {"body": "page.text"}}
+            ]
+        }))
+        .await;
+    }
+    let declared = std::fs::read(host.dirs.config_dir.join("persona-mcp.json")).unwrap();
+    rusqlite::Connection::open(host.dirs.engine_db())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER kept BEFORE UPDATE OF revoked_at ON grant_right
+             WHEN NEW.holder_id='beta' BEGIN SELECT RAISE(ABORT, 'kept'); END",
+        )
+        .unwrap();
+    let other = fixture(&[support::SEARCH]).await;
+    let url = format!("{}/mcp", other.uri());
+    let mut replace = budget;
+    replace["replace"] = json!(true);
+    let (status, refused) = install(&host, &url, TOKEN_TYPED, replace).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    assert_eq!(refused["code"], "mcp_rights_withdrawn", "{refused}");
+    assert_eq!(refused["errors"][0]["message"], "alpha", "{refused}");
+    let now = std::fs::read(host.dirs.config_dir.join("persona-mcp.json")).unwrap();
+    assert_eq!(now, declared, "the former server stays declared");
+}

@@ -68,27 +68,49 @@ impl Engine {
         })
     }
 
+    /// Every value of `write` the save would refuse.
+    pub fn check_retention(write: &AdminRetentionWrite) -> Vec<Diagnostic> {
+        let retention = Retention {
+            enabled: write.enabled,
+            days: write.days,
+        };
+        if retention.is_valid() {
+            return Vec::new();
+        }
+        vec![Diagnostic {
+            code: "invalid".into(),
+            path: "/days".into(),
+            step_id: None,
+            message: format!(
+                "days must be an integer from {} to {}",
+                Retention::DAYS.start(),
+                Retention::DAYS.end()
+            ),
+        }]
+    }
+
+    /// How many finished runs would lose their detail now if it were kept `days` days.
+    pub fn retention_would_erase(&self, days: u64) -> Result<u64, EngineError> {
+        let retention = Retention {
+            enabled: true,
+            days,
+        };
+        Ok(self.store.would_erase(retention, self.now_ms())?)
+    }
+
     /// Save the retention setting at the revision the owner read; the purge applies it at once.
     pub async fn save_retention(
         &self,
         write: &AdminRetentionWrite,
     ) -> Result<RetentionSaved, EngineError> {
+        let errors = Self::check_retention(write);
+        if !errors.is_empty() {
+            return Ok(RetentionSaved::Refused(errors));
+        }
         let retention = Retention {
             enabled: write.enabled,
             days: write.days,
         };
-        if !retention.is_valid() {
-            return Ok(RetentionSaved::Refused(vec![Diagnostic {
-                code: "invalid".into(),
-                path: "/days".into(),
-                step_id: None,
-                message: format!(
-                    "days must be an integer from {} to {}",
-                    Retention::DAYS.start(),
-                    Retention::DAYS.end()
-                ),
-            }]));
-        }
         Ok(
             match self
                 .store

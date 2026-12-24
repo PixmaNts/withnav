@@ -6,6 +6,13 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Bosco: ask the Coordinator to change a setting (quiet hours, notifications, automatic tasks, morning
+  digest, time zone, conversations, retention, backups, memory). It prepares a sheet that shows before
+  and after; nothing changes until you press « Enregistrer ». On a home installed earlier, tick
+  « Réglages de Bosco » in the Coordinator's permissions.
+
 ### Fixed
 
 - Bosco: in a new installation, the description and role of the four built-in personas are in French.

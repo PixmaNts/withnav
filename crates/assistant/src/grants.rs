@@ -579,6 +579,7 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
         || crate::memory_tool::TOOLS.contains(&query.tool)
         || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)
+        || crate::settings_tools::TOOLS.contains(&query.tool)
     {
         // A shell or a fetch reaches past the persona's files, a delegation starts another
         // persona's turn, a drawing is for his eyes: only in the owner's own conversation. There the harness's permission
@@ -653,7 +654,8 @@ mod tests {
             for name in roster.granted(&persona) {
                 // Without a folder nobody attends either: a drawing is for the owner's eyes.
                 let runs = !FILE_TOOLS.contains(&name.as_str())
-                    && !crate::displays::tool::TOOLS.contains(&name.as_str());
+                    && !crate::displays::tool::TOOLS.contains(&name.as_str())
+                    && !crate::settings_tools::TOOLS.contains(&name.as_str());
                 assert_eq!(
                     check(&gate, &name) == GateVerdict::Run,
                     runs,
@@ -1239,6 +1241,42 @@ mod tests {
                 matches!(check(GatePoint::Yield, tool), GateVerdict::Refuse(_)),
                 "{tool} yielded to an absent owner"
             );
+        }
+    }
+
+    // Given an owner's host where a session is marked unattended (a delegated, task or
+    //   mission turn)
+    // When the gate is asked about the settings tools there, then in his own conversation
+    // Then a Coordinator holding them is refused unattended and allowed with him
+    #[test]
+    fn the_settings_tools_run_only_in_the_owners_own_conversation() {
+        let p = place();
+        let files = Arc::new(
+            Confinement::new(&p.root, std::slice::from_ref(&p.config), Presence::Owner).unwrap(),
+        );
+        let gate = GrantGate::persona(
+            Persona::Coordinator,
+            Arc::new(crate::personas::Roster::builtin()),
+            Some(Arc::clone(&files)),
+        );
+        files.mark_unattended("delegated");
+        for tool in crate::settings_tools::TOOLS {
+            let check = |session: &str| {
+                gate.check(&GateQuery {
+                    session,
+                    agent: None,
+                    point: GatePoint::Dispatch,
+                    call_id: Some("call"),
+                    tool,
+                    args: &json!({}),
+                    target: None,
+                })
+            };
+            assert!(
+                matches!(check("delegated"), GateVerdict::Refuse(reason) if reason.contains("own conversations")),
+                "{tool}"
+            );
+            assert_eq!(check("own"), GateVerdict::Run, "{tool}");
         }
     }
 }

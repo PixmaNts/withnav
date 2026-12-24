@@ -364,7 +364,7 @@ fn item(item: &Item, mark: &str, zone: &dyn Zone, marks: Marks, exact: bool) -> 
     }
     let indented = |text: &str| text.replace('\n', "\n   ");
     if let Some(text) = &item.text {
-        line.push_str(&format!("\n   {}", indented(&marks(&words(text, zone)))));
+        line.push_str(&format!("\n   {}", indented(&marks(&named(text, zone)))));
     }
     if let Some(quote) = &item.quote {
         line.push_str(&format!("\n   « {} »", indented(quote)));

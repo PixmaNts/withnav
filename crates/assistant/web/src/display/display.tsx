@@ -256,7 +256,7 @@ function Row({ item, rank, images, bare, exact }: { item: Item; rank?: number; i
           <span className={cn("min-w-0 [overflow-wrap:anywhere]", bare && value !== null ? "text-muted-foreground" : "font-medium")}>{literal ? named(item.title) : <Touch open={item.open}>{typo(named(item.title))}</Touch>}</span>
           {item.state && <StatePill state={item.state} text={item.state_text} />}
         </div>
-        {item.text && <div className="text-muted-foreground"><Prose text={words(item.text)} /></div>}
+        {item.text && <div className="text-muted-foreground"><Prose text={named(item.text)} /></div>}
         {item.quote && <blockquote className="m-0 mt-0.5 border-l-2 border-muted-foreground/40 pl-2 whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">«&nbsp;{item.quote}&nbsp;»</blockquote>}
         {item.url && (literal ? <Prose text={item.url} /> : <SiteLink url={item.url} title={words(item.title)} />)}
         {item.do && !literal && <div className="mt-1"><Buttons all={item.do} about={typo(`« ${words(item.title)} »`) + (value === null ? "" : ` (${value})`)} /></div>}
@@ -267,10 +267,13 @@ function Row({ item, rank, images, bare, exact }: { item: Item; rank?: number; i
   )
 }
 
-/** A link that shows where it leads, by its site alone: the author's words never stand for the address. */
-export const SiteLink = ({ url, title }: { url: string; title: string }) => (
+/**
+ * A link that shows where it leads, by its site alone: the author's words never stand for the address. `whole` writes the
+ * rest of the address too, where two items of one site must be told apart.
+ */
+export const SiteLink = ({ url, title, whole }: { url: string; title: string; whole?: boolean }) => (
   <a href={url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-6 max-w-full items-center gap-1 self-start text-accent-text underline underline-offset-4 pointer-coarse:min-h-11">
-    <span className="min-w-0 [overflow-wrap:anywhere]">{new URL(url).host.replace(/^www\./, "")}<span className="sr-only"> : {title}</span></span>
+    <span className="min-w-0 [overflow-wrap:anywhere]">{whole ? url.replace(/^https?:\/\//, "") : new URL(url).host.replace(/^www\./, "")}<span className="sr-only"> : {title}</span></span>
     <ArrowSquareOutIcon aria-hidden className="size-3.5 shrink-0" />
   </a>
 )

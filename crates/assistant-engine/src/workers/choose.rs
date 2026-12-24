@@ -103,12 +103,14 @@ fn invisible(c: char) -> bool {
         | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
         | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
-        | '\u{e0000}'..='\u{e007f}')
+        | '\u{e0000}'..='\u{e007f}'
+        // The selectors choose the drawing of the character before them, or do nothing.
+        | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// Whether `c` puts something on the screen.
 fn seen(c: char) -> bool {
-    !(c.is_whitespace() || c.is_control() || invisible(c) || ('\u{fe00}'..='\u{fe0f}').contains(&c))
+    !(c.is_whitespace() || c.is_control() || invisible(c))
 }
 
 fn readable(value: Value) -> Value {

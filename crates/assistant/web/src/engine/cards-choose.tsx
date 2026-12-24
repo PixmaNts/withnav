@@ -27,7 +27,7 @@ export const answeredWords = (card: EngineCard, answer: string | undefined) =>
 
 /**
  * The items, each drawn as outside data with its own button. They come from the run and may quote a
- * stranger, so nothing in them is a picture, and the one link is the item's page, by its site.
+ * stranger, so nothing in them is a picture, and the one link is the item's page, by its address.
  */
 export function ChooseList({ card, items, sending, onAnswer }: { card: EngineCard; items: Item[]; sending: boolean; onAnswer: (choice: CardChoice) => void }) {
   return (
@@ -41,7 +41,7 @@ export function ChooseList({ card, items, sending, onAnswer }: { card: EngineCar
               <span className="num flex size-5 shrink-0 items-center justify-center rounded-full bg-tint text-meta font-semibold text-accent-text">{number}</span>
               <div className="min-w-0 flex-1 basis-48">
                 <DisplayView literal display={{ title: "", summary: "", blocks: [{ type: "list", numbered: false, exact: true, items: [{ ...item, url: undefined }] }] }} />
-                {item.url && <SiteLink url={item.url} title={visible(item.title)} />}
+                {item.url && <SiteLink whole url={item.url} title={visible(item.title)} />}
               </div>
               {card.state === "pending" && (
                 <Button size="sm" variant="outline" className="ml-8 pointer-coarse:min-h-11" disabled={sending}

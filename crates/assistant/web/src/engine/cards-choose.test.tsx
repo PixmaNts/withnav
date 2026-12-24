@@ -64,7 +64,10 @@ describe("a list to choose from", () => {
     const link = document.querySelector("[data-choose-item] a")!
     expect(link.getAttribute("href")).toBe("https://example.org/1")
     expect([link.getAttribute("target"), link.getAttribute("rel")]).toEqual(["_blank", "noopener noreferrer nofollow"])
-    expect(link.textContent).toContain("example.org")
+    // Two offers of one site are told apart by the rest of the address.
+    const said = [...document.querySelectorAll("[data-choose-item] a")].map((a) => a.textContent)
+    expect(said[0]).toContain("example.org/1")
+    expect(said[1]).toContain("example.org/2")
   })
 
   it("says in its own words, outside any quotation, where the list begins", () => {
@@ -89,11 +92,13 @@ describe("a list to choose from", () => {
 
   it("writes its values and titles without loss", () => {
     const card = listCard()
-    const exact = [{ title: "2026-12-20T09:00:01+01:00", value: 1.2341 }, { title: "2026-12-20T09:00:02.5+01:00", value: 0.0000001234 }]
+    const exact = [{ title: "2026-12-20T09:00:01+01:00", value: 1.2341, text: "2026-12-20T12:30:59+01:00" }, { title: "2026-12-20T09:00:02.5+01:00", value: 0.0000001234 }]
     card.display = { title: "", summary: "", blocks: [{ type: "list", numbered: true, exact: true, items: exact }] }
     render(<CardView card={card} onAnswer={async () => {}} />)
     const rows = [...document.querySelectorAll("[data-choose-item]")].map((row) => row.textContent)
-    expect(rows[0]).toMatch(/:00:01.*1,2341/)
+    expect(rows[0]).toMatch(/:00:01/)
+    expect(rows[0]).toMatch(/:30:59/)
+    expect(rows[0]).toMatch(/1,2341/)
     expect(rows[1]).toMatch(/:00:02,5.*0,0000001234/)
   })
 })

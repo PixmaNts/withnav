@@ -392,10 +392,16 @@ async fn a_title_shows_what_it_holds_or_the_run_fails() {
         );
     }
     let (_dir, _clock, engine, transforms) = home();
-    let mut found = cars(3);
-    for (index, name) in ["A\u{2060}B", "A\u{200d}B", "A\u{00ad}B"]
-        .iter()
-        .enumerate()
+    let mut found = cars(5);
+    for (index, name) in [
+        "A\u{2060}B",
+        "A\u{200d}B",
+        "A\u{00ad}B",
+        "A\u{fe0f}B",
+        "A\u{e0100}B",
+    ]
+    .iter()
+    .enumerate()
     {
         found["cars"][index]["name"] = json!(name);
     }
@@ -405,6 +411,8 @@ async fn a_title_shows_what_it_holds_or_the_run_fails() {
     assert_eq!(shown[0]["title"], "A⟨U+2060⟩B");
     assert_eq!(shown[1]["title"], "A⟨U+200D⟩B");
     assert_eq!(shown[2]["title"], "A⟨U+00AD⟩B");
+    assert_eq!(shown[3]["title"], "A⟨U+FE0F⟩B");
+    assert_eq!(shown[4]["title"], "A⟨U+E0100⟩B");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -494,6 +502,7 @@ async fn a_list_to_choose_from_is_written_without_loss() {
     {
         found["cars"][index]["name"] = json!(name);
         found["cars"][index]["price"] = json!(price);
+        found["cars"][index]["note"] = json!(format!("2026-12-20T12:30:0{index}+01:00"));
     }
     approved(&engine, &workflow).await;
     let run = run_with(&engine, &transforms, &workflow, found, "R-1").await;
@@ -510,6 +519,7 @@ async fn a_list_to_choose_from_is_written_without_loss() {
     for said in [
         "20 décembre 2026 à 09:00:01 : 1,2341",
         "20 décembre 2026 à 09:00:02 : 1,2344",
+        "20 décembre 2026 à 12:30:01",
     ] {
         assert!(written.contains(said), "{written}");
     }

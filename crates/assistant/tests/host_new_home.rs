@@ -183,7 +183,9 @@ async fn a_home_already_used_keeps_its_personas() {
     let root = tempfile::tempdir().unwrap();
     let home = home(root.path(), "home");
     std::fs::create_dir_all(home.join("data")).unwrap();
-    drop(assistant_engine::Engine::open(home.join("data/engine.db")).unwrap());
+    assistant_engine::Engine::open(home.join("data/engine.db"))
+        .unwrap()
+        .close();
     let server = Server::start(&home);
     assert_eq!(server.personas().await, FOUR);
     assert_eq!(server.changes().await, []);

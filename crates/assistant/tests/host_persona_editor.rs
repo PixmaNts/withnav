@@ -416,6 +416,9 @@ mod mcp_sheet;
 #[path = "host_persona_editor/settings_tools.rs"]
 mod settings_tools;
 
+#[path = "host_persona_editor/updates.rs"]
+mod updates;
+
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }

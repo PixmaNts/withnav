@@ -455,7 +455,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             aria-expanded={pickerOpen}
             onClick={props.onOpenModels}
             disabled={!!disabled}
-            title={said.model}
+            title={`${modelLabel} · ${said.model}`}
           >
             <span className="model-path">{modelLabel.slice(0, modelLabel.lastIndexOf("/") + 1)}</span>
             {modelLabel.slice(modelLabel.lastIndexOf("/") + 1)} ▾

@@ -26,12 +26,14 @@ const DAYS: [string, string][] = [["monday", "lundi"], ["tuesday", "mardi"], ["w
 export function KeepSheet({ source, wishes, onClose }: { source: AnswerRef; wishes: Wishes; onClose: () => void }) {
   const [offer, setOffer] = useState<KeepOffer | null | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const { persona, conversation, call } = source
   useEffect(() => {
     let live = true
     getKeepOffer({ persona, conversation, call }).then((o) => { if (live) setOffer(o) }, (e: unknown) => { if (live) { setOffer(null); setError(reasonOf(e)) } })
     return () => { live = false }
-  }, [persona, conversation, call])
+  }, [persona, conversation, call, attempt])
+  const retry = () => { setError(null); setOffer(undefined); setAttempt((n) => n + 1) }
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
       <SheetContent side="right" showCloseButton={false} data-section="keep-sheet" className="w-[min(32rem,100vw)] gap-0 overflow-auto bg-background p-0 sm:max-w-[32rem]">
@@ -41,7 +43,8 @@ export function KeepSheet({ source, wishes, onClose }: { source: AnswerRef; wish
         </SheetHeader>
         <div className="p-4">
           {offer === undefined ? <Loading rows={3} label="Lecture de ce qui peut être gardé" />
-            : offer === null ? <p role="alert" className="m-0">{error ? `Bosco n’a pas pu dire comment la garder : ${error}.` : "Cette réponse n’est plus dans la conversation."}</p>
+            : offer === null ? error ? <div className="flex flex-col items-start gap-3"><p role="alert" className="m-0">{`Bosco n’a pas pu dire comment la garder : ${error}.`}</p><Button variant="outline" onClick={retry}>Réessayer</Button></div>
+              : <p role="alert" className="m-0">Cette réponse n’est plus dans la conversation.</p>
               : <KeepForm source={source} offer={offer} wishes={wishes} onClose={onClose} />}
         </div>
       </SheetContent>

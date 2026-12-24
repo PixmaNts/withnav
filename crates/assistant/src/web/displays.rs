@@ -96,9 +96,24 @@ pub(super) async fn offered(
     };
     let host = or_respond!(host(&state));
     match offer(&host, &source).await {
-        Some((offer, ..)) => Json(offer).into_response(),
-        None => problem::not_found(),
+        Ok(Some((offer, ..))) => Json(offer).into_response(),
+        Ok(None) => problem::not_found(),
+        Err(_) => unread(),
     }
+}
+
+/// The conversation of the answer could not be read: nothing was done.
+fn unread() -> Response {
+    problem::problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "conversation_unread",
+        vec![assistant_api::web::Diagnostic {
+            code: "conversation_unread".into(),
+            path: String::new(),
+            step_id: None,
+            message: "the conversation could not be read: try again".into(),
+        }],
+    )
 }
 
 /// `POST /api/v1/displays`: `201` with the display kept; `422 invalid` per refused field, `mode`
@@ -112,6 +127,7 @@ pub(super) async fn create(
     match keep(&host, request).await {
         Ok(Kept::Yes(kept)) => (StatusCode::CREATED, Json(kept)).into_response(),
         Ok(Kept::Missing) => problem::not_found(),
+        Ok(Kept::Unread) => unread(),
         Err(error) => failure(error),
     }
 }

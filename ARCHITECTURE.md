@@ -930,6 +930,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   roster, never `CONVERSATIONAL` (the built-ins alone); the Coordinator's privileges are checked
   with `Persona::is_coordinator`. An added persona is served as soon as its file is written.
 
+- What an update brings to a built-in persona (new tools, a new role) is
+  `crates/assistant/src/persona_update.rs`; `<config>/persona-defaults.json` keeps the shipped tools
+  already seen. A release that changes a shipped definition adds the former text to
+  `assets/personas/earlier` and to `personas::shipped_earlier`.
 - A conversational persona's definition is its `.md` file, read by `personas.rs`
   (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
   routes in `web/persona_definition.rs`) writes that file and installs the result through

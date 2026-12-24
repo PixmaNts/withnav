@@ -382,6 +382,14 @@ impl PersonaHost {
             tracing::warn!(%error, "an interrupted MCP save could not be taken back yet");
         }
         let roster = Arc::new(Roster::load(&dirs.personas_dir)?);
+        // Recorded before anything can change a definition, so that a tool removed later is
+        // never taken for a new one.
+        let built_in: Vec<Persona> = roster.personas().cloned().collect();
+        if let Err(error) =
+            crate::persona_update::updates(&dirs.config_dir, &dirs.personas_dir, &built_in)
+        {
+            tracing::warn!(%error, "what updates bring to the personas is not recorded");
+        }
         let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
         let withnav = crate::dirs::withnav_dirs();
         let roots = roster.roots_below(dirs, &withnav, boundary)?;

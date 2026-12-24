@@ -26,6 +26,8 @@ import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
 import { nameOf, setName, setNames } from "./persona-names"
 import { CREATE, CreatePersona } from "./persona-create"
 import { DeleteSection, PauseSection, PersonaChanges } from "./persona-lifecycle"
+import { PersonaOffers, forgetChosen, useChosenRights } from "./persona-offers"
+import { answerPersonaUpdate } from "./conversation-client"
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { WorkflowTools } from "./persona-workflow-tools"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
@@ -308,6 +310,24 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
     ...x, draft: f(x.draft), notice: x.notice?.kind === "saved" || x.notice?.kind === "invalid" ? null : x.notice,
   })), [persona])
 
+  // « Choisir » on an offer of new rights: ticked here, saved only by him.
+  const wantedRights = useChosenRights(persona)
+  const ticked = useRef<string[] | null>(null)
+  useEffect(() => {
+    const entry = store.get(persona)
+    if (!wantedRights || entry?.status !== "ready" || ticked.current === wantedRights) return
+    ticked.current = wantedRights
+    edit((d) => {
+      const groups = { ...d.groups }
+      for (const g of entry.view.tools) {
+        const add = g.tools.map((t) => t.name).filter((n) => wantedRights.includes(n))
+        const gd = groups[g.id] ?? { whole: false, granted: [] }
+        if (add.length > 0 && !gd.whole) groups[g.id] = { whole: false, granted: [...new Set([...gd.granted, ...add])] }
+      }
+      return { ...d, groups }
+    })
+  }, [wantedRights, ready, persona, edit])
+
   if (!e || e.status === "loading") return <div className="min-w-0 flex-1 p-6"><Loading rows={4} label={`Lecture de ${nameOf(persona)}`} /></div>
   if (e.status === "error") return (
     <div className="min-w-0 flex-1 p-6">
@@ -365,6 +385,12 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       const next = draftOf(saved)
       setName(persona, saved.name)
       onRenamed()
+      // Saved after « Choisir »: what he left unticked is declined, not asked again.
+      if (wantedRights) {
+        forgetChosen(persona)
+        await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: wantedRights }, onUnauthorized).catch(() => {})
+        window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: persona }))
+      }
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,
         notice: { kind: "saved", at: new Date(), now: saved.applied?.now ?? [], next: saved.applied?.next_message ?? [], refused: saved.not_in_service ?? [] } })
     } catch (err) {
@@ -375,7 +401,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       store.update(persona, (x) => ({ ...x, saving: true, notice: n }))
     }
   }
-  const discard = () => { store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })); discardMemory(persona) }
+  const discard = () => { forgetChosen(persona); store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })); discardMemory(persona) }
   const reread = async () => {
     // The owner chose to drop the edit made on a revision the file has left.
     store.update(persona, (x) => ({ ...x, draft: x.base }))
@@ -410,6 +436,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       </header>
 
       <div className="flex flex-col gap-2.5 pb-2">
+        <PersonaOffers persona={persona} onUnauthorized={onUnauthorized} />
         <NoticeView notice={notice} file={view.file} onReread={() => void reread()} />
         {view.pending_restart.length > 0 && (
           <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>Le fichier a été modifié hors de cette page</AlertTitle>

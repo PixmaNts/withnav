@@ -954,3 +954,23 @@ describe("Personas memory", () => {
     expect(writes()).toEqual([])
   })
 })
+
+describe("what an update brings", () => {
+  it("« Choisir » ticks the new rights, saves nothing, and declines what he leaves once he saves", async () => {
+    let answered: unknown
+    host({ override: (c) => {
+      if (c.path === "/api/v1/persona-updates") return { status: 200, body: { updates: answered ? [] : [{ persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "memory_remember", words: "retenir un fait" }, { tool: "fetch", words: "lire une page" }] }] } }
+      if (c.path === "/api/v1/personas/shopper/update") { answered = JSON.parse(c.body!); return { status: 200, body: { updates: [] } } }
+    } })
+    await open("personas/shopper")
+    await act(async () => { fireEvent.click(await screen.findByText("Choisir")) })
+    await settle()
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("true")
+    expect(puts()).toHaveLength(0)
+    await act(async () => { fireEvent.click(box(group("Web"), "fetch")) })
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Enregistrer/ })) })
+    await settle()
+    expect(puts()).toHaveLength(1)
+    expect(answered).toEqual({ revision: "sha256:shopper-2", take: false, tools: ["memory_remember", "fetch"] })
+  })
+})

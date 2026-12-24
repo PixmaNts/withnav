@@ -237,6 +237,20 @@ pub struct Applied {
     pub next_message: Vec<&'static str>,
 }
 
+/// `POST /api/v1/personas/{persona}/update`: the owner's answer to what an update brings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateAnswer {
+    pub revision: String,
+    /// Give (`true`) or decline (`false`) what is named.
+    pub take: bool,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// The `digest` of the proposed role, when the answer is about it.
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
 /// `PUT /api/v1/personas/{persona}/definition`: the whole editable definition, every field
 /// required, and the revision it was made on.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -563,6 +577,7 @@ impl PersonaEditor {
             roster,
         } = self.prepare(persona, &edit, &offers)?;
         write_atomically(&file, rendered.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
+        crate::persona_update::saved(&self.core.dirs.config_dir, persona, [&before, &after]);
         let roster = Arc::new(roster);
         self.core.live.set(Arc::clone(&roster));
         let mut not_in_service = Vec::new();
@@ -611,6 +626,74 @@ impl PersonaEditor {
         );
         view.not_in_service = not_in_service;
         Ok(view)
+    }
+
+    /// What this version's default definitions bring to the built-in personas.
+    pub(crate) async fn updates(&self) -> Result<Vec<crate::persona_update::Update>, EditError> {
+        let _edits = self.core.edits.lock().await;
+        let personas: Vec<Persona> = self.core.live.current().personas().cloned().collect();
+        crate::persona_update::updates(
+            &self.core.dirs.config_dir,
+            &self.core.dirs.personas_dir,
+            &personas,
+        )
+        .map_err(|e| EditError::Io(e.to_string()))
+    }
+
+    /// The owner's answer to an update, made on the definition of revision `answer.revision`:
+    /// what he takes is saved like any edit, in effect at once; what he answered for is not
+    /// proposed again.
+    pub(crate) async fn answer_update(
+        &self,
+        persona: &Persona,
+        answer: UpdateAnswer,
+    ) -> Result<(), EditError> {
+        if !crate::persona_update::ships(persona, &answer.tools) {
+            return Err(EditError::invalid(
+                "tools",
+                "not a tool of this persona's default definition",
+            ));
+        }
+        let role = match &answer.role {
+            None => None,
+            Some(named) => Some(
+                crate::persona_update::shipped_role(persona)
+                    .filter(|(digest, _)| digest == named)
+                    .ok_or(EditError::Changed)?,
+            ),
+        };
+        if answer.take {
+            let mut edit = self.view(persona).await?.as_edit();
+            edit.revision = answer.revision.clone();
+            for group in &mut edit.tools {
+                if group.whole {
+                    continue;
+                }
+                let of_group = |tool: &&String| ToolGroup::of(tool).id == group.group;
+                for tool in answer.tools.iter().filter(of_group) {
+                    if !group.granted.contains(tool) {
+                        group.granted.push(tool.clone());
+                    }
+                }
+            }
+            if let Some((_, text)) = &role {
+                edit.role = text.clone();
+            }
+            self.save(persona, edit).await?;
+        }
+        let _edits = self.core.edits.lock().await;
+        if !answer.take && self.read(persona)?.1 != answer.revision {
+            return Err(EditError::Changed);
+        }
+        let config = &self.core.dirs.config_dir;
+        let io = |e: std::io::Error| EditError::Io(e.to_string());
+        if !answer.tools.is_empty() {
+            crate::persona_update::answered(config, persona, &answer.tools, None).map_err(io)?;
+        }
+        if let Some((digest, _)) = &role {
+            crate::persona_update::answered(config, persona, &[], Some(digest)).map_err(io)?;
+        }
+        Ok(())
     }
 
     fn publish_roster<'a>(

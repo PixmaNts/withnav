@@ -954,7 +954,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
     );
     assert_eq!(
         view["role"],
-        "Help the owner reason about budgets using supplied facts; distinguish estimates from verified amounts. Ask before consequential action."
+        "Aidez le propriétaire à raisonner sur les budgets à partir des éléments fournis ; distinguez les estimations des montants vérifiés. Demandez avant toute action qui a des conséquences."
     );
     assert!(view["role_note"].as_str().unwrap().contains("contract"));
     assert_eq!(
@@ -1083,7 +1083,10 @@ async fn a_saved_edit_reaches_the_next_conversation_without_a_restart() {
     let coordinator = host.create("coordinator").await;
     let first = host.turn("budget", &earlier, "Bonjour").await;
     let (old_system, old_tools, old_model) = request_parts(&first);
-    assert!(old_system.contains("reason about budgets"), "{old_system}");
+    assert!(
+        old_system.contains("raisonner sur les budgets"),
+        "{old_system}"
+    );
     assert_eq!(old_model, "mock-model");
     assert!(old_tools.contains(&"write".to_owned()), "{old_tools:?}");
 
@@ -1120,14 +1123,14 @@ async fn a_saved_edit_reaches_the_next_conversation_without_a_restart() {
     let request = host.turn("budget", &next, "Combien ce mois-ci ?").await;
     let (system, tools, model) = request_parts(&request);
     assert!(system.contains("au centime près"), "{system}");
-    assert!(!system.contains("reason about budgets"), "{system}");
+    assert!(!system.contains("raisonner sur les budgets"), "{system}");
     assert_eq!(model, "other-model");
     assert_eq!(tools, ["ask", "grep", "read"]);
 
     // The earlier conversation keeps its contract, model and tools, and its history.
     let again = host.turn("budget", &earlier, "Et la suite ?").await;
     let (system, tools, model) = request_parts(&again);
-    assert!(system.contains("reason about budgets"), "{system}");
+    assert!(system.contains("raisonner sur les budgets"), "{system}");
     assert_eq!(model, "mock-model");
     assert_eq!(tools, old_tools);
     let history = again["messages"].to_string();
@@ -1246,7 +1249,7 @@ async fn an_invalid_edit_changes_nothing() {
     // Budget still runs with the definition the host started with.
     let id = host.create("budget").await;
     let (system, tools, model) = request_parts(&host.turn("budget", &id, "Bonjour").await);
-    assert!(system.contains("reason about budgets"));
+    assert!(system.contains("raisonner sur les budgets"));
     assert!(!system.contains("Edited by hand"));
     assert_eq!(model, "mock-model");
     assert_eq!(tools, ["edit", "glob", "grep", "read", "write"]);
@@ -1865,7 +1868,7 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
     assert_eq!(budget["pending_restart"], json!(["mcp"]));
     let text = personas.to_string();
     assert!(
-        !text.contains("reason about budgets") && !text.contains("role"),
+        !text.contains("raisonner sur les budgets") && !text.contains("role"),
         "{text}"
     );
 
@@ -2756,7 +2759,7 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
     let new_body = draft["save"]["body"].clone();
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
 
-    let change = r#"call persona_draft {"persona": "budget", "description": "Household budget", "role_replace": {"old": "supplied facts", "new": "the owner's own figures"}, "remove_tools": ["write"]}"#;
+    let change = r#"call persona_draft {"persona": "budget", "description": "Household budget", "role_replace": {"old": "éléments fournis", "new": "chiffres du propriétaire"}, "remove_tools": ["write"]}"#;
     let edit = tool_json(
         host.turn_all("coordinator", &id, change)
             .await
@@ -2775,7 +2778,7 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
         body["role"]
             .as_str()
             .unwrap()
-            .contains("the owner's own figures")
+            .contains("chiffres du propriétaire")
     );
     let group = |body: &Value, id: &str| {
         body["tools"]

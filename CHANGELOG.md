@@ -15,6 +15,13 @@ requests land in `develop`.
 ### Fixed
 
 - Bosco: a removed extension can be installed again from a version Bosco still holds.
+### Fixed
+
+- Bosco: in a new installation, the description and role of the four built-in personas are in French.
+  Definitions already saved are not changed.
+- Bosco: a Nix build says its real version with `bosco --version` and on the Updates page, which says that
+  NixOS updates it. It still never updates itself.
+- Bosco: a kept answer recomputed from Bosco's own reads names their fields in French.
 
 ## [0.13.0] - 2026-12-24
 

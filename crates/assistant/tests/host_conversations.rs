@@ -5898,7 +5898,7 @@ async fn only_the_shopper_runs_its_granted_search() {
     for request in &requests {
         let offered = support::offered(request);
         let system = request["messages"][0]["content"].to_string();
-        let expected: Vec<&str> = if system.contains("compare shopping") {
+        let expected: Vec<&str> = if system.contains("comparer des choix") {
             shopper_offered()
         } else {
             COORDINATOR_OFFERED.to_vec()

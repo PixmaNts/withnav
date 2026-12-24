@@ -4,7 +4,7 @@ Ouvrez « Personas » et choisissez celui à régler. Après une modification,
 
 ## Changer le rôle ou le modèle
 
-- « Rôle » dit au persona qui il est et ce qu’il doit faire. Écrivez-le à la deuxième personne. Ceux d’origine sont en anglais : vous pouvez les réécrire.
+- « Rôle » dit au persona qui il est et ce qu’il doit faire. Écrivez-le à la deuxième personne. Ceux d’origine sont en français, et vous pouvez les réécrire. Dans une installation faite avant la version 0.14, ils restent en anglais : Bosco ne réécrit jamais une définition déjà enregistrée.
 - « Modèle de ce persona » remplace le modèle par défaut.
 
 ## Donner un droit

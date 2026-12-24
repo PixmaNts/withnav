@@ -251,7 +251,7 @@ nix flake update withnav
 sudo nixos-rebuild switch --flake .#server
 ```
 
-The page offers no update here: it says « Version de développement » (development version), which is normal.
+The page offers no update here: it says the installed version and « Installé par NixOS » (installed by NixOS).
 
 Before a new version starts for the first time, a backup is written. If it fails, for want of space for example, Bosco starts all the same and the journal says so: `journalctl -u bosco`. It is named `backup-…-before-…`, and you delete it yourself in the page.
 

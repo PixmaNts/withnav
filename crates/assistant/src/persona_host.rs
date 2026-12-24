@@ -14,10 +14,10 @@
 //! `config.json`'s `mcp` is never started). Shared: the model client cache, `config.json`, the
 //! permission rules and skill validations of `data/withnav.db`, secrets and memory.
 //!
-//! A conversation is reached in its persona's root: moving a persona's root (its definition's
-//! `root`, or `persona_roots` in `bosco.json`) leaves its earlier conversations in its
-//! database, but neither listed nor resumable, since a resumed session would work in the old
-//! folder.
+//! A conversation is reached in its persona's root. A root moved from the page takes its
+//! conversations with it; one moved by hand (the definition's `root`, or `persona_roots` in
+//! `bosco.json`, read at a start) leaves them in the database, neither listed nor resumable, since
+//! a resumed session would work in the old folder.
 //!
 //! The owner's words enter a persona session only as [`OwnerText`], which the crate builds after
 //! authenticating the channel (the HTTP API's bearer or paired cookie, the Telegram owner and

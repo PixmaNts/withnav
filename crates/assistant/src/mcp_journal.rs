@@ -57,7 +57,15 @@ pub(crate) fn undo(config_dir: &Path) -> std::io::Result<()> {
             None => std::fs::remove_file(&change.file)?,
         }
     }
-    if let Some(name) = &journal.secret {
+    // Names are readable while the vault is locked: a secret never stored is not waited for.
+    let stored = |name: &str| {
+        crate::secrets::list(config_dir)
+            .map(|secrets| secrets.iter().any(|secret| secret.name == name))
+            .map_err(std::io::Error::other)
+    };
+    if let Some(name) = &journal.secret
+        && stored(name)?
+    {
         // Kept for the next try when the vault cannot be written now.
         crate::secrets::remove(config_dir, name).map_err(std::io::Error::other)?;
     }

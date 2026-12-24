@@ -31,3 +31,22 @@ export async function mcpRequest(method = "GET", id?: string, body?: object): Pr
   const problem = await response.json().catch(() => null)
   throw new McpError(response.status, problem?.code ?? "", Array.isArray(problem?.errors) ? problem.errors : [])
 }
+
+/** A server as the Coordinator's sheet sends it: the token travels in this body only. */
+export type McpSheetServer = { id: string; url: string; headers: Record<string, string>; token_header?: string; token?: string }
+export type McpTested = { ok: true; tools: string[] } | { ok: false; problem: string }
+export type McpInstall = McpSheetServer & { revision: string; persona: string; tools: string[]; replace: boolean }
+export type McpInstalled = { id: string; secret: string | null; not_in_service?: McpState["not_in_service"] }
+
+async function post<T>(path: string, body: object): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST", credentials: "same-origin",
+    headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(body),
+  })
+  if (response.ok) return response.json()
+  const problem = await response.json().catch(() => null)
+  throw new McpError(response.status, problem?.code ?? "", Array.isArray(problem?.errors) ? problem.errors : [])
+}
+
+export const testMcp = (server: McpSheetServer) => post<McpTested>("/api/v1/admin/mcp-test", server)
+export const installMcp = (body: McpInstall) => post<McpInstalled>("/api/v1/admin/mcp-install", body)

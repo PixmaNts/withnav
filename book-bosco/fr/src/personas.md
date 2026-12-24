@@ -69,6 +69,10 @@ Un **serveur MCP** est un programme qui apporte des outils, comme une recherche 
 3. Remplissez le formulaire, puis cliquez sur « Enregistrer ».
 4. Dans « Personas », cochez ses outils pour un persona et enregistrez.
 
+**Le demander au Coordinateur.** Écrivez par exemple « ajoute camofox, à l’adresse https://camofox.example/mcp ». Le Coordinateur prépare une feuille dans la conversation. Saisissez-y le jeton, dans le champ « Jeton » : il va dans le coffre des secrets, jamais dans la conversation ni chez le modèle. Cliquez sur « Tester », cochez les outils à accorder, puis sur « Enregistrer » : le secret, le serveur et les droits sont enregistrés ensemble, ou rien. Depuis Telegram, ouvrez cette conversation sur la page de Bosco. Il ne prépare que des serveurs HTTP, et les connexions OAuth ne sont pas prises en charge. Ne collez jamais un jeton dans la conversation ; si c’est fait, renouvelez-le chez le service. Dans une installation plus ancienne, cochez d’abord « Serveurs MCP » dans les droits du persona « Coordinator ».
+
+Dans le formulaire d’Administration, le champ « Jeton » range aussi le jeton dans les secrets à votre place.
+
 Il n’y a rien à redémarrer : le persona a les outils à son prochain message. Si Bosco ne joint pas la nouvelle adresse d’un serveur, il le dit et garde l’ancienne connexion.
 
 Suite : [ce que Bosco retient de vous](memory.md).

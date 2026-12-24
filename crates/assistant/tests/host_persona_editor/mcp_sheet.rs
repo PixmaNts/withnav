@@ -494,3 +494,27 @@ async fn the_administration_form_takes_a_token_and_names_it() {
         "{secret:mcp_camofox_2}"
     );
 }
+
+// Given a save the host was stopped in the middle of, with its secret and declaration written
+// When Bosco starts again
+// Then both are taken back and nothing is left of the save
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_cut_by_a_stop_is_taken_back_at_the_next_start() {
+    let (host, _) = coordinator().await;
+    let file = host.dirs.config_dir.join("persona-mcp.json");
+    let after = r#"{"camofox":{"type":"http","url":"http://127.0.0.1:1/mcp"}}"#;
+    vault_support::store_secret(&host.dirs.config_dir, "mcp_camofox", "half-saved");
+    std::fs::write(&file, after).unwrap();
+    let journal = host.dirs.config_dir.join(".mcp-install.json");
+    std::fs::write(
+        &journal,
+        json!({"secret": "mcp_camofox",
+               "changes": [{"file": file, "before": null, "after": after}]})
+        .to_string(),
+    )
+    .unwrap();
+    let host = host.restart().await;
+    assert_eq!(declarations(&host), None);
+    assert!(secret_names(&host).is_empty());
+    assert!(!journal.exists());
+}

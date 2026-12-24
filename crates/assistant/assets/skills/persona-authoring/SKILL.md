@@ -12,6 +12,10 @@ Help the owner create a persona or change one (its description, role, model, acc
 1. Read what exists with `personas_list`, `models_list` and `mcp_servers`. Draft only from what they return: a model from `models_list`, MCP tools by the exact names `mcp_servers` lists. A server that is not declared or not reachable cannot be granted: say so instead of leaving it out silently.
 2. Ask what is unclear, in one short grouped question. Do not invent a role, a model or rights the owner did not ask for.
 
+## A missing tool
+
+When the owner wants to connect a service, or a persona or extension lacks a tool an MCP server brings, prepare the server with `mcp_draft` (HTTP only; a program run on the machine is declared by the owner in Administration). Never ask for a token: name its header with `token_header`, the owner types it in the sheet. If he pastes one in the chat, tell him to use that field and to renew the token.
+
 ## Drafting
 
 Call `persona_draft` with only what the owner asked to change. Everything else (memory, working folder, other grants, model) stays as it is.

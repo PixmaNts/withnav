@@ -385,3 +385,17 @@ it("explains why the other servers wait while one is being edited", async () => 
   click("Annuler la saisie")
   expect((screen.getByRole("button", { name: "Modifier local" }) as HTMLButtonElement).disabled).toBe(false)
 })
+
+describe("a token typed in the form", () => {
+  it("is sent apart from the references, with the header it goes in", async () => {
+    const { sent } = await open(reply(listing([])), reply(listing([http], "second"), 201))
+    click("Ajouter un serveur HTTP")
+    type("Identifiant", "remote")
+    type("Adresse", "https://one.test/mcp")
+    expect((screen.getByLabelText("Jeton (facultatif)") as HTMLInputElement).type).toBe("password")
+    type("Jeton (facultatif)", "typed-token")
+    click("Enregistrer")
+    expect(await screen.findByText("HTTP : https://one.test")).toBeTruthy()
+    expect(sent(1).body).toEqual({ revision: "first", id: "remote", type: "http", url: "https://one.test/mcp", token: { header: "Authorization", value: "typed-token" } })
+  })
+})

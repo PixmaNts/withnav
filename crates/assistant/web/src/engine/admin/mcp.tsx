@@ -159,6 +159,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
         if (asked) setConfirmation(asked)
         else if (reason.code === "mcp_changed" || reason.status === 404) setError({ text: "Les serveurs MCP ont changé depuis votre lecture. Rien n’a été écrit. Rechargez la liste ; la saisie en cours sera perdue.", reload: true })
         else if (reason.code === "mcp_exists") setError({ text: "Cet identifiant est déjà utilisé. Choisissez-en un autre ou modifiez le serveur existant.", reload: false })
+        else if (reason.code === "vault_locked") setError({ text: "Le coffre des secrets est verrouillé : rien n’a été écrit.", reload: false, secrets: true })
         else if (reason.code === "mcp_linked") setError({ text: "persona-mcp.json est un lien symbolique : cette page ne le remplace pas. Modifiez directement le fichier qu’il désigne.", reload: false })
         else if (reason.code === "mcp_invalid") setError({ text: `${reasonOf(reason.details)} Rien n’a été écrit.`, reload: reason.details[0]?.code === "unknown_name", secrets: reason.details[0]?.code.startsWith("secret_") })
         else if (reason.code === "malformed") setError({ text: "La demande est trop longue ou mal formée. Rien n’a été écrit.", reload: false })
@@ -185,6 +186,8 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     }
     const body: Record<string, unknown> = stored ? {} : { id: raw("id").trim(), type: edit }
     if (references.size > 0) body[local ? "env" : "headers"] = Object.fromEntries(references)
+    const token = local ? "" : raw("token").trim()
+    if (token) body.token = { header: raw("token_header").trim() || "Authorization", value: token }
     const removed = form.getAll("remove").map(String)
     if (removed.length > 0) body[local ? "remove_env" : "remove_headers"] = removed
     if (local) {
@@ -337,6 +340,17 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
           ))}
           <p className="m-0 text-meta text-muted-foreground">Leurs références ne sont pas réaffichées. Ce que vous ne retirez pas et ne ressaisissez pas est conservé.</p>
         </fieldset>}
+        {!local && <>
+          <Field>
+            <FieldLabel htmlFor="mcp-token">Jeton (facultatif)</FieldLabel>
+            <Input id="mcp-token" name="token" type="password" autoComplete="off" aria-describedby="mcp-token-kept" />
+            <p id="mcp-token-kept" className="m-0 text-meta text-muted-foreground">Il est rangé dans les secrets sous un nom tiré de l’identifiant, et l’en-tête le désigne. Ne le recopiez pas dans les en-têtes ci-dessous.</p>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="mcp-token-header">En-tête du jeton</FieldLabel>
+            <Input id="mcp-token-header" name="token_header" placeholder="Authorization" autoCapitalize="none" autoComplete="off" />
+          </Field>
+        </>}
         <Field>
           <FieldLabel htmlFor="mcp-references">{local ? "Variables à ajouter ou remplacer" : "En-têtes à ajouter ou remplacer"}</FieldLabel>
           <Textarea id="mcp-references" name="references" autoComplete="off" autoCapitalize="none" spellCheck={false}

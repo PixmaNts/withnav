@@ -369,6 +369,9 @@ pub struct Service {
     attachments: Option<Arc<super::attachments::AttachmentStore>>,
     /// Editor context injected by the host binary.
     hooks: Arc<dyn SessionHooks>,
+    /// The folders the host moved, former path to current one. A session start holds it for
+    /// reading until registered, a move holds it for writing: no start straddles a move.
+    folders: Arc<tokio::sync::RwLock<HashMap<PathBuf, PathBuf>>>,
     /// The host's composition: contract, tool ceiling, agent roster, local instructions. Read
     /// when a session's actor is built (new, resumed, child): a session keeps the composition it
     /// was built with, and [`Service::replace_composition`] changes it for later builds only.
@@ -719,8 +722,10 @@ impl Service {
 
     /// The host moved the folder its conversations work in: those of `from`, open or stored,
     /// are now `to`'s. An open one works there from its next message, taken up with the
-    /// composition installed after this call.
+    /// composition installed after this call. A start under way is waited for; one still
+    /// naming `from` later works in `to`.
     pub async fn move_workspace(&self, from: &Path, to: &Path) -> Result<(), ServerError> {
+        let mut folders = self.folders.write().await;
         self.history
             .move_workspace(from.display().to_string(), to.display().to_string())
             .await
@@ -730,6 +735,11 @@ impl Service {
                 handle.workspace = to.to_path_buf();
             }
         }
+        folders.remove(to);
+        for moved in folders.values_mut().filter(|moved| *moved == from) {
+            *moved = to.to_path_buf();
+        }
+        folders.insert(from.to_path_buf(), to.to_path_buf());
         Ok(())
     }
 
@@ -863,6 +873,7 @@ impl Service {
             history: Arc::new(history),
             attachments,
             hooks,
+            folders: Arc::default(),
             host: Arc::new(std::sync::RwLock::new(host)),
             compositions: Arc::default(),
             gates: Arc::default(),
@@ -1952,7 +1963,10 @@ impl Service {
         let id = self
             .spawn_session(workspace, model, editor, agent, None, workspace, &variant)
             .await?;
-        self.initialize_memory_project(id, workspace).await;
+        let workspace = self.handle(id).map(|handle| handle.workspace);
+        if let Some(workspace) = workspace {
+            self.initialize_memory_project(id, &workspace).await;
+        }
         Ok(id)
     }
 
@@ -2619,6 +2633,9 @@ impl Service {
         } else {
             None
         };
+        let folders = self.folders.read().await;
+        let current = |path: &Path| folders.get(path).map_or(path, PathBuf::as_path).to_path_buf();
+        let (workspace, resume_workspace) = (&current(workspace), &current(resume_workspace));
         let prepared = self
             .prepare_session_kind(
                 workspace,

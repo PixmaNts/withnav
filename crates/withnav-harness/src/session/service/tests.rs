@@ -686,3 +686,56 @@ async fn a_queued_captain_message_keeps_a_non_forced_close_out() {
     assert!(service.is_turn_running(), "a queued message counts as work");
     assert!(!service.try_close(false));
 }
+
+/// [`test_service`] with a model its sessions can start on.
+fn service_with_a_model() -> (tempfile::TempDir, Service) {
+    let (dir, service) = test_service();
+    std::fs::create_dir_all(dir.path().join("cfg")).unwrap();
+    std::fs::write(
+        dir.path().join("cfg/config.json"),
+        r#"{"agents":{"build":{"model":"mock/test"}}}"#,
+    )
+    .unwrap();
+    crate::provider::auth::set_key(&service.config.config_dir, "mock", "test").unwrap();
+    std::fs::write(
+        dir.path().join("cfg/models.json"),
+        r#"{"providers":{"mock":{"base_url":"http://127.0.0.1:1/v1"}},"models":{"mock/test":{"provider":"mock","model":"test","context_window":128000}}}"#,
+    )
+    .unwrap();
+    (dir, service)
+}
+
+// Given a session whose start has read its folder but is not registered yet
+// When the host moves that folder, and another start still holds the former path
+// Then both sessions work in the new folder
+#[tokio::test]
+async fn a_folder_moved_while_a_session_starts_takes_it_along() {
+    let (dir, service) = service_with_a_model();
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    let barrier = ChildPreparationBarrier::default();
+    service.pause_root_publication(barrier.clone());
+    let starting = tokio::spawn({
+        let (service, from) = (service.clone(), from.clone());
+        async move { service.create_session(&from, None, false).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), barrier.reached.notified())
+        .await
+        .expect("the start reaches its registration");
+    let moving = tokio::spawn({
+        let (service, from, to) = (service.clone(), from.clone(), to.clone());
+        async move { service.move_workspace(&from, &to).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    barrier.release.notify_one();
+    let during = starting.await.unwrap().expect("session");
+    moving.await.unwrap().expect("moved");
+    let after = service
+        .create_session(&from, None, false)
+        .await
+        .expect("session");
+    for id in [during, after] {
+        assert_eq!(service.handle(id).expect("live").workspace, to);
+    }
+}

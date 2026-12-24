@@ -512,10 +512,56 @@ fn boscos_own_fields_are_named_in_french() {
         label("tasks_read", "result.items.0.data.lines", "title", "amount"),
         "Title, Amount"
     );
+    // A card's request and a task's waited pairs are a workflow's data.
+    assert_eq!(
+        label(
+            "cards_read",
+            "result.items",
+            "request.context.title",
+            "state"
+        ),
+        "Title, État"
+    );
+    assert_eq!(
+        label("tasks_read", "result.items", "waiting_pairs.state", "title"),
+        "State, Titre"
+    );
     assert_eq!(
         label("mcp__kanban__list", "items", "title", "category"),
         "Title, Category"
     );
+}
+
+// `parent_id` or `wake_reason` stayed in English beside French names: the fields are read from the
+// types the reads serialize, so that a new one cannot be forgotten.
+#[test]
+fn every_field_of_boscos_reads_has_a_french_name() {
+    let source = include_str!("../../../../assistant-api/src/web.rs");
+    let types = "TaskItem TaskDetail Party TaskDependencyItem TaskInterruption UncertainCall \
+        WorkflowItem WorkflowDetail KindRef ClockWake CronWake OwnerDoneWake Graph GraphNode \
+        GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \
+        RunEffect CardItem CardChange WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
+        TestPartial TimerItem NoticeItem MissionItem MissionTask";
+    // What the tools put around those types, and the fields of a card's subject.
+    let mut fields: Vec<&str> = "today timezone more detail_erased definition definition_version \
+        timers unread_notices missions change_id run_id node_id iteration"
+        .split_whitespace()
+        .collect();
+    for name in types.split_whitespace() {
+        let start = format!("pub struct {name} {{\n");
+        let body = source.split_once(&start).expect(name).1;
+        let body = body.split_once("\n}").expect(name).0;
+        fields.extend(body.lines().filter_map(|line| {
+            let (field, _) = line.trim().strip_prefix("pub ")?.split_once(':')?;
+            // `item` is flattened: no answer holds that name.
+            (field != "item").then_some(field)
+        }));
+    }
+    let unnamed: Vec<&str> = fields
+        .into_iter()
+        .filter(|field| crate::display::words::field_name(field).is_none())
+        .collect();
+    assert_eq!(unnamed, Vec::<&str>::new());
 }
 
 #[test]

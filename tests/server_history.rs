@@ -180,6 +180,13 @@ async fn resume_in_a_fresh_state_replays_and_remembers() {
     // on a slow host those two had not arrived when `turn.end` was seen (Windows, 2026-12-24).
     let idle = |e: &EventEnvelope| e.kind == "agent.state" && e.payload["to"] == "idle";
     let events = collect_until(sub, idle).await;
+    assert!(
+        events
+            .iter()
+            .take_while(|e| !idle(e))
+            .any(|e| e.kind == "turn.end"),
+        "the turn ended before the session went idle"
+    );
     let original_seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
     let original_max = *original_seqs.iter().max().expect("seqs");
     wait_for_list(&server.state, &server.base, &server.ws, 1).await;

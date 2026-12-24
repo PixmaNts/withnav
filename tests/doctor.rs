@@ -844,13 +844,14 @@ async fn mcp_doctor_reports_a_hung_initialisation_as_failed_with_its_stderr() {
     args.layer = Some(DoctorLayer::Reflex);
     let mut settings = withnav::settings::load(&config).unwrap();
     // The stderr line can only be reported once the fixture has written it, and a cold Python
-    // start on a Windows CI runner outlasted 3 s (2026-12-24): each try whose report lacks the
-    // line gives the start twice as long.
+    // start on a Windows CI runner outlasted 3 s (2026-12-24): a try that ended before the
+    // fixture wrote it is made again with a start twice as long.
+    let sign = root.path().join("stderr-written");
     let mut startup_timeout_ms = 3_000;
     loop {
         settings.set_dotted("mcp", json!({
             "hang":{"command":["python3",concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py"),"hang"],
-                "startup_timeout_ms":startup_timeout_ms,"env":{"HANG_STDERR":"1"}}
+                "startup_timeout_ms":startup_timeout_ms,"env":{"HANG_STDERR":"1","STDERR_SIGN":sign}}
         }));
         withnav::settings::save(&config, &settings).unwrap();
         let started = std::time::Instant::now();
@@ -863,6 +864,8 @@ async fn mcp_doctor_reports_a_hung_initialisation_as_failed_with_its_stderr() {
         if hang.value.contains("hung-init-stderr-line") {
             break;
         }
+        // Written and yet not reported: the doctor lost it.
+        assert!(!sign.exists(), "{}", hang.value);
         assert!(startup_timeout_ms < 24_000, "{}", hang.value);
         startup_timeout_ms *= 2;
     }

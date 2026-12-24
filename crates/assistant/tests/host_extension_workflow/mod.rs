@@ -722,3 +722,23 @@ async fn a_write_by_a_workflow_sends_nothing_by_itself() {
     s.talk.bosco.get("/api/v1/apps/badges").await;
     assert_eq!(support::calls(&mcp).await.len(), had);
 }
+
+// Given a workflow that gives a text to an input
+// When a version makes that input optional, where an empty text means nothing was given
+// Then the card warns of it and the run does not make the call
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_that_becomes_optional_is_said_too() {
+    let mut s = Shelf::new().await;
+    s.install("veille", "'premier'").await;
+    let other = TOML.replace(
+        "input = { title = \"string\" }",
+        "input = { title = \"string?\" }",
+    );
+    let card = s.change_extension(&other, PROGRAM).await;
+    let changed =
+        "L’action « add » de l’extension « Étagère » change ce qu’elle attend pour « title ».";
+    assert!(abilities(&card)[0].ends_with(changed), "{card}");
+    let run = s.run("veille", "n1").await;
+    assert_eq!(run["failure_cause"], changed);
+    assert_eq!(s.titles().await, [""; 0]);
+}

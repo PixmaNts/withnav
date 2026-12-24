@@ -83,9 +83,15 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [seen, setSeen] = useState(of.written)
   const waiting = held && seen !== of.written
   const auto = held ? undefined : of.written
-  useEffect(() => { void load() }, [load, of.version, auto, ran])
   const unread = useRef(waiting)
   unread.current = waiting
+  // While new data waits for his press, only opening another view reads: not a rendez-vous that ends, nor a new version.
+  const opened = useRef<typeof load>(null)
+  useEffect(() => {
+    if (opened.current === load && unread.current) return
+    opened.current = load
+    void load()
+  }, [load, of.version, auto, ran])
   // Left open since the morning, a card still told the walk of 14 h at 17 h (2026-12-23). A view with a rhythm answers
   // from its last reading when that is recent enough.
   useEffect(() => {

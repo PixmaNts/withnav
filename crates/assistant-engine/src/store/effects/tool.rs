@@ -150,11 +150,14 @@ pub(crate) enum ToolSettlement {
 }
 
 impl Store {
-    /// The tool calls begun whose result is not recorded: each may still be made again.
+    /// The tool calls begun whose result is not recorded, of the runs that can still go on: each
+    /// may be made again.
     pub(crate) fn unsettled_tool_calls(&self) -> Result<Vec<String>, super::super::StoreError> {
         self.read(|tx| {
             tx.prepare(
-                "SELECT id FROM effect WHERE state IN ('intent','dispatching') AND id LIKE 'tool:%'",
+                "SELECT e.id FROM effect e JOIN run r ON r.id=e.run_id
+                 WHERE e.state IN ('intent','dispatching') AND e.id LIKE 'tool:%'
+                   AND r.state IN ('queued','running','waiting') AND r.cancel_requested=0",
             )?
             .query_map([], |row| row.get(0))?
             .collect()

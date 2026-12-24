@@ -55,20 +55,13 @@ fn taken(input: &Input) -> Value {
     }
 }
 
-/// Whether what was approved as `had` still means the same as `now`: the same type, and every
-/// choice there was. Whether it may be left out does not change what a given value means.
+/// Whether what was approved as `had` still means the same as `now`: the same type, optional or
+/// not (an empty text given to an optional input means nothing was given), and every choice there
+/// was.
 fn same_meaning(had: &Value, now: &Value) -> bool {
     match (had.as_array(), now.as_array()) {
         (Some(had), Some(now)) => had.iter().all(|choice| now.contains(choice)),
-        (None, None) => {
-            let bare = |value: &Value| {
-                value
-                    .as_str()
-                    .map(|word| word.trim_end_matches('?').to_owned())
-            };
-            bare(had) == bare(now)
-        }
-        _ => false,
+        _ => had == now,
     }
 }
 

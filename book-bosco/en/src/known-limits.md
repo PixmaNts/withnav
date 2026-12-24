@@ -1,6 +1,6 @@
 # Known limits
 
-What may surprise you in version 0.14.0, and what to do instead.
+What may surprise you in version 0.15.0, and what to do instead.
 
 ## Workflows
 

@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
 ### Added
 
 - Bosco: each persona's page says which models read what it reads, and when. « N'utiliser que ce
@@ -18,8 +20,7 @@ requests land in `develop`.
 - Bosco: ask the Coordinator to connect an MCP server. It prepares a sheet with a password field for
   the token, which goes to the secrets vault and never into the conversation or to the model.
   « Tester » says what is wrong, then lists the tools to tick; « Enregistrer » saves the secret, the
-  server and the permissions together, or nothing. HTTP servers only, no OAuth. An installation made
-  before this version ticks « Serveurs MCP » in the Coordinator's permissions first.
+  server and the permissions together, or nothing. HTTP servers only, no OAuth.
 - Bosco: Administration › Serveurs MCP has the same token field, and names the secret itself.
 - Bosco: with the chat kept beside, the Conversation page holds two conversations at once, the
   page's on the left and the one beside on the right, never the same one twice. Where both would not

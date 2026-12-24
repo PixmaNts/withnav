@@ -576,8 +576,9 @@ when the step kept only the beginning.
 the persona's definition and grants, its working folder and the permission rules again; what would
 ask the owner is refused, so `fetch` needs a written allow rule.
 
-A `fetch` nobody attends, in a `tool` step or an `agent` step, is judged request by request: the full
-address of each, redirects included, must be allowed by the persona's written rules. A host whose
+A `fetch` nobody attends is judged request by request, redirects included. In a `tool` step the full
+address of each must be allowed by the persona's written rules; listed in an `agent` step, the
+approved version reads any public address, and a written `deny` or `ask` rule still refuses. A host whose
 addresses are not all public (this machine, private, shared, link-local, unique local, multicast,
 reserved, cloud metadata, or IPv6 carrying one of them) is refused unless the rule that allows it
 writes that exact host, with no wildcard before its end: `http://192.168.1.10:8123/*` or

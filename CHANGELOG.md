@@ -11,6 +11,11 @@ requests land in `develop`.
 - Bosco: a persona's step in a workflow can use the MCP tools you granted it, listed one by one (a web
   search, your memory), for up to 40 turns and 30 minutes.
 
+- Bosco: a persona's workflow step that lists `fetch` reads any public web page once you approve its card,
+  without a rule for each site.
+- Bosco: a long workflow step no longer delays your other workflows, and a restart resumes interrupted
+  runs at once.
+
 - Bosco: a workflow can read and write in one of your extensions, by the actions the extension opens to
   workflows, so that a persona can research on a schedule and an application keep and show the result. The
   two cards say who reads and writes what; when a new version no longer fits, the workflow says so and does

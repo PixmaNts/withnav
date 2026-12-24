@@ -23,7 +23,10 @@ export type ExtensionCard = {
   card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
   abilities: Ability[]; added: string[]; dropped: string[]; evidence: Evidence; files: FileChange[]
 }
-export type Pressed = { said?: string; display?: DisplayData }
+/** What a button wants to send outside, in Bosco's words: nothing has left. */
+export type SendAsk = { id: string; extension: string; button: string; target: string; fields: { name: string; value: string; data: boolean }[]; changed: boolean }
+export type Pressed = { said?: string; display?: DisplayData; warn?: string; ask?: SendAsk; call: string }
+export type Agree = { question: string; send: boolean; never: boolean }
 
 type Json = Record<string, unknown>
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -64,12 +67,27 @@ export async function openView(id: string, view: string, given: With, again = fa
 const callName = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
 
 /** Calls a tool once: when the reply is lost the same press is sent again under its name, and Bosco does it once.
- * `version` is that of the page it was pressed on: Bosco refuses it when another one is in service. */
-export async function pressTool(id: string, tool: string, given: With, version: number): Promise<Pressed> {
-  const send = () => post(of(id, "/press"), body), body = { tool, with: given, version, call: callName() }
-  const o = await send().catch(send).then(read)
-  return { said: str(o.said), display: displayOf(o.display) }
+ * `version` is that of the page it was pressed on: Bosco refuses it when another one is in service. The answer to a
+ * question goes under the name of its press, `again`. */
+export async function pressTool(id: string, tool: string, given: With, version: number, again?: { call: string; agree: Agree }): Promise<Pressed> {
+  const call = again?.call ?? callName()
+  const send = () => post(of(id, "/press"), body), body = { tool, with: given, version, call, agree: again?.agree }
+  let lost = false
+  let o: Json
+  try {
+    o = await send().catch(() => { lost = true; return send() }).then(read)
+  } catch (e) {
+    // The first sending may have been done: nothing said of the second may claim the contrary.
+    if (lost && !(e instanceof Error && e.constructor === Error)) throw new Error("La réponse de Bosco s’est perdue : on ne sait pas si c’est fait. Regardez avant de recommencer.")
+    throw e
+  }
+  return { said: str(o.said), display: displayOf(o.display), warn: str(o.warn), ask: isObject(o.ask) ? sendAsk(o.ask) : undefined, call }
 }
+
+const sendAsk = (o: Json): SendAsk => ({
+  id: text(o.id), extension: text(o.extension), button: text(o.button), target: text(o.target), changed: o.changed === true,
+  fields: list(o.fields, (f) => ({ name: text(f.name), value: text(f.value), data: f.data === true })),
+})
 
 export async function sendFile(file: File): Promise<string> {
   const o = await fetch(`/api/v1/extension-files?name=${encodeURIComponent(file.name)}`, { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" }, body: file }).then(read)

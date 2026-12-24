@@ -48,7 +48,7 @@ This information is for this persona only. What Bosco learns from your conversat
 2. Find the line and click **« Retirer »** (remove).
 3. Read what will stop working, then click **« Confirmer le retrait »** (confirm removal).
 
-This screen lists what you granted beyond the ticked boxes: the rules saved with an `Always` button, and the permissions of workflows.
+This screen lists what you granted beyond the ticked boxes: the rules saved with an `Always` button, the permissions of workflows, and the [extension buttons that send without asking](extensions.md#buttons-that-act-outside).
 
 ## Save a secret
 

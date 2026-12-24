@@ -343,6 +343,8 @@ pub(super) fn approve(
         .as_ref()
         .and_then(|files| assistant_core::extension::read(&change.id, files).ok());
     super::missions::follow_meetings(tx, &change.id, manifest.as_ref(), now_ms)?;
+    // Another program, or none: what he let it send without asking was said of the one before.
+    super::extension_actions::forget_waivers(tx, Some(&change.id))?;
     Ok(Some(Answered::Card(outcome)))
 }
 

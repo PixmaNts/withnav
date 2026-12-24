@@ -116,6 +116,16 @@ While it is writing the extension, the trials ask a model at most ten times a da
 
 Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 MB, by handing it to a tool of an MCP server that reads it, declared read-only and granted to the Coordinator. The card says so, in French: « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Before the card, the Coordinator asks whether, for his trials, your files and the data the extension keeps may be handed to that tool. He can use for this every file you have given him, whatever the conversation. Without such a tool, Bosco refuses the file and says that one is needed.
 
+## Buttons that act outside
+
+A button that uses a tool able to act does not send at once. Bosco shows « Envoyer ? » (send?): the extension, the button, the tool, and the whole content. Characters that are invisible or reorder the text are written by their code.
+
+- **Envoyer** (send) sends what you read. If what would leave changed meanwhile, or you answer after fifteen minutes or a restart, nothing leaves and Bosco asks again.
+- **Ne pas envoyer** (do not send) leaves everything as it was.
+- **Ne plus demander** (do not ask again), unticked at first: with « Envoyer », this button then sends without showing anything, whatever the content. It covers this button and this tool. A new version of the extension, or a tool its server declares otherwise, asks again. To take it back: « Administration », « Droits ».
+
+One press sends at most one request. If Bosco stops, or the reply is lost or too slow, it shows « Résultat inconnu » (unknown outcome): the request may have been made. Bosco never sends it again by itself: check at the other end before you press again. If the request succeeded and what followed failed, it shows « C’est fait » (done), and says the data was not updated.
+
 ## What it does not do yet
 
 - It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when you press one of its buttons.

@@ -440,6 +440,25 @@ pub(super) fn hidden(c: char) -> bool {
         || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
+/// `text` as it is about to leave, with every character a reader would not see written out: beyond
+/// [`hidden`], joiners, fillers, tags and selectors, any of which can carry what was not read.
+pub fn exact(text: &str) -> String {
+    let unseen = |c| {
+        matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200c}' | '\u{200d}' | '\u{2060}'..='\u{2065}'
+            | '\u{206a}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}' | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+    };
+    text.chars()
+        .map(|c| match c {
+            '\n' => "\n".to_owned(),
+            c if hidden(c) || unseen(c) => format!("⟨U+{:04X}⟩", u32::from(c)),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 /// `text` with each such character written out (« ⟨U+202E⟩ »), for the sentences of a card: what a
 /// definition holds and does not show is part of what the owner approves. Line breaks stay.
 pub fn visible(text: &str) -> String {

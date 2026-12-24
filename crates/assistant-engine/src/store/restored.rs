@@ -258,6 +258,8 @@ impl Store {
             if now < home.backup_ms {
                 return Ok(RestoreSettled::ClockBehind { now_ms: now });
             }
+            // A backup brings back what he may have withdrawn since: buttons ask again.
+            super::extension_actions::forget_waivers(tx, None)?;
             let runs = stop_runs(tx, coordinator, now)?;
             let schedules = skip_schedules(tx, now)?;
             let sources = super::source::skip_missed(tx, now)?;

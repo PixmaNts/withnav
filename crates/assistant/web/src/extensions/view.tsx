@@ -10,7 +10,8 @@ import { createTask } from "../engine/api"
 import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
 import { AddTask, Ask, why, type Question } from "./ask"
-import { openView, picturesOf, pressTool, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type ViewShown } from "./client"
+import { openView, picturesOf, pressTool, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type SendAsk, type ViewShown } from "./client"
+import { Send } from "./send"
 import { Reason, whenFr } from "./words"
 
 /** `#page/<extension>/<view>`, and after a touch `?<inputs>`: a screen survives a reload and the back button works. */
@@ -27,6 +28,8 @@ export class Guard extends Component<{ children: ReactNode }, { failed: boolean 
 }
 
 type Note = { bad?: boolean; text?: string } & Pick<Pressed, "display">
+/** A press that waits for his word, with what it was made with. */
+type Sending = { ask: SendAsk; call: string; tool: string; values: With; version: number }
 
 /** The age from which a view left open is read again. */
 const STALE_MS = 15 * 60_000
@@ -42,6 +45,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [note, setNote] = useState<Note | null>(null)
   const [question, setQuestion] = useState<Question | null>(null)
   const [task, setTask] = useState<Press["task"]>()
+  const [sending, setSending] = useState<Sending | null>(null)
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
   const bar = of.views.some((v) => v.name === view && v.place === "bar")
@@ -90,11 +94,19 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   }, [load])
 
   // A dialog that stayed open over a change of version still belongs to the page it was opened from.
-  const call = async (tool: string, values: With, version = shown?.version ?? 0) => {
-    const done = await pressTool(of.id, tool, values, version)
+  const came = async (done: Pressed, tool: string, values: With, version: number) => {
     setQuestion(null)
-    setNote(done.display ? { display: done.display } : done.said ? { text: done.said } : null)
-    await load()
+    setSending(done.ask ? { ask: done.ask, call: done.call, tool, values, version } : null)
+    setNote(done.warn ? { bad: true, text: done.warn } : done.display ? { display: done.display } : done.said ? { text: done.said } : null)
+    if (!done.ask) await load()
+  }
+  const call = async (tool: string, values: With, version = shown?.version ?? 0) => came(await pressTool(of.id, tool, values, version), tool, values, version)
+  const answer = async ({ ask, call, tool, values, version }: Sending, send: boolean, never: boolean) => {
+    const reply = () => pressTool(of.id, tool, values, version, { call, agree: { question: ask.id, send, never } })
+    if (send) return came(await reply(), tool, values, version)
+    // Nothing left and nothing will: the dialog closes whether Bosco hears of it or not, and the question expires.
+    setQuestion(null); setSending(null)
+    await reply().catch(() => {})
   }
   const press = async (button: Press, about?: string) => {
     setNote(null)
@@ -134,7 +146,9 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const drawn = display && display.blocks.length > 0 && <DisplayView bare display={display} images={picturesOf(display)} acts={acts} fold={page ? undefined : ON_TODAY} />
   // The buttons of the whole view stand with its title: they are what it is for.
   const buttons = display?.do && <Buttons main={page} all={display.do} acts={acts} />
-  const dialog = question ? <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values, question.version)} />
+  // A new question draws a new dialog: the box he ticked belongs to the one before.
+  const dialog = sending ? <Send key={sending.ask.id} ask={sending.ask} answer={(send, never) => answer(sending, send, never)} />
+    : question ? <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values, question.version)} />
     : task && <AddTask task={task} close={() => setTask(undefined)} add={() => add(task)} />
   if (!page) return (
     <Tile>

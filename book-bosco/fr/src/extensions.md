@@ -116,6 +116,16 @@ S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. S
 
 Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois par jour au plus ; la carte dit combien d’essais et d’appels ont été faits. La carte et la page nomment le modèle qui lit et son fournisseur, tels qu’ils sont réglés aujourd’hui : changer le modèle d’un persona ne demande pas de nouvelle carte. Si une nouvelle version change le programme qu’un rendez-vous lance, la carte le dit. Une pause vaut aussi pour un passage qu’un arrêt a laissé en route ; seul « Lancer maintenant » passe outre.
 
+## Les boutons qui agissent à l’extérieur
+
+Un bouton qui se sert d’un outil capable d’agir ne part pas tout de suite. Bosco affiche « Envoyer ? » : l’extension, le bouton, l’outil, et tout le contenu, en entier. Les caractères invisibles ou qui inversent le texte y sont écrits par leur code.
+
+- **Envoyer** envoie ce que vous lisez. Si ce qui partirait a changé entre-temps, ou si vous répondez après quinze minutes ou un redémarrage, rien ne part et Bosco vous redemande.
+- **Ne pas envoyer** laisse tout comme avant.
+- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
+
+Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se perd ou tarde trop, il affiche « Résultat inconnu » : la demande a peut-être été faite. Il ne la renvoie jamais de lui-même : vérifiez à l’arrivée avant d’appuyer de nouveau. Si la demande a abouti mais que la suite a échoué, il affiche « C’est fait », et dit que les données n’ont pas été mises à jour.
+
 ## Ce qu’elle ne fait pas encore
 
 - Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.

@@ -1,0 +1,302 @@
+//! What a button sends outside. Nothing leaves before it is written down in the engine, and it
+//! leaves once per press; unless the owner said not to ask for this button, he reads all of it
+//! first. A stop, a lost reply or a timeout after it left is an unknown outcome: it is said as
+//! such and Bosco never sends it again.
+
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use assistant_api::extension::{SendAsk, SendField};
+use assistant_core::display::exact;
+use assistant_engine::Engine;
+use assistant_engine::extensions::{ActionState, NewAction, Start};
+use assistant_n1_worker::call::Raise;
+use serde_json::{Map, Value};
+use tokio::runtime::Handle;
+use withnav_harness::mcp::DirectOutcome;
+
+use super::handover::Held;
+use super::real::tool_words;
+
+/// How long a question waits for its answer.
+const PATIENCE: Duration = Duration::from_secs(15 * 60);
+/// The questions waiting at once, the oldest dropped first: each holds the files of its press.
+const WAITING: usize = 8;
+
+/// One request as it leaves: what the owner agrees to holds for these bytes only.
+#[derive(Clone, Debug)]
+pub(super) struct Record {
+    /// The tool, or later the method and address.
+    pub target: String,
+    /// How it was declared when the request was made.
+    pub declaration: String,
+    pub content: Map<String, Value>,
+}
+
+impl PartialEq for Record {
+    /// Byte for byte: what is written on the wire, not numbers that compare equal.
+    fn eq(&self, other: &Self) -> bool {
+        let written = |record: &Self| Value::Object(record.content.clone()).to_string();
+        (&self.target, &self.declaration) == (&other.target, &other.declaration)
+            && written(self) == written(other)
+    }
+}
+
+impl Record {
+    /// The question, with everything that leaves.
+    pub(super) fn ask(&self, id: String, title: &str, button: &str, changed: bool) -> SendAsk {
+        let fields = self
+            .content
+            .clone()
+            .into_iter()
+            .map(|(name, value)| {
+                let (value, data) = match value {
+                    Value::String(text) => (text, false),
+                    other => (format!("{other:#}"), true),
+                };
+                SendField {
+                    name: exact(&name),
+                    value: exact(&value),
+                    data,
+                }
+            })
+            .collect();
+        SendAsk {
+            id,
+            extension: exact(title),
+            button: exact(button),
+            target: exact(&tool_words(&self.target)),
+            fields,
+            changed,
+        }
+    }
+}
+
+/// The press under way, for the requests of its program.
+pub(super) struct Act {
+    pub engine: Engine,
+    pub extension: String,
+    pub version: i64,
+    pub button: String,
+    /// The extension's title and the button's label, for the list of what was allowed.
+    pub named: (String, String),
+    /// The name of the press, and the digest of what was pressed.
+    pub call: String,
+    pub what: String,
+    /// What the owner read and agreed to send, and whether he asked not to be asked again.
+    pub agreed: Option<Record>,
+    pub never: bool,
+    /// What he is asked about: the program stops there and keeps nothing.
+    pub asked: Option<Record>,
+    pub sent: bool,
+}
+
+impl Act {
+    /// Lets one request leave, once it is written down. An error is what the program sees raised.
+    pub(super) fn leave(
+        &mut self,
+        runtime: &Handle,
+        record: Record,
+    ) -> Result<(), (Raise, String)> {
+        let no = |why: &str| Err((Raise::Permission, format!("nothing was sent: {why}")));
+        if self.sent {
+            return no("one press sends one request outside");
+        }
+        if self.agreed.as_ref().is_some_and(|had| *had != record) {
+            self.asked = Some(record);
+            return no("the owner is asked first");
+        }
+        let action = NewAction {
+            extension: self.extension.clone(),
+            version: self.version,
+            button: self.button.clone(),
+            call: self.call.clone(),
+            what: self.what.clone(),
+            target: record.target.clone(),
+            declaration: record.declaration.clone(),
+            content: Value::Object(record.content.clone()).to_string(),
+            agreed: self.agreed.is_some(),
+            never: self.never.then(|| self.named.clone()),
+        };
+        match runtime.block_on(self.engine.start_extension_action(action)) {
+            Ok(Start::Send) => {
+                self.sent = true;
+                Ok(())
+            }
+            Ok(Start::Ask) => {
+                self.asked = Some(record);
+                no("the owner is asked first")
+            }
+            Ok(Start::Already) => no("this press already sent a request"),
+            Err(error) => {
+                tracing::error!(%error, "the request of an extension could not be written down");
+                Err((
+                    Raise::Os,
+                    "nothing was sent: Bosco could not write the request down".to_owned(),
+                ))
+            }
+        }
+    }
+
+    /// Records what came of the request that left.
+    pub(super) fn came(&self, runtime: &Handle, answer: &DirectOutcome) {
+        let state = match answer {
+            DirectOutcome::NotSent => None,
+            DirectOutcome::Unknown(_) => Some(ActionState::Unknown),
+            DirectOutcome::Rejected(_) | DirectOutcome::Answered { is_error: true, .. } => {
+                Some(ActionState::Error)
+            }
+            DirectOutcome::Answered { .. } => Some(ActionState::Done),
+        };
+        let done = self
+            .engine
+            .end_extension_action(&self.extension, &self.call, state);
+        // Left as it was written, it reads as unknown, which sends nothing again.
+        if let Err(error) = runtime.block_on(done) {
+            tracing::error!(%error, "the outcome of an extension's request was not recorded");
+        }
+    }
+}
+
+/// What the owner reads of a request that left and did not end in data kept. Nothing of it says
+/// that nothing was done.
+pub(super) fn warning(target: &str, state: ActionState, kept: bool) -> String {
+    let target = tool_words(target);
+    let lost = if kept {
+        ""
+    } else {
+        " Les données de l’extension n’ont pas été mises à jour."
+    };
+    match state {
+        ActionState::Unknown => format!(
+            "Résultat inconnu : une demande à {target} est partie ou allait partir, et Bosco n’a pas de réponse. Elle a peut-être été faite. Bosco ne la renverra pas : vérifiez là-bas avant d’appuyer de nouveau.{lost}"
+        ),
+        ActionState::Error => format!(
+            "{} a reçu la demande et répondu par une erreur : vérifiez là-bas ce qui a été fait. Bosco ne la renverra pas.{lost}",
+            target.replacen('l', "L", 1)
+        ),
+        ActionState::Done => format!(
+            "C’est fait : {target} a reçu la demande et répondu. Mais la suite a échoué : les données de l’extension n’ont pas été mises à jour. Ne recommencez pas sans vérifier."
+        ),
+    }
+}
+
+/// A question that waits for the owner, with what its press runs again with.
+#[derive(Clone)]
+pub(super) struct Question {
+    pub id: String,
+    pub extension: String,
+    pub call: String,
+    pub what: String,
+    pub version: i64,
+    pub now: String,
+    pub args: Value,
+    pub files: Vec<Held>,
+    pub record: Record,
+    pub ask: SendAsk,
+    pub until: Instant,
+}
+
+/// Held in memory: a restart forgets the questions, and the next press asks again.
+#[derive(Default)]
+pub(super) struct Questions(Mutex<Vec<Question>>);
+
+impl Questions {
+    fn all(&self, now: Instant) -> std::sync::MutexGuard<'_, Vec<Question>> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|question| question.until > now);
+        all
+    }
+
+    pub(super) fn put(&self, mut question: Question, now: Instant) {
+        question.until = now + PATIENCE;
+        let mut all = self.all(now);
+        all.retain(|had| (&had.extension, &had.call) != (&question.extension, &question.call));
+        if all.len() >= WAITING {
+            all.remove(0);
+        }
+        all.push(question);
+    }
+
+    /// The question of this press, left where it is: the page sent its press twice.
+    pub(super) fn of(&self, extension: &str, call: &str, now: Instant) -> Option<Question> {
+        let all = self.all(now);
+        all.iter()
+            .find(|q| q.extension == extension && q.call == call)
+            .cloned()
+    }
+
+    /// Takes the question of this press: an answer serves once.
+    pub(super) fn take(&self, extension: &str, call: &str, now: Instant) -> Option<Question> {
+        let mut all = self.all(now);
+        let at = all
+            .iter()
+            .position(|q| q.extension == extension && q.call == call)?;
+        Some(all.remove(at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a question put to the owner
+    // When it is answered in time, a second time, and after its time
+    // Then only the first answer finds it
+    #[test]
+    fn an_agreement_holds_once_and_expires() {
+        let record = Record {
+            target: "maison__send".to_owned(),
+            declaration: "d".to_owned(),
+            content: Map::new(),
+        };
+        let now = Instant::now();
+        let question = Question {
+            id: "q".to_owned(),
+            extension: "notes".to_owned(),
+            call: "press:a".to_owned(),
+            what: "w".to_owned(),
+            version: 1,
+            now: "2026-12-24T10:00:00Z".to_owned(),
+            args: Value::Null,
+            files: Vec::new(),
+            ask: record.ask("q".to_owned(), "Notes", "Sonner", false),
+            record,
+            until: now,
+        };
+        let questions = Questions::default();
+        questions.put(question.clone(), now);
+        assert!(questions.of("notes", "press:a", now).is_some());
+        assert!(questions.take("notes", "press:a", now).is_some());
+        assert!(questions.take("notes", "press:a", now).is_none());
+        questions.put(question, now);
+        let late = now + PATIENCE;
+        assert!(questions.take("notes", "press:a", late).is_none());
+    }
+
+    // Given content that hides characters, reorders them, or is no text
+    // When the question is written
+    // Then every such character is shown by its code, and data is shown whole as data
+    #[test]
+    fn the_question_shows_all_that_leaves() {
+        let long = "x".repeat(100_000);
+        let record = Record {
+            target: "maison__send".to_owned(),
+            declaration: String::new(),
+            content: serde_json::from_value(serde_json::json!({
+                "text": format!("a\u{202e}b\u{200b}c\u{200d}d\u{e0041}e\nf{long}"),
+                "list": ["g\u{2066}h"],
+            }))
+            .unwrap(),
+        };
+        let ask = record.ask("q".to_owned(), "No\u{202e}tes", "Sonner", false);
+        assert_eq!(ask.extension, "No⟨U+202E⟩tes");
+        let text = &ask.fields.iter().find(|f| f.name == "text").unwrap().value;
+        assert_eq!(
+            *text,
+            format!("a⟨U+202E⟩b⟨U+200B⟩c⟨U+200D⟩d⟨U+E0041⟩e\nf{long}")
+        );
+        let list = ask.fields.iter().find(|f| f.name == "list").unwrap();
+        assert!(list.data && list.value.contains("g⟨U+2066⟩h"), "{list:?}");
+    }
+}

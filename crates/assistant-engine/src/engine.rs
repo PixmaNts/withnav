@@ -42,6 +42,7 @@ mod cron_wake;
 mod definitions;
 mod delegation;
 mod displays;
+mod extension_actions;
 mod extensions;
 mod missions;
 mod owner_done_wake;

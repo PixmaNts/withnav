@@ -80,3 +80,51 @@ pub struct KnownExtension {
     /// The build of Bosco its tests last passed with.
     pub checked_with: Option<String>,
 }
+
+/// One action of a press, about to leave.
+#[derive(Clone, Debug)]
+pub struct NewAction {
+    pub extension: String,
+    pub version: i64,
+    pub button: String,
+    /// The name of the press, and the digest of what was pressed.
+    pub call: String,
+    pub what: String,
+    /// Where it goes, and how that was declared.
+    pub target: String,
+    pub declaration: String,
+    /// Everything that is about to leave, as JSON.
+    pub content: String,
+    /// The owner read this very content and agreed to it.
+    pub agreed: bool,
+    /// He asked not to be asked again, with the extension's title and the button's label.
+    pub never: Option<(String, String)>,
+}
+
+/// Whether an action may leave.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Start {
+    /// It is recorded: send it, once.
+    Send,
+    /// The owner is asked first.
+    Ask,
+    /// This press already sent one.
+    Already,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActionState {
+    /// It left, and nobody knows what came of it.
+    Unknown,
+    Done,
+    /// The other side answered that it failed, after receiving it.
+    Error,
+}
+
+/// What a press is known to have sent.
+#[derive(Clone, Debug)]
+pub struct ActionMade {
+    pub what: String,
+    pub target: String,
+    pub state: ActionState,
+}

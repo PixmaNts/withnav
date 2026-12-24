@@ -479,3 +479,58 @@ describe("the data set aside", () => {
     expect(screen.queryByText(/Empreinte de la version/)).toBeNull()
   })
 })
+
+describe("a button that acts outside", () => {
+  const ASK = { id: "q1", extension: "Budget", button: "Envoyer le total", target: "l’outil « send » du serveur maison", fields: [{ name: "text", value: "a⟨U+202E⟩b\nsecond line", data: false }] }
+  const BUTTONS = { ...PAGE, do: [{ tool: "ring", label: "Envoyer le total", with: {}, asks: [] }] }
+  const presses = () => sent.filter((s) => s.path.endsWith("/press")).map((s) => s.body as Record<string, unknown>)
+
+  beforeEach(() => { answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: BUTTONS } }) })
+
+  it("shows all that would leave, and answers under the name of the press", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: times++ ? { said: "Envoyé." } : { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    const dialog = await popup("[data-section=extension-send]")
+    expect(dialog.getByText("l’outil « send » du serveur maison")).toBeTruthy()
+    expect(document.querySelector("[data-section=extension-send] pre")!.textContent).toBe("a⟨U+202E⟩b\nsecond line")
+    const box = dialog.getByRole("checkbox", { hidden }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
+    const [first, second] = presses()
+    expect(first.agree).toBeUndefined()
+    expect(second).toEqual({ ...first, agree: { question: "q1", send: true, never: true } })
+    expect(await screen.findByText("Envoyé.")).toBeTruthy()
+    expect(document.querySelector("[data-section=extension-send]")).toBeNull()
+  })
+
+  it("sends nothing when he says no, ticked or not", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: times++ ? { said: "" } : { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    const dialog = await popup("[data-section=extension-send]")
+    fireEvent.click(dialog.getByRole("checkbox", { hidden }))
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Ne pas envoyer", hidden })) })
+    expect(presses()[1].agree).toEqual({ question: "q1", send: false, never: false })
+  })
+
+  it("says an unknown outcome as an alert, in Bosco’s words", async () => {
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { warn: "Résultat inconnu : la demande est partie." } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    expect((await screen.findByRole("alert")).textContent).toContain("Résultat inconnu")
+  })
+
+  it("never says that nothing was done once a reply was lost", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => (times++ ? { status: 401, body: { code: "unauthorized" } } : new TypeError("network"))
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    const said = (await screen.findByRole("alert")).textContent!
+    expect(said).toContain("on ne sait pas si c’est fait")
+    expect(said).not.toContain("Rien n’a été fait")
+  })
+})

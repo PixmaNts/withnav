@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::{HostState, problem};
-use crate::extensions::{Extensions, Pressed};
+use crate::extensions::{Agree, Extensions, Pressed};
 
 /// `422 extension_refused`, its message in the owner's words.
 fn refused(message: String) -> Response {
@@ -120,6 +120,18 @@ struct Press {
     version: i64,
     /// The page's own name for this press: sent again after a lost reply, it is done once.
     call: String,
+    /// His answer to what this press asked him.
+    #[serde(default)]
+    agree: Option<Answered>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answered {
+    question: String,
+    send: bool,
+    #[serde(default)]
+    never: bool,
 }
 
 pub(super) async fn press(
@@ -134,12 +146,25 @@ pub(super) async fn press(
     if !(8..=64).contains(&press.call.len()) {
         return problem::malformed();
     }
-    match extensions
-        .press(&id, &press.tool, &press.with, &press.call, press.version)
-        .await
-    {
+    let (tool, with, call, version) = (&press.tool, &press.with, &press.call, press.version);
+    let done = match press.agree {
+        None => extensions.press(&id, tool, with, call, version).await,
+        Some(agree) => {
+            let agree = Agree {
+                question: agree.question,
+                send: agree.send,
+                never: agree.never,
+            };
+            extensions
+                .answer(&id, tool, with, call, version, agree)
+                .await
+        }
+    };
+    match done {
         Ok(Pressed::Said(text)) => Json(json!({"said": text})).into_response(),
         Ok(Pressed::Shown(display)) => Json(json!({"display": display})).into_response(),
+        Ok(Pressed::Ask(ask)) => Json(json!({"ask": ask})).into_response(),
+        Ok(Pressed::Warned(text)) => Json(json!({"warn": text})).into_response(),
         Err(why) => refused(why),
     }
 }

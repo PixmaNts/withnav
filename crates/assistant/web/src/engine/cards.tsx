@@ -271,14 +271,14 @@ export function AgentAskFacts({ ask, reading }: { ask: AgentAsk; reading?: strin
       <dt className="text-muted-foreground">Plafonds</dt><dd data-agent-limits className="m-0">{ask.maxOutputTokens} jetons de réponse, {ask.timeoutS} s</dd>
       <dt className="text-muted-foreground">Réponse</dt>
       <dd className="m-0">{ask.result
-        ? <span data-agent-result>{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.result.{name}</code> ({type})</span>)}</span>
+        ? <><span data-agent-result>{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.result.{name}</code> ({type})</span>)}</span><span className="block text-muted-foreground">Elle peut être redemandée deux fois au plus si elle n’a pas la forme attendue.</span></>
         : <><code className="font-mono">{ask.step}.answer</code> (texte)</>}</dd>
     </dl>
   )
 }
 
 /** What a persona step does and does not get, and what it may cost. */
-export const AGENT_LIMITS = "Le persona répond en un seul tour (deux de plus au besoin si sa réponse n’a pas la forme attendue), avec son rôle et le modèle configuré pour lui au moment de l’exécution. Il ne reçoit ni outil, ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Les plafonds bornent la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et un appel interrompu avant l’enregistrement de la réponse peut être refait."
+export const AGENT_LIMITS = "Le persona répond en un seul tour, avec son rôle et le modèle configuré pour lui au moment de l’exécution. Il ne reçoit ni outil, ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Les plafonds bornent la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et un appel interrompu avant l’enregistrement de la réponse peut être refait."
 
 /** What a persona step with tools or several turns does and does not get: the approved version grants exactly the listed tools. */
 export const AGENT_TOOLS_LIMITS = "Le persona agit avec son rôle et le modèle configuré pour lui au moment de l’exécution, et seulement avec les outils listés ci-dessus : activer cette version les accorde, et rien d’autre. Il ne reçoit ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Un outil marqué « peut agir à l’extérieur » peut écrire, lancer une commande, joindre le réseau ou démarrer un autre workflow. Les plafonds bornent le nombre de tours, la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et une étape interrompue avant l’enregistrement de sa réponse peut être refaite."

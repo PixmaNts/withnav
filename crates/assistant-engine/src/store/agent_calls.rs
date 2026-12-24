@@ -100,6 +100,35 @@ impl Journal {
 }
 
 impl AgentCallObserver for Journal {
+    fn may_ask(&self) -> CallRecord<'_> {
+        Box::pin(async move {
+            let pinned = self.token.stored_generation().ok().and_then(|generation| {
+                let now = clock_ms(self.clock.as_ref()).ok()?;
+                let run = self.token.run_id().to_owned();
+                let owner = self.token.owner().to_owned();
+                self.store
+                    .pinned_at(
+                        run,
+                        owner,
+                        generation,
+                        self.step.clone(),
+                        self.iteration,
+                        now,
+                    )
+                    .ok()
+            });
+            match pinned.unwrap_or(Pinned::Stale) {
+                Pinned::Ready => true,
+                why => {
+                    if let Ok(mut refusal) = self.refusal.lock() {
+                        *refusal = Some(why);
+                    }
+                    false
+                }
+            }
+        })
+    }
+
     fn answer_retries(&self) -> usize {
         if self.result.is_some() { 2 } else { 0 }
     }

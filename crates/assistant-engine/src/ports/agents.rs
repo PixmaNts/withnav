@@ -45,6 +45,12 @@ pub type CallRecord<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// Records each call under the run claim. A false result stops the turn.
 pub trait AgentCallObserver: Send + Sync {
+    /// Asked before each request to the model: false once the run lost its claim, was cancelled
+    /// or its persona paused, and the turn stops there.
+    fn may_ask(&self) -> CallRecord<'_> {
+        Box::pin(std::future::ready(true))
+    }
+
     /// How many times an answer that is not the step's declared result may be asked again.
     fn answer_retries(&self) -> usize {
         0

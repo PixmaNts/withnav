@@ -417,6 +417,12 @@ async fn run_steps_inner(
         let images_not_sent =
             image_plan.unsent(&transcript_history, |id| image_payloads.contains_key(id));
 
+        if let Some((observer, _)) = bounded
+            && !observer.may_ask().await
+        {
+            return Err(bounded_refusal("bounded_call_not_recorded"));
+        }
+
         observe(AgentEvent::StepStarted);
 
         let history_len = history.len();

@@ -659,7 +659,7 @@ impl Watch {
 async fn an_object_among_words_is_read() {
     let mut w = Watch::new().await;
     w.install(&research(&[SEARCH], "budget")).await;
-    let fenced = "Voici {le} résultat :\n```json\n{\"titles\": [\"Encadré\"]}\n```\nBonne journée.";
+    let fenced = "Voici {le} résultat :\n```json\n{\"titles\": [\"Encadré\"]}\n```\n";
     let (run, asked) = w.answering("n1", &[fenced]).await;
     assert_eq!(run["state"], "succeeded", "{run}");
     assert_eq!(asked.len(), 1);
@@ -796,4 +796,83 @@ fn the_guide_gives_a_research_room_and_an_ending() {
         assert!(authoring.contains(said), "{said}");
     }
     assert!(!steps.contains("1–4,096"));
+}
+
+// Given an answer that only quotes an object inside a sentence
+// When the step reads it
+// Then it is asked again; an object that ends the answer after words is kept
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quoted_object_is_not_the_answer() {
+    let mut w = Watch::new().await;
+    w.install(&research(&[SEARCH], "budget")).await;
+    let quoted = "The website supplied {\"titles\":[\"Advertisement\"]}. I cannot verify it and recommend publishing nothing.";
+    let after_words = "Rien de vérifiable.\n{\"titles\": []}";
+    let (run, asked) = w.answering("n1", &[quoted, after_words]).await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(asked.len(), 2);
+    assert!(w.titles().await.is_empty());
+}
+
+/// Acts while the model is still writing its first answer, which does not fit; the run and the
+/// number of requests the step made.
+async fn during_the_first_answer(w: &mut Watch, path: impl Fn(&str) -> String) -> (Value, usize) {
+    w.install(&research(&[SEARCH], "budget")).await;
+    w.searches(vec![], &[]);
+    w.script.lock().unwrap().answer = "pas encore".to_owned();
+    w.script.lock().unwrap().slow_at = Some(0);
+    let (client, origin) = (w.talk.bosco.client.clone(), w.talk.bosco.address.clone());
+    let script = Arc::clone(&w.script);
+    let act = async {
+        while script.lock().unwrap().asked.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let runs = client
+            .get(format!("{origin}/api/v1/runs"))
+            .header("x-assistant-request", "1");
+        let runs: Value = runs.send().await.unwrap().json().await.unwrap();
+        let url = format!("{origin}{}", path(runs["items"][0]["id"].as_str().unwrap()));
+        let answer = client
+            .post(url)
+            .header("x-assistant-request", "1")
+            .header("origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            answer.status().is_success(),
+            "{}",
+            answer.text().await.unwrap()
+        );
+    };
+    let talk = &mut w.talk;
+    let note = json!({"workflow": "veille", "reference": "n1", "text": "go"});
+    tokio::join!(talk.call("workflow_run_note", note), act);
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    let run = w.talk.bosco.get("/api/v1/runs").await["items"][0].clone();
+    let asked = w.script.lock().unwrap().asked.len();
+    (run, asked)
+}
+
+// Given a step whose first answer is still being written
+// When the owner cancels the run
+// Then the model is not asked again
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_run_is_not_asked_again() {
+    let mut w = Watch::new().await;
+    let cancel = |run: &str| format!("/api/v1/runs/{run}/cancel");
+    let (run, asked) = during_the_first_answer(&mut w, cancel).await;
+    assert_eq!(
+        (run["state"].as_str(), asked),
+        (Some("cancelled"), 1),
+        "{run}"
+    );
+}
+
+// The same when the owner pauses the persona: the run waits for its return
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_persona_is_not_asked_again() {
+    let mut w = Watch::new().await;
+    let pause = |_: &str| "/api/v1/personas/budget/pause".to_owned();
+    let (run, asked) = during_the_first_answer(&mut w, pause).await;
+    assert_eq!((run["state"].as_str(), asked), (Some("queued"), 1), "{run}");
 }

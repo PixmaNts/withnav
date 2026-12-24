@@ -18,7 +18,7 @@ requests land in `develop`.
 
 - Bosco: « Lancer maintenant » starts a scheduled workflow before its hour, from its page or by asking the
   Coordinator.
-- Bosco: a persona's research is no longer lost when its answer is wrapped in words or misses a field: it is
+- Bosco: a persona's research is no longer lost when words come before its answer or a field is missing: it is
   read or asked again, and the run says what did not fit.
 - Bosco: the Coordinator can prepare a persona draft out of the box.
 

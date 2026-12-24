@@ -3048,7 +3048,7 @@ async fn ask_agent(
         // The journal refuses a call for a pause as for a withdrawn version. The run being still
         // allowed at its version, it was a pause, lifted since or not: the turn may run again
         // unless one of its calls may have acted.
-        if reason == Pinned::Withdrawn
+        if matches!(reason, Pinned::Withdrawn | Pinned::PersonaPaused)
             && matches!(
                 store.pinned_at(
                     token.run_id().to_owned(),

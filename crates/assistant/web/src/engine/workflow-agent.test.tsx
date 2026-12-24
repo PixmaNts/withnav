@@ -198,3 +198,17 @@ describe("an agent step with tools of an MCP server", () => {
     expect(reads).toBe("memory_search (contextd)")
   })
 })
+
+describe("a step whose result may be asked again", () => {
+  it("says so on each such step, and not on one without a result", () => {
+    const agent = { goal: "g", arguments: {}, tools: ["fetch"], max_turns: 8, max_output_tokens: 10, timeout_s: 5 }
+    const typed = { id: "typed", agent: { ...agent, result: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] } } }
+    const free = { id: "free", agent: { ...agent, tools: [], max_turns: 1 } }
+    render(<CardView card={cardOf({ ...definition, steps: [typed, free] })} onAnswer={async () => {}} />)
+    const said = "redemandée deux fois au plus"
+    expect(document.querySelector('[data-agent-step="typed"]')!.textContent).toContain(said)
+    expect(document.querySelector('[data-agent-step="free"]')!.textContent).not.toContain(said)
+    expect(document.querySelector('[data-section="card-agent-steps"]')!.textContent).not.toContain("deux de plus")
+    expect(document.body.textContent!.split(said).length - 1).toBeGreaterThanOrEqual(2)
+  })
+})

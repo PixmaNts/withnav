@@ -33,7 +33,7 @@ function wait(schedule: ObjectValue): string {
 }
 
 const ceilings = (ask: AgentAsk) =>
-  `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s`
+  `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s${ask.result ? ", réponse redemandée deux fois au plus" : ""}`
 
 function abilities(change: CardChange): Ability[] {
   if (change.target_kind === "source") {

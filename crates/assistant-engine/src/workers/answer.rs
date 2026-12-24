@@ -16,6 +16,7 @@ pub(crate) fn instruction(declared: &Value) -> String {
 pub(crate) enum Fault {
     NoObject,
     Several,
+    NotAtEnd,
     Missing(String),
     Wrong(String, String),
     TooLarge,
@@ -26,7 +27,8 @@ impl Fault {
     pub(crate) fn told(&self) -> String {
         match self {
             Self::NoObject => "it holds no JSON object".into(),
-            Self::Several => "it holds several objects that fit: give one".into(),
+            Self::Several => "it holds several objects: give one".into(),
+            Self::NotAtEnd => "words follow the object: end the answer with it".into(),
             Self::Missing(field) => format!("the field \"{field}\" is missing"),
             Self::Wrong(field, kind) => format!("the field \"{field}\" must be {}", kind_en(kind)),
             Self::TooLarge => "the object is too large: give less".into(),
@@ -37,7 +39,8 @@ impl Fault {
     pub(crate) fn words(&self) -> String {
         match self {
             Self::NoObject => "la réponse ne contient aucun objet JSON".into(),
-            Self::Several => "la réponse contient plusieurs objets possibles".into(),
+            Self::Several => "la réponse contient plusieurs objets".into(),
+            Self::NotAtEnd => "du texte suit l’objet JSON".into(),
             Self::Missing(field) => format!("il manque « {field} »"),
             Self::Wrong(field, kind) => {
                 format!("« {field} » n’est pas {}", kind_fr(kind))
@@ -71,28 +74,22 @@ fn kind_fr(kind: &str) -> &'static str {
     }
 }
 
-/// The declared result in `answer`: the answer itself, or the one object among its words (in a
-/// code fence or not) that fits.
+/// The declared result in `answer`: its one object, alone or in a code fence, which ends it. Words
+/// may come before; an object quoted inside a sentence is not an answer.
 pub(crate) fn read(answer: &str, declared: &Value, max_bytes: usize) -> Result<Value, Fault> {
-    let mut fitting = Vec::new();
-    let mut first_fault = None;
-    for object in objects(answer) {
-        match fit(&object, declared, max_bytes) {
-            Ok(result) => fitting.push(result),
-            Err(fault) => {
-                first_fault.get_or_insert(fault);
-            }
-        }
-    }
-    match fitting.len() {
-        1 => Ok(fitting.remove(0)),
-        0 => Err(first_fault.unwrap_or(Fault::NoObject)),
+    let text = answer.trim_end();
+    let text = text.strip_suffix("```").unwrap_or(text).trim_end();
+    let mut found = objects(text);
+    match (found.len(), found.pop()) {
+        (1, Some((object, end))) if end == text.len() => fit(&object, declared, max_bytes),
+        (1, _) => Err(Fault::NotAtEnd),
+        (0, _) => Err(Fault::NoObject),
         _ => Err(Fault::Several),
     }
 }
 
-/// The JSON objects written in `text`, none inside another.
-fn objects(text: &str) -> Vec<Value> {
+/// The JSON objects written in `text`, none inside another, each with where it ends.
+fn objects(text: &str) -> Vec<(Value, usize)> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(at) = text[from..].find('{').map(|at| from + at) {
@@ -100,7 +97,7 @@ fn objects(text: &str) -> Vec<Value> {
         match values.next() {
             Some(Ok(value)) => {
                 from = at + values.byte_offset();
-                found.push(value);
+                found.push((value, from));
             }
             _ => from = at + 1,
         }

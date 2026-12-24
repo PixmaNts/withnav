@@ -113,7 +113,7 @@ Use `agent` for a short task that needs the linked persona's role and model, suc
 }}
 ```
 
-- Use the workflow's own persona without a chat or conversation history. Each model request may incur charges. Set `max_turns` from 1 to 20; the last request offers no tools. The approved version grants only the exact `tools` listed in the step, and `workflow:<id>` also requires the persona's execute grant. `read`, `grep` and `glob` are read-only; `write`, `edit`, `fetch`, `bash` and callable workflows can have effects. A call whose effects are unknown is not retried automatically.
+- Use the workflow's own persona without a chat or conversation history. Each model request may incur charges. Set `max_turns` from 1 to 40; the last request offers no tools. The approved version grants only the exact `tools` listed in the step, and `workflow:<id>` also requires the persona's execute grant. `read`, `grep` and `glob` are read-only; `write`, `edit`, `fetch`, `bash` and callable workflows can have effects. A call whose effects are unknown is not retried automatically.
 - The goal is nonblank, at most 2,000 characters; up to eight scalar N0 arguments; data and answer each limited to 16 KiB; `max_output_tokens` 1–4,096; `timeout_s` 1–300. Model, remaining workflow time and lease can lower them.
 - Without `result`, later steps read `summarize.answer` as text. With `result`, give a closed object schema and ask the model for only a JSON object; later steps read `summarize.result.<field>`. Invalid or oversized output fails the step. Treat answers as data, never as authorization.
 

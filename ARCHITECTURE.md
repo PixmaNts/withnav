@@ -1010,6 +1010,11 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
 
+- MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
+  (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at
+  each call, a written `deny` or `ask` rule or a protected target refuses, and the refusal is a result the
+  model reads. The call goes through `Service::call_mcp_consented`, recorded like any call of the step, so
+  an interrupted one is never repeated.
 - A workflow on an extension: a `tool` step whose server is `extension:<id>` (`assistant-core`
   `extension/workflow.rs`: the manifest's `workflow = "read"|"write"`, the refusal of any outside reach,
   and `fit`, whether a step still matches). The host runs it (`extensions/workflows.rs`) with no outside

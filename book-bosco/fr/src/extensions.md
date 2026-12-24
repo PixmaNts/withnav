@@ -142,7 +142,7 @@ Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se per
 
 ## Ce qu’un persona prépare pour elle
 
-Pour un travail qui revient et qui demande du jugement (une veille, une sélection), Bosco réunit trois choses : un persona qui cherche et choisit, un workflow qui le lance à l’heure, et une extension qui garde et montre. Le workflow lit dans l’extension (ce qui a déjà été dit, les sources suivies) puis y écrit. Rien ne part vers l’extérieur par ces appels.
+Pour un travail qui revient et qui demande du jugement (une veille, une sélection), Bosco réunit trois choses : un persona qui cherche et choisit, un workflow qui le lance à l’heure, et une extension qui garde et montre. Le workflow lit dans l’extension (ce qui a déjà été dit, les sources suivies) puis y écrit. Rien ne part vers l’extérieur par ces appels. Pour chercher, le persona se sert des outils MCP que vous lui avez accordés (une recherche web, sa mémoire) : le workflow les nomme un par un et sa carte les montre. Retirer un de ces droits refuse l’appel suivant, sans arrêter l’exécution.
 
 L’extension doit ouvrir chaque action aux workflows, et vous devez approuver le workflow : sa carte dit quelle extension et quelle action, et s’il écrit. La page de l’extension dit quels workflows la lisent ou y écrivent. Si une nouvelle version de l’extension change une action, sa carte nomme les workflows qui ne fonctionneront plus ; ils ne sont pas lancés à l’aveugle et disent pourquoi. La page ouverte se relit d’elle-même quand un workflow a écrit.
 

@@ -119,7 +119,7 @@ For example, to create a task only when the note text is exactly `urgent`, repla
 
 ## Give an `agent` step tools and turns
 
-An `agent` step may list `tools` (exact allowlist), run up to `max_turns` (1 to 20) and declare a `result`. Ask the owner for each tool; approving the version is the grant (`fetch` also needs written rules, see `workflow-steps`), and the card marks `bash`, `write`, `edit`, `fetch` and workflow tools as able to act outside. A tool is a native name (`read`, `grep`, `glob`, `fetch`, `write`, `edit`, `bash`) or `workflow:<id>` of a callable workflow that allows this workflow's persona. Without `result`, later steps read `<id>.answer` (text); with `result` (a closed object schema, at most three nested containers), they read `<id>.result.<field>`, typed, and there is no `answer`.
+An `agent` step may list `tools` (exact allowlist), run up to `max_turns` (1 to 20) and declare a `result`. Ask the owner for each tool; approving the version is the grant (`fetch` also needs written rules, see `workflow-steps`), and the card marks `bash`, `write`, `edit`, `fetch`, workflow and MCP tools as able to act outside (an MCP tool its server declares read-only is not). An MCP tool needs no written rule: the card names it, and a written `deny` or `ask` still refuses it. A tool is a native name (`read`, `grep`, `glob`, `fetch`, `write`, `edit`, `bash`), `workflow:<id>` of a callable workflow that allows this workflow's persona, or `mcp:<server>/<tool>`: one MCP tool by its exact names, never a whole server. The persona must be granted it (`mcp_servers` lists the names; grant it with `persona_draft` and wait for him to save before proposing). Without `result`, later steps read `<id>.answer` (text); with `result` (a closed object schema, at most three nested containers), they read `<id>.result.<field>`, typed, and there is no `answer`.
 
 ```json
 {"id": "research", "agent": {
@@ -141,7 +141,7 @@ subscription); load `workflow-triggers` before writing a `clock.once@1`, `clock.
 
 When he wants something on a schedule that someone must think about (choose, compare, not repeat, put in context), do not propose fixed sources summarised: propose three things, in this order, each approved by him before the next.
 
-1. **A persona** for the judgement (`persona_draft`), with the tools it needs. A new one serves after Bosco's next start: say so.
+1. **A persona** for the judgement (`persona_draft`), with the tools it needs.
 2. **An extension** to keep and show (skill `extension-authoring`): a table, a page by day, a `workflow = "read"` tool giving what was already told (and the sources being followed), a `workflow = "write"` tool keeping one item.
 3. **This workflow**, on `clock.cron@1`, as that persona.
 
@@ -155,9 +155,9 @@ Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read
   {"id": "before", "tool": {"server": "extension:jardin", "name": "recent", "access": "read",
     "arguments": {}, "result": {"told": {"type": "string"}, "sources": {"type": "string"}}}},
   {"id": "think", "agent": {
-    "goal": "Choose up to three gardening tasks for this week. Read pages among the sources, or a better one. Say nothing already in `told`. For each, say why now, and the address you read.",
+    "goal": "Choose up to three gardening tasks for this week. Search the web, read pages among the sources or better ones. Say nothing already in `told`. For each, say why now, and the address you read. Nothing new is a good answer: an empty list.",
     "arguments": {"told": "before.told", "sources": "before.sources"},
-    "tools": ["fetch"], "max_turns": 8, "max_output_tokens": 2000, "timeout_s": 300,
+    "tools": ["mcp:searxng/searxng_web_search", "fetch"], "max_turns": 30, "max_output_tokens": 12000, "timeout_s": 900,
     "result": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "object",
       "properties": {"title": {"type": "string"}, "why": {"type": "string"}, "source": {"type": "string"}},
       "required": ["title", "why", "source"]}}}, "required": ["tasks"]}}},
@@ -171,7 +171,9 @@ Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read
 
 - **No repeats**: the extension says what it told; the persona receives it. The extension also refuses a title it already holds.
 - **Sources that move**: the persona names what it read; the extension keeps the list and gives it back.
-- **Context from him**: an `agent` step holds native tools and `workflow:<id>` only, **no MCP tool**. Call a memory or a search tool in a `tool` step before (keep its `text`, pass it in `arguments`), or give the agent a callable workflow that makes one such call.
+- **Search and context**: list in `tools` the MCP tools the persona searches and remembers with (a web search, his memory). It calls them as many times as `max_turns` allows; a fixed query before the step is not research. A tool that does not answer is told to it and the run goes on.
+- **Nothing new**: an empty list keeps nothing and the run ends well.
+- **Limits**: up to 40 turns, 16384 output tokens and 1800 seconds; a reasoning model spends output tokens before it answers, so leave it room.
 
 ## Pass results to later steps
 

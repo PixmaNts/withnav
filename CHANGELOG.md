@@ -6,79 +6,10 @@ requests land in `develop`.
 
 ## [Unreleased]
 
-### Added
-
-- Bosco: your own pages have a bar of their own, apart from Bosco's screens: a column on the left that
-  folds to its icons, or a second bar at the top, chosen with the theme button. On a phone, an « Apps »
-  tab opens them as tiles. « Organiser » makes folders and puts them in your order, by drag or by
-  buttons, and chooses each one's icon and colour. Bosco keeps this for all your devices and in its
-  backups.
-- Bosco, extensions: a page may show how many new things it has since you last opened it, and may
-  propose an icon and a colour. « Modifier avec le Coordinateur » on its page starts a conversation
-  about it, beside when there is room, full screen on a phone; nothing is sent before you write.
-- Bosco: a new installation has the Coordinator only. Budget, Ops and Shopper are offered in Personas,
-  one button each, and served from the next start. A home already used keeps the personas it has.
-- Bosco, extensions: a file that is no text, such as a PDF, can be handed to an MCP tool that reads it.
-  Bosco reads no format itself. The tool is read-only, granted to the Coordinator and listed under `files`
-  in the extension's `[reach]`; the card says « Confie les fichiers que vous lui donnez à l’outil « … » du
-  serveur … », and a trial hands a file over only once you allowed it. 10 MB at most.
-- Bosco learns from a conversation once it is over: when you say it is fine, or after 20 minutes at
-  rest, a model reads your messages again and keeps three lasting things about you at most, often
-  none, each with your words. A discreet line under the conversation, « Bosco a retenu 2 choses »,
-  opens them with « Oublier » and « Corriger »; nothing is asked and nothing is announced. Taken up
-  again, a conversation has its new messages read. Only your messages are a source, never a tool's
-  result; a text you paste is one of them, and only the model is asked to ignore it. Bosco refuses
-  what looks like a password, a key, or a long card or account number; the model is asked to leave
-  out health, amounts and what is only true today.
-- Bosco, « Oublier »: erases the thing, your words and its earlier versions for good. Said again, it
-  may be learned again, and an older backup still holds it. When a part of the text may still be on the
-  disk, Bosco says so and goes on erasing it by itself.
-- Bosco, « Ce que Bosco sait de vous » (from Personas): all of it on one page, with your words, the
-  date, the conversation, whom it is for, « Ajouter », a switch to stop learning and one to stop using
-  it, and what the readings cost. What you say while the learning is off is never read. « En panne »
-  in Aujourd'hui says when conversations can no longer be read.
-- Bosco, Administration › Rôles: the « Apprentissage » layer gives that reading a model of its own;
-  without it, the persona's.
-
-### Changed
-
-- Bosco: the four built-in personas read their memory unless their definition says `memory: false`,
-  and every persona whose memory is on also reads what is shared by all. Your own entries come first.
-- Bosco: deleting a conversation keeps what was learned from it and erases your words and the link. A
-  deletion cut short by a stop is finished at the next start.
-- Bosco: removing a fact from a persona's memory erases it, where it used to stay in the history.
-### Changed
-
-- Bosco: the environment and HTTP headers of an MCP server are now part of what a kept answer, and an
-  extension, hold as approved, as written and never a secret's value. An answer kept from a server that
-  declares some says once that the tool changed: ask your question again.
-- `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
-  `models.json` or in Administration reach a conversation already open on it at its next turn, and a
-  stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts
-  the conversation first, or refuses the turn. What the provider's model list reported when the
-  conversation opened still stays.
-
-### Fixed
-
-- Bosco, first run: the size of the context a proxy such as OmniRoute states fills the field, for you to
-  confirm. The page said that the provider did not give it.
-- Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
-  mention that only the model read. Bosco now sends it, with the pictures sent before, within the
-  limits of one request.
-- Bosco: when a picture cannot be shown to the model, the conversation says which one and why, under the
-  answer.
-- Bosco: a persona no longer ends an answer with a raw line `NEEDS_DECISION: …`, which nothing had read
-  since the first prototype was removed. It says what it cannot do and what you can do yourself.
-
-## [0.12.1] - 2026-12-23
+## [0.13.0] - 2026-12-24
 
 ### Added
 
-- Bosco, Aujourd'hui: « En panne » lists the workflows whose last run met an outside service that does not
-  answer, with the step and since when, and the HTTP sources that failed three checks in a row, with
-  the reason. `GET /api/v1/outages` serves the same.
-- Bosco, Telegram: an HTTP source that fails three checks in a row is told once, with its reason in
-  words and since when. Its return is not announced.
 - Bosco: a display, information as data in five blocks (text, list, table, chart, drawing), drawn the same
   way everywhere, on a phone as on a computer, in the four palettes, and written as text for Telegram.
   An item of a list may link to a web page, shown by its site. The questions of a workflow are laid out
@@ -89,7 +20,6 @@ requests land in `develop`.
 - Bosco, Aujourd'hui: on a wide screen the cards stand in two or three columns, by the room there is, sometimes
   fewer beside the chat; on a narrow one they stay one list. The first ones to answer make the top of the
   columns, and a card keeps its column as long as their number does not change.
-
 - Bosco, extensions: the Coordinator writes a page, a card of Aujourd'hui or both from the owner's request,
   looks at his files and at the web, tries it, and puts it on one card: whether his data could leave, what
   he will see, a line whose exact amount he can check, what it may do in Bosco's own sentences, then the
@@ -130,10 +60,40 @@ requests land in `develop`.
   declare it read-only, and is no longer called once that server or its declaration changed.
   « Actualiser » replaces the whole answer, or leaves it with its date and the reason. That date is the
   one of the figures, not of the day the answer was kept. One that can no longer be read is named and
-  can be removed. A kept answer can be renamed, moved and removed. On a
-  phone, the first page of its own moves Administration under « Plus ».
+  can be removed. A kept answer can be renamed, moved and removed.
 - Bosco: `GET`, `POST`, `PATCH` and `DELETE /api/v1/displays`, and their `offer` and `refresh`. A mission
   that asks a kept answer again carries `display_id`.
+- Bosco: your own pages have a bar of their own, apart from Bosco's screens: a column on the left that
+  folds to its icons, or a second bar at the top, chosen with the theme button. On a phone, an « Apps »
+  tab opens them as tiles. « Organiser » makes folders and puts them in your order, by drag or by
+  buttons, and chooses each one's icon and colour. Bosco keeps this for all your devices and in its
+  backups.
+- Bosco, extensions: a page may show how many new things it has since you last opened it, and may
+  propose an icon and a colour. « Modifier avec le Coordinateur » on its page starts a conversation
+  about it, beside when there is room, full screen on a phone; nothing is sent before you write.
+- Bosco: a new installation has the Coordinator only. Budget, Ops and Shopper are offered in Personas,
+  one button each, and served from the next start. A home already used keeps the personas it has.
+- Bosco, extensions: a file that is no text, such as a PDF, can be handed to an MCP tool that reads it.
+  Bosco reads no format itself. The tool is read-only, granted to the Coordinator and listed under `files`
+  in the extension's `[reach]`; the card says « Confie les fichiers que vous lui donnez à l’outil « … » du
+  serveur … », and a trial hands a file over only once you allowed it. 10 MB at most.
+- Bosco learns from a conversation once it is over: when you say it is fine, or after 20 minutes at
+  rest, a model reads your messages again and keeps three lasting things about you at most, often
+  none, each with your words. A discreet line under the conversation, « Bosco a retenu 2 choses »,
+  opens them with « Oublier » and « Corriger »; nothing is asked and nothing is announced. Taken up
+  again, a conversation has its new messages read. Only your messages are a source, never a tool's
+  result; a text you paste is one of them, and only the model is asked to ignore it. Bosco refuses
+  what looks like a password, a key, or a long card or account number; the model is asked to leave
+  out health, amounts and what is only true today.
+- Bosco, « Oublier »: erases the thing, your words and its earlier versions for good. Said again, it
+  may be learned again, and an older backup still holds it. When a part of the text may still be on the
+  disk, Bosco says so and goes on erasing it by itself.
+- Bosco, « Ce que Bosco sait de vous » (from Personas): all of it on one page, with your words, the
+  date, the conversation, whom it is for, « Ajouter », a switch to stop learning and one to stop using
+  it, and what the readings cost. What you say while the learning is off is never read. « En panne »
+  in Aujourd'hui says when conversations can no longer be read.
+- Bosco, Administration › Rôles: the « Apprentissage » layer gives that reading a model of its own;
+  without it, the persona's.
 
 ### Changed
 
@@ -154,6 +114,44 @@ requests land in `develop`.
   or picture of its own. Telegram draws it as a quotation, without link previews. The exact data is one
   click away on the page. The deadline reads « le 16 décembre 2026 à 11:00 ». A step card carries
   `display`.
+- Bosco: the four built-in personas read their memory unless their definition says `memory: false`,
+  and every persona whose memory is on also reads what is shared by all. Your own entries come first.
+- Bosco: deleting a conversation keeps what was learned from it and erases your words and the link. A
+  deletion cut short by a stop is finished at the next start.
+- Bosco: removing a fact from a persona's memory erases it, where it used to stay in the history.
+- Bosco: the environment and HTTP headers of an MCP server are now part of what a kept answer, and an
+  extension, hold as approved, as written and never a secret's value. An answer kept from a server that
+  declares some says once that the tool changed: ask your question again.
+- `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
+  `models.json` or in Administration reach a conversation already open on it at its next turn, and a
+  stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts
+  the conversation first, or refuses the turn. What the provider's model list reported when the
+  conversation opened still stays.
+
+### Fixed
+
+- Bosco, first run: the size of the context a proxy such as OmniRoute states fills the field, for you to
+  confirm. The page said that the provider did not give it.
+- Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
+  mention that only the model read. Bosco now sends it, with the pictures sent before, within the
+  limits of one request.
+- Bosco: when a picture cannot be shown to the model, the conversation says which one and why, under the
+  answer.
+- Bosco: a persona no longer ends an answer with a raw line `NEEDS_DECISION: …`, which nothing had read
+  since the first prototype was removed. It says what it cannot do and what you can do yourself.
+
+## [0.12.1] - 2026-12-23
+
+### Added
+
+- Bosco, Aujourd'hui: « En panne » lists the workflows whose last run met an outside service that does not
+  answer, with the step and since when, and the HTTP sources that failed three checks in a row, with
+  the reason. `GET /api/v1/outages` serves the same.
+- Bosco, Telegram: an HTTP source that fails three checks in a row is told once, with its reason in
+  words and since when. Its return is not announced.
+
+### Changed
+
 - Bosco: a service that does not answer a workflow's `fetch` (address not found, connection refused or
   cut, no answer in time, HTTP 429, 502, 503 or 504) no longer counts towards the three failures that
   stop a workflow, as an MCP server that is not connected already did not. Telegram names it

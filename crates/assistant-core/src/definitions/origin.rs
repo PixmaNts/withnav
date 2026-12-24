@@ -48,6 +48,10 @@ fn result_is_outside(step: &Value, outside: &BTreeSet<String>) -> bool {
             .and_then(Value::as_object)
             .is_some_and(|named| named.values().any(|value| reads_outside(value, outside)))
     };
+    // The item the owner took is as much from outside as the list it was taken from.
+    if let Some(from) = step.pointer("/ask/choose/from") {
+        return reads_outside(from, outside);
+    }
     if let Some(agent) = step.get("agent") {
         // Whatever its tools read may be in its answer.
         let reads = agent["tools"]

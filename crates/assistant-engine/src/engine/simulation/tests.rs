@@ -2460,6 +2460,38 @@ fn test_cases_cover_ask_call_tasks_and_invalid_events() {
     assert_eq!(report.cases[6].mismatches[0].code, "event");
 }
 
+// Given a proposal whose owner picks one item of a computed list
+// When its cases give a number of the list, `null`, a number outside it, or a word
+// Then the first two run their arm and the others fail as fixture_invalid at that step
+#[test]
+fn test_cases_pick_an_item_by_its_number() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&crate::engine::runs::tests::choose::choose_workflow());
+    let cars = json!({"cars": [{"name": "A", "price": 1, "seller": "x"}, {"name": "B", "price": 2, "seller": "y"}]});
+    let case = |answer: Value, expect: Value| {
+        test_case("c", json!({"tri": cars.clone(), "which": answer}), expect)
+    };
+    let report = home.test_cases(
+        &card,
+        &[
+            case(json!(2), json!({"outputs": {"chosen": "y", "price": 2}})),
+            case(Value::Null, json!({"outputs": {"chosen": "aucune"}})),
+            case(json!(3), json!({})),
+            case(json!("1"), json!({})),
+            case(json!(0), json!({})),
+        ],
+    );
+    let verdicts: Vec<_> = report.cases.iter().map(|case| case.verdict).collect();
+    use TestVerdict::{Fail, Pass};
+    assert_eq!(verdicts, [Pass, Pass, Fail, Fail, Fail], "{report:#?}");
+    for case in &report.cases[2..] {
+        assert_eq!(case.mismatches[0].code, "fixture_invalid", "{case:#?}");
+        assert_eq!(case.mismatches[0].path, "fixtures/which");
+    }
+}
+
 // Given a pending modification of an active workflow
 // When its cases run, and when too many, none, an answered card or a missing card is named
 // Then the modification is tested on its proposed version, and the others are refused

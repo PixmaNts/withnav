@@ -85,6 +85,12 @@ fn path(expr: &Expr) -> Option<(String, String)> {
     }
 }
 
+/// The list an expression gives, by its last name: « cars » for `tri.cars`.
+pub(super) fn list(expression: &Value) -> String {
+    let name = parsed(expression).and_then(|expr| Names::of(&expr).name(&expr));
+    quoted(name.as_deref().unwrap_or(CALCULATED))
+}
+
 /// A task's title as it will read, each part known only when the workflow runs in brackets:
 /// `'Payer ' + event.payload.supplier` is « Payer [supplier] ».
 pub(super) fn title(expression: &Value) -> String {

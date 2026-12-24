@@ -122,6 +122,12 @@ fn blocked_steps(definition: &Value) -> BTreeMap<String, BlockedStep> {
                 .take(MAX_ASK_OPTIONS)
                 .map(str::to_owned)
                 .collect();
+            // A list is only known once computed: the replay says what would be asked of him.
+            let options = if ask.get("choose").is_some() {
+                vec!["un élément de la liste".into(), "aucun".into()]
+            } else {
+                options
+            };
             BlockedStep::Ask(options)
         } else if step.get("tool").is_some() {
             BlockedStep::Partial(ReplayPartialReason::Tool)

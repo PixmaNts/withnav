@@ -260,7 +260,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
                 {reached && duration !== undefined && <span className="ml-auto shrink-0 font-mono">{duration} ms</span>}
               </span>
               {node.ports.map((port, i) => {
-                const words = branchWords(node.kind, port.label)
+                const words = branchWords(node.kind, port.label, steps.get(node.id))
                 const route = !taken ? undefined : port.label === taken ? "taken" : "skipped"
                 return <span key={i} className="wf-port" data-port-label={port.label} data-route={route} data-taken={route === "taken" || (!!port.edge && trace?.wires.has(port.edge))}>
                   {route === "taken" && <CheckIcon aria-hidden className="size-3 shrink-0" />}

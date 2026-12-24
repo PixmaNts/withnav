@@ -543,7 +543,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               : detail.status === "loading" ? "Lecture de l’exécution…"
                 : !run ? "Le moteur n’a plus cette exécution."
                   : <>{!trace && <>Ce chemin ne peut pas être affiché sur le canevas de la version active. </>}
-                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}${s.failure ? ` · Échec : ${stepFailureWords(s.failure)}` : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
+                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}${s.failure ? ` · Échec : ${stepFailureWords(s.failure)}` : ""}${s.nothing_found ? " · rien trouvé, question non posée" : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
           </div>}
         </div>
       </article>
@@ -721,7 +721,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
           {where && <Part title="Place dans le workflow"><p data-step-place className="m-0">{where}</p></Part>}
           <Part title="Mène à">
             {ports.length ? <ul className="m-0 list-none space-y-1 p-0">{ports.map((port, i) => {
-              const words = branchWords(node.kind, port.label)
+              const words = branchWords(node.kind, port.label, step)
               const route = !taken ? undefined : port.label === taken ? "taken" : "skipped"
               return <li key={i} data-port-label={port.label} data-route={route} className="flex flex-wrap items-baseline gap-x-2">
                 {words !== port.label && <span>{words}</span>}
@@ -878,6 +878,7 @@ function Run({ run, workflow, onChanged, onSignedOut }: { run: RunDetail; workfl
               {taken && <span data-branch-taken={taken}> · {branchWords("if", taken)}</span>}
                {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
                {s.failure && <span className="text-destructive"> · Échec : {stepFailureWords(s.failure)}</span>}
+              {s.nothing_found && <span> · Rien trouvé : la question n’a pas été posée.</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
           })}
           {run.truncated && <li className="text-muted-foreground">… chemin tronqué</li>}

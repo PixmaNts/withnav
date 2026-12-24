@@ -754,6 +754,7 @@ impl Engine {
                     usage: node.usage,
                     decision: node.decision,
                     failure: node.failure,
+                    nothing_found: node.nothing_found,
                 })
                 .collect(),
             truncated: history.truncated,

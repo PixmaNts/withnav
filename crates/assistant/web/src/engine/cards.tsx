@@ -10,6 +10,7 @@ import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
+import { answeredWords, ChooseList, chosenWords, listOf } from "./cards-choose"
 import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
@@ -491,6 +492,8 @@ function WaitsRequest({ card, part }: RequestProps) {
   )
 }
 
+const CHOOSE_LIMITS = "Pour une liste : ce que vous choisissez est l’élément tel qu’il vous a été montré. « Aucun » ou une carte expirée prend la branche « aucun » ; une liste vide la prend aussi, sans vous poser la question."
+
 /** What a workflow's `ask` steps wait for and how answers resume the run. */
 export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse sur une carte dans Aujourd’hui ou dans la conversation du workflow : une seule carte en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser ou laisser la carte expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
 
@@ -510,12 +513,14 @@ function AskStepsRequest({ card, part }: RequestProps) {
           <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
             <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{ask.step}</dd>
             <dt className="text-muted-foreground">Contexte</dt><dd className="m-0"><code className="font-mono [overflow-wrap:anywhere]">{ask.context}</code></dd>
-            <dt className="text-muted-foreground">Options</dt><dd className="m-0">{ask.options.join(" · ")}</dd>
+            {ask.from
+              ? <><dt className="text-muted-foreground">Choix</dt><dd className="m-0">un élément de <code className="font-mono [overflow-wrap:anywhere]">{ask.from}</code> (20 au plus), ou aucun</dd></>
+              : <><dt className="text-muted-foreground">Options</dt><dd className="m-0">{ask.options.join(" · ")}</dd></>}
             <dt className="text-muted-foreground">Carte</dt><dd className="m-0">{ask.urgent ? "urgente pendant les heures calmes" : "ordinaire"}</dd>
           </dl>
         </li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{ASK_STEPS_LIMITS}</p>
+      <p className="m-0 text-meta text-muted-foreground">{ASK_STEPS_LIMITS}{read.asks.some((ask) => ask.from) && ` ${CHOOSE_LIMITS}`}</p>
     </section>
   )
 }
@@ -655,6 +660,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   const change = card.change
   const step = card.subject.kind === "step" ? card.subject : null
   const ask = step ? askDetails(card) : null
+  const list = listOf(card)
   const answer = async (choice: CardChoice) => {
     setSending(true)
     try { await onAnswer(card, choice) } finally { setSending(false) }
@@ -678,6 +684,12 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
         <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} />
       ) : change ? (
         <ChangeRequest card={card} change={change} />
+      ) : list ? (
+        <>
+          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de choisir, ou aucun.</p>
+          <AskRequest card={card} />
+          <ChooseList card={card} items={list} sending={sending} onAnswer={(choice) => void answer(choice)} />
+        </>
       ) : ask ? (
         <>
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de trancher.</p>
@@ -686,11 +698,14 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
       ) : <UnreadCard card={card} />}
       {card.state !== "pending" ? (
         // An answered, expired or withdrawn card is shown as it is now: no button, its outcome in words.
-        <p className="m-0 font-medium" data-card-state={card.state}>État : {cardStateFr(card)}.</p>
+        <p className="m-0 font-medium [overflow-wrap:anywhere]" data-card-state={card.state}>{(list && chosenWords(card)) ?? `État : ${cardStateFr(card)}.`}</p>
       ) : (
         <>
         <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-        {change?.target_kind === "extension" ? null : ask ? (
+        {change?.target_kind === "extension" ? null : list ? (
+          <Button size="sm" variant="outline" className="self-start pointer-coarse:min-h-11" data-action="card-refuse" disabled={sending}
+            onClick={() => void answer("refuse")}>Aucun</Button>
+        ) : ask ? (
           <div className="flex flex-wrap gap-2" role="group" aria-label="Choix proposés">
             {card.options.map((option) => (
               <Button key={option} size="sm" data-ask-option={option} disabled={sending}
@@ -718,6 +733,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
 /** The ask card's context and options when the request has the shape an `ask` card always has;
  * any other step card stays unsettled by this page. */
 function askDetails(card: EngineCard): { context: unknown; options: string[] } | null {
+  if (listOf(card)) return null
   const request = isObject(card.request) ? card.request : undefined
   if (!request || !("context" in request)) return null
   const options = request.options
@@ -734,6 +750,8 @@ function askDetails(card: EngineCard): { context: unknown; options: string[] } |
  */
 function AskRequest({ card }: { card: EngineCard }) {
   const context = isObject(card.request) ? card.request.context : undefined
+  const list = listOf(card)
+  const display = list && card.display ? { ...card.display, blocks: card.display.blocks.slice(0, -1) } : card.display
   const subject = card.subject
   const exact = <pre data-ask-context-exact className="m-0 max-h-72 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(context, null, 2))}</pre>
   return (
@@ -743,7 +761,7 @@ function AskRequest({ card }: { card: EngineCard }) {
       )}
       <div data-ask-context={context === undefined ? "empty" : ""} className="min-w-0">
         {context === undefined ? <p className="m-0 text-meta text-muted-foreground">Aucun contexte.</p>
-          : <Observed block label="Données de l’exécution">{card.display ? <DisplayView literal display={card.display} /> : exact}</Observed>}
+          : <Observed block label="Données de l’exécution">{display ? <DisplayView literal display={display} /> : exact}</Observed>}
       </div>
       {context !== undefined && card.display && <More label="Les données exactes" className="max-w-none">{exact}</More>}
     </section>
@@ -775,6 +793,9 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
   try {
     const answered = await answerCard(card, choice)
     if (card.subject.kind === "step") {
+      if (listOf(card) && (answered.state === "approved" || answered.state === "refused")) {
+        return { text: answeredWords(card, answered.state === "approved" ? answered.answer ?? choice : undefined), bad: false }
+      }
       return answered.state === "approved"
         ? { text: `Réponse « ${answered.answer ?? choice} » enregistrée : l’exécution reprend.`, bad: false }
         : answered.state === "refused"

@@ -1852,6 +1852,14 @@ impl Inner {
             self.answer_callback(&query_id, Some(page)).await;
             return Ok(());
         }
+        if of_list(&card)
+            && matches!(choice, AskChoice::Index(_))
+            && !format_ask(&card, self.zone()).approvable
+        {
+            let page = "La liste ne tient pas dans un message : choisissez dans Bosco.";
+            self.answer_callback(&query_id, Some(page)).await;
+            return Ok(());
+        }
         let outcome = engine
             .answer_card(&card.id, &card.binding, &option, Surface::Telegram)
             .await
@@ -3247,15 +3255,36 @@ fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
             (0, 0)
         }
     };
+    // A number stands for a line he read: none is offered under a list the message cuts.
+    let approvable = !of_list(card) || lists_whole(card, zone.1, &text);
     text.push_str(&format!(
-        "\nRépondez avant {}. Choisissez un bouton.",
-        deadline_text(&card.expires_at, zone)
+        "\nRépondez avant {}. {}",
+        deadline_text(&card.expires_at, zone),
+        if approvable {
+            "Choisissez un bouton."
+        } else {
+            "La liste ne tient pas dans un message : choisissez dans Bosco."
+        }
     ));
     AskMessage {
         text,
         data,
-        approvable: true,
+        approvable,
     }
+}
+
+/// Whether the card has the owner pick one item of a list.
+fn of_list(card: &CardItem) -> bool {
+    card.request.get("choose").is_some()
+}
+
+/// Whether `message` holds the card's list, the last block of its display, to its end.
+fn lists_whole(card: &CardItem, zone: &dyn Zone, message: &str) -> bool {
+    let Some(mut list) = card.display.clone() else {
+        return false;
+    };
+    list.blocks.drain(..list.blocks.len().saturating_sub(1));
+    message.ends_with(&display::literal_text(&list, zone, usize::MAX))
 }
 
 /// The `sendMessage` body of an ask card.
@@ -3306,8 +3335,13 @@ fn ask_keyboard(card: &CardItem, approvable: bool) -> Vec<Vec<Value>> {
             })]
         })
         .collect();
+    if of_list(card) {
+        // The numbers of the list, a few to a row.
+        let numbers: Vec<Value> = rows.drain(..).flatten().collect();
+        rows = numbers.chunks(5).map(<[Value]>::to_vec).collect();
+    }
     rows.push(vec![json!({
-        "text": "Refuser",
+        "text": if of_list(card) { "Aucun" } else { "Refuser" },
         "callback_data": format!("ask:{}:r", card.id),
     })]);
     rows
@@ -3766,6 +3800,60 @@ mod tests {
                 "Refuser"
             ]
         );
+    }
+
+    /// A card that has the owner pick one of `count` cars, each described at length `note`.
+    fn list_card(count: usize, note: usize) -> CardItem {
+        let items: Vec<Value> = (1..=count)
+            .map(|n| json!({"title": format!("Voiture {n}"), "text": "x".repeat(note)}))
+            .collect();
+        let mut card = ask_card();
+        card.options = (1..=count).map(|n| n.to_string()).collect();
+        card.request = json!({"context": "Laquelle ?", "choose": {"items": items, "shown": items}});
+        let mut display = of_data(&json!("Laquelle ?"));
+        display.blocks.push(
+            serde_json::from_value(json!({"type": "list", "numbered": true, "items": items}))
+                .unwrap(),
+        );
+        card.display = Some(display);
+        card
+    }
+
+    #[test]
+    fn a_list_to_choose_from_is_numbered_with_one_button_per_number_and_none() {
+        let card = list_card(7, 1);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(message.approvable);
+        assert!(message.text.contains("\n1. Voiture 1"), "{}", message.text);
+        assert!(message.text.contains("\n7. Voiture 7"), "{}", message.text);
+        assert!(message.text.contains("pas un message de Bosco"));
+        let rows = ask_keyboard(&card, message.approvable);
+        let texts: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| row.iter().map(|b| b["text"].as_str().unwrap()).collect())
+            .collect();
+        assert_eq!(
+            texts,
+            [vec!["1", "2", "3", "4", "5"], vec!["6", "7"], vec!["Aucun"]]
+        );
+        assert_eq!(rows[1][1]["callback_data"], format!("ask:{}:6", card.id));
+        assert_eq!(rows[2][0]["callback_data"], format!("ask:{}:r", card.id));
+    }
+
+    // A number under a list the message cuts would choose something he never read.
+    #[test]
+    fn a_list_too_long_for_one_message_has_no_number_to_press() {
+        let card = list_card(20, 600);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(!message.approvable);
+        assert!(
+            message.text.contains("choisissez dans Bosco"),
+            "{}",
+            message.text
+        );
+        let rows = ask_keyboard(&card, message.approvable);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0]["text"], "Aucun");
     }
 
     #[test]

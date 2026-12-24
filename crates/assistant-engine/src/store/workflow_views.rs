@@ -543,6 +543,9 @@ impl Store {
                         .and_then(serde_json::Value::as_str)
                         .filter(|code| is_stable_code(code))
                         .map(str::to_owned);
+                    let nothing_found = result.as_ref().and_then(|r| r.get("found"))
+                        .and_then(serde_json::Value::as_u64) == Some(0)
+                        && definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).is_some_and(|s| s.step.pointer("/ask/choose").is_some());
                     Ok(NodeHistory {
                         node_id,
                         iteration: unsigned(row, 1)?,
@@ -550,6 +553,7 @@ impl Store {
                         usage,
                         decision,
                         failure,
+                        nothing_found,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -37,6 +37,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Notify;
 
+use super::choose;
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
@@ -368,31 +369,46 @@ impl Reading {
             }
             return;
         }
-        let Some(ty) = blocks::result_type(located.step, &outputs) else {
-            return;
-        };
-        // The engine computed this result itself: a large finite float it wrote is read back as
-        // that float, never refused like outside integer text.
-        match value::Value::from_committed_json(result, &ty) {
-            Ok(value) => {
-                if loop_step.is_some_and(|step| {
-                    blocks::all(&step["loop"]["do"])
-                        .iter()
-                        .any(|body| body["id"] == node)
-                }) {
-                    self.loop_results
-                        .entry(node.to_owned())
-                        .or_default()
-                        .insert(iteration, value);
-                } else {
-                    self.results.insert(node.to_owned(), value);
+        // The item the owner chose is read like a loop's item: as the value it is.
+        let value = if located.step.pointer("/ask/choose").is_some() {
+            // An id the language gives a meaning of its own (`now`, `dates`) keeps it.
+            let Some(value) = result
+                .get("item")
+                .and_then(|item| json_value(&json!({"item": item})))
+                .filter(|_| blocks::readable(node))
+            else {
+                return;
+            };
+            value
+        } else {
+            let Some(ty) = blocks::result_type(located.step, &outputs) else {
+                return;
+            };
+            // The engine computed this result itself: a large finite float it wrote is read back
+            // as that float, never refused like outside integer text.
+            match value::Value::from_committed_json(result, &ty) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(
+                        step = node,
+                        error = %error.message,
+                        "a committed step result does not decode; later reads of it fail their step"
+                    );
+                    return;
                 }
             }
-            Err(error) => tracing::warn!(
-                step = node,
-                error = %error.message,
-                "a committed step result does not decode; later reads of it fail their step"
-            ),
+        };
+        if loop_step.is_some_and(|step| {
+            blocks::all(&step["loop"]["do"])
+                .iter()
+                .any(|body| body["id"] == node)
+        }) {
+            self.loop_results
+                .entry(node.to_owned())
+                .or_default()
+                .insert(iteration, value);
+        } else {
+            self.results.insert(node.to_owned(), value);
         }
     }
 
@@ -921,7 +937,7 @@ fn evaluate(expression: &Value, env: &eval::Env) -> Option<Value> {
 /// An N0 expression's value, or `None` when it does not parse or evaluate. Unlike [`evaluate`],
 /// the value keeps its dates and datetimes, which [`value_to_json`] serialises to text: the
 /// worker's `source` carries a date as `YYYY-MM-DD` and a datetime as RFC 3339.
-fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
+pub(super) fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
     let expr = syntax::parse(expression.as_str()?, &syntax::Limits::default()).ok()?;
     eval::evaluate(&expr, env, &eval::Limits::default()).ok()
 }
@@ -929,7 +945,7 @@ fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
 /// An N0 value as JSON: like [`value::Value::to_json`], except a date becomes `YYYY-MM-DD` text
 /// and a datetime RFC 3339 text, the forms the engine commits a date in and the worker reads it
 /// in. `None` only for a NaN or infinite float, which the checker already refuses.
-fn value_to_json(value: &value::Value) -> Option<Value> {
+pub(super) fn value_to_json(value: &value::Value) -> Option<Value> {
     use time::format_description::well_known::Iso8601;
     Some(match value {
         value::Value::None => Value::Null,
@@ -955,21 +971,42 @@ fn value_to_json(value: &value::Value) -> Option<Value> {
 enum AskStep {
     /// A card was created (or is still pending): the run is now `waiting`, worker released.
     Waited,
-    /// The owner chose this option: continue into `on_answer[option]`.
-    Answered(String),
+    /// The owner chose this option: continue into `on_answer[option]`. With a list, the option is
+    /// the number of the item and the item comes with it, as the card froze it.
+    Answered(String, Option<Value>),
+    /// The list to choose from was empty: continue into `on_refused` without a card.
+    Nothing,
     /// The owner refused, or the card expired: continue into `on_refused`.
     Refused,
     /// The card was withdrawn: the run it asked for was cancelled.
     Cancelled,
     /// The context could not be shown: the run fails without a card.
     Failed(FinishOutcome),
+    /// The list could not be offered: the run fails without a card, saying why.
+    Code(&'static str),
     /// The claim was lost under the driver.
     Lost,
 }
 
 /// A test case's canned answer to an `ask` step: the chosen option when the step offers it, a
 /// refusal for `None`; an option the step does not offer fails the run as a card would refuse it.
-fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
+fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
+    if let Some(choose) = ask.get("choose") {
+        let items = match choose::listed(choose, env) {
+            Ok((items, _)) => items,
+            Err(code) => return AskStep::Code(code),
+        };
+        let item = choice
+            .and_then(|number| number.parse::<usize>().ok())
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| items.get(index));
+        return match (choice, item) {
+            (Some(number), Some(item)) => AskStep::Answered(number.to_owned(), Some(item.clone())),
+            (Some(_), None) => AskStep::Code(choose::UNLISTED),
+            (None, _) if items.is_empty() => AskStep::Nothing,
+            (None, _) => AskStep::Refused,
+        };
+    }
     let Some(option) = choice else {
         return AskStep::Refused;
     };
@@ -979,7 +1016,7 @@ fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
         .flatten()
         .any(|offer| offer.as_str() == Some(option));
     if offered {
-        AskStep::Answered(option.to_owned())
+        AskStep::Answered(option.to_owned(), None)
     } else {
         AskStep::Failed(FinishOutcome::Failed)
     }
@@ -1009,17 +1046,32 @@ async fn drive_ask(
     if context.to_string().len() > MAX_ASK_CONTEXT_BYTES {
         return Ok(AskStep::Failed(FinishOutcome::Failed));
     }
-    let options: Vec<String> = ask["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let mut listed = None;
+    let options: Vec<String> = match ask.get("choose") {
+        Some(choose) => match choose::listed(choose, &reading.env()) {
+            Ok((items, _)) if items.is_empty() => return Ok(AskStep::Nothing),
+            Ok((items, shown)) => {
+                let numbers = (1..=items.len()).map(|n| n.to_string()).collect();
+                listed = Some(json!({"items": items, "shown": shown}));
+                numbers
+            }
+            Err(code) => return Ok(AskStep::Code(code)),
+        },
+        None => ask["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    };
     let urgent = ask.get("urgent").and_then(Value::as_bool).unwrap_or(false);
     let mut request = json!({"context": context, "options": options});
     if urgent {
         request["urgent"] = json!(true);
+    }
+    if let Some(listed) = listed {
+        request["choose"] = listed;
     }
     let iteration = u64::try_from(at.iteration).unwrap_or_default();
     let card = NewCard {
@@ -1036,7 +1088,16 @@ async fn drive_ask(
     };
     match store.run_ask(clock, rules, token, card).await {
         Ok(crate::store::cards::AskResolved::Wait) => Ok(AskStep::Waited),
-        Ok(crate::store::cards::AskResolved::Answered(option)) => Ok(AskStep::Answered(option)),
+        Ok(crate::store::cards::AskResolved::Answered(option, request)) => {
+            // The item is read from the card, never from the list as computed now.
+            let item = option
+                .parse::<usize>()
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .and_then(|index| request.pointer(&format!("/choose/items/{index}")))
+                .cloned();
+            Ok(AskStep::Answered(option, item))
+        }
         Ok(crate::store::cards::AskResolved::Refused) => Ok(AskStep::Refused),
         Ok(crate::store::cards::AskResolved::Withdrawn) => Ok(AskStep::Cancelled),
         Err(RunError::StaleClaim) => Ok(AskStep::Lost),
@@ -1274,19 +1335,41 @@ async fn drive(
                 .as_deref()
                 .and_then(|c| c.asks.get(&at.next_node))
             {
-                Some(choice) => canned_ask(ask, choice.as_deref()),
+                Some(choice) => canned_ask(ask, choice.as_deref(), &reading.env()),
                 None => drive_ask(store, &token, &at, ask, &reading, clock.clone(), rules).await?,
             };
             match asked {
                 AskStep::Waited => return Ok(Driven::Waited),
-                AskStep::Answered(option) => {
+                AskStep::Answered(option, item) => {
+                    let arm = if item.is_some() { "chosen" } else { &option };
                     next = ask
                         .pointer("/on_answer")
                         .and_then(Value::as_object)
-                        .and_then(|answers| answers.get(&option))
+                        .and_then(|answers| answers.get(arm))
                         .and_then(blocks::first)
                         .or(next);
-                    done = Some(StepDone::result(json!({"answer": option})));
+                    let mut result = json!({"answer": option});
+                    if let Some(item) = item {
+                        result["item"] = item;
+                        reading.record(&definition, &at.next_node, at.iteration, &result);
+                    }
+                    done = Some(StepDone::result(result));
+                }
+                AskStep::Nothing => {
+                    next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
+                    done = Some(StepDone::result(json!({"found": 0})));
+                }
+                AskStep::Code(code) => {
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        code,
+                        json!({"reason": code}),
+                    )
+                    .await;
                 }
                 AskStep::Refused => {
                     next = ask.pointer("/on_refused").and_then(blocks::first).or(next);

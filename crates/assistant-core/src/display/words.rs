@@ -196,6 +196,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "next" => "prochain départ",
         "next_due_at" => "prochaine échéance",
         "node_id" => "étape",
+        "nothing_found" => "rien trouvé",
         "nodes" => "étapes",
         "occurred_at" => "survenu le",
         "occurrences" => "nombre de fois",

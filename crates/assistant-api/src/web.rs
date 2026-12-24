@@ -1659,6 +1659,9 @@ pub struct PathStep {
     /// that simply ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// This step had nothing to choose from: no question was asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nothing_found: bool,
 }
 
 /// A declared output a run wrote, with its schema-typed value.

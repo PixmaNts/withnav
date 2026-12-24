@@ -648,6 +648,23 @@ pub(crate) fn root(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extensions")
 }
 
+/// For a restored home: the source home may have sent since the backup what waits in the files of
+/// the extensions.
+pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) {
+    let Ok(all) = std::fs::read_dir(root(dirs)) else {
+        return;
+    };
+    for entry in all.flatten() {
+        let path = entry.path().join("data.sqlite");
+        if path.is_file()
+            && let Err(why) =
+                data::Data::existing(&path).and_then(|mut data| data.keep_from_telegram())
+        {
+            tracing::warn!(why, "a restored message of an extension may be sent again");
+        }
+    }
+}
+
 /// Where the data of a removed extension goes when the owner keeps it.
 fn aside(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extensions-removed")

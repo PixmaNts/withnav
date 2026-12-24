@@ -121,7 +121,9 @@ Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois p
 Un rendez-vous peut vous envoyer un message court, par exemple « Notez votre humeur » chaque jour à 18 h. La carte le dit avant que vous approuviez : quand, et au plus combien.
 
 - Il arrive sur Aujourd’hui et, si Telegram est configuré avec les notifications, dans votre conversation privée avec le bot. Il nomme l’extension, et son texte est cité.
-- Au plus un message par passage et deux par heure pour une extension, dans votre limite de messages par heure. Pendant les heures calmes, il attend ; un message non lu est remplacé par le suivant.
+- Au plus un message par passage ; un message non lu est remplacé par le suivant.
+- Sur Telegram, son texte part vers les serveurs de Telegram : deux par heure au plus pour une extension, dans votre limite par heure, après ce que Bosco a lui-même à vous dire et jamais sur la dernière place de l’heure, hors des heures calmes. Un message publié quand Telegram n’était pas configuré, ou resté plus d’un jour en attente, reste sur Aujourd’hui.
+- Il ne part plus si, entre-temps, vous l’avez lu, coupé ou mis le rendez-vous en pause, ou si une autre version est en service.
 - « Ne plus recevoir ses messages », sous le message Telegram ou dans « Gérer cette extension », la fait taire. Ses rendez-vous continuent.
 - Sur un rendez-vous en pause, « Lancer maintenant » met la page à jour sans vous écrire.
 - Si Telegram le refuse ou si la confirmation manque, il reste sur Aujourd’hui et la page de l’extension le dit. Bosco ne renvoie pas ce qui a peut-être été reçu.

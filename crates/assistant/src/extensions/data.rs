@@ -133,8 +133,10 @@ impl Data {
                    PRIMARY KEY(name, day));
                  CREATE TABLE IF NOT EXISTS _bosco_install(id TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_message(
-                   key TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL);
-                 CREATE TABLE IF NOT EXISTS _bosco_said(name TEXT PRIMARY KEY, digest TEXT NOT NULL);
+                   key TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+                   at INTEGER NOT NULL, version INTEGER NOT NULL, send INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS _bosco_said(
+                   name TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(name, digest));
                  CREATE TABLE IF NOT EXISTS _bosco_collected(
                    n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);",
             )?;
@@ -424,22 +426,24 @@ impl Data {
                     && for_him.keep
                     && let Ok(Some((title, text))) = assistant_core::extension::message(result)
                 {
-                    use sha2::Digest;
-                    let said = json!([for_him.facts, title, text]).to_string();
-                    let said = hex::encode(sha2::Sha256::digest(said.as_bytes()));
+                    let said = self.identity(name, *upto, &title, &text)?;
                     let new = self.db.execute(
-                        "INSERT INTO _bosco_said(name, digest) VALUES (?1, ?2)
-                         ON CONFLICT(name) DO UPDATE SET digest = excluded.digest
-                         WHERE digest <> excluded.digest",
+                        "INSERT OR IGNORE INTO _bosco_said(name, digest) VALUES (?1, ?2)",
                         (name, said),
+                    )?;
+                    self.db.execute(
+                        "DELETE FROM _bosco_said WHERE name = ?1 AND rowid NOT IN
+                           (SELECT rowid FROM _bosco_said WHERE name = ?1
+                            ORDER BY rowid DESC LIMIT ?2)",
+                        (name, SAID),
                     )?;
                     if new > 0 {
                         self.db
                             .execute("DELETE FROM _bosco_message WHERE name = ?1", [name])?;
                         self.db.execute(
-                            "INSERT INTO _bosco_message(key, name, title, body)
-                             VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3)",
-                            (name, title, text),
+                            "INSERT INTO _bosco_message(key, name, title, body, at, version, send)
+                             VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6)",
+                            (name, title, text, for_him.at, for_him.version, for_him.send),
                         )?;
                     }
                 }
@@ -459,19 +463,64 @@ impl Data {
         Ok(())
     }
 
-    /// The messages published and not handed to Bosco yet: key, rendez-vous, title, text.
-    pub(super) fn messages(&mut self) -> Result<Vec<[String; 4]>, String> {
+    /// What makes a message the same one: its words and the collections it was published from,
+    /// each by its number, its instant and its content. A retry or a late model publishes the same
+    /// collections again; the same words at another run have another collection, so a daily
+    /// reminder is sent every day.
+    fn identity(&self, name: &str, upto: i64, title: &str, text: &str) -> rusqlite::Result<String> {
+        use sha2::Digest;
+        let collected = self
+            .db
+            .prepare(
+                "SELECT n, at, seen FROM _bosco_collected
+                 WHERE name = ?1 AND n <= ?2 ORDER BY n",
+            )?
+            .query_map((name, upto), |row| {
+                Ok(json!([
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?
+                ]))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let said = json!([collected, title, text]).to_string();
+        Ok(hex::encode(sha2::Sha256::digest(said.as_bytes())))
+    }
+
+    /// The messages published and not handed to Bosco yet.
+    pub(super) fn messages(&mut self) -> Result<Vec<Unsent>, String> {
         let words = |error: rusqlite::Error| format!("the messages cannot be read: {error}");
         self.guarded(None).map_err(words)?;
         let mut statement = self
             .db
-            .prepare("SELECT key, name, title, body FROM _bosco_message ORDER BY rowid")
+            .prepare(
+                "SELECT key, name, title, body, at, version, send FROM _bosco_message
+                 ORDER BY rowid",
+            )
             .map_err(words)?;
         statement
             .query_map([], |row| {
-                Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+                Ok(Unsent {
+                    key: row.get(0)?,
+                    meeting: row.get(1)?,
+                    title: row.get(2)?,
+                    text: row.get(3)?,
+                    at: row.get(4)?,
+                    version: row.get(5)?,
+                    send: row.get(6)?,
+                })
             })
             .and_then(Iterator::collect)
+            .map_err(words)
+    }
+
+    /// What was published and not handed over reaches the page alone.
+    pub(super) fn keep_from_telegram(&mut self) -> Result<(), String> {
+        let words = |error: rusqlite::Error| format!("the message cannot be kept: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .execute("UPDATE _bosco_message SET send = 0", [])
+            .map(|_| ())
             .map_err(words)
     }
 
@@ -719,6 +768,8 @@ impl Data {
             "_bosco_meeting",
             "_bosco_model_call",
             "_bosco_install",
+            "_bosco_said",
+            "_bosco_message",
         ] {
             all.push_str(&format!(
                 "DELETE FROM main.{table}; INSERT INTO main.{table} SELECT * FROM present.{table};"
@@ -904,6 +955,20 @@ impl Data {
         out.push(']');
         Ok(out)
     }
+}
+
+/// How many identities of messages a rendez-vous keeps.
+const SAID: i64 = 50;
+
+/// A message published and not handed to Bosco yet.
+pub(super) struct Unsent {
+    pub key: String,
+    pub meeting: String,
+    pub title: String,
+    pub text: String,
+    pub at: i64,
+    pub version: i64,
+    pub send: bool,
 }
 
 /// Where one rendez-vous stands, as the extension's own file keeps it.

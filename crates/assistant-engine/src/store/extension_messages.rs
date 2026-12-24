@@ -16,6 +16,11 @@ pub struct Posted {
     pub meeting: String,
     pub title: String,
     pub text: String,
+    /// When the rendez-vous published it, in milliseconds, and in which version.
+    pub published: i64,
+    pub version: i64,
+    /// Telegram reached him then.
+    pub send: bool,
 }
 
 /// One message still to send on Telegram.
@@ -103,7 +108,10 @@ impl Store {
             }
             tx.execute(
                 "INSERT INTO extension_message(key, extension_id, extension_title, meeting, title,
-                   body, created_at, occurrences) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                   body, created_at, occurrences, version, telegram)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9, CASE WHEN ?10 AND EXISTS(
+                   SELECT 1 FROM extension WHERE id=?2 AND active_version=?9)
+                   THEN 'waiting' ELSE 'dropped' END)",
                 params![
                     message.key,
                     message.extension,
@@ -111,8 +119,10 @@ impl Store {
                     message.meeting,
                     message.title,
                     message.text,
-                    now,
-                    unread.map_or(1, |(_, had)| had + 1)
+                    message.published,
+                    unread.map_or(1, |(_, had)| had + 1),
+                    message.version,
+                    message.send
                 ],
             )?;
             Ok(())
@@ -182,34 +192,60 @@ impl Store {
         .map(|count| usize::try_from(count).unwrap_or(usize::MAX))
     }
 
-    /// Writes that message `id` is about to leave; `false` when it no longer waits.
+    /// Writes that message `id` is about to leave, if it may still: waiting and unread, its
+    /// extension not silenced, the version that wrote it in service (which also means the same
+    /// installation and a rendez-vous that writes) and that rendez-vous not paused. `false`
+    /// otherwise, and it waits no longer.
     pub(crate) async fn claim_message(&self, id: i64, now: i64) -> Result<bool, StoreError> {
         self.write(move |tx| {
-            Ok(tx.execute(
-                "UPDATE extension_message SET telegram='sending', sent_at=?2,
-                   attempts=attempts+1 WHERE id=?1 AND telegram='waiting'",
+            let claimed = tx.execute(
+                "UPDATE extension_message AS m SET telegram='sending', sent_at=?2,
+                   attempts=attempts+1
+                 WHERE id=?1 AND telegram='waiting' AND acknowledged_at IS NULL
+                   AND NOT EXISTS(SELECT 1 FROM extension_silenced s
+                     WHERE s.extension_id=m.extension_id)
+                   AND EXISTS(SELECT 1 FROM extension e WHERE e.id=m.extension_id
+                     AND e.state='enabled' AND e.active_version=m.version)
+                   AND NOT EXISTS(SELECT 1 FROM mission_meeting mm
+                     WHERE mm.extension_id=m.extension_id AND mm.name=m.meeting AND mm.paused=1)",
                 params![id, now],
-            )? == 1)
+            )? == 1;
+            if !claimed {
+                tx.execute(
+                    "UPDATE extension_message SET telegram='dropped'
+                     WHERE id=?1 AND telegram='waiting'",
+                    [id],
+                )?;
+            }
+            Ok(claimed)
         })
         .await
     }
 
     pub(crate) async fn message_came_to(&self, id: i64, came: Sending) -> Result<(), StoreError> {
         self.write(move |tx| {
-            let state = match came {
-                Sending::Sent => "'sent', sent_at=sent_at",
-                Sending::Unknown => "'failed', sent_at=sent_at",
-                Sending::Dropped => "'dropped', sent_at=NULL",
-                Sending::Again => {
-                    "CASE WHEN attempts < ?2 THEN 'waiting' ELSE 'failed' END, sent_at=NULL"
-                }
+            match came {
+                Sending::Sent => tx.execute(
+                    "UPDATE extension_message SET telegram='sent' WHERE id=?1",
+                    [id],
+                )?,
+                Sending::Unknown => tx.execute(
+                    "UPDATE extension_message SET telegram='failed' WHERE id=?1",
+                    [id],
+                )?,
+                Sending::Dropped => tx.execute(
+                    "UPDATE extension_message SET telegram='dropped' WHERE id=?1",
+                    [id],
+                )?,
+                Sending::Again => tx.execute(
+                    "UPDATE extension_message AS m SET sent_at=NULL, telegram=CASE
+                       WHEN EXISTS(SELECT 1 FROM extension_silenced s
+                         WHERE s.extension_id=m.extension_id) THEN 'dropped'
+                       WHEN attempts < ?2 THEN 'waiting' ELSE 'failed' END
+                     WHERE id=?1",
+                    params![id, ATTEMPTS],
+                )?,
             };
-            let sql = format!("UPDATE extension_message SET telegram={state} WHERE id=?1");
-            if matches!(came, Sending::Again) {
-                tx.execute(&sql, params![id, ATTEMPTS])?;
-            } else {
-                tx.execute(&sql, [id])?;
-            }
             Ok(())
         })
         .await

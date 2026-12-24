@@ -278,13 +278,18 @@ pub fn abilities(
     .into_iter()
     .filter_map(|(is, words)| is.then_some(words))
     .collect();
-    if !outside.is_empty() && !private.is_empty() {
+    // A message leaves for Telegram's servers, though the program itself reaches nothing.
+    let mut ways = outside.clone();
+    if manifest.meetings.iter().any(|meeting| meeting.writes) {
+        ways.push("Telegram".to_owned());
+    }
+    if !ways.is_empty() && !private.is_empty() {
         say(
             "risk",
             format!(
                 "Elle {} et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers {}.",
                 private.join(", "),
-                outside.join(", ")
+                ways.join(", ")
             ),
             true,
         );
@@ -315,7 +320,7 @@ pub fn abilities(
             say(
                 "message",
                 format!(
-                    "Peut vous écrire quand « {} » passe ({}) : au plus un message par passage, et {} par heure pour toute l’extension. Sur Aujourd’hui, et sur Telegram s’il est configuré, hors des heures calmes.",
+                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs : {} par heure au plus, hors des heures calmes.",
                     meeting.title,
                     meeting.when.words(),
                     meeting::MESSAGES_AN_HOUR

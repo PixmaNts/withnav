@@ -1033,10 +1033,12 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   without `after`. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
 - A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): kept in the
-  extension's file (`_bosco_message`, `_bosco_said`) in the publication's transaction, then handed to
+  extension's file (`_bosco_message`; `_bosco_said`, the identities: words and collections published) in
+  the publication's transaction, both Bosco's records that data brought back does not roll back, then handed to
   `engine.db` (`extension_message`, migration 37) under its key, again after a stop. The page reads it with
   the reminders' notices; `telegram/messages.rs` sends it, marked before it leaves, within the hourly budget
-  of the automatic messages and 2 per extension, after the quiet hours. `extension_silenced` outlives versions.
+  of the automatic messages (never its last place) and 2 per extension, outside the quiet hours; the claim
+  checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
 - A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
   before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
   that builds a host itself keeps the four.

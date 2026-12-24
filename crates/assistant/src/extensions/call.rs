@@ -133,8 +133,11 @@ pub(super) enum Then {
 pub(super) struct ForHim {
     /// `false` on a trial and on a paused rendez-vous: the message is checked, never kept.
     pub keep: bool,
-    /// Digest of what `after` was given: the same message on the same facts is not sent again.
-    pub facts: String,
+    /// Telegram reached him when it was published: one set up later does not send it.
+    pub send: bool,
+    /// The version whose rendez-vous wrote it, and when, in milliseconds.
+    pub version: i64,
+    pub at: i64,
 }
 
 impl Writes {

@@ -568,7 +568,9 @@ impl Extensions {
         let message = run.meeting.writes.then(|| ForHim {
             // A paused one « Lancer maintenant » runs publishes and writes nothing to him.
             keep: !run.trial && !self.paused(&run.version.id, &name),
-            facts: args["seen"].to_string(),
+            send: crate::telegram::reaches_him(&self.dirs.config_dir),
+            version: run.version.version,
+            at: self.engine.current_time_ms(),
         });
         let then = Then::Publish {
             name: name.clone(),
@@ -784,14 +786,18 @@ impl Extensions {
             let waiting = blocking(move || Data::existing(&read)?.messages())
                 .await
                 .map_err(|_| "the reading stopped".to_owned())??;
-            for [key, meeting, title, text] in waiting {
+            for message in waiting {
+                let key = message.key;
                 let posted = Posted {
                     key: key.clone(),
                     extension: id.to_owned(),
                     extension_title: version.manifest.title.clone(),
-                    meeting,
-                    title,
-                    text,
+                    meeting: message.meeting,
+                    title: message.title,
+                    text: message.text,
+                    published: message.at,
+                    version: message.version,
+                    send: message.send,
                 };
                 let posted = self.engine.post_message(posted).await;
                 posted.map_err(|error| error.to_string())?;

@@ -9,6 +9,8 @@ CREATE TABLE extension_message (
     extension_id TEXT NOT NULL,
     extension_title TEXT NOT NULL,
     meeting TEXT NOT NULL,
+    -- The version whose rendez-vous wrote it: once another serves, it is not sent.
+    version INTEGER NOT NULL,
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     created_at INTEGER NOT NULL,

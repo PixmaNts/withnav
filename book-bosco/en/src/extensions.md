@@ -117,7 +117,9 @@ While it is writing the extension, the trials ask a model at most ten times a da
 A rendez-vous may send you one short message, for example a reminder to note your mood each day at 18:00. The card says so before you approve: when, and at most how often.
 
 - It arrives on Aujourd’hui and, if Telegram is set up with notifications, in your private chat with the bot. It names the extension, and its text is quoted.
-- At most one message per run and two an hour for one extension, within your limit of messages per hour. During quiet hours it waits; an unread one is replaced by the next.
+- At most one message per run; an unread one is replaced by the next.
+- On Telegram, its text goes to Telegram’s servers: at most two an hour for one extension, within your limit per hour, after what Bosco itself has to tell you and never in the last place of the hour, outside quiet hours. A message published while Telegram was not set up, or left waiting for more than a day, stays on Aujourd’hui.
+- It no longer leaves if meanwhile you have read it, silenced it or paused the rendez-vous, or another version is in service.
 - « Ne plus recevoir ses messages » (stop its messages), under the Telegram message or in « Gérer cette extension », silences it. Its rendez-vous go on.
 - On a paused rendez-vous, « Lancer maintenant » updates the page without writing to you.
 - If Telegram refuses it or no confirmation comes back, it stays on Aujourd’hui and the extension’s page says so. Bosco does not resend what may have arrived.

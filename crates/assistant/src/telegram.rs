@@ -1007,9 +1007,9 @@ impl TelegramChannel {
                 }
             }
             self.inner.notify().await;
-            self.inner.send_messages().await;
             self.inner.digest().await;
             self.inner.announce_asks().await;
+            self.inner.send_messages().await;
         }
     }
 
@@ -1023,9 +1023,9 @@ impl TelegramChannel {
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
         self.inner.notify().await;
-        self.inner.send_messages().await;
         self.inner.digest().await;
         self.inner.announce_asks().await;
+        self.inner.send_messages().await;
         Ok(handled)
     }
 

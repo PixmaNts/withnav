@@ -51,6 +51,7 @@
 //! when notifications were first switched on is never announced.
 
 mod admin;
+mod media;
 mod messages;
 
 pub(crate) use messages::reaches_him;
@@ -80,10 +81,10 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::task::JoinSet;
-use withnav_harness::session::SessionId;
+use withnav_harness::session::{Service, SessionId};
 
 use crate::host::HostError;
-use crate::persona_host::{HostCore, OwnerText, PersonaHost};
+use crate::persona_host::{HostCore, OwnerText, PersonaHost, PersonaReply};
 use crate::personas::Persona;
 
 /// The opt-in file, in the assistant's configuration directory.
@@ -613,6 +614,10 @@ struct State {
     /// Tasks as the last digest saw them: state, revision and board-start generation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     digest_tasks: BTreeMap<String, DigestTaskMark>,
+    /// The places whose photo or file is being received, with their chat and topic: what a stop
+    /// interrupts is told at the next start.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    receiving: BTreeMap<String, (i64, Option<i64>)>,
     /// Workflow states as the last digest saw them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     digest_workflows: BTreeMap<String, String>,
@@ -710,12 +715,26 @@ struct Place {
     target: Target,
 }
 
-/// The owner's text in one place, and when it was sent.
+/// What the owner sent in one place, and when.
 #[derive(Debug)]
 struct Incoming {
     place: Place,
-    text: String,
+    said: Said,
     sent: SystemTime,
+}
+
+#[derive(Debug)]
+enum Said {
+    Text(String),
+    Other(media::Item),
+}
+
+/// Why a place's conversation takes no message now.
+enum Blocked {
+    NotRunning,
+    Paused,
+    Waiting,
+    Running,
 }
 
 /// One thing the owner is told about: a stable key, so it is told once, and its line.
@@ -787,6 +806,10 @@ struct Inner {
     busy: Arc<Mutex<HashSet<String>>>,
     /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    /// How long one file may take to arrive.
+    download_timeout: Duration,
+    /// Shared with the channel that replaces this one, which may read the rest of an album.
+    albums: Arc<Mutex<media::Albums>>,
 }
 
 /// Why one Bot API call failed; never holding the token.
@@ -952,6 +975,8 @@ impl PersonaHost {
                 io: Arc::default(),
                 busy: Arc::default(),
                 now: Arc::new(SystemTime::now),
+                download_timeout: Duration::from_secs(30),
+                albums: Arc::default(),
             }),
         }))
     }
@@ -982,6 +1007,16 @@ impl TelegramChannel {
     pub fn with_clock(mut self, now: Arc<dyn Fn() -> SystemTime + Send + Sync>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.now = now;
+        }
+        self
+    }
+
+    /// Shortens how long one file may take to arrive (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_download_timeout(mut self, timeout: Duration) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.download_timeout = timeout;
         }
         self
     }
@@ -1024,6 +1059,7 @@ impl TelegramChannel {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.io = Arc::clone(&former.inner.io);
             inner.busy = Arc::clone(&former.inner.busy);
+            inner.albums = Arc::clone(&former.inner.albums);
         }
     }
 
@@ -1130,6 +1166,9 @@ impl Inner {
             self.update_state(|state| state.offset = Some(next))?;
             return Ok(0);
         };
+        if let Err(error) = self.tell_lost().await {
+            tracing::warn!(%error, "a lost Telegram message was not told");
+        }
         let mut handled = 0;
         for update in self.updates(Some(offset), self.poll).await? {
             let Some(id) = update_id(&update) else {
@@ -1196,7 +1235,7 @@ impl Inner {
         let from = message.get("from")?;
         let person =
             from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
-        if !person || relayed(message) {
+        if !person {
             return None;
         }
         let chat_id = chat["id"].as_i64()?;
@@ -1241,16 +1280,31 @@ impl Inner {
         } else {
             return None;
         };
-        let text = message.get("text")?.as_str()?.trim().to_owned();
+        let said = match message.get("text") {
+            // Text he did not write there himself is not his word, and is not answered.
+            Some(_) if relayed(message) => return None,
+            Some(text) => {
+                let text = text.as_str()?.trim().to_owned();
+                if text.is_empty() {
+                    return None;
+                }
+                Said::Text(text)
+            }
+            None => Said::Other(media::item(message, relayed(message))?),
+        };
         let sent = SystemTime::UNIX_EPOCH + Duration::from_secs(message.get("date")?.as_u64()?);
-        (!text.is_empty()).then_some(Incoming { place, text, sent })
+        Some(Incoming { place, said, sent })
     }
 
     /// Starts the job that answers `message`: its turn when the place is free, else the
     /// explanation that it is not. The place is claimed here, before the job runs, so two
     /// messages of one batch never run two turns in one conversation.
     fn dispatch(self: &Arc<Self>, message: Incoming, jobs: &mut JoinSet<()>) {
-        let Incoming { place, text, .. } = message;
+        let Incoming { place, said, .. } = message;
+        let text = match said {
+            Said::Text(text) => text,
+            Said::Other(item) => return self.dispatch_media(place, item, jobs),
+        };
         let this = Arc::clone(self);
         let claimed = self
             .busy
@@ -1280,17 +1334,19 @@ impl Inner {
         });
     }
 
-    async fn handle(&self, place: &Place, text: String) -> Result<(), ChannelError> {
-        let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
-        let host = PersonaHost::from_core(core);
+    /// The place's persona service and the conversation Telegram continues there, unless the
+    /// conversation takes no message now.
+    async fn free(
+        &self,
+        host: &PersonaHost,
+        place: &Place,
+    ) -> Result<Result<(Service, Option<SessionId>), Blocked>, ChannelError> {
         let persona = &place.persona;
         // The channel keeps the topics it started with: one may name a persona deleted since,
         // whose service only ends with the process.
         let served = host.roster().persona(persona.id()).is_some();
         let Some(service) = host.service(persona).filter(|_| served) else {
-            return self
-                .send(&place.target, "Not delivered: this persona is not running.")
-                .await;
+            return Ok(Err(Blocked::NotRunning));
         };
         // A thread belongs to the persona that started it: a topic pointed at another persona
         // since starts afresh.
@@ -1300,59 +1356,92 @@ impl Inner {
             .get(&place.key)
             .filter(|thread| thread.persona == persona.id())
             .and_then(|thread| thread.session.parse::<SessionId>().ok());
-        if is_new(&text) {
-            if let Some(id) = thread {
-                // Stopped, not deleted: it stays in the web app's history, where it can go on.
-                let _ = service.close_session(id).await;
-            }
-            self.update_state(|state| {
-                state.threads.remove(&place.key);
-            })?;
-            return self
-                .send(
-                    &place.target,
-                    "Conversation closed. It stays in the web app, where it can continue. Your \
-                     next message here starts a new one.",
-                )
-                .await;
-        }
         if matches!(host.core().engine.paused_personas(), Ok(paused) if paused.contains(persona.id()))
         {
-            let why = crate::persona_lifecycle::PAUSED;
-            return self
-                .send(&place.target, &format!("Not delivered: {why}."))
-                .await;
+            return Ok(Err(Blocked::Paused));
         }
         if let Some(id) = thread
             && let Ok(summary) = service.session_summary(id).await
-            && matches!(summary.actor_state.as_str(), "waiting" | "running")
         {
-            let why = if summary.actor_state == "waiting" {
-                format!(
-                    "the {persona} conversation waits for your answer to a permission card or a \
-                     question. Open it in the web app, answer there (approve or refuse), then \
-                     write again here. Nothing written here answers a card"
-                )
-            } else {
-                format!(
-                    "the {persona} conversation is still working on an earlier turn. Its answer \
-                     will be in the web app; write again here once it is done"
-                )
-            };
-            return self
-                .send(&place.target, &format!("Not delivered: {why}."))
-                .await;
+            match summary.actor_state.as_str() {
+                "waiting" => return Ok(Err(Blocked::Waiting)),
+                "running" => return Ok(Err(Blocked::Running)),
+                _ => {}
+            }
         }
+        Ok(Ok((service, thread)))
+    }
+
+    /// Closes the place's conversation: the next message starts another.
+    async fn close_thread(&self, host: &PersonaHost, place: &Place) -> Result<(), ChannelError> {
+        let thread = self.load()?.threads.get(&place.key).cloned();
+        if let (Some(service), Some(thread)) = (host.service(&place.persona), thread)
+            && thread.persona == place.persona.id()
+            && let Ok(id) = thread.session.parse::<SessionId>()
+        {
+            // Stopped, not deleted: it stays in the web app's history, where it can go on.
+            let _ = service.close_session(id).await;
+        }
+        self.update_state(|state| {
+            state.threads.remove(&place.key);
+        })?;
+        self.send(
+            &place.target,
+            "Conversation closed. It stays in the web app, where it can continue. Your \
+             next message here starts a new one.",
+        )
+        .await
+    }
+
+    async fn handle(&self, place: &Place, text: String) -> Result<(), ChannelError> {
+        let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
+        let host = PersonaHost::from_core(core);
+        let persona = &place.persona;
+        // `/new` closes even a conversation that waits or works.
+        let served = host.roster().persona(persona.id()).is_some();
+        if is_new(&text) && served && host.service(persona).is_some() {
+            return self.close_thread(&host, place).await;
+        }
+        let thread = match self.free(&host, place).await? {
+            Ok((_, thread)) => thread,
+            Err(blocked) => {
+                let why = match blocked {
+                    Blocked::NotRunning => "this persona is not running".to_owned(),
+                    Blocked::Paused => crate::persona_lifecycle::PAUSED.to_owned(),
+                    Blocked::Waiting => format!(
+                        "the {persona} conversation waits for your answer to a permission card or \
+                         a question. Open it in the web app, answer there (approve or refuse), then \
+                         write again here. Nothing written here answers a card"
+                    ),
+                    Blocked::Running => format!(
+                        "the {persona} conversation is still working on an earlier turn. Its answer \
+                         will be in the web app; write again here once it is done"
+                    ),
+                };
+                return self
+                    .send(&place.target, &format!("Not delivered: {why}."))
+                    .await;
+            }
+        };
         let reply = host
             .converse(persona, thread, &OwnerText::authenticated(text), TURN)
             .await;
+        self.answer(place, reply).await
+    }
+
+    /// Records the place's conversation and sends the persona's answer.
+    async fn answer(
+        &self,
+        place: &Place,
+        reply: Result<PersonaReply, HostError>,
+    ) -> Result<(), ChannelError> {
         let answer = match reply {
             Ok(reply) => {
                 self.update_state(|state| {
                     state.threads.insert(
                         place.key.clone(),
                         Thread {
-                            persona: persona.id().to_owned(),
+                            persona: place.persona.id().to_owned(),
                             session: reply.session_id.to_string(),
                         },
                     );
@@ -3673,6 +3762,8 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            download_timeout: Duration::from_secs(30),
+            albums: Arc::default(),
         };
         let state = inner.load().unwrap();
         assert_eq!(state.offset, Some(4));
@@ -3851,6 +3942,8 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            download_timeout: Duration::from_secs(30),
+            albums: Arc::default(),
         };
         assert!(inner.engine.set(engine.clone()).is_ok());
         /// A home whose data always follows, so that only the button can hold the approval.
@@ -4172,6 +4265,8 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            download_timeout: Duration::from_secs(30),
+            albums: Arc::default(),
         };
         let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
         assert!(inner.callback_is_owners(&callback(7, 7, false)));
@@ -4297,6 +4392,8 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            download_timeout: Duration::from_secs(30),
+            albums: Arc::default(),
         }
     }
 

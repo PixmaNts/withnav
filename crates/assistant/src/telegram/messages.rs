@@ -116,6 +116,8 @@ pub(crate) async fn test_channel(
         io: Default::default(),
         busy: Default::default(),
         now,
+        download_timeout: Duration::from_secs(30),
+        albums: Default::default(),
     });
     Box::new(move || {
         let inner = std::sync::Arc::clone(&inner);
@@ -153,6 +155,8 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
         io: Default::default(),
         busy: Default::default(),
         now: std::sync::Arc::new(SystemTime::now),
+        download_timeout: Duration::from_secs(30),
+        albums: Default::default(),
     };
     let callback = json!({"id": "q", "from": {"id": 7}, "message": {"chat": {"id": 7}, "message_id": 1}, "data": format!("{SILENCE}{extension}")});
     inner.handle_callback(&callback).await.unwrap();

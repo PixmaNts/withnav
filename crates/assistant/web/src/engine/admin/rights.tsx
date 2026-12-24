@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import { FoldSummary, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
-import { getRights, withdrawRule, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
+import { getRights, withdrawRule, withdrawWaiver, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
 import { toolWords } from "../workflow-tool-text"
 import { dateLabel, describe } from "./shared"
 
@@ -249,6 +249,22 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
                 ))}
               </ul>
             </section>
+          )}
+          <h2 className="m-0 font-heading text-lead font-semibold">Boutons qui envoient sans demander</h2>
+          {rights.extensions.length === 0 && <p className="m-0 text-muted-foreground">Aucun : chaque bouton qui agit à l’extérieur vous demande avant d’envoyer.</p>}
+          {rights.extensions.length > 0 && (
+            <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
+              {rights.extensions.map((item) => {
+                const id = `waiver-${item.id}`
+                return (
+                  <Right key={id} {...controls(id)} confirm={() => void run(() => withdrawWaiver(item.id), "Droit retiré : ce bouton vous demandera de nouveau.")}
+                    label={`Retirer « Ne plus demander » au bouton ${item.button} de ${item.title}`}
+                    title={<>{item.title} : bouton « {item.button} », vers {item.target}</>}
+                    facts={<>Coché « Ne plus demander » le {when(item.granted_at)}.</>}
+                    warning={<p className="m-0">Au prochain appui, ce bouton montrera de nouveau ce qu’il veut envoyer. Ce qui est déjà parti n’est pas annulé.</p>} />
+                )
+              })}
+            </ul>
           )}
           {withdrawn.length > 0 && (
             <details>

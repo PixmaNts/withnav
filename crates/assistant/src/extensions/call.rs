@@ -9,6 +9,7 @@ use assistant_core::extension::Manifest;
 use assistant_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
 use serde_json::{Map, Value, json};
 
+use super::acting::Record;
 use super::data::{Data, Mode};
 use super::handover;
 
@@ -62,6 +63,14 @@ pub(super) type Outside = Result<String, (Raise, String)>;
 pub(super) trait World {
     fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside;
     fn tool(&mut self, name: &str, args: Map<String, Value>, until: Instant) -> Outside;
+    /// The call must end here, nothing of it kept: the owner is asked before something leaves.
+    fn halted(&self) -> bool {
+        false
+    }
+    /// The program ran to its end without sending what the owner agreed to: nothing is kept.
+    fn missed(&self) -> bool {
+        false
+    }
 }
 
 /// Nobody answers: what a view says before anything was ever read.
@@ -169,6 +178,8 @@ pub(super) struct Done {
     pub withheld: Vec<String>,
     /// The sites and tools that did not answer, by name, even those the program caught.
     pub silent: Vec<String>,
+    /// What the press wants to send and the owner has not agreed to yet.
+    pub asked: Option<Record>,
 }
 
 /// What the owner reads when a source did not answer.
@@ -184,6 +195,7 @@ impl Done {
             refused: Vec::new(),
             withheld: Vec::new(),
             silent: Vec::new(),
+            asked: None,
         }
     }
 }
@@ -219,7 +231,7 @@ impl Host<'_> {
             "tool" => self.tool(ask),
             other => Err((Raise::Type, format!("{other} is not a function of Bosco"))),
         };
-        if self.data.ended().is_some() {
+        if self.data.ended().is_some() || self.world.halted() {
             return None;
         }
         Some(match answer {
@@ -468,6 +480,10 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
     {
         *trouble = silence(&silent);
     }
+    let result = match result {
+        Ok(_) if world.missed() => Err("Rien n’a été envoyé ni enregistré : le bouton n’a pas pu envoyer ce que vous aviez lu. Regardez la page, puis recommencez.".to_owned()),
+        result => result,
+    };
     let result = match (result, writes.as_ref()) {
         (Ok(value), Some(writes)) => data
             .commit(writes, &value, call.now, &call.root)
@@ -482,5 +498,6 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         refused,
         withheld: Vec::new(),
         silent,
+        asked: None,
     }
 }

@@ -325,3 +325,39 @@ pub struct ExtensionCard {
     pub evidence: Evidence,
     pub files: Vec<FileChange>,
 }
+
+/// What a button is about to send outside, asked before it leaves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendAsk {
+    /// Names this question: the answer holds for it alone.
+    pub id: String,
+    pub extension: String,
+    pub button: String,
+    /// Where it goes, in the owner's words.
+    pub target: String,
+    /// Everything that leaves.
+    pub fields: Vec<SendField>,
+    /// His answer to the question before could not serve: nothing left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendField {
+    pub name: String,
+    pub value: String,
+    /// The value is not a text: it is written as JSON.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub data: bool,
+}
+
+/// A button that sends without asking, by the owner's word.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionWaiver {
+    pub id: i64,
+    pub extension_id: String,
+    pub title: String,
+    pub button: String,
+    pub target: String,
+    pub granted_at: i64,
+}

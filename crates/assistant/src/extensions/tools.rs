@@ -774,7 +774,7 @@ impl ExtensionTool {
         let call = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
         let how = (call, None, held);
         let done = extensions
-            .run_real(&draft, name, with, how, path, Some(&state))
+            .run_real(&draft, name, with, how, path, Some(&state), None)
             .await;
         if !blank && done.result.is_err() && had.made_up != state.made_up {
             // Nothing of a failed call is kept, so nothing typed is there. Read again: the call
@@ -998,8 +998,15 @@ impl ExtensionTool {
             ));
         }
         let call = super::token();
-        let pressed =
-            extensions.pressed(id, name, &with, &call, running.version, From::Conversation);
+        let pressed = extensions.pressed(
+            id,
+            name,
+            &with,
+            &call,
+            running.version,
+            From::Conversation,
+            None,
+        );
         match pressed.await? {
             Pressed::Said(text) => Ok(if text.is_empty() {
                 "Done.".to_owned()
@@ -1007,6 +1014,11 @@ impl ExtensionTool {
                 text
             }),
             Pressed::Shown(display) => Ok(as_text(&display)),
+            // Neither happens: a conversation sends nothing outside.
+            Pressed::Ask(_) | Pressed::Sent { .. } => {
+                Err("only the owner's press sends it".to_owned())
+            }
+            Pressed::Warned(text) => Ok(text),
         }
     }
 }

@@ -856,8 +856,15 @@ async fn a_tool_that_acts_runs_only_on_the_owners_press() {
         assert_eq!(calls().await, 0, "a trial: {name}");
     }
 
-    let (status, said) = talk.bosco.press("ring", json!({}), "press-0001").await;
-    assert_eq!((status, said), (200, json!({"said": "Envoyé"})));
+    let (_, said) = talk.bosco.press("ring", json!({}), "press-0001").await;
+    assert_eq!(calls().await, 0, "asked first: {said}");
+    let agree = json!({"tool": "ring", "call": "press-0001", "version": 1,
+        "agree": {"question": said["ask"]["id"], "send": true}});
+    let (status, said) = talk
+        .bosco
+        .post("/api/v1/extensions/notes/press", agree.to_string())
+        .await;
+    assert_eq!((status, &said["said"]), (200, &json!("Envoyé")));
     assert_eq!(calls().await, 1);
 }
 
@@ -1371,3 +1378,6 @@ async fn a_rendez_vous_never_calls_a_tool_that_acts() {
 
 #[path = "host_extension_files/mod.rs"]
 mod files;
+
+#[path = "host_extension_acting/mod.rs"]
+mod acting;

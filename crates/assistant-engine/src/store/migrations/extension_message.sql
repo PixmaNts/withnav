@@ -1,4 +1,4 @@
--- Registered migration 36; never edit it, add a new migration instead.
+-- Registered migration 37; never edit it, add a new migration instead.
 -- What a rendez-vous of an extension tells the owner: read on the page like a reminder, and sent
 -- on Telegram at most once. `key` names it in the extension's own file, so handing it over twice
 -- after a stop writes one row. `telegram` is what became of the send: written 'sending' before the

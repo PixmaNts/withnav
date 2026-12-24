@@ -48,7 +48,7 @@ Cette information ne vaut que pour ce persona. Ce que Bosco apprend de vos conve
 2. Trouvez la ligne et cliquez sur « Retirer ».
 3. Lisez ce qui cessera de marcher, puis cliquez sur « Confirmer le retrait ».
 
-Cet écran liste ce que vous avez accordé en plus des cases cochées : les règles enregistrées avec un bouton `Always`, et les droits des workflows.
+Cet écran liste ce que vous avez accordé en plus des cases cochées : les règles enregistrées avec un bouton `Always`, les droits des workflows, et les [boutons d’extension qui envoient sans demander](extensions.md#les-boutons-qui-agissent-à-lextérieur).
 
 ## Enregistrer un secret
 

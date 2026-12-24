@@ -10,7 +10,8 @@ import { createTask } from "../engine/api"
 import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
 import { AddTask, Ask, why, type Question } from "./ask"
-import { openView, picturesOf, pressTool, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type ViewShown } from "./client"
+import { openView, picturesOf, pressTool, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type SendAsk, type ViewShown } from "./client"
+import { Send } from "./send"
 import { Reason, whenFr } from "./words"
 
 /** `#page/<extension>/<view>`, and after a touch `?<inputs>`: a screen survives a reload and the back button works. */
@@ -26,7 +27,9 @@ export class Guard extends Component<{ children: ReactNode }, { failed: boolean 
   render() { return this.state.failed ? <Callout tone="bad" title="Cette partie n’a pas pu être dessinée">Le reste de l’écran n’est pas touché.</Callout> : this.props.children }
 }
 
-type Note = { bad?: boolean; text?: string } & Pick<Pressed, "display">
+type Note = { bad?: boolean; text?: string } & Pick<Pressed, "display" | "sent">
+/** A press that waits for his word, with what it was made with. */
+type Sending = { ask: SendAsk; call: string; tool: string; values: With; version: number }
 
 /** The age from which a view left open is read again. */
 const STALE_MS = 15 * 60_000
@@ -42,6 +45,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [note, setNote] = useState<Note | null>(null)
   const [question, setQuestion] = useState<Question | null>(null)
   const [task, setTask] = useState<Press["task"]>()
+  const [sending, setSending] = useState<Sending | null>(null)
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
   const bar = of.views.some((v) => v.name === view && v.place === "bar")
@@ -90,11 +94,20 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   }, [load])
 
   // A dialog that stayed open over a change of version still belongs to the page it was opened from.
-  const call = async (tool: string, values: With, version = shown?.version ?? 0) => {
-    const done = await pressTool(of.id, tool, values, version)
+  const came = async (done: Pressed, tool: string, values: With, version: number) => {
     setQuestion(null)
-    setNote(done.display ? { display: done.display } : done.said ? { text: done.said } : null)
-    await load()
+    setSending(done.ask ? { ask: done.ask, call: done.call, tool, values, version } : null)
+    const answered = done.display ? { display: done.display } : done.said ? { text: done.said } : null
+    setNote(done.warn ? { bad: true, text: done.warn } : done.sent ? { sent: done.sent, ...answered } : answered)
+    if (!done.ask) await load()
+  }
+  const call = async (tool: string, values: With, version = shown?.version ?? 0) => came(await pressTool(of.id, tool, values, version), tool, values, version)
+  const answer = async ({ call, tool, values, version }: Sending, send: boolean, never: boolean, question: string) => {
+    const reply = () => pressTool(of.id, tool, values, version, { call, agree: { question, send, never } })
+    if (send) return came(await reply(), tool, values, version)
+    // Nothing left and nothing will: the dialog closes whether Bosco hears of it or not, and the question expires.
+    setQuestion(null); setSending(null)
+    await reply().catch(() => {})
   }
   const press = async (button: Press, about?: string) => {
     setNote(null)
@@ -114,8 +127,10 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const acts: Acts = { press: (button, about) => void press(button, about), open: (target: Open) => { location.hash = pageHref(of.id, target.view, target.with) } }
   const drop = of.drops[0]
   const display = shown?.display
-  // A card with nothing to say is not there; one that could not be read always says so.
-  if (!page && shown && !display && !shown.error && !error) return null
+  // A card with nothing to say is not there; one that could not be read always says so, and one that Bosco has
+  // something to say or ask on stays: the button that emptied it took his warning with it (review of 2026-12-24).
+  const held = note?.bad || note?.sent || sending || question
+  if (!page && shown && !display && !shown.error && !error && !held) return null
   const title = display?.title ?? of.views.find((v) => v.name === view)?.title ?? of.title
   const again = (
     <Button variant="ghost" size="sm" disabled={busy} aria-label={`Actualiser ${title}`} onClick={() => { setNote(null); void load(true) }}>
@@ -126,15 +141,30 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     <>
       {error && <Callout tone="bad" title="Cette page n’a pas pu être lue"><Reason text={error} /></Callout>}
       {shown?.error && <Callout tone="warn" title={display ? `Lecture impossible à l’instant : vous voyez l’état de ${whenFr(shown.at)}` : "Lecture impossible"}><Reason text={shown.error} /></Callout>}
-      {note?.display && <div role="status" className="rounded-lg border bg-muted/40 p-3"><DisplayView display={note.display} images={picturesOf(note.display)} acts={acts} fold={ON_TODAY} /></div>}
-      {note?.text && <div role={note.bad ? "alert" : "status"} className={cn("rounded-lg border px-3 py-2 whitespace-pre-line [overflow-wrap:anywhere]", note.bad ? "border-destructive/50 bg-destructive/6" : "border-ok/40 bg-ok/8")}>{note.bad ? <Reason text={note.text} /> : typo(note.text)}</div>}
+      {note?.sent ? (
+        <>
+          <p role="status" className="m-0 font-medium [overflow-wrap:anywhere]">{note.sent}</p>
+          {(note.display || note.text) && (
+            <div role="group" aria-label={`Réponse de l’extension ${of.title}`} className="flex flex-col gap-1.5 rounded-lg border bg-muted/40 p-3">
+              <p className="m-0 text-meta text-muted-foreground">Réponse de l’extension {of.title}</p>
+              {note.display ? <DisplayView display={note.display} images={picturesOf(note.display)} acts={acts} fold={ON_TODAY} /> : <p className="m-0 whitespace-pre-line [overflow-wrap:anywhere]">{typo(note.text!)}</p>}
+            </div>
+          )}
+        </>
+      ) : <>
+        {note?.display && <div role="status" className="rounded-lg border bg-muted/40 p-3"><DisplayView display={note.display} images={picturesOf(note.display)} acts={acts} fold={ON_TODAY} /></div>}
+        {note?.text && <div role={note.bad ? "alert" : "status"} className={cn("rounded-lg border px-3 py-2 whitespace-pre-line [overflow-wrap:anywhere]", note.bad ? "border-destructive/50 bg-destructive/6" : "border-ok/40 bg-ok/8")}>{note.bad ? <Reason text={note.text} /> : typo(note.text)}</div>}
+      </>}
       {!shown && !error && <Loading rows={2} label="Lecture" />}
     </>
   )
   const drawn = display && display.blocks.length > 0 && <DisplayView bare display={display} images={picturesOf(display)} acts={acts} fold={page ? undefined : ON_TODAY} />
   // The buttons of the whole view stand with its title: they are what it is for.
   const buttons = display?.do && <Buttons main={page} all={display.do} acts={acts} />
-  const dialog = question ? <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values, question.version)} />
+  // A new question draws a new dialog: the box he ticked belongs to the one before.
+  const dialog = sending ? <Send key={sending.ask.id} ask={sending.ask} answer={(send, never, question) => answer(sending, send, never, question)}
+      close={() => { setSending(null); setNote({ bad: true, text: "Résultat inconnu : la réponse de Bosco s’est perdue. Regardez à l’arrivée avant de recommencer." }) }} />
+    : question ? <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values, question.version)} />
     : task && <AddTask task={task} close={() => setTask(undefined)} add={() => add(task)} />
   if (!page) return (
     <Tile>

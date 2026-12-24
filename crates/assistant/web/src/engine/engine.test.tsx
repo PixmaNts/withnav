@@ -547,9 +547,9 @@ describe("engine host", () => {
     await open("conversation/coordinator/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
     await act(async () => {
-      pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "tools_changed", ok: true, data: { added: ["mcp__searxng__search"], removed: ["write", "edit"] } }))
+      pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "tools_changed", ok: true, data: { added: ["mcp__searxng__search"], removed: ["write", "edit"], changed: ["mcp__searxng__images"] } }))
     })
-    expect(await chat().findByText("Les outils de cette conversation ont changé. Ajouté : mcp__searxng__search. Retirés : write, edit.")).toBeTruthy()
+    expect(await chat().findByText("Les outils de cette conversation ont changé. Ajouté : search (searxng). Retirés : write, edit. Modifié : images (searxng).")).toBeTruthy()
   })
 
   it("follows the count to the persona's rights in Personas, keeping the conversation in the history", async () => {

@@ -1,16 +1,21 @@
 import type { Envelope, SessionView } from "@withnav/chat"
+import { toolName } from "./conversation-client"
 
-/** What one change of a conversation's tools added and removed, and the turn it came before. */
-export type ToolsReport = { seq: number; turn: string | null; added: string[]; removed: string[] }
+/** What one change of a conversation's tools did, and the turn it came before. */
+export type ToolsReport = { seq: number; turn: string | null; lists: { word: string; found: string[]; more: number }[] }
 
-const names = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [])
+const WORDS = [["added", "Ajouté"], ["removed", "Retiré"], ["changed", "Modifié"], ["warnings", "Avertissement"]] as const
 
 /** `reports` with what `envelope` says: a change of tools, or the turn a change came before. */
 export function toolsReports(reports: ToolsReport[], envelope: Envelope): ToolsReport[] {
-  const p = envelope.payload as { name?: unknown; turn_id?: unknown; data?: { added?: unknown; removed?: unknown } } | null
+  const p = envelope.payload as { name?: unknown; turn_id?: unknown; data?: Record<string, unknown> } | null
   if (envelope.kind === "command.result" && p?.name === "tools_changed") {
-    const report = { seq: envelope.seq, turn: null, added: names(p.data?.added), removed: names(p.data?.removed) }
-    return reports.some((r) => r.seq === report.seq) || report.added.length + report.removed.length === 0 ? reports : [...reports, report]
+    const lists = WORDS.flatMap(([key, word]) => {
+      const value = p.data?.[key], more = p.data?.[`${key}_more`]
+      const found = Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []
+      return found.length ? [{ word, found: found.map(toolName), more: typeof more === "number" ? more : 0 }] : []
+    })
+    return reports.some((r) => r.seq === envelope.seq) || lists.length === 0 ? reports : [...reports, { seq: envelope.seq, turn: null, lists }]
   }
   if (envelope.kind === "turn.start" && typeof p?.turn_id === "string") {
     const turn = p.turn_id
@@ -20,8 +25,8 @@ export function toolsReports(reports: ToolsReport[], envelope: Envelope): ToolsR
 }
 
 function sentence(r: ToolsReport): string {
-  const list = (word: string, found: string[]) => (found.length ? ` ${word}${found.length > 1 ? "s" : ""} : ${found.join(", ")}.` : "")
-  return `Les outils de cette conversation ont changé.${list("Ajouté", r.added)}${list("Retiré", r.removed)}`
+  const parts = r.lists.map((l) => ` ${l.word}${l.found.length + l.more > 1 ? "s" : ""} : ${l.found.join(", ")}${l.more ? `, et ${l.more} de plus` : ""}.`)
+  return `Les outils de cette conversation ont changé.${parts.join("")}`
 }
 
 /** `view` with one line per change of tools, before the turn that first had them. */

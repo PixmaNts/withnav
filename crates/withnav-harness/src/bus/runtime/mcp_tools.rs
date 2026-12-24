@@ -11,6 +11,7 @@ use crate::agent::actor::AgentActor;
 use crate::bus::event::EventKind;
 use crate::bus::sequencer::{Candidate, Sequencer};
 use crate::mcp::{InstalledTools, McpManager, ToolChange};
+use crate::provider::openai::{ChatMessage, UserProvenance};
 use crate::tools::Tool;
 
 /// Names listed in one note; the rest are counted.
@@ -58,6 +59,7 @@ pub(super) fn apply(
         updated,
         warnings,
     } = &change;
+    let before = status.offered();
     // A removed or updated tool leaves the registry first, so a name a server dropped can no
     // longer be dispatched.
     let leaving: std::collections::HashSet<&str> =
@@ -70,31 +72,88 @@ pub(super) fn apply(
             actor.registry.register(Box::new(tool.clone()));
         }
     }
+    tell(actor, status, sequencer, "mcp_tools", &before, warnings);
+}
+
+/// What a session offered its model at one moment.
+pub(crate) struct Offered {
+    pub names: Vec<String>,
+    pub inputs: std::collections::HashMap<String, serde_json::Value>,
+}
+
+/// Records what `actor` offers now and tells what changed since `before`: the conversation by a
+/// `command.result` named `event`, and a model that has already answered by a note ahead of its
+/// next answer.
+pub(crate) fn tell(
+    actor: &mut AgentActor,
+    status: &super::RuntimeStatus,
+    sequencer: &Sequencer,
+    event: &str,
+    before: &Offered,
+    warnings: &[String],
+) {
     status.record_offer(actor);
-    if change.worth_a_note() {
+    let after = status.offered();
+    let only = |names: &[String], others: &[String]| -> Vec<String> {
+        let mut found: Vec<_> = names
+            .iter()
+            .filter(|name| !others.contains(name))
+            .cloned()
+            .collect();
+        found.sort();
+        found
+    };
+    let added = only(&after.names, &before.names);
+    let removed = only(&before.names, &after.names);
+    let mut changed: Vec<String> = after
+        .inputs
+        .iter()
+        .filter(|(name, inputs)| before.inputs.get(*name).is_some_and(|was| was != *inputs))
+        .map(|(name, _)| name.clone())
+        .collect();
+    changed.sort();
+    let tools = [("added", added), ("removed", removed), ("changed", changed)];
+    let answered = actor
+        .transcript
+        .iter()
+        .any(|message| matches!(message, ChatMessage::Assistant { .. }));
+    if answered && tools.iter().any(|(_, names)| !names.is_empty()) {
+        actor.transcript.push(ChatMessage::User {
+            provenance: UserProvenance::Navigator,
+            content: format!(
+                "Note from the host, not from the user: the tools of this conversation changed. {}",
+                json!({ "tools_changed": note(&tools) })
+            ),
+            images: Vec::new(),
+        });
+    }
+    let mut data = note(&tools);
+    if let Some(warned) = note(&[("warnings", warnings.to_vec())]).as_object() {
+        if let Some(data) = data.as_object_mut() {
+            data.extend(warned.clone());
+        }
+    }
+    if data.as_object().is_some_and(|data| !data.is_empty()) {
         let _ = sequencer.publish(Candidate::new(
             EventKind::CommandResult,
             json!({
                 "operation_id": Ulid::generate(),
-                "name": "mcp_tools",
+                "name": event,
                 "ok": true,
-                "data": crate::bus::event::CommandResult::bound_data(note(added, removed, warnings)),
+                "data": crate::bus::event::CommandResult::bound_data(data),
             }),
         ));
     }
 }
 
-fn note(added: &[String], removed: &[String], warnings: &[String]) -> serde_json::Value {
+/// The non-empty lists of names, each cut at [`NOTE_NAMES`] with the count of the rest.
+fn note(lists: &[(&str, Vec<String>)]) -> serde_json::Value {
     let mut data = serde_json::Map::new();
-    for (key, names) in [
-        ("added", added),
-        ("removed", removed),
-        ("warnings", warnings),
-    ] {
+    for (key, names) in lists {
         if names.is_empty() {
             continue;
         }
-        data.insert(key.into(), json!(&names[..names.len().min(NOTE_NAMES)]));
+        data.insert((*key).into(), json!(&names[..names.len().min(NOTE_NAMES)]));
         if names.len() > NOTE_NAMES {
             data.insert(format!("{key}_more"), json!(names.len() - NOTE_NAMES));
         }

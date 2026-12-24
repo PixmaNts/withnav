@@ -26,6 +26,10 @@ describe("the Conversation tab's token bridge", () => {
     expect([...used].filter((name) => !onHost.has(name))).toEqual([])
   })
 
+  it("writes the thread's notices in the page's text font, not nav's monospace", () => {
+    expect(bridge).toMatch(/\.notice\s*\{[^}]*font-family:\s*var\(--font-ui\)/)
+  })
+
   it("finds each crew colour on the host or in the page's Moss theme", () => {
     const colours = [...(crew.match(/const colors[^{]*\{([^}]*)\}/)?.[1] ?? "").matchAll(/:\s*"(\w+)"/g)].map((m) => `--${m[1]}`)
     expect(colours.length).toBeGreaterThan(3)

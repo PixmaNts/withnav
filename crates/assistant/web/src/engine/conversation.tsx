@@ -37,7 +37,7 @@ import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
 import { unsentIn, withUnsentImages, type UnsentReport } from "./unsent-images"
 import { toolsReports, withToolsChanged, type ToolsReport } from "./tools-changed"
-import { CHAT_WORDS_FR } from "./chat-words"
+import { CHAT_WORDS_FR, permissionReasonFr } from "./chat-words"
 import { LearnedLine, LearnedSheet, useLearned } from "./learned"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
@@ -624,7 +624,7 @@ function Context({ settingsDrafts, settingsOutcome, onOpenSettingsDraft, mission
           <div key={p.requestId} className="flex items-start gap-2 rounded-lg border bg-card p-2.5">
             <ShieldWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
             <div className="min-w-0"><div className="font-medium">Autorisation : <code className="font-mono">{p.tool}</code></div>
-              <div className="text-muted-foreground [overflow-wrap:anywhere]">{p.reason || "Répondez dans la conversation."}</div></div>
+              <div className="text-muted-foreground [overflow-wrap:anywhere]">{p.reason ? permissionReasonFr(p.reason) : "Répondez dans la conversation."}</div></div>
           </div>
         ))}
         {openDrafts.map((d) => <DraftItem key={d.call} draft={d} outcome={undefined} onOpen={() => onOpenDraft(d.call)} />)}

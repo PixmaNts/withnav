@@ -1208,13 +1208,6 @@ pub struct ToolChange {
     pub warnings: Vec<String>,
 }
 
-impl ToolChange {
-    /// Whether the Captain is told: a changed description alone is installed silently.
-    pub fn worth_a_note(&self) -> bool {
-        !(self.added.is_empty() && self.removed.is_empty() && self.warnings.is_empty())
-    }
-}
-
 type Fingerprint = (serde_json::Value, Option<String>, Option<String>);
 
 fn fingerprint(tool: &McpTool) -> Fingerprint {
@@ -1542,13 +1535,12 @@ mod tests {
         assert_eq!(change.added, ["mcp__a__three"]);
         assert_eq!(change.removed, ["mcp__a__two"]);
         assert_eq!(change.updated, ["mcp__a__one"]);
-        assert!(change.worth_a_note());
         assert_eq!(installed.get().len(), 2);
         // A reworded description alone is installed without a note.
         let change = installed
             .refresh(vec![tool(&a, "one", "again"), tool(&a, "three", "y")])
             .unwrap();
-        assert!(!change.worth_a_note());
+        assert!(change.added.is_empty() && change.removed.is_empty());
     }
 
     #[test]
@@ -1567,7 +1559,6 @@ mod tests {
         assert!(change.added.is_empty() && change.removed.is_empty());
         assert_eq!(change.warnings.len(), 1, "{:?}", change.warnings);
         assert!(change.warnings[0].contains("already holds the name"));
-        assert!(change.worth_a_note());
         assert_eq!(installed.get()[0].server_id(), "a");
         // The same clash is not announced again.
         assert!(installed.refresh(vec![rival.clone(), held]).is_none());

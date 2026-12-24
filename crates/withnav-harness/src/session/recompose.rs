@@ -12,12 +12,11 @@ use super::service::{SelectedModel, Service, SessionId};
 use super::store::ModelSource;
 use crate::agent::actor::AgentActor;
 use crate::bus::event::EventKind;
-use crate::bus::runtime::RuntimeStatus;
 use crate::bus::runtime::model::SelectionRequest;
 use crate::bus::runtime::recompose::Recomposer;
+use crate::bus::runtime::{RuntimeStatus, mcp_tools};
 use crate::bus::sequencer::{Candidate, Sequencer};
 use crate::mcp::InstalledTools;
-use crate::provider::openai::{ChatMessage, UserProvenance};
 
 /// What a recomposition needs of the session it rebuilds.
 pub(super) struct OpenSession {
@@ -73,7 +72,7 @@ impl Service {
             .unwrap_or_else(|| former.clone());
         let skills = self.session_skills(&workspace, session.id).await;
         let (host, inventory) = self.composition_and_inventory();
-        let offered = status.offer();
+        let offered = status.offered();
         session.mcp_tools.replace(inventory);
         let mut fresh = super::actor::build_actor(
             &workspace,
@@ -158,49 +157,6 @@ impl Service {
             }
         }
 
-        status.record_offer(actor);
-        announce(actor, sequencer, &offered, &status.offer());
+        mcp_tools::tell(actor, status, sequencer, "tools_changed", &offered, &[]);
     }
-}
-
-/// Tells the conversation, and the model, which tools came and went.
-fn announce(actor: &mut AgentActor, sequencer: &Sequencer, before: &[String], after: &[String]) {
-    let only = |names: &[String], others: &[String]| -> Vec<String> {
-        let mut found: Vec<_> = names
-            .iter()
-            .filter(|name| !others.contains(name))
-            .cloned()
-            .collect();
-        found.sort();
-        found
-    };
-    let mut data = serde_json::Map::new();
-    for (key, names) in [
-        ("added", only(after, before)),
-        ("removed", only(before, after)),
-    ] {
-        if !names.is_empty() {
-            data.insert(key.into(), json!(names));
-        }
-    }
-    if data.is_empty() {
-        return;
-    }
-    actor.transcript.push(ChatMessage::User {
-        provenance: UserProvenance::Navigator,
-        content: format!(
-            "Note from the host, not from the user: the tools of this conversation changed. {}",
-            json!({ "tools_changed": data })
-        ),
-        images: Vec::new(),
-    });
-    let _ = sequencer.publish(Candidate::new(
-        EventKind::CommandResult,
-        json!({
-            "operation_id": Ulid::generate(),
-            "name": "tools_changed",
-            "ok": true,
-            "data": crate::bus::event::CommandResult::bound_data(serde_json::Value::Object(data)),
-        }),
-    ));
 }

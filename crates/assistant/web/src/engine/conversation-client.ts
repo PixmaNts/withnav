@@ -153,21 +153,40 @@ export const searchConversations = (q: string, onUnauthorized: () => void, signa
  */
 export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose", "source_propose", "timer_create", "timer_cancel", "bash", "fetch", "workflow_run_note", "extension_allow"]
 
-/** One SSE line, with Always removed from the card of a once-only tool; any other line as it came. */
-function withoutAlways(line: string): string {
+/** An MCP tool as the owner reads it: `mcp__searxng__search` is « search (searxng) ». */
+export const toolName = (name: string) => name.replace(/^mcp__(.+?)__(.+)$/, "$2 ($1)")
+
+/** Always in French: a rule over the whole tool says no more; a narrower one keeps what it would store. */
+function alwaysFr(label: string, tool: string): string {
+  const rules = label.replace(/^Always( \([^)]*\))?: /, "")
+  return rules === `${tool} *` ? "Toujours autoriser" : `Toujours autoriser : ${toolName(rules)}`
+}
+
+/**
+ * One SSE line as the page shows it: a permission card names its tool and its answers as the owner reads them, without
+ * Always for a once-only tool, and a server's own change of tools is the page's one line of tools. Any other as it came.
+ */
+function asShown(line: string): string {
   if (!line.startsWith("data:")) return line
   try {
     const event: unknown = JSON.parse(line.slice(5))
-    if (!isObject(event) || event.kind !== "permission.requested" || !isObject(event.payload)) return line
+    if (!isObject(event) || !isObject(event.payload)) return line
     const payload = event.payload
-    if (typeof payload.tool !== "string" || !ONCE_ONLY_TOOLS.includes(payload.tool) || !("always_label" in payload)) return line
-    delete payload.always_label
+    if (event.kind === "command.result" && payload.name === "mcp_tools") payload.name = "tools_changed"
+    else if (event.kind === "permission.requested" && typeof payload.tool === "string") {
+      const tool = payload.tool
+      const label = payload.always_label
+      if (ONCE_ONLY_TOOLS.includes(tool)) delete payload.always_label
+      else if (typeof label === "string") payload.always_label = alwaysFr(label, tool)
+      payload.tool = toolName(tool)
+      if (payload.tool === tool && payload.always_label === label) return line
+    } else return line
     return `data: ${JSON.stringify(event)}`
   } catch { return line }
 }
 
-/** `response`'s event stream, line by line through `withoutAlways`; a refusal passes untouched. */
-export function withoutLastingChoice(response: Response): Response {
+/** `response`'s event stream, line by line through `asShown`; a refusal passes untouched. */
+export function shownEvents(response: Response): Response {
   if (!response.ok || !response.body) return response
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
@@ -177,11 +196,11 @@ export function withoutLastingChoice(response: Response): Response {
       rest += decoder.decode(chunk, { stream: true })
       const lines = rest.split("\n")
       rest = lines.pop() ?? ""
-      if (lines.length > 0) controller.enqueue(encoder.encode(lines.map(withoutAlways).join("\n") + "\n"))
+      if (lines.length > 0) controller.enqueue(encoder.encode(lines.map(asShown).join("\n") + "\n"))
     },
     flush(controller) {
       rest += decoder.decode()
-      if (rest) controller.enqueue(encoder.encode(withoutAlways(rest)))
+      if (rest) controller.enqueue(encoder.encode(asShown(rest)))
     },
   }))
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
@@ -411,7 +430,7 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     events: (id, lastSeq, signal) => {
       const headers: Record<string, string> = { accept: "text/event-stream" }
       if (lastSeq !== null) headers["last-event-id"] = String(lastSeq)
-      return fetch(`${one(id)}/events`, { credentials: "same-origin", headers, signal }).then(withoutLastingChoice)
+      return fetch(`${one(id)}/events`, { credentials: "same-origin", headers, signal }).then(shownEvents)
     },
     onUnauthorized,
     // The personas' conversations have no bypass mode.

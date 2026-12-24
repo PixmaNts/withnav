@@ -94,6 +94,16 @@ pub const TOKEN_ENV: &str = "BOSCO_TELEGRAM_BOT_TOKEN";
 /// The named secret read when [`TOKEN_ENV`] is not set.
 pub const TOKEN_SECRET: &str = "telegram_bot_token";
 
+/// A tool as the page names it: `mcp__searxng__search` is « search (searxng) ».
+fn said_tool(name: &str) -> String {
+    name.strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .map_or_else(
+            || name.to_owned(),
+            |(server, tool)| format!("{tool} ({server})"),
+        )
+}
+
 /// Whether `config/telegram.json` asks for the channel.
 pub(crate) fn configured_channel_enabled(config_dir: &std::path::Path) -> bool {
     config(config_dir).is_ok_and(|config| config.is_some_and(|config| config.enabled))
@@ -1359,7 +1369,7 @@ impl Inner {
                     answer.push_str(&format!(
                         "\n\nWaiting for your approval of {} in the web app; nothing runs until \
                          you answer there.",
-                        ask.tool
+                        said_tool(&ask.tool)
                     ));
                 } else if reply.outcome != "done" {
                     answer.push_str(&format!("\n\n(The turn ended: {}.)", reply.outcome));
@@ -4318,6 +4328,18 @@ mod tests {
                 "{hour} {instant}"
             );
         }
+    }
+
+    // Given an approval asked for an MCP tool or one of Bosco's own
+    // When Telegram names it
+    // Then an MCP tool reads as its name and its server, any other as it is
+    #[test]
+    fn a_tool_is_named_as_the_page_names_it() {
+        assert_eq!(
+            said_tool("mcp__searxng__searxng_web_search"),
+            "searxng_web_search (searxng)"
+        );
+        assert_eq!(said_tool("tasks_read"), "tasks_read");
     }
 
     #[test]

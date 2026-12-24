@@ -297,6 +297,8 @@ pub struct RuntimeStatus {
     /// when the runtime starts and whenever its registry or agent changes. Informational: the
     /// actor itself decides what runs.
     offer: Mutex<Vec<String>>,
+    /// The inputs of the tools last recorded, by name.
+    inputs: Mutex<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 impl RuntimeStatus {
@@ -314,7 +316,24 @@ impl RuntimeStatus {
     /// Records what `actor`'s next request offers its model, from the same tool schemas the
     /// request is built from.
     pub(crate) fn record_offer(&self, actor: &AgentActor) {
-        self.install_offer(Self::offer_for(actor, actor.role.as_deref()));
+        let schemas = actor.effective_tool_schemas_for_role(actor.role.as_deref());
+        self.install_offer(schemas.iter().map(|t| t.function.name.clone()).collect());
+        *self.inputs.lock().unwrap_or_else(|e| e.into_inner()) = schemas
+            .into_iter()
+            .map(|t| (t.function.name, t.function.parameters))
+            .collect();
+    }
+
+    /// What was last recorded: the names offered and their inputs.
+    pub(crate) fn offered(&self) -> mcp_tools::Offered {
+        mcp_tools::Offered {
+            names: self.offer(),
+            inputs: self
+                .inputs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        }
     }
 
     /// The tool names `actor` offers its model when it runs as `role`. A switch computes its

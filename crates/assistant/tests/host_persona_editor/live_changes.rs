@@ -607,3 +607,119 @@ async fn a_silent_server_does_not_hold_back_other_saves() {
     // The editor itself waits 3 s for a catalogue; the silent server's start takes 11 s.
     assert!(held < std::time::Duration::from_secs(6), "{held:?}");
 }
+
+// Given a conversation that has used a persona granted two tools of one server
+// When the owner withdraws one and writes again
+// Then the model is told which one is gone before it answers, and one event says so
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_withdrawn_tool_is_told_to_the_model_once() {
+    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let host = Host::with_provider(
+        support::scripted_model().await,
+        Some(support::declaration(&mcp)),
+    )
+    .await;
+    host.grant_budget(&[support::SEARCH, support::SIBLING])
+        .await;
+    host.wait_ready("budget").await;
+    let open = host.create("budget").await;
+    host.turn("budget", &open, "Bonjour").await;
+
+    host.grant_budget(&[support::SEARCH]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let request = host.turn("budget", &open, "Encore").await;
+    let sent = request["messages"].to_string();
+    assert_eq!(sent.matches("Note from the host").count(), 1, "{sent}");
+    assert!(sent.contains(&wire(support::SIBLING)), "{sent}");
+    let found = host.personas.roster().persona("budget").cloned().unwrap();
+    let events = host
+        .personas
+        .service(&found)
+        .unwrap()
+        .history()
+        .replay(open.parse().unwrap(), None, u64::MAX >> 1)
+        .await
+        .unwrap();
+    let told: Vec<_> = events
+        .into_iter()
+        .filter(|e| e.kind == "command.result")
+        .filter(|e| e.payload["name"] == "mcp_tools" || e.payload["name"] == "tools_changed")
+        .map(|e| (e.payload["name"].clone(), e.payload["data"].clone()))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0].1["removed"],
+        json!([wire(support::SIBLING)]),
+        "{told:?}"
+    );
+    host.personas.close().await;
+}
+
+// Given a conversation using two tools of a server
+// When the server itself stops offering one, then the owner writes again
+// Then the model is told which one is gone before it answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_the_server_drops_is_told_to_the_model() {
+    let listed = Arc::new(std::sync::Mutex::new(vec![
+        support::SEARCH,
+        support::SIBLING,
+    ]));
+    let mcp = support::mcp_server_listing(Arc::clone(&listed), None).await;
+    let host = Host::with_provider(
+        support::scripted_model().await,
+        Some(support::declaration(&mcp)),
+    )
+    .await;
+    host.grant_budget(&[support::SEARCH, support::SIBLING])
+        .await;
+    host.wait_ready("budget").await;
+    let open = host.create("budget").await;
+    host.turn("budget", &open, "Bonjour").await;
+
+    *listed.lock().unwrap() = vec![support::SEARCH];
+    let call = format!("call {} q", wire(support::SEARCH));
+    host.turn_all("budget", &open, &call).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let request = host.turn("budget", &open, "Encore").await;
+    let sent = request["messages"].to_string();
+    assert_eq!(sent.matches("Note from the host").count(), 1, "{sent}");
+    assert!(sent.contains(&wire(support::SIBLING)), "{sent}");
+    host.personas.close().await;
+}
+
+// Given a conversation that has used a tool of a server
+// When the owner points the server at one whose tool of that name takes other inputs
+// Then the model and the conversation are told that tool changed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_whose_inputs_changed_is_told_too() {
+    let former = fixture(&[support::SEARCH]).await;
+    let other = support::mcp_server_changing(&["searxng_web_search#query"], None).await;
+    let host = Host::with_provider(
+        support::scripted_model().await,
+        Some(support::declaration(&former)),
+    )
+    .await;
+    host.grant_budget(&[support::SEARCH]).await;
+    host.wait_ready("budget").await;
+    let open = host.create("budget").await;
+    host.turn("budget", &open, "Bonjour").await;
+
+    let revision = host.mcp_state().await["revision"].clone();
+    let url = format!("{}/mcp", other.uri());
+    let response = host
+        .owner(
+            "PUT",
+            &format!("{MCP}/searxng"),
+            &json!({"revision": revision, "type": "http", "url": url}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let request = host.turn("budget", &open, "Encore").await;
+    let sent = request["messages"].to_string();
+    assert!(sent.contains("changed"), "{sent}");
+    assert_eq!(
+        host.tool_notes(&open).await,
+        [json!({"changed": [wire(support::SEARCH)]})]
+    );
+    host.personas.close().await;
+}

@@ -676,9 +676,11 @@ impl Service {
         let refused = {
             let mut current = self.host.write().unwrap_or_else(|e| e.into_inner());
             *current = host;
-            let refused = self.mcp.install(staged);
+            // Counted before the servers are in service: a session that saw the new tools under
+            // the former number would take them up without the rest of the composition.
             self.compositions
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let refused = self.mcp.install(staged);
             refused
         };
         self.mcp.announce();

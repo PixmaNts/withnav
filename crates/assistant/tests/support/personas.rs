@@ -61,8 +61,10 @@ pub async fn mcp_server_listing(
             };
             let tool = |name: &str| {
                 let (name, text) = name.split_once('|').unwrap_or((name, ""));
+                // `name#field` takes `field` instead of `text`.
+                let (name, field) = name.split_once('#').unwrap_or((name, "text"));
                 let mut tool = json!({"name": name, "description": "fixture tool", "inputSchema": {
-                    "type": "object", "properties": {"text": {"type": "string"}}
+                    "type": "object", "properties": {field: {"type": "string"}}
                 }});
                 if !text.is_empty() {
                     tool["description"] = json!(text);

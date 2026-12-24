@@ -12,6 +12,7 @@
 //! finished at the next start, and nothing runs on that extension until then.
 
 mod approval;
+mod aside;
 mod call;
 mod changes;
 mod check;

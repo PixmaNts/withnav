@@ -485,7 +485,7 @@ pub(super) fn removal(aside: &Path) -> DataEffect {
         changes: vec![
             change(
                 format!(
-                    "Gardées de côté, elles vont dans le dossier {} de la machine de Bosco. Bosco ne sait pas encore les montrer ni les remettre en service : téléchargez-les d’abord, dans « Gérer cette extension », si vous voulez les relire.",
+                    "Gardées de côté, elles vont dans le dossier {} de la machine de Bosco. Vous les retrouvez dans Administration, « Données de côté » : les télécharger, les remettre en service ou les effacer.",
                     aside.display()
                 ),
                 true,

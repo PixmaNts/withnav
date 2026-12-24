@@ -341,6 +341,9 @@ Tables are made in `schema.sql` only, by numbered steps. A step may bring starti
 
 Bosco applies the new steps to a copy of his data and writes on the card, table by table, what is removed, changed and added, with some of the removed rows. So never delete or rewrite his rows without having told him why; give each table a `PRIMARY KEY`, or a changed row counts there as removed then added. If his data changes in between so that the card is no longer exact, his approval is refused: propose again.
 
+## Data set aside
+Removing an extension may set its data aside. `extension_sources` lists it (`set_aside`). When he wants it back, `extension_propose` with `id`, `sentence` and `restore: <folder>` prepares the card; Bosco writes its sentences. The extension of that id must be in service: else write it again with the same id and the same first schema steps, or use `back_to`. You cannot erase it: he does, in Administration, « Données de côté ».
+
 ## The language: a subset of Python
 
 Functions, classes, comprehensions, f-strings, `try`, `match`, `sorted`, `lambda`, and the modules base64, bisect, collections, copy, csv, dataclasses, datetime, decimal, fnmatch, functools, hashlib, itertools, json, math, re, statistics, tomllib, typing, unicodedata. `csv.reader` takes a list of lines.

@@ -21,6 +21,8 @@ pub struct Approval {
     pub trial: Option<String>,
     /// What the card said of the data kept, by its digest; it must still be so.
     pub compared: Option<String>,
+    /// The data set aside that takes the place of the present one.
+    pub aside: Option<String>,
 }
 
 /// The data made ready for one approval. Dropped, nothing of the owner's data changed.

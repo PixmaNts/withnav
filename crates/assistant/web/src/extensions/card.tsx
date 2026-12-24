@@ -53,9 +53,11 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
   const does = <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(card.change!.does ?? card.change!.sentence))}</p>
   const refuse = <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} onClick={() => onAnswer("refuse")}>Refuser</Button>
   if (!read) return <>{does}{error ? <Callout tone="bad" title="Ce que la carte propose n’a pas pu être lu"><Reason text={error} /></Callout> : <Loading rows={2} label="Lecture de la carte" />}{card.state === "pending" && <div>{refuse}</div>}</>
-  const { evidence, removal } = read
+  const { evidence, removal, restores } = read
+  // Neither a removal nor a return of data changes the program: its rights and code are not asked about.
+  const same = removal || restores
   // What could leave his home is read before what the page looks like.
-  const risks = removal ? [] : read.abilities.filter((a) => a.about === "risk")
+  const risks = same ? [] : read.abilities.filter((a) => a.about === "risk")
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
       {does}
@@ -70,7 +72,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
           <p className="m-0 text-meta text-muted-foreground">Le Coordinateur a choisi cette ligne ; Bosco l’a trouvée sur la page, à ce montant exact.</p>
         </Part>
       ))}
-      {!removal && <Part title="Ce qu’elle peut faire">
+      {!same && <Part title="Ce qu’elle peut faire">
         {read.base_version !== undefined && <p className="m-0 font-medium">
           {read.added.length ? <span className="text-warn">Ce changement lui permet en plus de : {read.added.join(" ; ")}.</span> : "Aucun droit ajouté par ce changement."}
           {read.dropped.length > 0 && <> Elle ne pourra plus : {read.dropped.join(" ; ")}.</>}
@@ -79,7 +81,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
         {evidence.missing_secrets.length > 0 && <Callout tone="warn">Il lui faudra le secret « {evidence.missing_secrets.join(" », « ")} », à écrire dans Administration › Secrets.</Callout>}
         <p className="m-0 text-meta text-muted-foreground">Phrases écrites par Bosco d’après ce que l’extension déclare ; tout le reste lui est refusé.</p>
       </Part>}
-      {!removal && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} unproven={evidence.unproven} />}
+      {!same && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} unproven={evidence.unproven} />}
       {card.state === "pending" && (
         <div className="flex flex-wrap items-center gap-2">
           {card.options.map((option, i) => (
@@ -90,7 +92,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
           {refuse}
         </div>
       )}
-      {!removal && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le au Coordinateur. Empreinte de la version : <code className="font-mono">{card.change!.proposed_hash.slice(0, 8)}</code></p>}
+      {!same && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le au Coordinateur. Empreinte de la version : <code className="font-mono">{card.change!.proposed_hash.slice(0, 8)}</code></p>}
     </div>
   )
 }

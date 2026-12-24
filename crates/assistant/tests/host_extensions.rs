@@ -217,6 +217,77 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+// Given an extension with a note, removed with its data kept
+// When the home is backed up, restored elsewhere and served
+// Then the restored Bosco lists the data set aside, gives its rows, and erases it only when asked
+#[tokio::test(flavor = "multi_thread")]
+async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
+    let home = Home::new();
+    let server = home.serve();
+    let proposed = tokio::task::block_in_place(|| home.ext("propose", &["--sentence", "Notes."]));
+    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
+    approved(&home, &server).await;
+    server
+        .press("add", json!({"text": "Pain"}), "press-0001")
+        .await;
+    let (status, _) = server.post("/api/v1/extensions/notes/removal", "").await;
+    assert_eq!(status, 201);
+    let cards = server.get("/api/v1/cards?state=pending").await;
+    let card = &cards["items"][0];
+    let answer = json!({"option": "approve", "binding": card["binding"]});
+    let id = card["id"].as_str().unwrap();
+    let (status, _) = server
+        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
+        .await;
+    assert_eq!(status, 200);
+    let target = home.root.path().join("backup");
+    let backup = home.command().arg("backup").arg(&target).output().unwrap();
+    assert!(backup.status.success(), "{}", text(&backup.stderr));
+    drop(server);
+    std::fs::remove_dir_all(home.path()).unwrap();
+    let restored = Command::new(BIN)
+        .arg("restore")
+        .arg(&target)
+        .arg("--home")
+        .arg(home.path())
+        .env_remove("BOSCO_HOME")
+        .output()
+        .unwrap();
+    assert!(restored.status.success(), "{}", text(&restored.stderr));
+
+    let server = home.serve();
+    let all = server.get("/api/v1/extensions-aside").await;
+    let item = &all["items"][0];
+    assert_eq!(
+        (&item["id"], &item["title"], &item["tables"], &item["state"]),
+        (
+            &json!("notes"),
+            &json!("Notes"),
+            &json!([["note", 1]]),
+            &json!("none")
+        ),
+        "{all}"
+    );
+    let at = format!(
+        "/api/v1/extensions-aside/{}",
+        item["folder"].as_str().unwrap()
+    );
+    let table = server
+        .client
+        .get(format!("{}{at}/export/note", server.address))
+        .header("x-assistant-request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert!(table.text().await.unwrap().contains("\"Pain\""));
+    let (status, said) = server.post(&format!("{at}/restore"), "").await;
+    assert_eq!(status, 422, "{said}");
+    let (status, _) = server.post(&format!("{at}/erase"), "").await;
+    assert_eq!(status, 204);
+    let all = server.get("/api/v1/extensions-aside").await;
+    assert_eq!(all["items"], json!([]));
+}
+
 // Given an extension written in a folder, then the same with a story it does not keep
 // When `bosco ext check` reads each, without any Bosco running
 // Then the first shows what its tests drew, and the second names the step that is wrong

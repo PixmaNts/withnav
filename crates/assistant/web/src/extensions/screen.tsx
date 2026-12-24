@@ -116,6 +116,7 @@ function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
               <Download href={`/api/v1/extensions/${of.id}/export`}>Tout, en SQLite</Download>
               {detail.tables.map(([name, rows]) => <Download key={name} href={`/api/v1/extensions/${of.id}/export/${encodeURIComponent(name)}`}>{`${name}, en CSV (${plural(rows, "ligne")})`}</Download>)}
             </span>
+            <a href="#administration/donnees-de-cote" className="self-start text-meta text-accent-text">Données de côté</a>
           </section>
           <section className="flex flex-col gap-1.5">
             <h3 className="m-0 font-medium">Ses versions</h3>

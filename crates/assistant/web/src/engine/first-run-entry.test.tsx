@@ -81,7 +81,7 @@ describe("the first-run entry", () => {
     await open("administration")
     expect(flow()).toBeNull()
     expect(document.querySelector("[data-screen=admin]")).toBeTruthy()
-    expect(within(screen.getByRole("navigation", { name: "Administration" })).getAllByRole("button")).toHaveLength(10)
+    expect(within(screen.getByRole("navigation", { name: "Administration" })).getAllByRole("button")).toHaveLength(11)
   })
 
   it("offers Administration from the flow itself", async () => {

@@ -7,6 +7,8 @@ Open **« Personas »** (personas) and choose the one to set up. After a change,
 - **« Rôle »** (role) tells the persona who it is and what it must do. Write it in the second person. The original ones are in French, and you can rewrite them. In an installation made before version 0.14 they stay in English: Bosco never rewrites a definition already saved.
 - **« Modèle de ce persona »** (this persona’s model) replaces the default model.
 
+**Choose who reads.** Under the model, **« Qui lit ce que lit ce persona »** (who reads what this persona reads) lists each model, with what it is given and when, from the saved settings. Tick **« N’utiliser que ce modèle »** (use only this model) so that nothing else reads its conversations: summaries, learning, permission review and the goal check use its model; permission judgement, pruning before a summary and the watch over long work are no longer run, and a call without a written rule asks you. No other model takes its place, even when it fails. A workflow that would hand its data to another model is refused, when proposed and when run. Picking another model in a conversation is still possible, after a confirmation.
+
 ## Give a permission
 
 In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona use a tool. It may still ask for your agreement each time.

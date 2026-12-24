@@ -151,20 +151,23 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
             });
         read(&learning.or_else(|| own.clone()), LEARNING.to_owned());
     }
+    // What is listed is what would be done: the same checks as the calls themselves.
+    let mut refused = std::collections::BTreeSet::new();
     for (workflow, model) in core
         .engine
         .workflow_readers(persona.id())
         .unwrap_or_default()
     {
-        if only && Some(&model) != own.as_ref() {
-            not_run.push(format!(
-                "Le workflow « {workflow} », au pas confié à {model} : son exécution s’arrête là."
-            ));
-        } else {
-            read(
+        match core.engine.refused_reader(persona.id(), &workflow) {
+            Ok(Some(why)) => {
+                if refused.insert(workflow.clone()) {
+                    not_run.push(format!("Le workflow « {workflow} » : {why}"));
+                }
+            }
+            _ => read(
                 &Some(model),
                 format!("Le workflow « {workflow} » : les données qu’il lui confie."),
-            );
+            ),
         }
     }
     let live = core.live.current();
@@ -175,9 +178,9 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
     };
     let delegates = definition.tools.iter().any(|t| t == "persona_delegate");
     if delegates {
-        // A restricted persona delegates only to those on its own model.
         for other in live.personas().filter(|other| *other != persona) {
-            if only && model_of(other) != own {
+            if let Some(why) = core.engine.refused_handover(persona.id(), other.id()) {
+                not_run.push(why);
                 continue;
             }
             read(

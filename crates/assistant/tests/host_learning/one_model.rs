@@ -149,6 +149,21 @@ impl Host {
         std::fs::write(&file, config.to_string()).unwrap();
     }
 
+    /// Writes the provider `name` of the catalogue, `change` applied to what it holds (a new one
+    /// is `mock`'s twin, serving `mock`'s models).
+    fn provider_entry(&self, name: &str, change: impl FnOnce(&mut Value)) {
+        let mut models: Value =
+            serde_json::from_slice(&std::fs::read(self.dirs.models_path()).unwrap()).unwrap();
+        if models["providers"][name].is_null() {
+            models["providers"][name] = models["providers"]["mock"].clone();
+            let key = format!("{name}/mock-model");
+            models["models"][&key] = models["models"]["mock/mock-model"].clone();
+            models["models"][&key]["provider"] = json!(name);
+        }
+        change(&mut models["providers"][name]);
+        std::fs::write(self.dirs.models_path(), models.to_string()).unwrap();
+    }
+
     async fn restrict(&self, persona: &str) {
         let path = format!("/api/v1/personas/{persona}/definition");
         let view = self.read(&path).await;
@@ -900,12 +915,10 @@ async fn a_model_that_cannot_summarize_stops_the_conversation() {
     );
 }
 
-// Given a watchdog whose judge has not answered yet, its reviewer on a second provider of the
-//   very address and model name of budget's, with other routing headers
-// When budget is restricted meanwhile, and the judge then doubts
-// Then that provider receives nothing
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_twin_provider_is_another_reader() {
+/// A watchdog's reviewer on `twin`, a second provider of budget's very address and model name,
+/// told apart only by `headers` or `key`; budget is restricted while the judge has not answered.
+/// Returns how many requests went out as `twin`.
+async fn asked_of_a_twin(headers: Value, key: &str) -> usize {
     let judge = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
@@ -923,18 +936,12 @@ async fn a_twin_provider_is_another_reader() {
         json!({"agent": {"watchdog_interval_secs": 1}}),
     )
     .await;
-    let mut models: Value =
-        serde_json::from_slice(&std::fs::read(host.dirs.models_path()).unwrap()).unwrap();
-    models["providers"]["twin"] = models["providers"]["mock"].clone();
-    models["providers"]["twin"]["headers"] = json!({"x-route": "twin"});
-    models["models"]["twin/mock-model"] = models["models"]["mock/mock-model"].clone();
-    models["models"]["twin/mock-model"]["provider"] = json!("twin");
-    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
+    host.provider_entry("twin", |provider| provider["headers"] = headers);
     let file = host.dirs.config_dir.join("config.json");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     config["layers"]["metacognition"] = json!("twin/mock-model");
     std::fs::write(&file, config.to_string()).unwrap();
-    withnav_harness::provider::auth::set_key(&host.dirs.config_dir, "twin", "test-key").unwrap();
+    withnav_harness::provider::auth::set_key(&host.dirs.config_dir, "twin", key).unwrap();
     let id = host.create("budget").await;
     let path = format!("/api/v1/personas/budget/conversations/{id}/messages");
     let content = json!({"content": [{"type": "text", "text": "réponds lentement"}]});
@@ -946,17 +953,41 @@ async fn a_twin_provider_is_another_reader() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    assert_eq!(
+        host.second.received_requests().await.unwrap().len(),
+        1,
+        "the judge was asked before the switch"
+    );
     host.define(json!({"only_model": true})).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let routed = host
-        .provider
+    host.provider
         .received_requests()
         .await
         .unwrap()
         .iter()
-        .filter(|r| r.headers.contains_key("x-route"))
-        .count();
-    assert_eq!(routed, 0);
+        .filter(|r| {
+            r.headers.contains_key("x-route")
+                || r.headers["authorization"].to_str().unwrap() == "Bearer twin-key"
+        })
+        .count()
+}
+
+// Given a reviewer on a provider of the same address and model name with other routing headers
+// When budget is restricted while the judge has not answered
+// Then that provider receives nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_twin_provider_is_another_reader() {
+    assert_eq!(
+        asked_of_a_twin(json!({"x-route": "twin"}), "test-key").await,
+        0
+    );
+}
+
+// Given the same with another key alone
+// Then that provider receives nothing either
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_twin_with_another_key_is_another_reader() {
+    assert_eq!(asked_of_a_twin(json!({}), "twin-key").await, 0);
 }
 
 // Given budget keeping to a model whose address sends the request elsewhere (307)
@@ -1069,4 +1100,78 @@ async fn a_restricted_open_conversation_keeps_a_limit_on_its_steps() {
         seen = now;
     }
     assert_eq!(seen - before, 500);
+}
+
+// Given an open conversation of budget's, keeping to its model
+// When the owner renews the provider's key, adds a header, then moves its address
+// Then his next message goes to the provider as it now is, each time
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_conversation_follows_its_provider_as_the_owner_edits_it() {
+    let (host, _second) = two_providers("mock/mock-model").await;
+    host.define(json!({"only_model": true})).await;
+    let id = host.create("budget").await;
+    host.says("budget", &id, "Bonjour").await;
+    let sent = |server: Vec<wiremock::Request>| server.last().unwrap().headers.clone();
+
+    withnav_harness::provider::auth::set_key(&host.dirs.config_dir, "mock", "new-key").unwrap();
+    host.says("budget", &id, "Clé").await;
+    let headers = sent(host.provider.received_requests().await.unwrap());
+    assert_eq!(headers["authorization"], "Bearer new-key");
+
+    host.provider_entry("mock", |provider| {
+        provider["headers"] = json!({"x-new": "yes"})
+    });
+    host.says("budget", &id, "En-tête").await;
+    let headers = sent(host.provider.received_requests().await.unwrap());
+    assert!(headers.contains_key("x-new"));
+
+    let moved = second_provider().await;
+    host.provider_entry("mock", |provider| {
+        provider["base_url"] = json!(format!("{}/v1", moved.uri()));
+    });
+    host.says("budget", &id, "Adresse").await;
+    assert!(!moved.received_requests().await.unwrap().is_empty());
+}
+
+// Given a conversation he confirmed for another model
+// When he renews that provider's key
+// Then it goes on with it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_model_follows_its_provider_too() {
+    let (host, second) = two_providers("mock/mock-model").await;
+    host.define(json!({"only_model": true})).await;
+    let id = host.create("budget").await;
+    let path = format!("/api/v1/personas/budget/conversations/{id}/model");
+    let choice = json!({"model": "second/meta", "other_reader_confirmed": true});
+    let (status, body) = host.owner("POST", &path, &choice).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    host.says("budget", &id, "Bonjour").await;
+    withnav_harness::provider::auth::set_key(&host.dirs.config_dir, "second", "new-key").unwrap();
+    host.says("budget", &id, "Encore").await;
+    let received = second.received_requests().await.unwrap();
+    assert_eq!(
+        received.last().unwrap().headers["authorization"],
+        "Bearer new-key"
+    );
+}
+
+// Given the Coordinator keeping to its model, Ops on the same one without the setting, and a
+//   workflow of Ops it may call
+// When the owner reads who reads the Coordinator
+// Then neither is listed as a reading, and both are said not to run
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_list_shows_nothing_that_is_refused() {
+    let (host, _second) = two_providers("mock/mock-model").await;
+    let path = "/api/v1/personas/coordinator/definition";
+    let [mut inner, _] = relayed();
+    inner["callable"]["allow"] = json!(["coordinator", "ops"]);
+    host.activate(&inner).await;
+    host.restrict("coordinator").await;
+    let readers = host.read(path).await["readers"].clone();
+    let lines = readers["lines"].to_string();
+    assert!(!lines.contains("« ops »"), "{lines}");
+    assert!(!lines.contains("« interne »"), "{lines}");
+    let not_run = readers["not_run"].to_string();
+    assert!(not_run.contains("« ops »"), "{not_run}");
+    assert!(not_run.contains("« interne »"), "{not_run}");
 }

@@ -277,7 +277,7 @@ impl Service {
         )))
     }
 
-    pub(super) fn resolve_model(
+    pub(in crate::session) fn resolve_model(
         &self,
         workspace: &Path,
         alias: &str,

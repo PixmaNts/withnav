@@ -25,6 +25,8 @@ pub(super) struct OpenSession {
     pub incarnation: Ulid,
     pub selected: Arc<Mutex<SelectedModel>>,
     pub mcp_tools: InstalledTools,
+    /// The model selection's revision as a stored conversation was resumed; `None` for a new one.
+    pub resumed_revision: Option<u64>,
 }
 
 impl Service {
@@ -119,6 +121,23 @@ impl Service {
         if let Err(error) = self.apply_compaction_settings(actor, &workspace).await {
             tracing::warn!(session = %session.id, %error, "the compaction settings are not taken up");
         }
+        // Newly restricted: a model chosen before was never confirmed as another reader.
+        let newly_restricted = actor.host.only_model.is_none() && host.only_model.is_some();
+        // Without a watchdog to judge it, a turn keeps the renewable cap a new session gets.
+        if host.only_model.is_some() && actor.max_steps == usize::MAX {
+            actor.max_steps = crate::agent::run_loop::WATCHDOG_FALLBACK_STEPS;
+        }
+        actor.unreadable = None;
+        actor.compaction_decision = None;
+        if host.only_model.is_none() {
+            actor.compaction_decision = super::service::compaction_decision(
+                self.config().models_path.as_deref(),
+                &workspace,
+                self.config(),
+                session.id,
+                self.client_cache.clone(),
+            );
+        }
         actor.registry = fresh.registry;
         actor.tool_context = fresh.tool_context;
         actor.scratch_roots = fresh.scratch_roots;
@@ -131,12 +150,32 @@ impl Service {
 
         let own_model =
             selected_provenance.is_some_and(|provenance| provenance.model == ModelSource::Override);
-        if former.model != role.model && !own_model {
+        // A restricted conversation leaves any other model it still runs.
+        let (running, revision) = {
+            let selected = session.selected.lock().unwrap_or_else(|e| e.into_inner());
+            (selected.alias.clone(), selected.revision)
+        };
+        // A choice stored before the resume may predate the restriction; one made since holds.
+        let unconfirmed = session.resumed_revision == Some(revision);
+        let elsewhere = actor
+            .host
+            .only_model
+            .as_ref()
+            .filter(|only| !only.is_empty() && **only != running)
+            .cloned()
+            .filter(|_| newly_restricted || unconfirmed || !own_model);
+        let leaving = elsewhere.clone();
+        if elsewhere.is_some() || (former.model != role.model && !own_model) {
             let request = SelectionRequest {
-                alias: String::new(),
+                command: if elsewhere.is_some() {
+                    "model"
+                } else {
+                    "agent"
+                }
+                .into(),
+                alias: elsewhere.unwrap_or_default(),
                 target_agent: Some(role.id.to_string()),
                 requesting_agent: role.id.to_string(),
-                command: "agent".into(),
                 variant: None,
             };
             if let Err(error) = crate::bus::runtime::model::run(
@@ -149,6 +188,11 @@ impl Service {
             )
             .await
             {
+                actor.unreadable = leaving.map(|only| {
+                    format!(
+                        "only {only} may read this conversation, and it cannot be used: {error}"
+                    )
+                });
                 let _ = sequencer.publish(Candidate::new(
                     EventKind::CommandResult,
                     json!({"operation_id": Ulid::generate(), "name": "model", "ok": false,

@@ -28,6 +28,9 @@ pub enum ToolError {
 pub enum AgentError {
     #[error(transparent)]
     Provider(#[from] ProviderError),
+    /// The host restricted the conversation to a model that cannot be used.
+    #[error("{0}")]
+    Unreadable(String),
     #[error(transparent)]
     Tool(#[from] ToolError),
     #[error(transparent)]

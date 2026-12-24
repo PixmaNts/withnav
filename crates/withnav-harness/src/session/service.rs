@@ -647,6 +647,7 @@ impl Service {
     /// with.
     pub fn replace_composition(&self, host: Arc<crate::agent::host::HostComposition>) {
         let mut current = self.host.write().unwrap_or_else(|e| e.into_inner());
+        self.flows.close_decisions(host.only_model.is_some());
         *current = host;
         self.compositions
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -675,6 +676,7 @@ impl Service {
     ) -> Vec<crate::mcp::ScopeRefusal> {
         let refused = {
             let mut current = self.host.write().unwrap_or_else(|e| e.into_inner());
+            self.flows.close_decisions(host.only_model.is_some());
             *current = host;
             // Counted before the servers are in service: a session that saw the new tools under
             // the former number would take them up without the rest of the composition.
@@ -866,13 +868,17 @@ impl Service {
             mcp,
             secrets,
             mcp_bridge,
-            flows: Arc::new(crate::flows::host::Host::with_profile(
-                config.config_dir.clone(),
-                config.data_dir.clone(),
-                config.models_path.clone(),
-                client_cache.clone(),
-                host.flows.clone(),
-            )),
+            flows: {
+                let flows = crate::flows::host::Host::with_profile(
+                    config.config_dir.clone(),
+                    config.data_dir.clone(),
+                    config.models_path.clone(),
+                    client_cache.clone(),
+                    host.flows.clone(),
+                );
+                flows.close_decisions(host.only_model.is_some());
+                Arc::new(flows)
+            },
             _instance: instance,
             sessions,
             config: Arc::new(config),
@@ -2702,7 +2708,12 @@ impl Service {
         child_parent: Option<SessionId>,
         inherited: Option<SelectedModel>,
     ) -> Result<PreparedSession, ServerError> {
-        let built_with = self.compositions.load(std::sync::atomic::Ordering::Acquire);
+        let mut built_with = self.compositions.load(std::sync::atomic::Ordering::Acquire);
+        // A stored conversation may run a model the host no longer lets read it: it takes the
+        // composition up again at its next message, which moves it.
+        if resumed.is_some() && self.host().only_model.is_some() {
+            built_with = built_with.wrapping_sub(1);
+        }
         // Resume keeps the stored model/editor/workspace (the stored row is
         // the authority); a fresh session honors the request's.
         let session_id = match &resumed {
@@ -3053,7 +3064,7 @@ impl Service {
                 session_id: session_id.to_string(),
             }) as crate::agent::images::SharedLoader
         });
-        if self.preparation_snapshot.is_none() {
+        if self.preparation_snapshot.is_none() && self.host().only_model.is_none() {
             actor.compaction_decision = compaction_decision(
                 self.config.models_path.as_deref(),
                 &workspace,
@@ -3182,6 +3193,7 @@ impl Service {
     ) -> Result<(), ServerError> {
         actor.compaction_writer = None;
         if self.preparation_snapshot.is_none()
+            && self.host().only_model.is_none()
             && let Ok((models, _)) = crate::provider::config::load_models(
                 self.config.models_path.as_deref(),
                 workspace,
@@ -3770,6 +3782,12 @@ impl Service {
                 incarnation,
                 selected: selected_model.clone(),
                 mcp_tools: mcp_tools.clone(),
+                resumed_revision: is_resume.then(|| {
+                    selected_model
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .revision
+                }),
             };
             status.install_recomposer(self.recomposer(session, built_with));
         }
@@ -4110,7 +4128,7 @@ mod scratch_candidate_tests {
 
 /// The session's Instinct layer as the judge compaction asks which old tool
 /// outputs still matter, each call recorded; `None` when Instinct is unavailable.
-fn compaction_decision(
+pub(super) fn compaction_decision(
     models_path: Option<&std::path::Path>,
     workspace: &std::path::Path,
     config: &SessionConfig,

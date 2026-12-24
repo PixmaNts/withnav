@@ -3319,6 +3319,7 @@ pub struct FlowRuntime {
     effects: std::sync::RwLock<Arc<dyn FlowEffects>>,
     outage: Arc<Outage>,
     records: Option<Arc<super::records::Records>>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 impl FlowRuntime {
     /// Event-local editor effects share activation, client, outage and capture ownership.
@@ -3330,7 +3331,23 @@ impl FlowRuntime {
             outage: self.outage.clone(),
             records: self.records.clone(),
             instinct: self.instinct.clone(),
+            closed: self.closed.clone(),
         })
+    }
+    /// While `closed`, no decision model is asked: nothing is sent anywhere, so a call no
+    /// written rule settles takes the flow's fallback and asks. Nothing failed: nothing is said.
+    pub fn with_closed_switch(mut self, closed: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.closed = closed;
+        self
+    }
+    fn told_instinct(&self) -> InstinctSetup {
+        match self.closed() {
+            true => InstinctSetup::Unset,
+            false => self.instinct.clone(),
+        }
+    }
+    fn closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn with_instinct(mut self, instinct: InstinctSetup) -> Self {
         self.instinct = instinct;
@@ -3356,7 +3373,9 @@ impl FlowRuntime {
     /// unreachable. Its outcome must not be read as fresh evidence about the
     /// endpoint (see [`Outage::observe`]).
     fn dialable_client(&self) -> (Arc<dyn DecisionClient>, bool) {
-        if self.outage.active() {
+        if self.closed() {
+            (Arc::new(super::client::UnavailableClient), true)
+        } else if self.outage.active() {
             (Arc::new(OutageClient(self.client.clone())), true)
         } else {
             (self.client.clone(), false)
@@ -3401,6 +3420,7 @@ impl FlowRuntime {
             outage: Arc::new(Outage::new(OUTAGE_COOLDOWN)),
             records: None,
             instinct: InstinctSetup::Ready,
+            closed: Arc::default(),
         }
     }
     pub fn with_records(mut self, records: Arc<super::records::Records>) -> Self {
@@ -3492,7 +3512,7 @@ impl FlowRuntime {
             let cancel = cancel.clone();
             let effects = effects.clone();
             let outage = self.outage.clone();
-            let instinct = self.instinct.clone();
+            let instinct = self.told_instinct();
             let name = name.clone();
             let records = self.records.clone();
             let profile = profile.clone();
@@ -3625,8 +3645,12 @@ impl FlowRuntime {
                 &cancel,
             )
             .await;
-            self.outage
-                .observe(&outcome, effects.as_ref(), &self.instinct, suppressed);
+            self.outage.observe(
+                &outcome,
+                effects.as_ref(),
+                &self.told_instinct(),
+                suppressed,
+            );
             outcomes.push(outcome);
         }
         outcomes.sort_by(|a, b| a.trace.flow_name.cmp(&b.trace.flow_name));
@@ -3965,8 +3989,12 @@ impl FlowRuntime {
             &cancel,
         )
         .await;
-        self.outage
-            .observe(&outcome, effects.as_ref(), &self.instinct, suppressed);
+        self.outage.observe(
+            &outcome,
+            effects.as_ref(),
+            &self.told_instinct(),
+            suppressed,
+        );
         let result = match &outcome.result {
             RunResult::Success { actions }
                 if actions.iter().any(|a| grants_protected(&outcome, a)) =>

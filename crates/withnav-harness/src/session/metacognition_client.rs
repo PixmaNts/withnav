@@ -141,12 +141,25 @@ impl Service {
             &self.config.config_dir,
         )
         .ok()?;
-        let assigned = crate::provider::layers::assigned(
-            &models,
-            &self.config.config_dir,
-            Layer::Metacognition,
-        )
-        .ok()?;
+        let assigned = match &self.host().only_model {
+            None => crate::provider::layers::assigned(
+                &models,
+                &self.config.config_dir,
+                Layer::Metacognition,
+            )
+            .ok()?,
+            // The one model that may read, at its lightest effort.
+            Some(model) => {
+                let name = crate::provider::model_name::ModelName::parse(model, &models).ok()?;
+                AssignedModel {
+                    resolved: models.resolve_name(&name).ok()?,
+                    name,
+                    variant: None,
+                    variant_choice: crate::settings::AssignmentVariant::Default,
+                    prefer_low: true,
+                }
+            }
+        };
         let resolved = &assigned.resolved;
         let key = crate::provider::auth::resolve_key(
             &self.config.config_dir,

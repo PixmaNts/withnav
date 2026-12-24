@@ -29,7 +29,7 @@ impl Service {
         self.test_points.install_watchdog_test(clock, judge);
     }
     pub(crate) fn start_child_watchdog(&self, child: SessionId, interval: u64) {
-        if interval == 0 {
+        if interval == 0 || self.host().only_model.is_some() {
             return;
         }
         let Some(handle) = self.handle(child) else {
@@ -88,6 +88,9 @@ impl Service {
                 };
                 if link.status != "running" {
                     break;
+                }
+                if service.host().only_model.is_some() {
+                    continue;
                 }
                 if !watchdog.due()
                     || handle.lifecycle != Lifecycle::Active

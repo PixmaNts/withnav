@@ -1826,6 +1826,15 @@ async fn runtime_loop(
                     Control::DeliverySteer => { delivery_waiting=true; continue; }
                     Control::DeliveryInterrupt(id) => { if status.notice_pending(id).await { delivery_waiting=true; } continue; }
                     Control::Compact(request) => {
+                        // A summary is a reading: the host's latest say on who reads applies.
+                        if !actor.has_pending()
+                            && !status.progress_parked()
+                            && let Some(recomposer) = &recomposer
+                        {
+                            recomposer
+                                .run(&mut actor, &status, &sequencer, &session_cancel)
+                                .await;
+                        }
                         let outcome = compact::run(
                             &mut actor,
                             &status,
@@ -2848,6 +2857,7 @@ fn error_code(err: &AgentError) -> String {
         AgentError::Bus(_) => "bus".to_string(),
         AgentError::Server(_) => "server".to_string(),
         AgentError::Compaction(_) => "compaction".to_string(),
+        AgentError::Unreadable(_) => "config".to_string(),
     }
 }
 

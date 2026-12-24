@@ -151,6 +151,18 @@ describe("the sheet of a proposed MCP server", () => {
     expect(said(sheet)).toContain("mcp_camofox_2")
   })
 
+  it("names the workflows that lost their right when a replacement fails at its end", async () => {
+    declared = [{ id: "camofox" }]
+    const sheet = await openSheet()
+    typeToken(TOKEN)
+    await press("Tester")
+    fireEvent.click(box("Remplacer le serveur « camofox »"))
+    installed = { status: 500, body: { code: "mcp_rights_withdrawn", errors: [{ code: "mcp_rights_withdrawn", message: "alpha" }] } }
+    await press("Enregistrer")
+    expect(said(sheet)).toContain("ces workflows ont perdu leur droit sur les outils de ce serveur : alpha")
+    expect(said(sheet)).not.toContain("tout a été annulé")
+  })
+
   it("says a stale proposal and prepares it again on the present state", async () => {
     revision = "r2"
     const sheet = await openSheet()

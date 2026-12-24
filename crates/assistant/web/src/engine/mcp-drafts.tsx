@@ -169,7 +169,9 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
         ? { bad: true, text: `Enregistré, mais non mis en service : ${refused.map((r) => r.why).join(" ; ")}.${kept}` }
         : { bad: false, text: `Enregistré.${kept} Les outils cochés sont disponibles dès le prochain message.${holders.length > 0 ? " Les droits sur l’ancien serveur ont été retirés, sauf les outils cochés." : ""}` })
     } catch (e) {
-      if (e instanceof McpError && (e.status < 500 || e.code === "mcp_rolled_back")) {
+      if (e instanceof McpError && e.code === "mcp_rights_withdrawn") {
+        setNotice({ bad: true, text: `L’enregistrement n’a pas pu être terminé : le serveur, le jeton et les droits des personas sont comme avant, mais ces workflows ont perdu leur droit sur les outils de ce serveur : ${e.details[0]?.message ?? ""}. Pour le leur rendre, approuvez une nouvelle version de chacun, ou recommencez ici.` })
+      } else if (e instanceof McpError && (e.status < 500 || e.code === "mcp_rolled_back")) {
         if (e.code === "mcp_exists" || e.code === "mcp_changed") void read()
         if (e.code !== "mcp_changed") setNotice({ bad: true, text: `Rien n’a été enregistré. ${REFUSALS[e.code] ?? "Refusé."}` })
         if (e.status === 401) onUnauthorized()

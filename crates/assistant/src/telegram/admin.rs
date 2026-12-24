@@ -212,27 +212,34 @@ impl TelegramRuntime {
                 let failed = self.status().start_problem.is_some();
                 if next != read || failed {
                     read = next;
-                    served.stop().await;
+                    // The new channel is built and its token checked while the former one
+                    // still reads: a refused token changes nothing of what works.
                     let built = match self.build(&host) {
                         Ok(Some(channel)) => match channel.refused().await {
-                            Some(why) => Err(why),
+                            Some(why) => Err((why, true)),
                             None => Ok(Some(channel)),
                         },
-                        other => other,
+                        Ok(None) => Ok(None),
+                        Err(why) => Err((why, false)),
                     };
                     let mut problem = None;
                     let mut running = false;
                     match built {
                         Ok(Some(mut channel)) => {
+                            served.stop().await;
                             if let Some(former) = &served.former {
                                 channel.succeed(former);
                             }
                             served.start(dress(channel), data_dir.clone());
                             running = true;
                         }
-                        Ok(None) => {}
-                        Err(why) => {
-                            tracing::warn!(%why, "Telegram: not started");
+                        Ok(None) => served.stop().await,
+                        Err((why, keep_former)) => {
+                            if !keep_former {
+                                served.stop().await;
+                            }
+                            running = served.stop.is_some();
+                            tracing::warn!(%why, "Telegram: not taken up");
                             problem = Some(why);
                         }
                     }

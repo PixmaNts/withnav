@@ -830,7 +830,8 @@ async fn the_channel_follows_what_the_owner_saves() {
         .send("PUT", TOKEN_PATH, token("999:refused-never-shown"))
         .await;
     assert_eq!(status, StatusCode::OK, "{refused}");
-    assert_eq!(refused["channel_running"], false, "{refused}");
+    // The channel that worked goes on, and the answer says which one runs and why.
+    assert_eq!(refused["channel_running"], true, "{refused}");
     assert!(
         refused["start_problem"]
             .as_str()
@@ -838,6 +839,9 @@ async fn the_channel_follows_what_the_owner_saves() {
         "{refused}"
     );
     assert_eq!(refused["enabled"], true, "{refused}");
+    until_polled(&bot, "222:second-never-shown", polls(&bot, "222:second-never-shown").await + 1)
+        .await;
+    assert_eq!(polls(&bot, "999:refused-never-shown").await, 0);
 
     // The same token stored from Administration › Secrets reaches the channel too.
     let stored = json!({"value": "333:third-never-shown"});

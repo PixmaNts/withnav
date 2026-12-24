@@ -248,7 +248,8 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           {" "}Un changement enregistré prend effet aussitôt.
         </p>
         {state.start_problem && (
-          <Callout tone="bad" title="Le canal n’a pas démarré">
+          <Callout tone="bad" title={state.channel_running ? "Le nouveau réglage n’est pas en service" : "Le canal n’a pas démarré"}>
+            {state.channel_running && <p className="m-0">Le canal continue avec le jeton et les réglages d’avant.</p>}
             <p className="m-0 [overflow-wrap:anywhere]">{state.start_problem}</p>
           </Callout>
         )}

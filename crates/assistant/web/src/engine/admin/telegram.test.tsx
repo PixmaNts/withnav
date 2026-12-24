@@ -262,6 +262,14 @@ describe("Telegram setup", () => {
     expect(screen.getByText(/the vault is locked/)).toBeTruthy()
   })
 
+  it("says the former channel goes on when the new settings are refused", async () => {
+    serve({ ...CONFIGURED, channel_running: true, start_problem: "Telegram refuse le jeton du bot (Unauthorized)" })
+    await open()
+    expect(screen.getByText(/continue avec le jeton et les réglages d’avant/)).toBeTruthy()
+    expect(screen.getByText(/Unauthorized/)).toBeTruthy()
+    expect(screen.queryByText("Le canal n’a pas démarré")).toBeNull()
+  })
+
   it("says why detection is not offered while the channel runs", async () => {
     serve({ ...CONFIGURED, channel_running: true })
     await open()

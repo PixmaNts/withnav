@@ -998,7 +998,7 @@ impl TelegramChannel {
         let inner = &self.inner;
         match bot_call(&inner.client, &inner.api, &inner.token, "getMe", &json!({})).await {
             Err(BotError::Refused { description, .. }) => {
-                Some(format!("Telegram refuses the bot token: {description}"))
+                Some(format!("Telegram refuse le jeton du bot ({description})"))
             }
             _ => None,
         }

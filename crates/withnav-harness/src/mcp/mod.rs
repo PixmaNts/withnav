@@ -348,6 +348,8 @@ pub struct McpManager {
     /// Read through [`McpManager::servers`], replaced by [`McpManager::install`].
     servers: std::sync::RwLock<Vec<Arc<Server>>>,
     invalid: std::sync::RwLock<Vec<ServerStatus>>,
+    /// The servers no longer in service whose tools something still holds.
+    former: Mutex<Vec<std::sync::Weak<Server>>>,
     limit: Arc<tokio::sync::Semaphore>,
     cancel: CancellationToken,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -384,6 +386,7 @@ impl McpManager {
         let manager = Self {
             servers: Default::default(),
             invalid: Default::default(),
+            former: Default::default(),
             limit: Arc::new(tokio::sync::Semaphore::new(4)),
             cancel: CancellationToken::new(),
             tasks: Default::default(),
@@ -567,13 +570,25 @@ impl McpManager {
             servers.clone(),
         );
         *self.invalid.write().unwrap_or_else(|e| e.into_inner()) = invalid;
-        for old in former {
-            if servers.iter().any(|s| Arc::ptr_eq(s, &old)) {
-                continue;
-            }
+        let mut held = self.former.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|former| former.strong_count() > 0);
+        held.extend(
+            former
+                .iter()
+                .filter(|old| !servers.iter().any(|s| Arc::ptr_eq(s, old)))
+                .map(Arc::downgrade),
+        );
+        // Every generation of an id no longer in service, not only the last one.
+        for old in held.iter().filter_map(std::sync::Weak::upgrade) {
             if !servers.iter().any(|s| s.id == old.id && s.config.enabled) {
                 old.withdrawn
                     .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        drop(held);
+        for old in former {
+            if servers.iter().any(|s| Arc::ptr_eq(s, &old)) {
+                continue;
             }
             old.lease.lock().unwrap_or_else(|e| e.into_inner()).take();
             let released = old
@@ -1624,6 +1639,7 @@ mod tests {
         let manager = McpManager {
             servers: servers.into(),
             invalid: Default::default(),
+            former: Default::default(),
             limit: Arc::new(tokio::sync::Semaphore::new(4)),
             cancel,
             tasks: Mutex::new(tasks),
@@ -1723,6 +1739,23 @@ mod tests {
         assert!(manager.install(staged).is_empty());
         let removed = held.iter().find(|t| t.server_id() == "changed").unwrap();
         assert!(removed.connection().is_none());
+        manager.shutdown().await;
+    }
+
+    // Given a turn holding a server's tools, and the server since replaced under the same id
+    // When the replacement is removed
+    // Then the tools held take no further call
+    #[tokio::test]
+    async fn removing_a_server_withdraws_every_former_one_of_its_id() {
+        let manager = McpManager::start_tool_scope(scope(&[("one", "a")]));
+        manager.wait_until_settled().await;
+        let held = manager.inventory();
+        let staged = manager.stage(scope(&[("one", "b")])).await;
+        assert!(manager.install(staged).is_empty());
+        assert!(held[0].connection().is_some());
+        let staged = manager.stage(scope(&[])).await;
+        assert!(manager.install(staged).is_empty());
+        assert!(held[0].connection().is_none());
         manager.shutdown().await;
     }
 

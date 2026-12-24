@@ -20,6 +20,8 @@ pub(super) struct Unfinished {
 enum Work {
     /// The data made ready takes the place of the one there, which is kept.
     Put,
+    /// The same, and the one there is set aside under this name.
+    Swap(String),
     /// The folder is set aside under this name.
     Aside(String),
     /// The folder goes for good.
@@ -55,6 +57,18 @@ impl Extensions {
         let schema = files.get(SCHEMA).map_or("", String::as_str);
         let next = self.next(id, approval.version);
         erase(&next);
+        if let Some(folder) = &approval.aside {
+            let data = self
+                .bring_back((id, files), folder, &next)
+                .inspect_err(|_| {
+                    erase(&next);
+                })?;
+            if data.digest != approval.compared {
+                erase(&next);
+                return Err("Vos données, ou celles gardées de côté, ont changé depuis cette carte. Rien n’a été fait : demandez une nouvelle carte.".to_owned());
+            }
+            return Ok(());
+        }
         if approval.base.is_some() {
             let effect = self.follow(id, &self.data(id), schema, &next)?;
             // Compared again on the data of now: he approved the sentences of the card, and a row
@@ -135,13 +149,14 @@ impl Extensions {
 
     /// Writes down what `approval` will do to the files once the engine has recorded it.
     fn announce(&self, approval: &Approval) -> Result<(), String> {
-        let work = if approval.files.is_some() {
+        let work = if approval.aside.is_some() {
+            Work::Swap(self.aside_name(&approval.id))
+        } else if approval.files.is_some() {
             Work::Put
         } else if approval.option == APPROVE_ERASE {
             Work::Erase
         } else {
-            let day = self.now()[..19].replace(':', "h");
-            Work::Aside(format!("{}-{day}", approval.id))
+            Work::Aside(self.aside_name(&approval.id))
         };
         let todo = Unfinished {
             version: approval.version,
@@ -217,7 +232,7 @@ impl Extensions {
         let _moment = Moment::shared(&root).map_err(words)?;
         let dir = self.dir(id);
         if approved {
-            if !matches!(todo.work, Work::Put) {
+            if matches!(todo.work, Work::Aside(_) | Work::Erase) {
                 crate::apps::forget(&self.dirs.data_dir, id)?;
             }
             match &todo.work {
@@ -229,6 +244,18 @@ impl Extensions {
                     }
                     let _ = fs::remove_file(dir.join("shown.json"));
                 }
+                Work::Swap(name) => {
+                    let next = self.next(id, todo.version);
+                    if next.exists() {
+                        let to = self.aside().join(name);
+                        crate::dirs::create_private(&to).map_err(|error| error.to_string())?;
+                        // Stopped between the two moves, the one there is gone already and this
+                        // only puts the new one in.
+                        replace(&next, &self.data(id), Some(&to.join("data.sqlite")))
+                            .map_err(words)?;
+                    }
+                    let _ = fs::remove_file(dir.join("shown.json"));
+                }
                 Work::Aside(name) if dir.exists() => {
                     let aside = self.aside();
                     crate::dirs::create_private(&aside).map_err(|error| error.to_string())?;
@@ -237,7 +264,9 @@ impl Extensions {
                 Work::Erase if dir.exists() => fs::remove_dir_all(&dir).map_err(words)?,
                 Work::Aside(_) | Work::Erase => {}
             }
-            drafts::forget(&self.dirs, id);
+            if !matches!(todo.work, Work::Swap(_)) {
+                drafts::forget(&self.dirs, id);
+            }
         }
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with("next-") {
@@ -271,9 +300,8 @@ impl Extensions {
         let now = self
             .engine
             .active_extension(id)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("il n’y a pas d’extension « {id} » en service"))?;
-        if now.version == version {
+            .map_err(|error| error.to_string())?;
+        if now.is_some_and(|now| now.version == version) {
             return Err(format!("la version {version} est déjà en service"));
         }
         let old = self
@@ -292,8 +320,14 @@ impl Extensions {
             return Err(format!("vous n’avez jamais approuvé la version {version}"));
         }
         let old = readable(old)?;
+        // A removed one is installed again: there is no data in place to tell of.
+        let in_service = self.engine.active_extension(id);
+        let data = match in_service.map_err(|error| error.to_string())? {
+            Some(_) => self.forecast(&old).await?,
+            None => None,
+        };
         let evidence = Evidence {
-            data: self.forecast(&old).await?,
+            data,
             ..Evidence::default()
         };
         Ok((old, evidence))
@@ -319,6 +353,7 @@ impl Extensions {
             sentence: format!("Revient à la version {version}."),
             evidence,
             options: vec![assistant_engine::cards::APPROVE.to_owned()],
+            aside: None,
             conversation: None,
         })
         .await
@@ -345,6 +380,7 @@ impl Extensions {
                 assistant_engine::cards::APPROVE.to_owned(),
                 APPROVE_ERASE.to_owned(),
             ],
+            aside: None,
             conversation: None,
         })
         .await

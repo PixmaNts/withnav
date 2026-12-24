@@ -64,6 +64,9 @@ fn definition(proposed: &NewExtension) -> Value {
     if let Some(trial) = &proposed.trial {
         value["trial"] = json!(trial);
     }
+    if let Some(aside) = &proposed.aside {
+        value["aside"] = json!(aside);
+    }
     value
 }
 
@@ -279,6 +282,7 @@ fn change(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<Option<Change
             sentence,
             evidence,
             files: new,
+            aside: definition["aside"].as_str().map(str::to_owned),
             tools: tools(&definition),
             old,
             old_tools,
@@ -379,6 +383,7 @@ impl Store {
                 files: change.proposal.files,
                 option,
                 trial: change.definition["trial"].as_str().map(str::to_owned),
+                aside: change.proposal.aside.clone(),
                 compared: change.proposal.evidence.data.and_then(|data| data.digest),
             }))
         })

@@ -1235,6 +1235,27 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/extensions/{id}/export/{table}",
             Class::Owner,
         ),
+        ("GET", "/api/v1/extensions-aside", Class::Owner),
+        (
+            "GET",
+            "/api/v1/extensions-aside/{folder}/export",
+            Class::Owner,
+        ),
+        (
+            "GET",
+            "/api/v1/extensions-aside/{folder}/export/{table}",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/extensions-aside/{folder}/erase",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/extensions-aside/{folder}/restore",
+            Class::Owner,
+        ),
         ("POST", "/api/v1/extension-files", Class::Owner),
         ("GET", "/api/v1/extension-media/{key}", Class::Owner),
         ("GET", "/api/v1/personas", Class::Read),

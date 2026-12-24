@@ -83,6 +83,18 @@ En bas de sa page, ouvrez « Gérer cette extension ».
 - **Retirer cette extension** prépare une carte qui vous demande si les données sont gardées de côté ou effacées, et dit dans quel dossier elles vont.
 - **Ses données** se téléchargent en SQLite, ou table par table en CSV.
 
+### Les données de côté
+
+Administration, « Données de côté », liste les données des extensions retirées et celles qu’un retour a remplacées : l’extension, le jour, la taille, le nombre de lignes par table. Vous pouvez les télécharger (SQLite, ou CSV table par table) ou les effacer pour de bon, après confirmation.
+
+« Remettre ces données » prépare une carte, si une extension du même nom est en service. Sinon, demandez au Coordinateur de la réécrire, ou revenez à une version d’avant que Bosco garde encore. La carte dit, table par table, ce qui est remplacé. Les données d’aujourd’hui sont mises de côté à leur tour, jamais effacées.
+
+- Des données d’une forme plus ancienne reçoivent, sur une copie, les étapes de la version en service. D’une forme plus récente, ou avec des étapes différentes, Bosco les refuse.
+- Si l’une ou l’autre a changé depuis la carte, l’approbation est refusée.
+- Les rendez-vous gardent leur heure et rien de ce qui attendait n’est publié. Ce qu’ils ont signalé depuis que ces données ont été mises de côté pourra l’être de nouveau.
+
+Vous pouvez aussi demander au Coordinateur de lister ces données et de préparer la carte. Il ne peut ni effacer ni approuver.
+
 Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. Le reste de Bosco continue. Cliquez sur « Regarder de nouveau » une fois la cause réparée, ou demandez au Coordinateur.
 
 ## Un PDF ou un autre fichier
@@ -110,7 +122,6 @@ Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois p
 - Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessus).
-- Une fois l’extension retirée, Bosco ne sait ni montrer ni remettre en service les données gardées de côté. Téléchargez-les avant, dans « Ses données ».
 
 ## Écrire la vôtre
 

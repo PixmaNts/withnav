@@ -563,6 +563,10 @@ fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Optio
     let does = display::visible(item.request["sentence"].as_str().unwrap_or_default());
     let removed = value["removed"] == true;
     let starts = match (removed, change.base_version) {
+        _ if value["aside"].is_string() => format!(
+            "Remet des données de côté dans l’extension « {} ».",
+            display::visible(title)
+        ),
         (true, _) => format!("Retire l’extension « {} ».", display::visible(title)),
         (_, None) => format!("Nouvelle extension « {} ».", display::visible(title)),
         (_, Some(base)) => format!(

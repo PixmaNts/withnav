@@ -83,6 +83,18 @@ At the bottom of its page, open « Gérer cette extension » (Manage this extens
 - **Retirer cette extension** (remove this extension) prepares a card that asks whether the data is set aside or erased, and says which folder it goes to.
 - **Ses données** (its data) downloads as SQLite, or table by table as CSV.
 
+### Data set aside
+
+Administration, « Données de côté » (data set aside), lists the data of removed extensions and the data a return replaced: the extension, the day, the size, the rows of each table. You can download it (SQLite, or CSV table by table) or erase it for good, after a confirmation.
+
+« Remettre ces données » (bring this data back) prepares a card, if an extension of the same name is in service. Otherwise ask the Coordinateur to write it again, or go back to a former version Bosco still holds. The card says, table by table, what is replaced. Today’s data is set aside in turn, never erased.
+
+- Data of an older shape takes, on a copy, the steps of the version in service. Data of a later shape, or with different steps, is refused.
+- If either data changed since the card, the approval is refused.
+- Rendez-vous keep their hour and nothing that was waiting is published. What they reported since that data was set aside may be reported again.
+
+You can also ask the Coordinateur to list this data and prepare the card. It can neither erase nor approve.
+
 An extension that no longer works is suspended, and Aujourd’hui says why. The rest of Bosco goes on. Click « Regarder de nouveau » (look again) once the cause is repaired, or ask the Coordinateur.
 
 ## Rendez-vous: what runs by itself
@@ -110,7 +122,6 @@ Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 
 - It watches nothing as it changes: it starts no workflow, and neither a workflow nor another persona can use it.
 - It brings no persona and no page written in HTML.
 - It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).
-- Once the extension is removed, Bosco can neither show nor bring back the data set aside. Download it first, under « Ses données » (its data).
 
 ## Write your own
 

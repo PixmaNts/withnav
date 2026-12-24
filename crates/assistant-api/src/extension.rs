@@ -189,6 +189,28 @@ pub struct ExtensionDetail {
     pub copies: Vec<String>,
 }
 
+/// The data one removal, or one return of set-aside data, put aside.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AsideItem {
+    /// The folder's name: what names it to the other routes.
+    pub folder: String,
+    pub id: String,
+    pub title: String,
+    /// When it was put aside, in the owner's zone, without offset.
+    pub at: String,
+    /// The bytes of the folder, kept copies included.
+    pub size: u64,
+    pub tables: Vec<(String, i64)>,
+    /// `active`, `suspended` or `none`: the extension of this id in service now.
+    pub state: String,
+    /// Why it is suspended, in the owner's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Without one in service: the last approved version Bosco can propose again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<u64>,
+}
+
 /// A display on a card, and where it comes from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shown {
@@ -284,6 +306,9 @@ pub struct ExtensionCard {
     /// The card takes the extension away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removal: bool,
+    /// The card puts data set aside back in place; the extension itself does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restores: bool,
     pub abilities: Vec<Ability>,
     /// For a change: the rights it adds and the ones it gives up.
     pub added: Vec<String>,

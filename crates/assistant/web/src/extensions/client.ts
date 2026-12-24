@@ -17,7 +17,9 @@ export type Shown = { label: string; view: string; from: string; display: Displa
 export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
 export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; unproven: string[]; data?: DataEffect }
 export type FileChange = { name: string; text?: string; old?: string }
+export type Aside = { folder: string; id: string; title: string; at: string; size: number; tables: [string, number][]; state: string; reason?: string; back?: number }
 export type ExtensionCard = {
+  restores: boolean
   card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
   abilities: Ability[]; added: string[]; dropped: string[]; evidence: Evidence; files: FileChange[]
 }
@@ -74,11 +76,24 @@ export async function sendFile(file: File): Promise<string> {
   return text(o.token)
 }
 
+const counts = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is [string, number] => Array.isArray(t) && typeof t[0] === "string" && typeof t[1] === "number") : [])
+
+export async function readAside(): Promise<Aside[]> {
+  const o = await get("/api/v1/extensions-aside")
+  return list(o.items, (a) => ({ folder: text(a.folder), id: text(a.id), title: text(a.title), at: text(a.at), size: num(a.size) ?? 0, tables: counts(a.tables), state: text(a.state), reason: str(a.reason), back: num(a.back) }))
+}
+const aside = (folder: string, what: string) => `/api/v1/extensions-aside/${encodeURIComponent(folder)}${what}`
+export const askRestore = (folder: string) => post(aside(folder, "/restore")).then(read).then((o) => text(o.card_id))
+export async function eraseAside(folder: string): Promise<void> {
+  const response = await post(aside(folder, "/erase"))
+  if (!response.ok) await read(response)
+}
+
 export async function readDetail(id: string): Promise<Detail> {
   const o = await get(of(id))
   return {
     item: item(isObject(o.item) ? o.item : {}), abilities: list(o.abilities, ability), copies: strings(o.copies),
-    tables: Array.isArray(o.tables) ? o.tables.filter((t): t is [string, number] => Array.isArray(t) && typeof t[0] === "string" && typeof t[1] === "number") : [],
+    tables: counts(o.tables),
     versions: list(o.versions, (v) => ({ version: num(v.version) ?? 0, hash: text(v.hash), sentence: text(v.sentence), state: text(v.state), at: text(v.at), active: v.active === true })),
   }
 }
@@ -87,7 +102,7 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
   const o = await get(`/api/v1/cards/${encodeURIComponent(cardId)}/extension`)
   const e = isObject(o.evidence) ? o.evidence : {}
   return {
-    card_id: text(o.card_id), id: text(o.id), title: text(o.title), version: num(o.version) ?? 0, base_version: num(o.base_version), sentence: text(o.sentence), removal: o.removal === true,
+    card_id: text(o.card_id), id: text(o.id), title: text(o.title), version: num(o.version) ?? 0, base_version: num(o.base_version), sentence: text(o.sentence), removal: o.removal === true, restores: o.restores === true,
     abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
     evidence: {
       shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),

@@ -6,6 +6,16 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Bosco: the data an extension left aside is listed in Administration, « Données de côté », to download, erase, or
+  bring back by a card that says what it replaces; the present data is then set aside. The Coordinator can list it
+  and prepare that card.
+
+### Fixed
+
+- Bosco: a removed extension can be installed again from a version Bosco still holds.
+
 ## [0.13.0] - 2026-12-24
 
 ### Added

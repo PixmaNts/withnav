@@ -76,6 +76,7 @@ fn version(program: &str) -> NewExtension {
             ..Evidence::default()
         },
         options: vec![APPROVE_TRIED.into(), APPROVE.into()],
+        aside: None,
         conversation: Some("c1".into()),
     }
 }

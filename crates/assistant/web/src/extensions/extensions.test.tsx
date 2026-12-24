@@ -6,6 +6,7 @@ import { CardView, answerAndDescribe } from "../engine/cards"
 import { useOwnPages } from "../engine/pages"
 import { EngineToday } from "../engine/today"
 import { forgetExtensions, refreshExtensions } from "./client"
+import { ExtensionRequest } from "./card"
 import { ExtensionScreen, pageOf } from "./screen"
 import { TodayViews, ViewBox, pageHref } from "./view"
 
@@ -414,5 +415,51 @@ describe("readings that cross", () => {
     await act(async () => { waiting[0](answer("Avant.")) })
     expect(await screen.findByText("Après le rendez-vous.")).toBeTruthy()
     expect(screen.queryByText("Avant.")).toBeNull()
+  })
+})
+
+const ASIDE = { folder: "budget-2026-12-24T10h00h00", id: "budget", title: "Budget", at: "2026-12-24T10:00:00", size: 40_960, tables: [["line", 2]], state: "active" }
+
+describe("the data set aside", () => {
+  const admin = async () => {
+    const { AsideScreen } = await import("./aside")
+    render(<AsideScreen />)
+  }
+
+  it("lists it with its downloads, asks before erasing, and prepares the card that brings it back", async () => {
+    let items: object[] = [ASIDE]
+    const sent: string[] = []
+    answers["/api/v1/extensions-aside"] = () => ({ body: { items } })
+    answers[`/api/v1/extensions-aside/${ASIDE.folder}/erase`] = () => { sent.push("erase"); items = []; return { status: 204 } }
+    answers[`/api/v1/extensions-aside/${ASIDE.folder}/restore`] = () => { sent.push("restore"); return { status: 201, body: { card_id: "card-9" } } }
+    await admin()
+    expect(await screen.findByRole("link", { name: "Tout, en SQLite" })).toHaveProperty("href", expect.stringContaining(`/extensions-aside/${ASIDE.folder}/export`))
+    expect(screen.getByRole("link", { name: "line, en CSV (2 lignes)" })).toBeTruthy()
+    expect(screen.getByText(/40 Ko/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Effacer pour de bon" }))
+    expect(sent).toEqual([])
+    fireEvent.click(await screen.findByRole("button", { name: "Annuler" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remettre ces données" }))
+    await waitFor(() => expect(location.hash).toBe("#aujourdhui"))
+    fireEvent.click(screen.getByRole("button", { name: "Effacer pour de bon" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Oui, effacer" }))
+    expect(await screen.findByText("Aucune donnée de côté.")).toBeTruthy()
+    expect(sent).toEqual(["restore", "erase"])
+  })
+
+  it("says what to do without an extension in service", async () => {
+    answers["/api/v1/extensions-aside"] = () => ({ body: { items: [{ ...ASIDE, state: "none", back: 3 }] } })
+    await admin()
+    expect(await screen.findByText(/Demandez au Coordinateur de la réécrire, ou revenez à la version 3/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Remettre ces données" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Revenir à la version 3" })).toBeTruthy()
+  })
+
+  it("shows on the card of a return what is replaced, and nothing about rights or code", async () => {
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, restores: true, evidence: { data: { title: "Ce que ce retour remplace", changes: [{ text: "« line » : 2 lignes aujourd’hui, remplacées par 1 ligne.", warn: true }] } } } })
+    render(<ExtensionRequest card={card()} sending={false} onAnswer={() => {}} />)
+    expect(await screen.findByText(/remplacées par 1 ligne/)).toBeTruthy()
+    expect(screen.queryByText("Ce qu’elle peut faire")).toBeNull()
+    expect(screen.queryByText(/Empreinte de la version/)).toBeNull()
   })
 })

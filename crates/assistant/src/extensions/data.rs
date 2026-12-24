@@ -565,6 +565,46 @@ impl Data {
         self.begun = false;
     }
 
+    /// The collections waiting for a rendez-vous.
+    pub(super) fn waiting(&self) -> Result<i64, String> {
+        self.db
+            .query_row("SELECT count(*) FROM _bosco_collected", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| format!("the rendez-vous cannot be read: {error}"))
+    }
+
+    /// For data brought back: Bosco's own records are those of the data at `present`, and nothing
+    /// collected waits. Older run numbers would be taken for calls already made, older counts
+    /// would give the day's model calls again, and an old answer would be published at once.
+    pub(super) fn keep_bookkeeping(self, present: &Path) -> Result<(), String> {
+        let words = |error: rusqlite::Error| format!("the data cannot be brought back: {error}");
+        let path = self.db.path().unwrap_or_default().to_owned();
+        drop(self);
+        // Another connection: the one a program uses may attach nothing.
+        let db = Connection::open(path).map_err(words)?;
+        db.execute("ATTACH ?1 AS present", [present.to_string_lossy()])
+            .map_err(words)?;
+        let mut all = String::from("BEGIN;");
+        for table in [
+            "_bosco_call",
+            "_bosco_meeting",
+            "_bosco_model_call",
+            "_bosco_install",
+        ] {
+            all.push_str(&format!(
+                "DELETE FROM main.{table}; INSERT INTO main.{table} SELECT * FROM present.{table};"
+            ));
+        }
+        all.push_str(
+            "DELETE FROM main._bosco_collected;
+             UPDATE main._bosco_meeting SET stage = 'idle', version = NULL, upto = NULL,
+               answer = NULL, consume = NULL, trouble = NULL;
+             COMMIT;",
+        );
+        db.execute_batch(&all).map_err(words)
+    }
+
     /// How many calls ever wrote here: what is shown is out of date once it moves.
     pub(super) fn calls(&self) -> i64 {
         let last = "SELECT coalesce(max(n), 0) FROM _bosco_call";

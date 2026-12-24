@@ -18,6 +18,7 @@ import type { DecisionUse } from "./admin/decisions"
 import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
 import { McpScreen } from "./admin/mcp"
+import { AsideScreen } from "../extensions/aside"
 import { DevicesScreen } from "./admin/devices"
 import { SignInScreen } from "./admin/sign-in"
 import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
@@ -42,7 +43,7 @@ type Screen = ModelScreen | "mcp"
 type Load = { status: "loading" } | { status: "ready"; state: AdminState } | { status: "error"; error: string }
 
 /** The screens of the sub-navigation: the settings documents' screens, and the rights, the devices and the ways to sign in, which read their own. */
-type Tab = Screen | "rights" | "devices" | "sign-in"
+type Tab = Screen | "rights" | "devices" | "sign-in" | "aside"
 
 const NAV: { id: Tab; label: string }[] = [
   { id: "providers", label: "Fournisseurs" },
@@ -53,6 +54,7 @@ const NAV: { id: Tab; label: string }[] = [
   { id: "mcp", label: "Serveurs MCP" },
   { id: "devices", label: "Appareils" },
   { id: "sign-in", label: "Connexion" },
+  { id: "aside", label: "Données de côté" },
   { id: "settings", label: "Réglages" },
   { id: "updates", label: "Mises à jour" },
 ]
@@ -60,7 +62,7 @@ const NAV: { id: Tab; label: string }[] = [
 /** What follows `#administration/` while each screen shows, so that a reload comes back to it. */
 const ADDRESS: Record<Tab, string> = {
   providers: "fournisseurs", models: "modeles", roles: "roles", secrets: "secrets", rights: "droits", mcp: "serveurs-mcp",
-  devices: "appareils", "sign-in": "connexion", settings: "reglages", updates: "mises-a-jour",
+  devices: "appareils", "sign-in": "connexion", aside: "donnees-de-cote", settings: "reglages", updates: "mises-a-jour",
 }
 /** The screen at an address, the first one for an unknown address, and what follows its name: a part of Réglages, a model of Modèles. */
 function screenAt(arg: string): { screen: Tab; rest: string } {
@@ -592,6 +594,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {screen === "devices" && <DevicesScreen onSignedOut={onSignedOut} />}
           {/* The same for a password half typed. */}
           {screen === "sign-in" && <SignInScreen onSignedOut={onSignedOut} />}
+          {/* Read at each opening: a removal answered elsewhere adds to it. */}
+          {screen === "aside" && <AsideScreen />}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
           {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}
 

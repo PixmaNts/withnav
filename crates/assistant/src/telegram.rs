@@ -3052,7 +3052,8 @@ fn format_extension(
     let (manifest, old) = (read(&proposed.files), read(&proposed.old));
     // Its files no longer read: what it may do is unknown, and so is not approved from here.
     let mut whole = proposed.files.is_none() || manifest.is_some();
-    if let Some(manifest) = &manifest {
+    // A return of data changes nothing of what it may do.
+    if let Some(manifest) = manifest.as_ref().filter(|_| proposed.aside.is_none()) {
         let models = |persona: &str| engine.persona_model(persona);
         let mut abilities =
             assistant_core::extension::abilities(manifest, &proposed.tools, &models);
@@ -3138,7 +3139,12 @@ fn format_extension(
         ));
     }
     let deadline = deadline_text(&card.expires_at, zone);
-    let end = format!("\n\nSes écrans et son code sont dans Bosco. Répondez avant {deadline}.");
+    let there = if proposed.aside.is_some() {
+        "La carte est aussi dans Bosco."
+    } else {
+        "Ses écrans et son code sont dans Bosco."
+    };
+    let end = format!("\n\n{there} Répondez avant {deadline}.");
     whole &= units(&text) + units(&end) <= CHUNK && units(&change.does) == units(&does);
     let text = if whole {
         text + &end
@@ -3612,6 +3618,7 @@ mod tests {
                 APPROVE_TRIED.into(),
                 assistant_engine::cards::APPROVE.into(),
             ],
+            aside: None,
             conversation: None,
         };
         engine.propose_extension(new.clone()).await.unwrap();

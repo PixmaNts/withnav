@@ -160,9 +160,14 @@ async fn connect(config_dir: &Path, server: &Checked) -> Result<Vec<String>, Unc
         let written = crate::mcp_sheet::reference(name, "t").replace("{secret:t}", token);
         headers.push((name.clone(), written));
     }
-    probe(&server.url, &headers, PROBE_TIMEOUT)
+    let mut tools = probe(&server.url, &headers, PROBE_TIMEOUT)
         .await
-        .map_err(|failure| Unconnected::Server(problem_of(failure)))
+        .map_err(|failure| Unconnected::Server(problem_of(failure)))?;
+    // A name is shown, written in a definition and told to a model: never one holding the token.
+    if let Some((_, token)) = &server.token {
+        tools.retain(|tool| !tool.contains(token.as_str()));
+    }
+    Ok(tools)
 }
 
 fn locked() -> Response {
@@ -234,6 +239,13 @@ pub(super) async fn install(
     State(state): State<HostState>,
     request: Result<Bytes, BytesRejection>,
 ) -> Response {
+    // A browser that hangs up must not stop a save between two of its writes.
+    tokio::spawn(save(state, request))
+        .await
+        .unwrap_or_else(|_| problem::internal())
+}
+
+async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Response {
     let (Some(dir), Some(conversations)) = (state.config_dir.as_deref(), &state.conversations)
     else {
         return problem::internal();

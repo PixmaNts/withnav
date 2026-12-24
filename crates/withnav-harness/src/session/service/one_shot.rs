@@ -129,6 +129,52 @@ impl Service {
         }
     }
 
+    /// The schema (`description`, `parameters`) of the MCP tool `tool` of `server` this service
+    /// admits now; nothing is sent to it.
+    pub fn mcp_tool_schema(&self, server: &str, tool: &str) -> Option<serde_json::Value> {
+        use crate::tools::Tool;
+        Some(self.mcp.admitted_by_name(server, tool)?.schema())
+    }
+
+    /// Calls the MCP tool `call` names once for a step of a host that has itself decided, by
+    /// the permission rules and what its user approved, that it may run: here the tool must be
+    /// admitted, inside the tool ceiling and let through by the host's gate. `Err` means nothing
+    /// was sent.
+    pub async fn call_mcp_consented(
+        &self,
+        call: crate::session::UnattendedCall<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<crate::mcp::DirectOutcome, crate::session::UnattendedRefusal> {
+        use crate::agent::host::{GatePoint, GateQuery};
+        use crate::session::UnattendedRefusal as Refused;
+        let tool = self
+            .mcp
+            .admitted_call(call.server, call.tool, call.wire)
+            .ok_or(Refused::NotAdmitted)?;
+        let host = self.host();
+        if !host.permits(call.wire) {
+            return Err(Refused::OutsideCeiling);
+        }
+        let args = serde_json::Value::Object(call.arguments.clone());
+        crate::mcp::check_arguments(&call.arguments).map_err(Refused::InvalidArguments)?;
+        let refusal = host.refusal(&GateQuery {
+            session: call.requester,
+            agent: Some(call.agent),
+            point: GatePoint::Dispatch,
+            call_id: None,
+            tool: call.wire,
+            args: &args,
+            target: None,
+        });
+        if let Some(reason) = refusal {
+            return Err(Refused::Gated(reason));
+        }
+        match tool.call_direct(call.arguments, cancel).await {
+            crate::mcp::DirectOutcome::NotSent => Err(Refused::Unavailable),
+            outcome => Ok(outcome),
+        }
+    }
+
     pub async fn bounded_turn(
         &self,
         mut bounded: BoundedTurn<'_>,
@@ -256,6 +302,11 @@ impl Service {
             .await;
             match outcome {
                 Ok(RunOutcome::StepBudgetExhausted) => return Err(OneShotError::TurnLimitReached),
+                Ok(RunOutcome::Done(ref answer))
+                    if answer.finish_reason.as_deref() == Some("length") =>
+                {
+                    return Err(OneShotError::OutputLimit);
+                }
                 Ok(RunOutcome::Done(ref answer))
                     if answer.text.trim().is_empty()
                         || answer.finish_reason.as_deref() != Some("stop") =>

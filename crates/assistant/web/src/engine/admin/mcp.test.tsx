@@ -11,7 +11,7 @@ const local = {
   id: "local", type: "stdio", enabled: false, origin: null, program: "echo", command: ["/bin/echo", "with spaces", "$LITERAL"],
   headers: [], env: [{ name: "TOKEN", set: true }, { name: "MODE", set: true }], startup_timeout_ms: null, call_timeout_ms: null,
 }
-const listing = (servers: object[] = [http, local], revision = "first") => ({ revision, applies: "restart", servers })
+const listing = (servers: object[] = [http, local], revision = "first") => ({ revision, applies: "next_message", servers })
 const reply = (value: object, status = 200) => new Response(JSON.stringify(value), { status })
 /** A refusal exactly as the service writes it: an RFC 9457 problem whose `errors` hold the reason or the users. */
 const refusal = (status: number, code: string, ...errors: { code: string; message: string }[]) =>
@@ -37,10 +37,10 @@ beforeEach(() => vi.clearAllMocks())
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("the list", () => {
-  it("shows the empty state and that a restart is needed", async () => {
+  it("shows the empty state and when a change applies", async () => {
     await open(reply(listing([])))
     expect(screen.getByText("Aucun serveur MCP déclaré")).toBeTruthy()
-    expect(screen.getByText(/Vous devez redémarrer Bosco/)).toBeTruthy()
+    expect(screen.getByText(/Une modification s’applique dès le prochain message/)).toBeTruthy()
   })
 
   it("shows each server: its origin or its exact command, its names, whether it is enabled", async () => {
@@ -94,7 +94,7 @@ describe("the list", () => {
     expect(goSecrets).toHaveBeenCalledOnce()
     expect((screen.getByRole("button", { name: "Supprimer remote" }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
-    await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: "warn", text: "Enregistré. Ne redémarrez pas encore Bosco : une référence de secret reste à corriger." }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: "warn", text: "Enregistré, mais une référence de secret reste à corriger." }))
     expect(sent(1).body).toEqual({ revision: "first", enabled: false })
   })
 
@@ -140,7 +140,7 @@ it("reads a server's references again once the owner corrected the secret", asyn
 })
 
 describe("an HTTP server", () => {
-  it("is added with its headers and timeouts, then the owner is told to restart", async () => {
+  it("is added with its headers and timeouts, then the owner is told when it applies", async () => {
     const { sent } = await open(reply(listing([])), reply(listing([http], "second"), 201))
     click("Ajouter un serveur HTTP")
     type("Identifiant", "remote")
@@ -153,7 +153,7 @@ describe("an HTTP server", () => {
       revision: "first", id: "remote", type: "http", url: "https://one.test/mcp?k=v", call_timeout_ms: 5000,
       headers: { Authorization: "Bearer {secret:jeton}", "X-Pair": "{env:A=B}" },
     } })
-    expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Redémarrez Bosco pour appliquer ce changement. Sur la machine de Bosco, relancez son service à la main." })
+    expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Les conversations ont ce changement dès leur prochain message." })
     expect(screen.queryByRole("form")).toBeNull()
   })
 

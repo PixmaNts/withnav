@@ -69,7 +69,18 @@ pub(super) async fn put(
     };
     let _guard = state.settings_lock.lock().await;
     match crate::settings::write(config_dir, &request) {
-        Ok(SettingsWriteOutcome::Applied(settings)) => Json(settings).into_response(),
+        Ok(SettingsWriteOutcome::Applied(settings)) => {
+            // In effect at once: cards follow the new quiet hours, the channel is replaced.
+            match crate::telegram::configured_quiet_hours(config_dir) {
+                Ok(quiet) => state.engine.set_quiet_hours(quiet),
+                Err(error) => tracing::warn!(%error, "the quiet hours are not taken up"),
+            }
+            if let Some(runtime) = &state.telegram {
+                runtime.apply().await;
+            }
+            state.engine.notify_board_changed();
+            Json(settings).into_response()
+        }
         Ok(SettingsWriteOutcome::Stale { current }) => problem::problem(
             StatusCode::CONFLICT,
             "settings_changed",
@@ -381,7 +392,14 @@ pub(super) async fn put_conversations(
     })
     .await;
     match written {
-        Ok(Ok(ConversationWriteOutcome::Applied(settings))) => Json(settings).into_response(),
+        Ok(Ok(ConversationWriteOutcome::Applied(settings))) => {
+            // Open conversations take it up at their next message.
+            if let Some(conversations) = &state.conversations {
+                let saved = conversations.host.edits.lock().await;
+                conversations.host.put_all_in_service(saved).await;
+            }
+            Json(settings).into_response()
+        }
         Ok(Ok(ConversationWriteOutcome::Stale { current })) => problem::problem(
             StatusCode::CONFLICT,
             "settings_changed",

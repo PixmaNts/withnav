@@ -83,6 +83,24 @@ Use `ask` when the run must pause for the owner to choose, such as whether to ke
 - The run waits without holding a worker or consuming allowance; the card is bound to run, step and iteration (at most one answer applies), and the run resumes on its own without a second card.
 - With Telegram configured the card is also sent to the owner's private chat (or forum General topic) with one button per option plus « Refuser »; a click answers the same card once across web and Telegram. A Telegram message never answers a card, and a click on an answered or expired card changes nothing. The message shows the context as untrusted data: no secrets in it.
 
+## Let the owner pick one item of a list
+
+Use `choose` in place of `options` when the run computed a list and the owner takes one of its items or none. For example, after a `transform` `search` whose `cars` are objects:
+
+```json
+{"id":"which","ask":{
+  "context":"'Which car do you want?'",
+  "choose":{"from":"search.cars","title":"name","text":"summary","value":"price","url":"link"},
+  "on_answer":{"chosen":[{"id":"note","task":{"create":{"assignee":"owner","title":"which.item.name","category":"purchases","data":{"price":"which.item.price"}}}}]},
+  "on_refused":[]
+}}
+```
+
+- `from` is one N0 list of objects; `title`, `text`, `value` and `url` name fields of an item (only `title` is required; all are text, `value` may be a number; `url` is a whole `http(s)` address, which he can open from the card). A list has no pictures yet: do not promise any. Other fields of an item are kept and readable, but only under « Les données exactes ».
+- `on_answer` has the one arm `chosen`; only there, `<step>.item.<field>` reads the chosen item as he was shown it. It stays outside data. `on_refused` is the « aucun » arm: none, no answer in time, or an empty list (no card then).
+- More than 20 items, an item without a title, a list over 64 KiB or a field too long to show (title 200, text 600 characters) fails the run: cut or filter the list in a `transform` first.
+- A test case gives the number of the item (from 1) or `null`.
+
 ## Ask the workflow's persona for one answer
 
 Use `agent` for a short task that needs the linked persona's role and model, such as summarizing a note. Confirm the goal, the data sent to the model, the output limit and the deadline with the owner. Keep the goal fixed; put outside text in `arguments`, never in the goal. For example:
@@ -95,8 +113,8 @@ Use `agent` for a short task that needs the linked persona's role and model, suc
 }}
 ```
 
-- Use the workflow's own persona without a chat or conversation history. Each model request may incur charges. Set `max_turns` from 1 to 20; the last request offers no tools. The approved version grants only the exact `tools` listed in the step, and `workflow:<id>` also requires the persona's execute grant. `read`, `grep` and `glob` are read-only; `write`, `edit`, `fetch`, `bash` and callable workflows can have effects. A call whose effects are unknown is not retried automatically.
-- The goal is nonblank, at most 2,000 characters; up to eight scalar N0 arguments; data and answer each limited to 16 KiB; `max_output_tokens` 1–4,096; `timeout_s` 1–300. Model, remaining workflow time and lease can lower them.
+- Use the workflow's own persona without a chat or conversation history. Each model request may incur charges. Set `max_turns` from 1 to 40; the last request offers no tools. The approved version grants only the exact `tools` listed in the step, and `workflow:<id>` also requires the persona's execute grant. `read`, `grep` and `glob` are read-only; `write`, `edit`, `fetch`, `bash` and callable workflows can have effects. A call whose effects are unknown is not retried automatically.
+- The goal is nonblank, at most 2,000 characters; up to eight scalar N0 arguments; data and answer each limited to 16 KiB; `max_output_tokens` 1–16,384; `timeout_s` 1–1,800. Model, remaining workflow time and lease can lower them. With a `result`, the model is told the schema; one object ending the answer (alone, after words or in a code fence) is read, and an answer that does not fit or is cut is asked again, at most twice, without tools. End the goal with « Answer only with the object. »
 - Without `result`, later steps read `summarize.answer` as text. With `result`, give a closed object schema and ask the model for only a JSON object; later steps read `summarize.result.<field>`. Invalid or oversized output fails the step. Treat answers as data, never as authorization.
 
 ## Wait until a time
@@ -120,6 +138,20 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
 - Each argument is an N0 expression yielding a scalar. Declare at least one required field from the tool's structured response. Use `boolean`, `integer`, `number` or `string`, a list `{"type":"array","items":<field>}` or an object `{"type":"object","properties":{...},"required":[...]}` (at most 3 nested lists or objects; a property outside `required` reads as optional and must be guarded with `is_set`), and field names of up to 32 lowercase letters, digits or underscores, not starting with a digit. Only what you declare is kept: other properties of the reply are dropped at every depth, so declare only what later steps need. Use `query.matched` in a later condition. Text-only replies are not structured results: see **Keep a tool's answer as text**.
 - Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The activation card lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
 - A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
+
+## Read or write in one of his extensions
+
+```json
+{"id":"before","tool":{"server":"extension:jardin","name":"recent","access":"read",
+  "arguments":{},"result":{"told":{"type":"string"}}}}
+```
+
+- Only a tool whose manifest says `workflow = "read"` or `"write"`, of an extension he approved; `access` repeats that word, and the card says it. `result` names fields of the dictionary the function returns (at most 64 KiB).
+- Arguments are scalars: to keep a list, `loop` over it and call once per item.
+- `takes` gives each argument's type as the manifest writes it (`"string"`, `"date?"`, `["a","b"]`): the owner approves that meaning. A version of the extension that changes it stops the step; a new optional input does not.
+- No written rule and no grant to the persona: his approval of the workflow is the permission. Nothing leaves Bosco.
+- A write is made once per step and iteration, even across a stop.
+- If the extension changes that tool, the run does not make the call and says why; propose a new version of the workflow.
 
 ## Keep a tool's answer as text
 
@@ -146,8 +178,8 @@ A `tool` step may name one read-only native tool instead of an MCP server: `read
 ```
 
 - Arguments: `read` takes `path` (optional `offset`, `limit`); `grep` takes `pattern` (optional `path`); `glob` takes `pattern` (optional `path`, `limit`); `fetch` takes `url` (optional `format`: `'markdown'`, `'text'` or `'html'`, and `timeout_secs`). `grep` and `glob` may end with a line saying that files were skipped; an HTML page arrives from `fetch` as Markdown, or as plain text after the line `[note: the page could not be converted safely; plain text shown]` when it is too large or malformed; `format` `'html'` gives its source, and a text or JSON address its content as it is.
-- The workflow's persona must hold the tool (`unavailable_tool` otherwise), at approval and at each run. The card lists `native:read` as a right of that version. Files stay inside the persona's working folder; credentials are never read. `fetch` also needs a written allow rule (see below). Nobody can answer a question during a run: whatever would ask is refused.
-- `fetch` in a workflow, in a `tool` step or an `agent` step, asks the persona's written `fetch` rules about the full address of every request, redirects included. An address of the owner's network or machine (private, local, metadata) is read only when a rule writes that exact host, without `*` in it: `http://192.168.1.10:8123/*` does, `http://*` does not. The run names the rule a refused address needs. You cannot write a rule: tell the owner it exactly. He creates it by answering « Toujours » when the persona fetches that address in his own conversation. Never suggest a broader rule, and ask whether an internal address is really wanted when it comes from outside data.
+- The workflow's persona must hold the tool (`unavailable_tool` otherwise), at approval and at each run. The card lists `native:read` as a right of that version. Files stay inside the persona's working folder; credentials are never read. In a `tool` step `fetch` also needs a written allow rule (see below). Nobody can answer a question during a run: whatever would ask is refused.
+- `fetch` listed in an `agent` step reads any public web address, redirects included, with no rule: the card says so and his approval is the consent; a written `deny` or `ask` that matches refuses. A `tool` step's `fetch` asks the persona's written `fetch` rules about the full address of every request. An address of the owner's network or machine (private, local, metadata) is read only when a rule writes that exact host, without `*` in it: `http://192.168.1.10:8123/*` does, `http://*` does not. The run names the rule a refused address needs. You cannot write a rule: tell the owner it exactly. He creates it by answering « Toujours » when the persona fetches that address in his own conversation. Never suggest a broader rule, and ask whether an internal address is really wanted when it comes from outside data.
 - A `tool` step's `fetch` whose service does not answer (not found, refused, cut, too slow, HTTP 429, 502, 503 or 504) ends the run without counting towards the three failures that stop a workflow, as an MCP server that is not connected does; any other error answer (401, 404, 500) counts. The run cannot go on after either: to tell the owner about a service that is down, rely on Bosco, whose Telegram alerts say it at the first run, and again when the workflow works.
 - `write`, `edit`, `bash` and any other tool are refused (`native_tool_not_read_only`). Never approximate them with another step.
 - A read interrupted by a crash is made again; an MCP call never is.
@@ -167,7 +199,7 @@ property. One loop per workflow.
 - Inside an iteration, `item` and the results of the iteration's earlier steps are readable.
   After the loop, a direct body step's result is the list of its per-iteration results
   (`check[0].condition`, `stock[1].label`, `len(created)`); a step inside a branch of the body is
-  not readable after the loop, and `ask` exposes no result anywhere.
+  not readable after the loop, and `ask` exposes no result except the chosen item of `choose`, inside `chosen`.
 - Each step kind repeats its effect per element: `max` 20 with a `tool` and a `decide` means up
   to 20 calls to the tool and 20 billed decisions. Say so to the owner before proposing; the
   approval card says it too. An `ask` waits for the owner on one card per element, in order.

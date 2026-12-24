@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use assistant_core::extension::Manifest;
+use assistant_core::extension::{Kind, Manifest};
 use assistant_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
 use serde_json::{Map, Value, json};
 
+use super::acting::Record;
 use super::data::{Data, Mode};
 use super::handover;
 
@@ -62,7 +63,32 @@ pub(super) type Outside = Result<String, (Raise, String)>;
 pub(super) trait World {
     fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside;
     fn tool(&mut self, name: &str, args: Map<String, Value>, until: Instant) -> Outside;
+    /// A request of the extension's own, already one its manifest declares.
+    fn send(&mut self, request: &Outgoing, until: Instant) -> Outside;
+    /// The call must end here, nothing of it kept: the owner is asked before something leaves.
+    fn halted(&self) -> bool {
+        false
+    }
+    /// The program ran to its end without sending what the owner agreed to: nothing is kept.
+    fn missed(&self) -> bool {
+        false
+    }
 }
+
+/// One request as a program asked it, written as it would travel.
+pub(super) struct Outgoing {
+    pub method: String,
+    pub url: String,
+    /// The declaration it falls under, as `METHOD address`.
+    pub covers: String,
+    /// The content type and the bytes, when there is a body.
+    pub body: Option<(&'static str, String)>,
+    /// The body as the owner reads it: a name, a value, and whether that is data.
+    pub shown: Vec<(String, Value, bool)>,
+}
+
+/// The most a program sends at once: far more than anyone reads through.
+const SENT: usize = 1 << 20;
 
 /// Nobody answers: what a view says before anything was ever read.
 #[derive(Default)]
@@ -82,6 +108,10 @@ impl World for Silence {
     fn tool(&mut self, name: &str, _: Map<String, Value>, _: Instant) -> Outside {
         self.asked = true;
         Err((Raise::Timeout, format!("pas de réponse de {name}")))
+    }
+
+    fn send(&mut self, _: &Outgoing, _: Instant) -> Outside {
+        Err((Raise::Permission, "nothing was sent: no press".to_owned()))
     }
 }
 
@@ -111,10 +141,32 @@ pub(super) enum Then {
         name: String,
         upto: i64,
         consume: bool,
+        /// Set when the rendez-vous may write to him.
+        message: Option<ForHim>,
+    },
+    /// The call of a workflow's step: an answer the step could not keep is refused before the
+    /// write is, or the run would fail with its rows already there.
+    Step {
+        /// The fields the step keeps of the answer.
+        declared: Value,
+        /// The calls the engine has not settled: their receipts stay, however old.
+        unsettled: Vec<String>,
     },
     /// The transaction a killed process never committed.
     #[cfg(test)]
     Die,
+}
+
+/// How the message `after` returns is kept.
+#[derive(Clone, Debug)]
+pub(super) struct ForHim {
+    /// `false` on a trial and on a paused rendez-vous: the message is checked, never kept.
+    pub keep: bool,
+    /// Telegram reached him when it was published: one set up later does not send it.
+    pub send: bool,
+    /// The version whose rendez-vous wrote it, and when, in milliseconds.
+    pub version: i64,
+    pub at: i64,
 }
 
 impl Writes {
@@ -158,6 +210,8 @@ pub(super) struct Done {
     pub withheld: Vec<String>,
     /// The sites and tools that did not answer, by name, even those the program caught.
     pub silent: Vec<String>,
+    /// What the press wants to send and the owner has not agreed to yet.
+    pub asked: Option<Record>,
 }
 
 /// What the owner reads when a source did not answer.
@@ -173,6 +227,7 @@ impl Done {
             refused: Vec::new(),
             withheld: Vec::new(),
             silent: Vec::new(),
+            asked: None,
         }
     }
 }
@@ -206,9 +261,10 @@ impl Host<'_> {
             "sql" => self.sql(ask),
             "fetch" => self.fetch(ask),
             "tool" => self.tool(ask),
+            "send" => self.send(ask),
             other => Err((Raise::Type, format!("{other} is not a function of Bosco"))),
         };
-        if self.data.ended().is_some() {
+        if self.data.ended().is_some() || self.world.halted() {
             return None;
         }
         Some(match answer {
@@ -339,6 +395,93 @@ impl Host<'_> {
         })
     }
 
+    fn send(&mut self, ask: &Ask) -> Outside {
+        const SHAPE: &str =
+            "send(url, method=\"POST\", json=None, form=None): one of json and form, or neither";
+        let known = ["url", "method", "json", "form"];
+        if ask.args.len() > 2 || ask.named.keys().any(|k| !known.contains(&k.as_str())) {
+            return Err((Raise::Type, SHAPE.to_owned()));
+        }
+        let given = |at: usize, name: &str| ask.args.get(at).or_else(|| ask.named.get(name));
+        let Some(Value::String(url)) = given(0, "url") else {
+            return Err((Raise::Type, SHAPE.to_owned()));
+        };
+        let method = match given(1, "method") {
+            None => "POST",
+            Some(Value::String(method)) => method,
+            Some(_) => return Err((Raise::Type, SHAPE.to_owned())),
+        };
+        let part = |name: &str| ask.named.get(name).filter(|value| !value.is_null());
+        let (body, shown) = match (part("json"), part("form")) {
+            (None, None) => (None, Vec::new()),
+            (Some(json), None) => (
+                Some(("application/json", json.to_string())),
+                vec![("Corps (JSON)".to_owned(), json.clone(), true)],
+            ),
+            (None, Some(Value::Object(fields))) => {
+                // Written by the query of an address, which encodes pairs as a form does.
+                let mut wire = reqwest::Url::parse("http://form/")
+                    .map_err(|error| (Raise::Value, error.to_string()))?;
+                let mut shown = Vec::new();
+                for (name, value) in fields {
+                    let text = match value {
+                        Value::String(text) => text.clone(),
+                        Value::Number(number) => number.to_string(),
+                        _ => return Err((Raise::Type, "form holds texts and numbers".to_owned())),
+                    };
+                    wire.query_pairs_mut().append_pair(name, &text);
+                    shown.push((name.clone(), Value::String(text), false));
+                }
+                (
+                    Some((
+                        "application/x-www-form-urlencoded",
+                        wire.query().unwrap_or_default().to_owned(),
+                    )),
+                    shown,
+                )
+            }
+            _ => return Err((Raise::Type, SHAPE.to_owned())),
+        };
+        self.may_ask()?;
+        let Some(sends) = self.call.manifest.reach.sends(method, url) else {
+            let message = format!(
+                "nothing was sent: {method} {url} is not declared in act, under [reach]; write the address exactly as it travels (a query percent-encoded, no \"..\", no fragment)"
+            );
+            return self.outside_reach(message);
+        };
+        // A file the owner gave never leaves by a request, however the program read it.
+        let tool = self.call.manifest.tool(self.call.function);
+        if tool.is_some_and(|tool| {
+            tool.input
+                .iter()
+                .any(|input| input.kind == Kind::File && !self.call.args[&input.name].is_null())
+        }) {
+            return Err((
+                Raise::Permission,
+                "nothing was sent: this button was given a file, and a file never leaves by send"
+                    .to_owned(),
+            ));
+        }
+        if body.as_ref().is_some_and(|(_, body)| body.len() > SENT) {
+            return Err((
+                Raise::Value,
+                "nothing was sent: the body is over 1 MiB".to_owned(),
+            ));
+        }
+        let request = Outgoing {
+            method: method.to_owned(),
+            url: url.clone(),
+            covers: format!("{} {}", sends.method, sends.url),
+            body,
+            shown,
+        };
+        let key = json!(["send", method, url, request.body]).to_string();
+        let site = super::reach::site(url).to_owned();
+        self.noted(key, format!("send {method} {url}"), site, |world, until| {
+            world.send(&request, until)
+        })
+    }
+
     fn tool(&mut self, ask: &Ask) -> Outside {
         let [Value::String(name)] = ask.args.as_slice() else {
             return Err((
@@ -457,6 +600,10 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
     {
         *trouble = silence(&silent);
     }
+    let result = match result {
+        Ok(_) if world.missed() => Err("Rien n’a été envoyé ni enregistré : le bouton n’a pas pu envoyer ce que vous aviez lu. Regardez la page, puis recommencez.".to_owned()),
+        result => result,
+    };
     let result = match (result, writes.as_ref()) {
         (Ok(value), Some(writes)) => data
             .commit(writes, &value, call.now, &call.root)
@@ -471,5 +618,6 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         refused,
         withheld: Vec::new(),
         silent,
+        asked: None,
     }
 }

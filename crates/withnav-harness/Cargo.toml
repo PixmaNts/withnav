@@ -8,7 +8,6 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 # Shares the version computation of the `nav` binary: the fetch tool's user agent names it.
-build = "build.rs"
 
 [dependencies]
 # The Streamable HTTP client brings no TLS backend of its own: it uses the reqwest below, rustls.

@@ -136,7 +136,7 @@ impl FetchTool {
 
 fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
-        .user_agent(concat!("withnav/", env!("WITHNAV_VERSION")))
+        .user_agent(concat!("withnav/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(FETCH_MAX_TIMEOUT_SECS))
 }
@@ -1269,7 +1269,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(header(
                 "user-agent",
-                concat!("withnav/", env!("WITHNAV_VERSION")),
+                concat!("withnav/", env!("CARGO_PKG_VERSION")),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_raw("ok", "text/plain"))
             .mount(&server)

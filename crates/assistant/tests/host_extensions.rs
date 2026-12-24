@@ -13,6 +13,8 @@ use withnav_harness::permission::store::PermissionStore;
 
 #[path = "support/personas.rs"]
 mod support;
+#[path = "support/vault.rs"]
+mod vault;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
@@ -68,6 +70,7 @@ impl Home {
         let off = json!({"authentication": "off-anyone-can-take-control"});
         std::fs::write(config.join("bosco.json"), off.to_string()).unwrap();
         let home = Self { root };
+        vault::write_key(&home.root.path().join("vault-key/key"), 7);
         for (name, text) in [
             ("extension.toml", TOML),
             ("main.py", PROGRAM),
@@ -105,6 +108,11 @@ impl Home {
             .env_remove(assistant::vault::CREDENTIALS_ENV)
             .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
             .env("BOSCO_TOKEN", "0123456789abcdef0123456789abcdef");
+        // The key of this home's own vault, never a real one.
+        command.env(
+            assistant::vault::KEY_FILE_ENV,
+            self.root.path().join("vault-key/key"),
+        );
         command
     }
 
@@ -215,6 +223,77 @@ impl Server {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+// Given an extension with a note, removed with its data kept
+// When the home is backed up, restored elsewhere and served
+// Then the restored Bosco lists the data set aside, gives its rows, and erases it only when asked
+#[tokio::test(flavor = "multi_thread")]
+async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
+    let home = Home::new();
+    let server = home.serve();
+    let proposed = tokio::task::block_in_place(|| home.ext("propose", &["--sentence", "Notes."]));
+    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
+    approved(&home, &server).await;
+    server
+        .press("add", json!({"text": "Pain"}), "press-0001")
+        .await;
+    let (status, _) = server.post("/api/v1/extensions/notes/removal", "").await;
+    assert_eq!(status, 201);
+    let cards = server.get("/api/v1/cards?state=pending").await;
+    let card = &cards["items"][0];
+    let answer = json!({"option": "approve", "binding": card["binding"]});
+    let id = card["id"].as_str().unwrap();
+    let (status, _) = server
+        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
+        .await;
+    assert_eq!(status, 200);
+    let target = home.root.path().join("backup");
+    let backup = home.command().arg("backup").arg(&target).output().unwrap();
+    assert!(backup.status.success(), "{}", text(&backup.stderr));
+    drop(server);
+    std::fs::remove_dir_all(home.path()).unwrap();
+    let restored = Command::new(BIN)
+        .arg("restore")
+        .arg(&target)
+        .arg("--home")
+        .arg(home.path())
+        .env_remove("BOSCO_HOME")
+        .output()
+        .unwrap();
+    assert!(restored.status.success(), "{}", text(&restored.stderr));
+
+    let server = home.serve();
+    let all = server.get("/api/v1/extensions-aside").await;
+    let item = &all["items"][0];
+    assert_eq!(
+        (&item["id"], &item["title"], &item["tables"], &item["state"]),
+        (
+            &json!("notes"),
+            &json!("Notes"),
+            &json!([["note", 1]]),
+            &json!("none")
+        ),
+        "{all}"
+    );
+    let at = format!(
+        "/api/v1/extensions-aside/{}",
+        item["folder"].as_str().unwrap()
+    );
+    let table = server
+        .client
+        .get(format!("{}{at}/export/note", server.address))
+        .header("x-assistant-request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert!(table.text().await.unwrap().contains("\"Pain\""));
+    let (status, said) = server.post(&format!("{at}/restore"), "").await;
+    assert_eq!(status, 422, "{said}");
+    let (status, _) = server.post(&format!("{at}/erase"), "").await;
+    assert_eq!(status, 204);
+    let all = server.get("/api/v1/extensions-aside").await;
+    assert_eq!(all["items"], json!([]));
 }
 
 // Given an extension written in a folder, then the same with a story it does not keep
@@ -649,7 +728,10 @@ impl Talk {
     /// The Coordinator calls `tool`; what the call answered.
     async fn call(&mut self, tool: &str, args: Value) -> String {
         let events = self.send(&format!("call {tool} {args}")).await;
-        of(&events, "tool.post_call")[0].to_string()
+        of(&events, "tool.post_call")
+            .first()
+            .unwrap_or_else(|| panic!("{events:?}"))
+            .to_string()
     }
 
     /// [`Talk::call`] of `extension_allow`, which the owner accepts once.
@@ -785,8 +867,15 @@ async fn a_tool_that_acts_runs_only_on_the_owners_press() {
         assert_eq!(calls().await, 0, "a trial: {name}");
     }
 
-    let (status, said) = talk.bosco.press("ring", json!({}), "press-0001").await;
-    assert_eq!((status, said), (200, json!({"said": "Envoyé"})));
+    let (_, said) = talk.bosco.press("ring", json!({}), "press-0001").await;
+    assert_eq!(calls().await, 0, "asked first: {said}");
+    let agree = json!({"tool": "ring", "call": "press-0001", "version": 1,
+        "agree": {"question": said["ask"]["id"], "send": true}});
+    let (status, said) = talk
+        .bosco
+        .post("/api/v1/extensions/notes/press", agree.to_string())
+        .await;
+    assert_eq!((status, &said["said"]), (200, &json!("Envoyé")));
     assert_eq!(calls().await, 1);
 }
 
@@ -879,11 +968,10 @@ async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
 
 // Given a running Bosco whose Coordinator is granted one tool, and the owner who then ticks
 //   another for him in Personas
-// When the Coordinator looks at it before the restart the page announces
-// Then nothing is called and the refusal says that the tool serves after the next start; a tool
-//   that was never granted is refused as before
+// When the Coordinator looks at it in the same conversation
+// Then it is called; a tool that was never granted is refused as before
 #[tokio::test(flavor = "multi_thread")]
-async fn a_tool_granted_while_bosco_runs_is_refused_until_the_next_start() {
+async fn a_tool_granted_while_bosco_runs_is_usable_at_once() {
     let mcp = support::mcp_server_changing(&["mine|a", "theirs|b", "other|c"], None).await;
     let (_home, mut talk) = talking(&mcp, &["mine"]).await;
     let definition = "/api/v1/personas/coordinator/definition";
@@ -921,13 +1009,10 @@ async fn a_tool_granted_while_bosco_runs_is_refused_until_the_next_start() {
 
     let look = |name: &str| json!({"tool": format!("searxng__{name}"), "args": {"text": "lamp"}});
     let said = talk.call("extension_look", look("theirs")).await;
-    assert!(
-        said.contains("L’outil « theirs » du serveur searxng a été accordé au Coordinateur depuis le dernier démarrage de Bosco : il servira après le prochain."),
-        "{said}"
-    );
+    assert!(said.contains("lamp"), "{said}");
     let said = talk.call("extension_look", look("other")).await;
     assert!(said.contains(&refusal("other")), "{said}");
-    assert_eq!(support::calls(&mcp).await, [""; 0]);
+    assert_eq!(support::calls(&mcp).await, ["theirs"]);
 }
 
 const PRIVATE_THEN_PUBLIC: &str = r#"
@@ -1300,3 +1385,61 @@ async fn a_rendez_vous_never_calls_a_tool_that_acts() {
 
 #[path = "host_extension_files/mod.rs"]
 mod files;
+
+#[path = "host_extension_acting/mod.rs"]
+mod acting;
+
+#[path = "host_extension_send/mod.rs"]
+mod sending;
+
+#[path = "host_extension_workflow/mod.rs"]
+mod workflows;
+
+#[path = "host_extension_research/mod.rs"]
+mod research;
+
+// Given an approved extension whose header names a secret
+// When the owner deletes that secret
+// Then it is refused naming the extension until confirmed
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_an_extension_names_is_deleted_on_confirmation_only() {
+    let mcp = support::mcp_server_changing(&[support::SEARCH], None).await;
+    let (_home, mut talk) = talking(&mcp, &[support::SEARCH]).await;
+    let secret = "/api/v1/admin/secrets/meteo";
+    let owner = |method: reqwest::Method, path: &str| {
+        talk.bosco
+            .client
+            .request(method, format!("{}{path}", talk.bosco.address))
+            .header("origin", &talk.bosco.address)
+            .header("x-assistant-request", "1")
+    };
+    let value = owner(reqwest::Method::PUT, secret)
+        .header("content-type", "application/json")
+        .body(json!({"value": "cle"}).to_string());
+    assert!(value.send().await.unwrap().status().is_success());
+    let header = "[reach.headers.\"https://api.example.org\"]\nX-Key = \"{secret:meteo}\"\n";
+    let toml = manifest(&[], &["https://api.example.org"], header);
+    let program =
+        "def page():\n    return {\"title\": \"Notes\", \"summary\": \"ok\", \"blocks\": []}\n";
+    talk.write(&toml, program, "page", json!({})).await;
+    talk.approve().await;
+
+    let owner = |method: reqwest::Method, path: &str| {
+        talk.bosco
+            .client
+            .request(method, format!("{}{path}", talk.bosco.address))
+            .header("origin", &talk.bosco.address)
+            .header("x-assistant-request", "1")
+    };
+    let refused = owner(reqwest::Method::DELETE, secret).send().await.unwrap();
+    assert_eq!(refused.status(), 409);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["errors"][0]["code"], "extension", "{refused}");
+    assert_eq!(refused["errors"][0]["message"], "Notes", "{refused}");
+    let confirmed = format!("{secret}?confirm=true");
+    let deleted = owner(reqwest::Method::DELETE, &confirmed)
+        .send()
+        .await
+        .unwrap();
+    assert!(deleted.status().is_success());
+}

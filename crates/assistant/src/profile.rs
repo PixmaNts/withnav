@@ -71,6 +71,7 @@ pub(crate) fn compose(
         local_instructions: false,
         flows: flows(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
+        tool_change_note: true,
         gate: Some(gate),
     })
 }

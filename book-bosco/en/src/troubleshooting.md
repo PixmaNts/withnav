@@ -43,7 +43,6 @@ Then ask it for its state:
 | A sentence contains **« le disque de Bosco est plein »** (Bosco’s disk is full) | Nothing can be saved. Free some space on the machine, then try again. |
 | **« La taille du contexte de … est inconnue »** (the size of the context is unknown) or **« trop petite »** (too small) | Click **« Indiquer cette taille »** (give this size) and fill in the **« Contexte »** (context) field. [Where to find it](first-start.md#2--choisissez-un-modèle-). |
 | **« Réponse interrompue avant la fin. »** (reply cut before its end) | You stopped it, or Bosco stopped. What was received is kept. Send another message to go on. |
-| A persona you created does not appear | Restart Bosco. |
 
 ## A workflow did not start
 
@@ -58,6 +57,8 @@ Then ask it for its state:
 Open the task. The **« Lancement automatique »** (automatic launch) line says why it does not start on its own. **« Bloquée parce que »** (blocked because) says what stopped it.
 
 ## Restart
+
+Only the public address and the trusted proxies need a restart. The page then offers **« Redémarrer Bosco »** (restart Bosco): it says which answers are under way, offers to wait or to restart anyway, then comes back by itself. On Windows, stop Bosco and start it again. By hand, with the systemd service:
 
 ```sh
 systemctl --user restart bosco

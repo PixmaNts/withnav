@@ -1,10 +1,7 @@
 #![cfg(all(feature = "test-support", assistant_test_support))]
 
 use assistant_engine::test_support::definition_loader::DefinitionFixtures;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Command;
 
 #[test]
 fn external_tests_install_fixtures_explicitly() {
@@ -15,104 +12,70 @@ fn external_tests_install_fixtures_explicitly() {
     assert_eq!(fixtures.get("unapproved"), Some(&value));
 }
 
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "assistant-definition-boundary-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("cannot create fixture: {error}"),
-            }
-        }
-    }
-
-    fn check(&self, profile: &str, release_debug_assertions: bool) -> Output {
-        // The fixture resolves against the workspace's lock: without it an offline resolution
-        // picks the newest cached versions, and fails when one of them was yanked since (seen in
-        // CI on 2026-12-21 with pin-project-lite 0.2.17), though the locked build is fine.
-        fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
-            self.0.join("Cargo.lock"),
-        )
-        .expect("copy the workspace lock into the fixture");
-        let mut command = Command::new(env!("CARGO"));
-        command
-            .arg("check")
-            .arg("--offline")
-            .arg("--manifest-path")
-            .arg(self.0.join("Cargo.toml"))
-            .env("CARGO_TARGET_DIR", self.0.join("target"))
-            .env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true")
-            .env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "false")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS");
-        command.arg("--profile").arg(profile);
-        if release_debug_assertions {
-            command.env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
-        }
-        command.output().expect("run cargo check")
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
+// Given the crate's own build script and the condition its library puts on `test_support`
+// When a small package using both is checked with the feature, under each family of profiles
+// Then only those that inherit dev hold the module, whatever their assertions or optimization
 #[test]
 fn release_cannot_install_unapproved_definition() {
-    let fixture = Fixture::new();
-    fs::create_dir(fixture.0.join("src")).unwrap();
-    let engine = serde_json::to_string(env!("CARGO_MANIFEST_DIR")).unwrap();
-    fs::write(
-        fixture.0.join("Cargo.toml"),
-        format!(
-            "[package]\nname = \"definition-boundary\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[profile.release-debug]\ninherits = \"release\"\ndebug-assertions = true\n[profile.dev-opt]\ninherits = \"dev\"\nopt-level = 3\n[dependencies]\nassistant-engine = {{ path = {engine}, features = [\"test-support\"] }}\n"
-        ),
-    )
-    .unwrap();
-    fs::write(
-        fixture.0.join("src/main.rs"),
-        "fn main() { let _ = assistant_engine::test_support::definition_loader::DefinitionFixtures::default(); }\n",
-    )
-    .unwrap();
+    // The engine itself is not compiled here: five builds of it and of all it depends on took
+    // three to five minutes, a third of the whole suite (measured on 2026-12-24).
+    let library = include_str!("../src/lib.rs");
+    let (before, _) = library
+        .split_once("#[doc(hidden)]\npub mod test_support;")
+        .expect("the library declares test_support");
+    let condition = before.trim_end().lines().last().unwrap();
+    assert!(condition.starts_with("#[cfg("), "{condition}");
 
-    let debug = fixture.check("dev", false);
-    assert!(
-        debug.status.success(),
-        "debug fixture failed: {}",
-        String::from_utf8_lossy(&debug.stderr)
+    let fixture = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(fixture.path().join(name), text).unwrap();
+    std::fs::create_dir(fixture.path().join("src")).unwrap();
+    write("build.rs", include_str!("../build.rs"));
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"definition-boundary\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+         [workspace]\n[features]\ntest-support = []\n\
+         [profile.release-debug]\ninherits = \"release\"\ndebug-assertions = true\n\
+         [profile.dev-opt]\ninherits = \"dev\"\nopt-level = 3\n",
     );
-    for (profile, override_assertions) in [
-        ("release", false),
-        ("release", true),
-        ("release-debug", false),
+    write(
+        "src/main.rs",
+        &format!(
+            "{condition}\nmod test_support {{ pub fn install() {{}} }}\n\
+             fn main() {{ test_support::install() }}\n"
+        ),
+    );
+    let check = |profile: &str, features: &[&str], release_assertions: &str| {
+        let output = Command::new(env!("CARGO"))
+            .current_dir(fixture.path())
+            .args(["check", "--offline", "--profile", profile])
+            .args(features)
+            .env("CARGO_TARGET_DIR", fixture.path().join("target"))
+            .env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", release_assertions)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .output()
+            .expect("run cargo check");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let feature = ["--features", "test-support"];
+    for profile in ["dev", "dev-opt"] {
+        let (held, said) = check(profile, &feature, "false");
+        assert!(held, "{profile}: {said}");
+    }
+    for (profile, features, assertions) in [
+        ("release", &feature[..], "false"),
+        ("release", &feature[..], "true"),
+        ("release-debug", &feature[..], "false"),
+        ("dev", &[][..], "false"),
     ] {
-        let release = fixture.check(profile, override_assertions);
-        let diagnostic = String::from_utf8_lossy(&release.stderr);
+        let (held, said) = check(profile, features, assertions);
+        assert!(!held, "{profile} holds the module");
         assert!(
-            !release.status.success(),
-            "{profile} fixture unexpectedly compiled"
-        );
-        assert!(
-            diagnostic.contains("E0433") && diagnostic.contains("test_support"),
-            "unexpected failure: {diagnostic}"
+            said.contains("E0433") && said.contains("test_support"),
+            "{said}"
         );
     }
-    // The family, not optimization level or actual test use, controls the cfg.
-    let dev_opt = fixture.check("dev-opt", false);
-    assert!(
-        dev_opt.status.success(),
-        "dev-derived profile: {}",
-        String::from_utf8_lossy(&dev_opt.stderr)
-    );
 }

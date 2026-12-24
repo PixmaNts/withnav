@@ -61,8 +61,10 @@ pub async fn mcp_server_listing(
             };
             let tool = |name: &str| {
                 let (name, text) = name.split_once('|').unwrap_or((name, ""));
+                // `name#field` takes `field` instead of `text`.
+                let (name, field) = name.split_once('#').unwrap_or((name, "text"));
                 let mut tool = json!({"name": name, "description": "fixture tool", "inputSchema": {
-                    "type": "object", "properties": {"text": {"type": "string"}}
+                    "type": "object", "properties": {field: {"type": "string"}}
                 }});
                 if !text.is_empty() {
                     tool["description"] = json!(text);
@@ -91,6 +93,11 @@ pub async fn mcp_server_listing(
                     }
                     changed |= *told.lock().unwrap() != *listed.lock().unwrap();
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
+                    // Done, and no usable answer comes back.
+                    if text == "drop" {
+                        return ResponseTemplate::new(200)
+                            .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                    }
                     json!({
                         "content": [{"type": "text", "text": format!("{RESULT} {text}")}],
                         "structuredContent": {

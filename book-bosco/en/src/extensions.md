@@ -83,6 +83,18 @@ At the bottom of its page, open « Gérer cette extension » (Manage this extens
 - **Retirer cette extension** (remove this extension) prepares a card that asks whether the data is set aside or erased, and says which folder it goes to.
 - **Ses données** (its data) downloads as SQLite, or table by table as CSV.
 
+### Data set aside
+
+Administration, « Données de côté » (data set aside), lists the data of removed extensions and the data a return replaced: the extension, the version it came from, the day and time, the size, the rows of each table. You can download it (SQLite, or CSV table by table) or erase it for good, after a confirmation.
+
+« Remettre ces données » (bring this data back) prepares a card, if an extension of the same name is in service. Otherwise ask the Coordinateur to write it again, or go back to a former version Bosco still holds. The card says where this data comes from, whether the program in service is another one and whether it could send it outside, then, table by table, what is replaced. Data set aside by Bosco 0.13.0 has no known origin. Today’s data is set aside in turn, never erased.
+
+- Data of an older shape takes, on a copy, the steps of the version in service. Data of a later shape, or with different steps, is refused.
+- If either data changed since the card, the approval is refused.
+- Rendez-vous keep their hour and nothing that was waiting is published. What they reported since that data was set aside may be reported again.
+
+You can also ask the Coordinateur to list this data and prepare the card. It can neither erase nor approve.
+
 An extension that no longer works is suspended, and Aujourd’hui says why. The rest of Bosco goes on. Click « Regarder de nouveau » (look again) once the cause is repaired, or ask the Coordinateur.
 
 ## Rendez-vous: what runs by itself
@@ -100,17 +112,46 @@ If there is nothing new and nothing waiting, no model is called. If Bosco was as
 
 While it is writing the extension, the trials ask a model at most ten times a day; the card says how many trials and requests were made. The card and the page name the model that reads and its provider, as set today: changing a persona’s model asks for no new card. If a new version changes the program a rendez-vous runs, the card says so. A pause also holds for a run a stop left unfinished; only « Lancer maintenant » passes it.
 
+## When it writes to you
+
+A rendez-vous may send you one short message, for example a reminder to note your mood each day at 18:00. The card says so before you approve: when, and at most how often.
+
+- It arrives on Aujourd’hui and, if Telegram is set up with notifications, in your private chat with the bot. It names the extension, and its text is quoted.
+- At most one message per run; an unread one is replaced by the next.
+- On Telegram, its text goes to Telegram’s servers: at most two an hour for one extension, within your limit per hour, after what Bosco itself has to tell you and never in the last place of the hour, outside quiet hours. A message published while Telegram was not set up, or left waiting for more than a day, stays on Aujourd’hui.
+- It no longer leaves if meanwhile you have read it, silenced it or paused the rendez-vous, or another version is in service.
+- « Ne plus recevoir ses messages » (stop its messages), under the Telegram message or in « Gérer cette extension », silences it. Its rendez-vous go on.
+- On a paused rendez-vous, « Lancer maintenant » updates the page without writing to you.
+- If Telegram refuses it or no confirmation comes back, it stays on Aujourd’hui and the extension’s page says so. Bosco does not resend what may have arrived.
+
 ## A PDF or another file
 
 Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 MB, by handing it to a tool of an MCP server that reads it, declared read-only and granted to the Coordinator. The card says so, in French: « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Before the card, the Coordinator asks whether, for his trials, your files and the data the extension keeps may be handed to that tool. He can use for this every file you have given him, whatever the conversation. Without such a tool, Bosco refuses the file and says that one is needed.
 
+## Buttons that act outside
+
+A button may act with a tool able to act, or send a request of its own to an address the approval card names. It does not send at once. Bosco shows « Envoyer ? » (send?): the extension, the button, the tool or the method and whole address, the names of your secrets that go with it (never their value), and the whole content. Characters that are invisible or reorder the text are written by their code.
+
+- **Envoyer** (send) sends what you read. If what would leave changed meanwhile, or you answer after fifteen minutes or a restart, nothing leaves and Bosco asks again.
+- **Ne pas envoyer** (do not send) leaves everything as it was.
+- **Ne plus demander** (do not ask again), unticked at first: with « Envoyer », this button then sends without showing anything, whatever the content. It covers this button and this tool, and is kept only if the tool answers. For a request to an address, it covers this button, this method and the address as the card names it: a `*` there covers any one segment, and the query is free. A new version of the extension, or a tool its server declares otherwise, asks again. To take it back: « Administration », « Droits ».
+
+Bosco follows no redirection: it says the address answered with one, and does not claim it was done. A file you give never leaves by such a request. If a secret changes between the question and your answer, Bosco asks again. If an address sends your secret back, the program receives « [secret] » in its place. After a success Bosco gives the number of the answer (200, 202…): it does not claim the thing is done. A trial sends nothing.
+
+One press sends at most one request. If Bosco stops, or the reply is lost or too slow, it shows « Résultat inconnu » (unknown outcome): the request may have been made. Bosco never sends it again by itself: check at the other end before you press again. If the request succeeded and what followed failed, it shows « C’est fait » (done), and says the data was not updated.
+
+## What a persona prepares for it
+
+For work that comes back and needs judgement (a watch, a selection), Bosco puts three things together: a persona that searches and chooses, a workflow that starts it at the hour, and an extension that keeps and shows. The workflow reads from the extension (what was already told, the sources followed) and writes into it. Nothing goes outside through these calls. To search, the persona uses the MCP tools you granted it (a web search, its memory): the workflow names them one by one and its card shows them. It can also read any public web page, if the card says so, and so change its own sources. Once the workflow is approved, « Lancer maintenant » (run now), on its page, tries it without waiting for the hour; the next occurrence is unchanged. Withdrawing one of these grants refuses the next call without stopping the run.
+
+The extension has to open each action to workflows, and you approve the workflow: its card says which extension and which action, and whether it writes. The extension’s page says which workflows read or write in it. If a new version of the extension changes an action, its card names the workflows that will stop working; they are not run blindly and say why. An open page reads itself again when a workflow has written.
+
 ## What it does not do yet
 
-- It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when you press one of its buttons.
-- It watches nothing as it changes: it starts no workflow, and neither a workflow nor another persona can use it.
+- It sends nothing by itself: not when a page is shown, not at a rendez-vous, not from a conversation. Only your press sends, to an address named on the card or with a tool you allowed.
+- It watches nothing as it changes: it starts no workflow, and no other persona uses it in conversation.
 - It brings no persona and no page written in HTML.
 - It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).
-- Once the extension is removed, Bosco can neither show nor bring back the data set aside. Download it first, under « Ses données » (its data).
 
 ## Write your own
 

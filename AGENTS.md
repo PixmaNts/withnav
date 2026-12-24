@@ -18,6 +18,10 @@ or specification).
 - Work happens on a branch off `develop`: `feat/<name>` for a feature, `fix/<name>` for a bug,
   `refactor/<name>`, `docs/<name>` or `test/<name>` otherwise. One topic per branch; short names in
   kebab-case.
+- While working, run the suite with `cargo nextest run --workspace --features test-support`: every test
+  of every program in parallel. Leave `CARGO_INCREMENTAL` unset and keep one target directory per
+  worktree. A debug build calls itself `<version>-dev`; `WITHNAV_STAMP=1` gives it its branch and
+  commit, at the price of a rebuild at each edit.
 - A pull request into `develop` is ready when `cargo build --workspace --bins`, `cargo test --workspace --features test-support`,
   `cargo clippy --workspace --all-targets --features test-support -- -D warnings`, `cargo fmt --check` and, if the extension changed,
   `npm run compile` in `vscode-withnav/` all pass. Its description says what changed for the

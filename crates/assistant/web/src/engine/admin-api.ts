@@ -410,7 +410,14 @@ export function adminSettingsState(v: unknown): AdminSettingsState | null {
   if (telegram === undefined) return null
   const auto_tasks = autoTaskSettings(o.auto_tasks)
   if (!auto_tasks) return null
-  return { revision: o.revision, telegram, auto_tasks, applies: str(o.applies) ?? "restart" }
+  return { revision: o.revision, telegram, auto_tasks, applies: str(o.applies) ?? "now" }
+}
+
+/** A success whose body cannot be read: what was asked may have been done. */
+function unreadable(status: number): EngineError {
+  const error = new EngineError(status, "réponse illisible")
+  error.unknown = true
+  return error
 }
 
 /** A refused administration write: the problem's code and one message per diagnostic. */
@@ -456,7 +463,7 @@ async function writeAdmin(path: string, payload: unknown): Promise<AdminState> {
   if (response.ok) {
     const state = adminState(body)
     if (state) return state
-    throw new EngineError(response.status, "réponse illisible")
+    throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
@@ -649,8 +656,14 @@ export async function listAdminSecrets(): Promise<AdminSecrets> {
   throw new EngineError(200, "réponse illisible")
 }
 
+/** What a secret change could not put in service: the former connection stays for it. */
+export type SecretApplied = {
+  telegram_problem?: string
+  not_in_service?: { persona: string; server: string | null; why: string; kept_former: boolean }[]
+}
+
 /** Store one named secret once; its value is never read back. */
-export async function storeAdminSecret(name: string, value: string): Promise<void> {
+export async function storeAdminSecret(name: string, value: string): Promise<SecretApplied> {
   let response: Response
   try {
     response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}`, {
@@ -663,17 +676,17 @@ export async function storeAdminSecret(name: string, value: string): Promise<voi
     lost.unknown = true
     throw lost
   }
-  if (response.ok) return
+  if (response.ok) return response.status === 200 ? ((await response.json()) as SecretApplied) : {}
   const body: unknown = await response.json().catch(() => null)
   const problem = objectValue(body)
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
-/** Forget one named secret. */
-export async function deleteAdminSecret(name: string): Promise<void> {
+/** Forget one named secret. One in use answers `secret_in_use` until `confirmed`. */
+export async function deleteAdminSecret(name: string, confirmed = false): Promise<void> {
   let response: Response
   try {
-    response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}`, {
+    response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}${confirmed ? "?confirm=true" : ""}`, {
       method: "DELETE", credentials: "same-origin", headers: { "x-assistant-request": "1" },
     })
   } catch {
@@ -714,7 +727,7 @@ export async function writeAdminSettings(
   if (response.ok) {
     const settings = adminSettingsState(body)
     if (settings) return settings
-    throw new EngineError(response.status, "réponse illisible")
+    throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
@@ -884,7 +897,7 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
   if (response.ok) {
     const saved = adminRetention(body)
     if (saved) return { saved }
-    throw new EngineError(response.status, "réponse illisible")
+    throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
   if (response.status === 409 && problem?.code === "retention_unconfirmed" && Array.isArray(problem.errors)) {
@@ -925,7 +938,7 @@ async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
 // runs apart from the service, so the page keeps reading its status across the restart.
 
 /** Why this host never updates itself. */
-export type UpdateDisabledReason = "dev_build" | "no_release_key" | "not_under_service" | "service_outdated"
+export type UpdateDisabledReason = "dev_build" | "nix_package" | "no_release_key" | "not_under_service" | "service_outdated"
 
 export type UpdateChannel =
   | { state: "enabled" }
@@ -1028,7 +1041,6 @@ export type AdminTelegramState = {
   forum: AdminTelegramForum | null
   token: { source: TelegramTokenSource; editable: boolean; stored: boolean; vault: string; problem: string | null }
   channel_running: boolean
-  restart_needed: boolean
   /** Why the channel did not start, when it should have. */
   start_problem?: string | null
   personas: string[]
@@ -1084,12 +1096,34 @@ export async function writeAdminTelegram(revision: string, channel: AdminTelegra
   return telegramState(await sendTelegram("PUT", "", { revision, ...channel }))
 }
 
-export async function storeTelegramToken(token: string): Promise<AdminTelegramState> {
-  return telegramState(await sendTelegram("PUT", "/token", { token }))
+export async function storeTelegramToken(token: string, confirmed = false): Promise<TelegramTokenApplied> {
+  return tokenApplied(await sendTelegram("PUT", `/token${confirmed ? "?confirm=true" : ""}`, { token }))
 }
 
-export async function removeTelegramToken(): Promise<AdminTelegramState> {
-  return telegramState(await sendTelegram("DELETE", "/token"))
+export async function removeTelegramToken(confirmed = false): Promise<TelegramTokenApplied> {
+  return tokenApplied(await sendTelegram("DELETE", `/token${confirmed ? "?confirm=true" : ""}`))
+}
+
+/** The screen's state once a token changed, with the servers naming it that could not take it. */
+export type TelegramTokenApplied = AdminTelegramState & Pick<SecretApplied, "not_in_service">
+
+function tokenApplied(body: unknown): TelegramTokenApplied {
+  return { ...telegramState(body), not_in_service: (objectValue(body) as SecretApplied | undefined)?.not_in_service }
+}
+
+/** What a `secret_in_use` refusal says, one diagnostic each reading « code : name ». */
+export function secretUsers(error: EngineError): string {
+  const found = error.fields.map((field) => {
+    const [code, ...rest] = field.message.split(" : ")
+    return { code, named: rest.join(" : ") }
+  })
+  const used = found.filter((f) => f.code !== "unreadable")
+    .map((f) => (f.code === "server" ? `serveur MCP ${f.named}` : f.code === "extension" ? `extension « ${f.named} »` : f.named))
+  const unread = found.filter((f) => f.code === "unreadable").map((f) => f.named)
+  return [
+    used.length ? `Il est utilisé par : ${used.join(", ")}. Ces connexions seront touchées.` : "",
+    unread.length ? `Impossible de vérifier ce qui le nomme : ${unread.join(", ")}.` : "",
+  ].filter(Boolean).join(" ")
 }
 
 /** `getMe`: nothing is sent to anyone. */
@@ -1134,7 +1168,7 @@ function conversationState(v: unknown): ConversationSettingsState {
     && typeof o.chunk_tokens === "number" && typeof o.chunk_tokens_min === "number" && objectValue(o.defaults) && Array.isArray(o.set) && Array.isArray(o.problems)) {
     return o as unknown as ConversationSettingsState
   }
-  throw new EngineError(200, "réponse illisible")
+  throw unreadable(200)
 }
 
 /** One call of an administration route: the parsed body, or the problem as an `EngineError`. */
@@ -1210,7 +1244,7 @@ export async function listBackups(): Promise<AdminBackups> {
 
 /** Save when the nightly backups are written and how many are kept, at the revision read. */
 export async function writeAutomaticBackups({ revision, enabled, at, keep }: AutomaticBackupsWrite): Promise<void> {
-  await callAdmin("PUT", "/api/v1/admin/backups", { revision, enabled, at, keep })
+  if (!objectValue(await callAdmin("PUT", "/api/v1/admin/backups", { revision, enabled, at, keep }))) throw unreadable(200)
 }
 
 export async function createBackup(): Promise<void> {

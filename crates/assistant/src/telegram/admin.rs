@@ -7,7 +7,8 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use assistant_api::admin::{
@@ -17,11 +18,17 @@ use assistant_api::admin::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 
+use assistant_engine::Engine;
+
+use super::TelegramChannel;
 use super::{
     API_ENV, BotError, CONFIG_FILE, TOKEN_ENV, TOKEN_SECRET, TelegramConfig, api_override, bot_api,
     bot_call, parse, relayed, unknown_persona,
 };
+use crate::persona_host::PersonaHost;
 
 /// How long a probe of the Bot API may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -85,39 +92,195 @@ pub enum SetupError {
 }
 
 /// What the running host knows about its Telegram channel: where the token comes from, the Bot
-/// API address, whether the channel polls, and what it read at start.
+/// API address, whether the channel polls, and what it reads.
 pub struct TelegramRuntime {
     outer: OuterToken,
     api: Option<OsString>,
+    status: Mutex<Status>,
+    /// Asks the supervisor to look at what is saved, and hears when it has.
+    applied: Mutex<Option<mpsc::UnboundedSender<oneshot::Sender<()>>>>,
+}
+
+#[derive(Default)]
+struct Status {
     running: bool,
     /// Why the channel did not start, when it should have.
     start_problem: Option<String>,
-    /// What the start read: a difference means a restart is needed.
-    started: Fingerprint,
 }
 
 /// What the file says, as the loader reads it, and the digest of the token an enabled channel
 /// would use: a token without a channel, or a rewrite meaning the same, changes neither.
 type Fingerprint = (Result<Option<TelegramConfig>, String>, Option<[u8; 32]>);
 
+/// The channel in service: dropping it aborts its task.
+#[derive(Default)]
+struct Served {
+    task: JoinSet<TelegramChannel>,
+    stop: Option<watch::Sender<bool>>,
+    former: Option<TelegramChannel>,
+}
+
+impl Served {
+    fn start(&mut self, channel: TelegramChannel, dirs_data: PathBuf) {
+        let (stop, stopped) = watch::channel(false);
+        self.stop = Some(stop);
+        self.task.spawn(async move {
+            // Held as long as the channel runs, for health in this or another process.
+            let _mark = crate::health::mark_telegram_running(&dirs_data)
+                .inspect_err(|error| tracing::warn!(%error, "the Telegram channel is not marked"))
+                .ok();
+            channel.run_until(stopped).await;
+            channel
+        });
+    }
+
+    /// Ends the reading, and keeps what the next channel takes over.
+    async fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.send_replace(true);
+        }
+        if let Some(Ok(channel)) = self.task.join_next().await {
+            self.former = Some(channel);
+        }
+    }
+}
+
 impl TelegramRuntime {
-    /// `api` is the value of [`API_ENV`], `running` whether the channel was started.
-    pub fn new(config_dir: &Path, outer: OuterToken, api: Option<OsString>, running: bool) -> Self {
-        let mut runtime = Self {
+    /// `api` is the value of [`API_ENV`], `running` whether a channel is in service.
+    pub fn new(outer: OuterToken, api: Option<OsString>, running: bool) -> Self {
+        Self {
             outer,
             api,
-            running,
-            start_problem: None,
-            started: (Ok(None), None),
-        };
-        runtime.started = runtime.fingerprint(config_dir);
-        runtime
+            status: Mutex::new(Status {
+                running,
+                start_problem: None,
+            }),
+            applied: Mutex::new(None),
+        }
     }
 
     #[must_use]
-    pub fn with_start_problem(mut self, problem: Option<String>) -> Self {
-        self.start_problem = problem;
+    pub fn with_start_problem(self, problem: Option<String>) -> Self {
+        self.status().start_problem = problem;
         self
+    }
+
+    fn status(&self) -> std::sync::MutexGuard<'_, Status> {
+        self.status.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts the channel `config/telegram.json` asks for, then keeps it as what the owner
+    /// saves: started, replaced or stopped on [`Self::apply`], the former one having stopped
+    /// reading before the next starts. The first start is made before this returns.
+    pub fn supervise(
+        self: Arc<Self>,
+        host: &PersonaHost,
+        engine: Engine,
+        backups: Option<Arc<crate::auto_backup::AutoBackups>>,
+    ) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let core = Arc::downgrade(host.core());
+        let (ask, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+        *self.applied.lock().unwrap_or_else(|e| e.into_inner()) = Some(ask);
+        let dress = move |channel: TelegramChannel| {
+            channel
+                .with_engine(engine.clone())
+                .with_backups(backups.clone())
+        };
+        let mut served = Served::default();
+        let config_dir = host.core().dirs.config_dir.clone();
+        let data_dir = host.core().dirs.data_dir.clone();
+        let mut read = self.fingerprint(&config_dir);
+        match self.build(host) {
+            Ok(Some(channel)) => {
+                eprintln!("Telegram: {}", channel.summary());
+                served.start(dress(channel), data_dir.clone());
+                self.status().running = true;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Telegram: not started: {error}");
+                self.status().start_problem = Some(error);
+            }
+        }
+        async move {
+            while let Some(done) = asked.recv().await {
+                let Some(core) = core.upgrade() else {
+                    break;
+                };
+                let host = PersonaHost::from_core(core);
+                let next = self.fingerprint(&config_dir);
+                let failed = self.status().start_problem.is_some();
+                if next != read || failed {
+                    read = next;
+                    // The new channel is built and its token checked while the former one
+                    // still reads: a refused token changes nothing of what works.
+                    let built = match self.build(&host) {
+                        Ok(Some(channel)) => match channel.refused().await {
+                            Some(why) => Err((why, true)),
+                            None => Ok(Some(channel)),
+                        },
+                        Ok(None) => Ok(None),
+                        Err(why) => Err((why, false)),
+                    };
+                    let mut problem = None;
+                    let mut running = false;
+                    match built {
+                        Ok(Some(mut channel)) => {
+                            served.stop().await;
+                            if let Some(former) = &served.former {
+                                channel.succeed(former);
+                            }
+                            served.start(dress(channel), data_dir.clone());
+                            running = true;
+                        }
+                        Ok(None) => served.stop().await,
+                        Err((why, keep_former)) => {
+                            if !keep_former {
+                                served.stop().await;
+                            }
+                            running = served.stop.is_some();
+                            tracing::warn!(%why, "Telegram: not taken up");
+                            problem = Some(why);
+                        }
+                    }
+                    *self.status() = Status {
+                        running,
+                        start_problem: problem,
+                    };
+                }
+                let _ = done.send(());
+            }
+        }
+    }
+
+    fn build(&self, host: &PersonaHost) -> Result<Option<TelegramChannel>, String> {
+        let token = match &self.outer {
+            Ok(token) => token.as_ref().map(|(_, token)| token.clone()),
+            Err(error) => return Err(error.clone()),
+        };
+        host.telegram(token, self.api.clone())
+    }
+
+    /// Why what is saved is not what runs, when it is not.
+    pub fn start_problem(&self) -> Option<String> {
+        self.status().start_problem.clone()
+    }
+
+    /// Puts what is saved in service, and returns once it is. Nothing to do without a
+    /// supervisor.
+    pub async fn apply(&self) {
+        let sent = self
+            .applied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|ask| {
+                let (done, heard) = oneshot::channel();
+                ask.send(done).ok().map(|()| heard)
+            });
+        if let Some(heard) = sent {
+            let _ = heard.await;
+        }
     }
 
     fn fingerprint(&self, config_dir: &Path) -> Fingerprint {
@@ -178,6 +341,10 @@ impl TelegramRuntime {
             vault: vault.as_str().to_owned(),
             problem: self.outer.as_ref().err().cloned(),
         };
+        let (channel_running, start_problem) = {
+            let status = self.status();
+            (status.running, status.start_problem.clone())
+        };
         Ok(AdminTelegramState {
             revision: revision_of(text.as_deref()),
             configured: text.is_some(),
@@ -187,9 +354,8 @@ impl TelegramRuntime {
             chat_id: config.as_ref().and_then(|config| config.private_chat),
             forum: config.and_then(forum_of),
             token,
-            channel_running: self.running,
-            restart_needed: self.fingerprint(config_dir) != self.started,
-            start_problem: self.start_problem.clone(),
+            channel_running,
+            start_problem,
             personas: personas.to_vec(),
         })
     }
@@ -370,7 +536,7 @@ impl TelegramRuntime {
         if code.is_some_and(|code| !shaped(code)) {
             return Err(invalid("/code", "a code holds 1 to 12 letters and digits"));
         }
-        if self.running {
+        if self.status().running {
             return Err(SetupError::ChannelRunning);
         }
         // The same kinds as the channel asks for: Telegram remembers the last list given.

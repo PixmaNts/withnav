@@ -1,6 +1,6 @@
 # Limites connues
 
-Ce qui peut surprendre dans la version 0.13.1, et quoi faire à la place.
+Ce qui peut surprendre dans la version 0.14.0, et quoi faire à la place.
 
 ## Workflows
 
@@ -13,14 +13,14 @@ Ce qui peut surprendre dans la version 0.13.1, et quoi faire à la place.
 **Un workflow ne peut pas donner d’échéance à une tâche.**\
 → Faites écrire la date dans la tâche, puis ajoutez l’échéance vous-même avec « Modifier ». Dans une conversation, le Coordinateur peut créer une tâche avec une échéance.
 
-**Un workflow ne lit presque aucune page web.** Chaque adresse doit être autorisée par une règle écrite, et aucun écran ni aucune commande de Bosco ne permet de l’écrire.\
-→ Pour des données publiques en JSON, utilisez une [source HTTP](triggers.md#un-flux-public). Pour le reste, passez par un serveur MCP.
+**Une étape de workflow à adresse fixe ne lit presque aucune page web.** Chaque adresse doit être autorisée par une règle écrite, et aucun écran ni aucune commande de Bosco ne permet de l’écrire.\
+→ Pour une recherche, donnez `fetch` à l’étape du persona : la carte approuvée, il lit n’importe quelle page publique. Pour des données publiques en JSON, utilisez une [source HTTP](triggers.md#un-flux-public).
 
-**Un workflow qui utilise un outil MCP échoue sans règle enregistrée.** Personne ne peut répondre à une demande d’autorisation pendant une exécution.\
+**Une étape de workflow qui appelle directement un outil MCP échoue sans règle enregistrée.** Personne ne peut répondre à une demande d’autorisation pendant une exécution.\
 → Avant de l’activer, faites utiliser cet outil par le même persona dans une conversation, et acceptez avec le bouton qui commence par `Always`.
 
-**Aucun bouton ne lance un workflow tout de suite.** Seul un workflow [lancé par une note](triggers.md#une-note-de-vous) part à la demande.\
-→ Demandez un départ dans quelques minutes, puis faites corriger l’horaire.
+**Seul un workflow programmé ou [lancé par une note](triggers.md#une-note-de-vous) part à la demande.** Un workflow programmé a « Lancer maintenant » sur sa page.\
+→ Pour un autre, donnez-lui un horaire ou faites-le lancer par une note.
 
 **Une étape de décision demande un modèle spécial.** Sans modèle de type « Décision » dans « Rôles », la proposition est refusée.\
 → Demandez au Coordinateur une condition simple, ou une étape confiée au persona.

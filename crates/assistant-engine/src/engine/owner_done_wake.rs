@@ -30,7 +30,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::OWNER_DONE_SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )

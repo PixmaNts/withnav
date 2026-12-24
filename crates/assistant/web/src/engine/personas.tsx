@@ -19,7 +19,7 @@ import { Callout, Loading } from "../ui"
 import { useHashArg } from "../app"
 import { EngineError, getAutoTasks, personaChanges, type AutoTasksStatus, type PersonaChange } from "./api"
 import {
-  assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition,
+  assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition, type NotInService,
   type DefinitionGroup, type DefinitionServer, type DefinitionView,
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
@@ -31,7 +31,7 @@ import { WorkflowTools } from "./persona-workflow-tools"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
 import { MEMORY_HREF } from "./memory"
 import {
-  changed, draftOf, editOf, fieldsFr, groupState, limitError, mcpAdds, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
+  changed, draftOf, editOf, fieldsFr, groupState, limitError, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
   MAX_NAME_CHARS, type Draft, type DraftField, type GroupState, type Named, type ServerDraft,
 } from "./persona-draft"
 
@@ -42,7 +42,7 @@ type Entry =
   | { status: "ready"; view: DefinitionView; base: Draft; draft: Draft; notice: Notice | null; saving: boolean }
 
 type Notice =
-  | { kind: "saved"; at: Date; now: DraftField[]; fresh: DraftField[]; restart: DraftField[]; mcpAdded: boolean }
+  | { kind: "saved"; at: Date; now: DraftField[]; next: DraftField[]; refused: NotInService[] }
   | { kind: "changed" }
   | { kind: "invalid"; field: string; message: string }
   | { kind: "failed"; message: string }
@@ -157,7 +157,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   const picked = ids.includes(wanted) ? wanted : ids.includes(DEFAULT_PERSONA) ? DEFAULT_PERSONA : ids[0]
   return (
     <div className="@container flex min-h-full flex-[1_0_auto] flex-col">
-      <PersonaChanges changes={changes} onChanged={() => void readChanges()} onUnauthorized={onUnauthorized} />
+      <PersonaChanges changes={changes} onChanged={() => { void readRoster(); void readChanges() }} onUnauthorized={onUnauthorized} />
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
         {/* On a phone the roster is one row that scrolls to the persona shown: the link has its own row, always in sight. */}
         <OwnerMemoryLink className="border-b @min-[40rem]:hidden" />
@@ -173,7 +173,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
           </a>
           <p className="m-0 px-2 pt-3 text-meta text-muted-foreground @max-[40rem]:hidden">Chaque persona est un fichier de définition.</p>
         </nav>
-        {creating ? <CreatePersona ids={ids} onUnauthorized={onUnauthorized} onCreated={() => void readChanges()} /> : picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"} onUnauthorized={onUnauthorized}
+        {creating ? <CreatePersona ids={ids} onUnauthorized={onUnauthorized} onCreated={() => { void readRoster(); void readChanges() }} /> : picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"} onUnauthorized={onUnauthorized}
           paused={paused.has(picked)} onRenamed={() => setRoster((r) => ({ ...r }))}
           onPaused={(on) => setRoster((r) => (r.status === "ready" ? { ...r, list: r.list.map((p) => (p.id === picked ? { ...p, paused: on } : p)) } : r))}
           onDeleted={() => { entries.delete(picked); discardMemory(picked); location.hash = "#personas"; void readRoster(); void readChanges() }} /> : (
@@ -251,7 +251,7 @@ function RosterItem({ id, current, paused }: { id: string; current: boolean; pau
   )
 }
 
-const ROLE_HINT = "Le contrat du persona : le premier message système de ses nouvelles conversations. Les règles propres à Bosco (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
+const ROLE_HINT = "Le contrat du persona : le premier message système de ses conversations. Les règles propres à Bosco (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
 const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main."
 
 /** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
@@ -360,15 +360,13 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   }
   const saveDefinition = async () => {
     if (invalidLimit) return
-    const mcpAdded = mcpAdds(base, draft)
     try {
       const saved: Awaited<ReturnType<typeof putDefinition>> & Named = await putDefinition(persona, editOf(view, draft), onUnauthorized)
       const next = draftOf(saved)
       setName(persona, saved.name)
       onRenamed()
-      const now = (saved.applied as { now?: DraftField[] } | undefined)?.now ?? []
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,
-        notice: { kind: "saved", at: new Date(), now, fresh: saved.applied?.new_conversations ?? [], restart: saved.applied?.restart ?? [], mcpAdded } })
+        notice: { kind: "saved", at: new Date(), now: saved.applied?.now ?? [], next: saved.applied?.next_message ?? [], refused: saved.not_in_service ?? [] } })
     } catch (err) {
       const n: Notice = err instanceof HttpError && err.reason === "definition_changed" ? { kind: "changed" }
         : err instanceof HttpError && err.reason === "definition_invalid" ? { kind: "invalid", field: diagnosticPath(err.body), message: err.message }
@@ -414,8 +412,8 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       <div className="flex flex-col gap-2.5 pb-2">
         <NoticeView notice={notice} file={view.file} onReread={() => void reread()} />
         {view.pending_restart.length > 0 && (
-          <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>En attente d’un redémarrage de Bosco</AlertTitle>
-            <AlertDescription>Le fichier contient déjà : {fieldsFr(view.pending_restart)}. Bosco applique encore la version d’avant. <RestartNote /></AlertDescription></Alert>
+          <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>Le fichier a été modifié hors de cette page</AlertTitle>
+            <AlertDescription>Il contient : {fieldsFr(view.pending_restart)}. Bosco applique encore la version d’avant. <RestartNote /></AlertDescription></Alert>
         )}
       </div>
 
@@ -540,13 +538,6 @@ function diagnosticPath(body: unknown): string {
   return typeof path === "string" ? path : ""
 }
 
-function restartLine(n: Extract<Notice, { kind: "saved" }>) {
-  const fields = n.restart.filter((f) => f !== "mcp" || n.mcpAdded)
-  if (fields.length === 0) return false
-  const mcp = fields.includes("mcp") ? " Un outil MCP retiré, lui, est refusé dès sa prochaine utilisation." : ""
-  return `Au prochain démarrage de Bosco : ${fieldsFr(fields)}.${mcp}`
-}
-
 const time = (d: Date) => d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
 const basename = (p: string) => p.split("/").pop() ?? p
 
@@ -555,10 +546,8 @@ function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: s
   if (notice.kind === "saved") {
     const parts = [
       notice.now.length > 0 && `En vigueur : ${fieldsFr(notice.now)}.`,
-      notice.fresh.length > 0 && `S’applique aux nouvelles conversations : ${fieldsFr(notice.fresh)} ; celles en cours gardent la version d’avant.`,
-      // A withdrawn MCP grant is refused from its next use; only an added one waits for the start.
-      restartLine(notice),
-      notice.restart.includes("mcp") && !notice.mcpAdded && "Outils MCP : un outil retiré est refusé dès sa prochaine utilisation.",
+      notice.next.length > 0 && `En vigueur dès le prochain message, dans les conversations en cours aussi : ${fieldsFr(notice.next)}.`,
+      ...notice.refused.map((r) => `Non mis en service${r.server ? ` pour le serveur ${r.server}` : ""} : ${r.why}.${r.kept_former ? " L’ancienne connexion reste en service." : ""}`),
     ].filter(Boolean)
     return (
       <p role="status" className="m-0 flex items-start gap-2 rounded-lg bg-tint px-3 py-2 text-meta text-accent-text">
@@ -653,7 +642,7 @@ function ModelField({ view, value, models, invalid, onChange }: { view: Definiti
             <NativeSelectOptGroup key={g} label={g}>{names.map((n) => <NativeSelectOption key={n} value={n}>{n}</NativeSelectOption>)}</NativeSelectOptGroup>
           ))}
         </NativeSelect>
-        <FieldDescription>Le modèle d’une nouvelle conversation. Chacune peut en choisir un autre à son ouverture.</FieldDescription>
+        <FieldDescription>Le modèle de ses conversations. Chacune peut en choisir un autre, qu’elle garde.</FieldDescription>
       </Field>
       {m.host_override && (
         <Alert className="border-warn/45 bg-warn/8"><LockSimpleIcon aria-hidden className="text-warn" />
@@ -689,6 +678,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   web: ["Web", "Lire une adresse http(s) avec fetch"],
   shell: ["Shell", "Commandes générales avec bash"],
   memory: ["Mémoire", "Noter un fait que vous lui demandez de retenir"],
+  settings: ["Réglages de Bosco", "Lire les réglages et préparer un changement que vous enregistrez"],
   displays: ["Réponses dessinées", "Dessiner une réponse et préparer la boîte pour la garder"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
@@ -824,7 +814,7 @@ function McpCard({ view, draft, invalid, onChange }: { view: DefinitionView; dra
           <ServerCard key={s.id} server={s} value={draft.mcp[s.id] ?? { whole: false, tools: [] }}
             invalid={invalid} onChange={(sd) => onChange({ ...draft.mcp, [s.id]: sd })} />
         ))}
-        <p className="m-0 text-meta text-muted-foreground">Un serveur déclaré n’est accordé à personne tant que vous ne le cochez pas. Un outil ou un serveur ajouté sert après le prochain démarrage de Bosco ; un outil retiré est refusé dès sa prochaine utilisation.</p>
+        <p className="m-0 text-meta text-muted-foreground">Un serveur déclaré n’est accordé à personne tant que vous ne le cochez pas. Un outil ou un serveur ajouté sert dès le prochain message ; un outil retiré est refusé dès sa prochaine utilisation.</p>
       </div>
     </div>
   )
@@ -892,9 +882,9 @@ function RootField({ view, value, invalid, onChange }: { view: DefinitionView; v
         <Button variant="ghost" disabled={value === null} onClick={() => onChange(null)}>Revenir au défaut</Button>
       </div>
       <FieldDescription>
-        Le seul dossier où le persona lit et écrit ses fichiers. Par défaut <code className="font-mono">{view.root.default}</code>. Le changer ne déplace aucun fichier, et ses conversations d’avant, rattachées à l’ancien dossier, ne sont plus listées. Il s’applique au prochain démarrage de Bosco.
+        Le seul dossier où le persona lit et écrit ses fichiers. Par défaut <code className="font-mono">{view.root.default}</code>. Le changer ne déplace aucun fichier ; ses conversations travaillent dans le nouveau dossier dès leur prochain message.
       </FieldDescription>
-      {view.root.running !== configured && <p className="m-0 text-meta text-muted-foreground">En service jusque-là : <code className="font-mono">{view.root.running}</code>.</p>}
+      {view.root.running !== configured && <p className="m-0 text-meta text-muted-foreground">En service : <code className="font-mono">{view.root.running}</code>.</p>}
     </Field>
   )
 }

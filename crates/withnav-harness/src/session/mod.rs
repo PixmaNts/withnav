@@ -28,6 +28,7 @@ mod metacognition_client;
 pub mod permission_review;
 pub mod preflight;
 mod prompt_command;
+mod recompose;
 mod rules_log;
 mod run_command;
 mod secrets;

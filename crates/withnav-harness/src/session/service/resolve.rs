@@ -137,7 +137,7 @@ pub(crate) struct Offer {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PreparationConfig {
+pub(in crate::session) struct PreparationConfig {
     pub settings: crate::settings::Settings,
     pub catalog: crate::provider::config::ModelsConfig,
     pub path: PathBuf,
@@ -160,7 +160,7 @@ impl Service {
             .map_err(|e| ServerError::History(e.to_string()))
     }
 
-    pub(super) fn capture_preparation(
+    pub(in crate::session) fn capture_preparation(
         &self,
         workspace: &Path,
     ) -> Result<PreparationConfig, ServerError> {

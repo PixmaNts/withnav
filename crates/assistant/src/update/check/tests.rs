@@ -88,6 +88,7 @@ impl Setup {
     fn updater(&self, current: &str) -> Updater {
         Updater::new(UpdaterConfig {
             current: current.to_owned(),
+            package: None,
             target: TARGET.to_owned(),
             key_present: true,
             service: enabled_service(),
@@ -206,6 +207,30 @@ async fn a_disabled_channel_never_asks_the_releases_api() {
     assert_eq!(setup.requests().await, 0);
     assert_eq!(
         updater.install("0.2.0").await,
+        Err(InstallRefusal::Unavailable)
+    );
+}
+
+// The Nix package is no release build, yet the owner must read its version, not « dev ».
+#[tokio::test]
+async fn a_nix_package_says_its_version_and_is_never_updated() {
+    let setup = Setup::new(ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    let updater = Updater::new(UpdaterConfig {
+        current: "dev".to_owned(),
+        package: Some("0.13.0".to_owned()),
+        ..setup.updater("0.1.0").config
+    });
+
+    let view = serde_json::to_value(updater.view(true).await).unwrap();
+
+    assert_eq!(view["current"], "0.13.0");
+    assert_eq!(
+        view["channel"],
+        json!({"state": "disabled", "reason": "nix_package", "detail": "installed by a Nix package: NixOS updates it"})
+    );
+    assert_eq!(setup.requests().await, 0);
+    assert_eq!(
+        updater.install("0.14.0").await,
         Err(InstallRefusal::Unavailable)
     );
 }

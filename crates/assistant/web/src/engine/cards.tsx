@@ -10,7 +10,8 @@ import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { answeredWords, ChooseList, chosenWords, listOf } from "./cards-choose"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -122,10 +123,14 @@ function rightsFr(c: NonNullable<EngineCard["change"]>) {
 
 /** One MCP call as the card asks for it: the server and tool, what it sends and the fields the run keeps. */
 export function McpCallFacts({ call }: { call: McpCall }) {
+  const extension = extensionOf(call.server)
   return (
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
-      <dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
-      <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd>
+      {extension === undefined
+        ? <><dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
+          <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd></>
+        : <><dt className="text-muted-foreground">Extension</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{extension}</dd>
+          <dt className="text-muted-foreground">Action</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code> : {call.access === "write" ? "écrit dans ses données" : "lit ses données"}</dd></>}
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
       <dt className="text-muted-foreground">Envoie</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
@@ -154,6 +159,8 @@ export function TextCallFacts({ call }: { call: TextCall }) {
 export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
 
 /** Where a `fetch` may go when nobody can be asked, in a tool step as in an agent step. */
+export const AGENT_FETCH = "Cette étape peut lire n’importe quelle page du web, redirections comprises, sans règle par site. Une règle écrite qui refuse ou qui demande l’en empêche. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte."
+
 export const FETCH_RULES = "Chaque adresse lue, redirections comprises, doit être autorisée par une règle écrite. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte, sans caractère générique."
 
 /** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
@@ -188,6 +195,9 @@ function TextRequest({ card, part }: RequestProps) {
 
 /** What activating a workflow that calls MCP tools does and does not allow. */
 export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
+
+/** What activating a workflow that calls an extension does: the approval is the whole grant. */
+export const EXTENSION_LIMITS = "Activer autorise cette version à lire ou écrire dans les données de ces extensions, par ces actions seulement. Rien ne part vers l’extérieur. Si une extension change et que l’appel ne convient plus, l’exécution ne le fait pas et dit pourquoi."
 
 export const TRANSFORM_LIMITS = "Le programme tourne dans le sous-ensemble Python de Monty, sans fichier, réseau, horloge, hasard non seedé ni variable d’environnement. Il n’y a pas d’isolation système complète. Une erreur ou un dépassement de limite échoue l’étape sans réessai. Les données autorisées sont les seules transmises."
 const transformLimits = (limits: TransformAsk["limits"]) => `${limits.cpu_ms / 1000} s de calcul, ${limits.memory_bytes / 1_048_576} Mio de mémoire, ${limits.output_bytes / 1_048_576} Mio de résultat`
@@ -244,7 +254,7 @@ function TransformRequest({ card, part }: RequestProps) {
 }
 
 /** One persona step as the card and the inspector show it: its fixed goal, the data sent, its ceilings and answer. */
-export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
+export function AgentAskFacts({ ask, reading }: { ask: AgentAsk; reading?: string[] }) {
   return (
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{ask.step}</dd>
@@ -256,12 +266,12 @@ export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
         : <>
           <dt className="text-muted-foreground">Tours</dt><dd data-agent-turns className="m-0">{ask.maxTurns === 1 ? "un seul" : `${ask.maxTurns} au plus`}</dd>
           <dt className="text-muted-foreground">Outils</dt>
-          <dd data-agent-tools className="m-0 [overflow-wrap:anywhere]">{ask.tools.length ? ask.tools.map((tool) => <span key={tool} data-agent-tool={tool} className="block"><code className="font-mono">{tool}</code>{agentToolActsOutside(tool) && <span data-agent-outside className="text-destructive"> · peut agir à l’extérieur</span>}</span>) : "aucun"}</dd>
+          <dd data-agent-tools className="m-0 [overflow-wrap:anywhere]">{ask.tools.length ? ask.tools.map((tool) => <span key={tool} data-agent-tool={tool} className="block"><code className="font-mono">{agentToolWords(tool)}</code>{agentToolActsOutside(tool) && !reading?.includes(tool) && <span data-agent-outside className="text-destructive"> · peut agir à l’extérieur</span>}</span>) : "aucun"}</dd>
         </>}
       <dt className="text-muted-foreground">Plafonds</dt><dd data-agent-limits className="m-0">{ask.maxOutputTokens} jetons de réponse, {ask.timeoutS} s</dd>
       <dt className="text-muted-foreground">Réponse</dt>
       <dd className="m-0">{ask.result
-        ? <span data-agent-result>{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.result.{name}</code> ({type})</span>)}</span>
+        ? <><span data-agent-result>{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.result.{name}</code> ({type})</span>)}</span><span className="block text-muted-foreground">Elle peut être redemandée deux fois au plus si elle n’a pas la forme attendue.</span></>
         : <><code className="font-mono">{ask.step}.answer</code> (texte)</>}</dd>
     </dl>
   )
@@ -440,10 +450,10 @@ function AgentRequest({ card, part }: RequestProps) {
       <p className="m-0 font-medium">Questions posées au persona</p>
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Persona du workflow : <PersonaMark persona={read.persona} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} /></li>)}
+        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} reading={card.change?.reading_tools} /></li>)}
       </ul>
       <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
-      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{FETCH_RULES}</p>}
+      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{AGENT_FETCH}</p>}
     </section>
   )
 }
@@ -491,6 +501,8 @@ function WaitsRequest({ card, part }: RequestProps) {
   )
 }
 
+const CHOOSE_LIMITS = "Pour une liste : ce que vous choisissez est l’élément tel qu’il vous a été montré. « Aucun » ou une carte expirée prend la branche « aucun » ; une liste vide la prend aussi, sans vous poser la question."
+
 /** What a workflow's `ask` steps wait for and how answers resume the run. */
 export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse sur une carte dans Aujourd’hui ou dans la conversation du workflow : une seule carte en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser ou laisser la carte expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
 
@@ -510,12 +522,14 @@ function AskStepsRequest({ card, part }: RequestProps) {
           <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
             <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{ask.step}</dd>
             <dt className="text-muted-foreground">Contexte</dt><dd className="m-0"><code className="font-mono [overflow-wrap:anywhere]">{ask.context}</code></dd>
-            <dt className="text-muted-foreground">Options</dt><dd className="m-0">{ask.options.join(" · ")}</dd>
+            {ask.from
+              ? <><dt className="text-muted-foreground">Choix</dt><dd className="m-0">un élément de <code className="font-mono [overflow-wrap:anywhere]">{ask.from}</code> (20 au plus), ou aucun</dd></>
+              : <><dt className="text-muted-foreground">Options</dt><dd className="m-0">{ask.options.join(" · ")}</dd></>}
             <dt className="text-muted-foreground">Carte</dt><dd className="m-0">{ask.urgent ? "urgente pendant les heures calmes" : "ordinaire"}</dd>
           </dl>
         </li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{ASK_STEPS_LIMITS}</p>
+      <p className="m-0 text-meta text-muted-foreground">{ASK_STEPS_LIMITS}{read.asks.some((ask) => ask.from) && ` ${CHOOSE_LIMITS}`}</p>
     </section>
   )
 }
@@ -570,14 +584,16 @@ function ToolRequest({ card, part }: RequestProps) {
   if (part === "alert" || !card.change?.rights_delta || card.change.target_kind !== "workflow") return null
   const check = rightsCheck(card)
   if (check.kind !== "tools" || !check.calls.length) return null
+  const title = check.calls.every((call) => extensionOf(call.server)) ? "Appels à vos extensions demandés" : "Appels d’outils MCP demandés"
   return (
-    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label="Appels d’outils MCP demandés" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
-      <p className="m-0 font-medium">Appels d’outils MCP demandés</p>
+    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">{title}</p>
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>
+      {check.calls.some((call) => !extensionOf(call.server)) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
+      {check.calls.some((call) => extensionOf(call.server)) && <p className="m-0 text-meta text-muted-foreground">{EXTENSION_LIMITS}</p>}
     </section>
   )
 }
@@ -655,6 +671,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   const change = card.change
   const step = card.subject.kind === "step" ? card.subject : null
   const ask = step ? askDetails(card) : null
+  const list = listOf(card)
   const answer = async (choice: CardChoice) => {
     setSending(true)
     try { await onAnswer(card, choice) } finally { setSending(false) }
@@ -678,6 +695,16 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
         <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} />
       ) : change ? (
         <ChangeRequest card={card} change={change} />
+      ) : list ? (
+        <>
+          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de choisir, ou aucun.</p>
+          <AskRequest card={card} />
+          <p className="m-0 font-medium">Éléments à choisir, numérotés par Bosco</p>
+          <ChooseList card={card} items={list} sending={sending} onAnswer={(choice) => void answer(choice)} />
+          {(card.request as { choose: { unshown?: boolean } }).choose.unshown && (
+            <p className="m-0 text-meta text-muted-foreground">Certains champs de ces éléments ne sont pas affichés ; ils sont dans « Les données exactes ».</p>
+          )}
+        </>
       ) : ask ? (
         <>
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de trancher.</p>
@@ -686,11 +713,14 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
       ) : <UnreadCard card={card} />}
       {card.state !== "pending" ? (
         // An answered, expired or withdrawn card is shown as it is now: no button, its outcome in words.
-        <p className="m-0 font-medium" data-card-state={card.state}>État : {cardStateFr(card)}.</p>
+        <p className="m-0 font-medium [overflow-wrap:anywhere]" data-card-state={card.state}>{(list && chosenWords(card)) ?? `État : ${cardStateFr(card)}.`}</p>
       ) : (
         <>
         <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-        {change?.target_kind === "extension" ? null : ask ? (
+        {change?.target_kind === "extension" ? null : list ? (
+          <Button size="sm" variant="outline" className="self-start pointer-coarse:min-h-11" data-action="card-refuse" disabled={sending}
+            onClick={() => void answer("refuse")}>Aucun</Button>
+        ) : ask ? (
           <div className="flex flex-wrap gap-2" role="group" aria-label="Choix proposés">
             {card.options.map((option) => (
               <Button key={option} size="sm" data-ask-option={option} disabled={sending}
@@ -718,6 +748,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
 /** The ask card's context and options when the request has the shape an `ask` card always has;
  * any other step card stays unsettled by this page. */
 function askDetails(card: EngineCard): { context: unknown; options: string[] } | null {
+  if (listOf(card)) return null
   const request = isObject(card.request) ? card.request : undefined
   if (!request || !("context" in request)) return null
   const options = request.options
@@ -734,8 +765,10 @@ function askDetails(card: EngineCard): { context: unknown; options: string[] } |
  */
 function AskRequest({ card }: { card: EngineCard }) {
   const context = isObject(card.request) ? card.request.context : undefined
+  const list = listOf(card)
+  const display = list && card.display ? { ...card.display, blocks: card.display.blocks.slice(0, -1) } : card.display
   const subject = card.subject
-  const exact = <pre data-ask-context-exact className="m-0 max-h-72 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(context, null, 2))}</pre>
+  const exact = <pre data-ask-context-exact className="m-0 max-h-72 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(list ? { question: context, éléments: (card.request as { choose: { items?: unknown } }).choose.items } : context, null, 2))}</pre>
   return (
     <section data-section="card-ask" aria-label="Question posée" className="flex min-w-0 flex-col gap-2">
       {subject.kind === "step" && (
@@ -743,7 +776,7 @@ function AskRequest({ card }: { card: EngineCard }) {
       )}
       <div data-ask-context={context === undefined ? "empty" : ""} className="min-w-0">
         {context === undefined ? <p className="m-0 text-meta text-muted-foreground">Aucun contexte.</p>
-          : <Observed block label="Données de l’exécution">{card.display ? <DisplayView literal display={card.display} /> : exact}</Observed>}
+          : <Observed block label="Données de l’exécution">{display ? <DisplayView literal display={display} /> : exact}</Observed>}
       </div>
       {context !== undefined && card.display && <More label="Les données exactes" className="max-w-none">{exact}</More>}
     </section>
@@ -775,6 +808,9 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
   try {
     const answered = await answerCard(card, choice)
     if (card.subject.kind === "step") {
+      if (listOf(card) && (answered.state === "approved" || answered.state === "refused")) {
+        return { text: answeredWords(card, answered.state === "approved" ? answered.answer ?? choice : undefined), bad: false }
+      }
       return answered.state === "approved"
         ? { text: `Réponse « ${answered.answer ?? choice} » enregistrée : l’exécution reprend.`, bad: false }
         : answered.state === "refused"

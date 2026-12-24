@@ -6,7 +6,7 @@ import { Callout, Pill } from "../ui"
 import { Chart } from "./chart"
 import { Drawing, drawnWidth } from "./drawing"
 import type { Answer, Block, DisplayData, Item, ListBlock, Open, Press, Scalar, State, TableBlock } from "./read"
-import { number, origin, typo, words } from "./values"
+import { exactNumber, exactWords, number, origin, typo, words } from "./values"
 
 /**
  * A display: a title, a sentence and blocks, drawn the same everywhere. Its author chooses what is said; Bosco
@@ -230,7 +230,7 @@ function List({ block, images }: { block: ListBlock; images: Record<string, stri
         <div key={group.from} className="min-w-0">
           {group.title && <Group className="m-0 border-b pb-1 text-meta font-semibold text-muted-foreground [overflow-wrap:anywhere]">{group.title}</Group>}
           <Tag role="list" className="m-0 flex list-none flex-col divide-y p-0">
-            {group.items.map((item, i) => <Row key={i} item={item} rank={block.numbered ? group.from + i + 1 : undefined} images={images} bare={bare} />)}
+            {group.items.map((item, i) => <Row key={i} item={item} rank={block.numbered ? group.from + i + 1 : undefined} images={images} bare={bare} exact={block.exact} />)}
           </Tag>
         </div>
       ))}
@@ -242,9 +242,10 @@ function List({ block, images }: { block: ListBlock; images: Record<string, stri
 /** From this length on, a value in words goes under its title: at the right it would break the title's words. */
 const LONG_VALUE = 24
 
-function Row({ item, rank, images, bare }: { item: Item; rank?: number; images: Record<string, string>; bare: boolean }) {
+function Row({ item, rank, images, bare, exact }: { item: Item; rank?: number; images: Record<string, string>; bare: boolean; exact?: boolean }) {
   const literal = useContext(Literal)
-  const value = item.value === undefined ? null : amount(item.value, item.unit)
+  const named = exact ? exactWords : words
+  const value = item.value === undefined ? null : !exact ? amount(item.value, item.unit) : typeof item.value === "number" ? exactNumber(item.value) : typo(exactWords(item.value))
   const under = value !== null && value.length > LONG_VALUE
   return (
     <li className={cn("flex items-start gap-3", bare ? "py-1.5" : "py-2.5", "first:pt-1 last:pb-0")}>
@@ -252,10 +253,10 @@ function Row({ item, rank, images, bare }: { item: Item; rank?: number; images: 
       {item.image && !literal && (item.image === WITHHELD ? <NoPicture /> : <Picture src={images[item.image]} />)}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className={cn("min-w-0 [overflow-wrap:anywhere]", bare && value !== null ? "text-muted-foreground" : "font-medium")}>{literal ? words(item.title) : <Touch open={item.open}>{typo(words(item.title))}</Touch>}</span>
+          <span className={cn("min-w-0 [overflow-wrap:anywhere]", bare && value !== null ? "text-muted-foreground" : "font-medium")}>{literal ? named(item.title) : <Touch open={item.open}>{typo(named(item.title))}</Touch>}</span>
           {item.state && <StatePill state={item.state} text={item.state_text} />}
         </div>
-        {item.text && <div className="text-muted-foreground"><Prose text={words(item.text)} /></div>}
+        {item.text && <div className="text-muted-foreground"><Prose text={named(item.text)} /></div>}
         {item.quote && <blockquote className="m-0 mt-0.5 border-l-2 border-muted-foreground/40 pl-2 whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">«&nbsp;{item.quote}&nbsp;»</blockquote>}
         {item.url && (literal ? <Prose text={item.url} /> : <SiteLink url={item.url} title={words(item.title)} />)}
         {item.do && !literal && <div className="mt-1"><Buttons all={item.do} about={typo(`« ${words(item.title)} »`) + (value === null ? "" : ` (${value})`)} /></div>}
@@ -266,10 +267,13 @@ function Row({ item, rank, images, bare }: { item: Item; rank?: number; images: 
   )
 }
 
-/** A link that shows where it leads, by its site alone: the author's words never stand for the address. */
-const SiteLink = ({ url, title }: { url: string; title: string }) => (
+/**
+ * A link that shows where it leads, by its site alone: the author's words never stand for the address. `whole` writes the
+ * address as it is, where two items of one site must be told apart.
+ */
+export const SiteLink = ({ url, title, whole }: { url: string; title: string; whole?: boolean }) => (
   <a href={url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-6 max-w-full items-center gap-1 self-start text-accent-text underline underline-offset-4 pointer-coarse:min-h-11">
-    <span className="min-w-0 [overflow-wrap:anywhere]">{new URL(url).host.replace(/^www\./, "")}<span className="sr-only"> : {title}</span></span>
+    <span className="min-w-0 [overflow-wrap:anywhere]">{whole ? url : new URL(url).host.replace(/^www\./, "")}<span className="sr-only"> : {title}</span></span>
     <ArrowSquareOutIcon aria-hidden className="size-3.5 shrink-0" />
   </a>
 )

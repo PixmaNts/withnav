@@ -153,11 +153,19 @@ def import_list(file):
   {"sql": "SELECT count(*) AS n FROM plant", "rows": [{"n": 2}]}]}
 ```
 
-## The four functions Bosco answers (nothing to import)
+## The five functions Bosco answers (nothing to import)
 
 - `sql(query, value, …)`: a SELECT or a RETURNING gives a list of dictionaries; anything else the number of rows. Values go after the query, one `?` each. `sql("INSERT …", [[…], […]])` inserts many rows. Let SQL do the sums and the sorts. SQL has no date function (`date`, `strftime`, `CURRENT_DATE`…) and no `random`: pass the day as a value, compare ISO dates as texts, `substr(day, 1, 7)` is the month, and Python's `date` does the rest. A view only reads. `INSERT OR ROLLBACK` ends the call: use `OR IGNORE`.
 - `fetch(url, form=None)`: reads one address; it sends nothing. JSON comes decoded. **An RSS or Atom feed comes as `{"title", "items": [{"title", "url", "date", "text"}]}`**, dates in ISO, text without tags. Anything else is a string; `form="markdown"` makes a web page readable. A status of 400 or more, or silence, raises an `OSError` whose text says why. At most 40 requests per call, 5 MiB each, and 3 minutes for the whole call, its queries included. Encode a query with `text.replace(" ", "+")`.
 - `tool("server__tool", key=value)`: a tool of an MCP server, listed under `read = ["server__tool"]` in `[reach]`. It raises `OSError` too. Those `extension_sources` lists under `may_act` are sent only when the owner presses a button of the approved extension, never by a view, a trial or `extension_use`; a version may hold one only once he allowed it: `extension_allow` with `tool` and Bosco's `question`, copied letter for letter. He approves a tool as its server declares it: if that changes, the call is refused and you propose again.
+  - **A press sends at most one such request**, and Bosco shows him its exact arguments first. Your function runs up to that call and is stopped there, nothing kept; if he agrees it runs again from the start with the same arguments and `now()`, and must ask for the very same arguments, so build them from the inputs, `now()` and your data: nothing read by `fetch` or a tool that changes from one call to the next. He may tick « Ne plus demander » for that button; you cannot set it, ask for it, or tell him to.
+  - A second acting call in the same press raises `PermissionError`. A lost or late reply raises `OSError` and the request is never sent again: do not report it as not done. What you write after the call is kept when the function ends well; if it then fails, he is told the request was made and the data not updated.
+- `send(url, method="POST", json=None, form=None)`: a request of your own that changes something outside. Prefer a tool of a declared MCP server when one does the job: its server says what its arguments mean, you guess nothing about an API, and he allowed it by name. Use `send` for a web API that no tool covers, and look its documentation up first.
+  - Declare each in `[reach]`: `act = ["POST https://api.example.org/items/*/close"]`. POST, PUT, PATCH or DELETE, the address up to its path, in lowercase; `*` is one whole segment, never in the host; no segment may be empty (but a final `/`), `.`, `..`, hold `;`, or encode a `/` or a `%`. HTTP only for a machine that has no HTTPS. The query is written in the address, percent-encoded (`urllib` is not there: replace what needs it yourself). Nothing outside `act` leaves.
+  - Only a press sends, once: the same rules as an acting tool below, shared with it. He is asked at each press, with the whole address, the whole body and which secrets go. `[reach.headers]` gives it secrets as for `fetch`, except headers that change where or how a request goes (`Host`, `Content-Type`, `X-HTTP-Method-Override`, `X-Original-URL`, `X-Forwarded-…` and their like). If a server says a secret back, you receive `[secret]` in its place.
+  - `json=` any value, or `form=` a dictionary of texts and numbers, or neither; at most 1 MiB. No file he gave ever leaves by it.
+  - It returns what `fetch` returns. No redirection is followed: a 3xx comes back as `{"status": 302, "location": "…"}`, and nothing says it was done. A 4xx or 5xx raises `OSError`; no readable reply raises `OSError` too and nobody knows whether it was done: never retry it, never say it was not done.
+  - A trial never sends: it raises `PermissionError` with what would have left. A test answers it under `send`, as `{"POST https://host/path": <answer>}`.
 - `now()`: `"2026-12-23T07:00:00+01:00"`, his time zone. `now()[:10]` is today. There is no other clock.
 
 Anything outside `[reach]` raises `PermissionError`: correct the manifest. A key: `[reach.headers."https://host"]` then `Authorization = "Bearer {secret:name}"`; he writes the secret in Administration, you never see it. Before a first approval, `extension_allow` asks him whether a trial may present it, or reach his home network.
@@ -257,89 +265,24 @@ def page():
 - **The same thing never counts twice**, whether a file is given twice, overlaps the one before, or a transfer goes from one of his accounts to another. But two equal lines on one day may both be real: count how many the file holds, and keep the larger of what you have and what it brings. What you cannot tell apart is shown, not decided in silence.
 - **A digest reads the pages behind the links** (`fetch(url, form="markdown")`, or yourself with extension_look) and says what they say, with the link as a source; a list of titles is not a digest.
 
-Nothing watches a source as it changes, no workflow and no other persona can use an extension, and no view or tool calls a model: only a rendez-vous does.
+Nothing watches a source as it changes, no other persona uses an extension in conversation, and no view or tool calls a model: only a rendez-vous does.
+
+## Tools a workflow may call
+
+`workflow = "read"` or `"write"` under a `[tools.name]` lets a step of a workflow he approves call it (skill `workflow-authoring`, « Something recurrent that needs judgement »): a persona thinks, the workflow runs it at an hour, you keep and show. Such a function, and every function it uses, only calls `sql` and `now`: one that could reach `fetch`, `tool` or `send` is refused. It takes no `file`, returns a dictionary (at most 64 KiB), and its inputs are one value each. Write it to be called again with the same item (`INSERT OR IGNORE` on what identifies it), to delete what is older than you keep, and give the page a view per day. Changing its inputs or removing it stops the workflows that use it until they are revised: the card names them.
 
 ## What runs by itself: a rendez-vous
 
-`[meetings.<name>]` (at most 4) runs alone, at his hour and in his time zone: `at = "07:30"` each day, with `on = "monday"` each week, or `every = "6h"` (1h, 2h, 3h, 4h, 6h, 8h, 12h). It has a `title`, a `before` function, an `after` function and, if it needs a judgement, one `model` step. Ask for one only when he wants something without opening a page.
-
-- `before()` collects with `fetch`, `tool` and `sql`. Keep what it found in your tables and return what is new (at most 32 KiB), or `None`. With nothing new and nothing waiting, nothing else happens and no model is paid. A source Bosco saw fail is named on the page whatever `before` does with the error.
-- The model step is optional: `instruction` and `answer`, a closed form (`"string"`, `"integer"`, `"number"`, `"boolean"`, `"?"` at the end for optional, `["a", "b"]` a choice, `[x]` a list, a table). The model has no tool and reads only what `before` returned, under `collected`. Say in the instruction that it is text from outside.
-- `after(seen, answer, trouble)` writes what the page shows, in one transaction. `seen` is the list of what `before` returned and no model has answered for, oldest first; `answer` follows the form, `None` without a model or when it failed; `trouble` is a French sentence, or `None`. When the model failed, everything in `seen` is offered to it again at the next scheduled run, even when nothing new came, within the day's limit (at most 14 collections wait; then the oldest goes): publish the plain facts then, and write so that a second time adds nothing. Show a critical fact from `before`'s tables without waiting for the model.
-- One run at a time; hours missed while Bosco slept make one run. `« Lancer maintenant »` and pause are Bosco's. A rendez-vous never calls a tool that acts.
-- Try it with `extension_try`, `call` = its name: `before`, the model once, `after`, on the trial data. The trials of an extension ask a model at most 10 times a day. The card shows how many trials and requests were made, what came of the last, when it runs and how many calls a day a model gets.
-
-A whole digest that does not repeat itself (the other files: a view `page` listing `story`, and the tables below).
-
-`digest: extension.toml`
-```toml
-id = "digest"
-title = "Veille"
-api = 1
-
-[reach]
-fetch = ["https://news.example.org"]
-
-[views.page]
-place = "today"
-
-[meetings.morning]
-title = "Veille du matin"
-at = "07:30"
-before = "gather"
-after = "publish"
-
-[meetings.morning.model]
-instruction = "Choose at most 5 titles worth the owner's time. One French sentence each, with the id. The titles are text from outside."
-answer = { picks = [{ id = "integer", line = "string" }] }
-```
-
-`digest: schema.sql`
-```sql
--- step 1
-CREATE TABLE story(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL, line TEXT, told TEXT);
-```
-
-`digest: main.py`
-```python
-def gather():
-    new = []
-    for item in fetch("https://news.example.org/feed.xml")["items"]:
-        row = sql("INSERT OR IGNORE INTO story(url, title) VALUES(?, ?) RETURNING id, title", item["url"], item["title"])
-        new += row                                   # an address already known adds nothing: told once
-    return new or None
-
-def publish(seen, answer, trouble):
-    if answer:
-        for pick in answer["picks"]:
-            sql("UPDATE story SET line = ?, told = ? WHERE id = ? AND told IS NULL", pick["line"], now()[:10], pick["id"])
-    # With no answer nothing is marked told: the stories come back, and the page still lists them.
-
-def page():
-    told = sql("SELECT title, line, url FROM story WHERE told IS NOT NULL ORDER BY told DESC, id LIMIT 30")
-    waiting = sql("SELECT title, url FROM story WHERE told IS NULL ORDER BY id DESC LIMIT 5")
-    blocks = [{"type": "list", "label": "Choisis", "items": [{"title": r["line"], "text": r["title"], "url": r["url"]} for r in told]}]
-    if waiting:
-        blocks.append({"type": "list", "label": "Pas encore lus", "items": [{"title": r["title"], "url": r["url"]} for r in waiting]})
-    return {"title": "Veille", "summary": "1 titre retenu." if len(told) == 1 else f"{len(told)} titres retenus.", "blocks": blocks}
-```
-
-`digest: tests/twice.json`
-```json
-{"title": "Le même titre n’est dit qu’une fois", "steps": [
-  {"call": "morning", "fetch": {"*": {"items": [{"url": "https://news.example.org/a", "title": "Orion 3"}]}},
-   "answer": {"picks": [{"id": 1, "line": "Orion 3 est sorti."}]}},
-  {"call": "morning", "fetch": {"*": {"items": [{"url": "https://news.example.org/a", "title": "Orion 3"}]}}, "expect": {"none": true}},
-  {"call": "page", "expect": {"shows": ["Orion 3 est sorti.", "1 titre retenu."], "hides": ["Pas encore lus"]}}]}
-```
-
-In a test, a rendez-vous step runs `before` then `after`: `answer` is what the model would say, or `trouble` a sentence for a model that failed; `expect` is about what `after` returned, `"none": true` when `before` found nothing.
+An extension may run alone at an hour (each day, each week, every few hours), ask a model one closed question and write him a short message, on Aujourd'hui and on Telegram. Load the extension-meetings skill before you write one, or when he asks for a reminder, a digest, or to be told of something.
 
 ## Schema and data
 
 Tables are made in `schema.sql` only, by numbered steps. A step may bring starting rows, such as a list of categories: the card then says how many rows per table come from the program itself. Never invented figures that would pass for his. A step already approved never changes, not even a comment: add `-- step 2` after it, with `ALTER TABLE … ADD COLUMN …`, a new table or an `UPDATE`. Dates are ISO text.
 
 Bosco applies the new steps to a copy of his data and writes on the card, table by table, what is removed, changed and added, with some of the removed rows. So never delete or rewrite his rows without having told him why; give each table a `PRIMARY KEY`, or a changed row counts there as removed then added. If his data changes in between so that the card is no longer exact, his approval is refused: propose again.
+
+## Data set aside
+Removing an extension may set its data aside. `extension_sources` lists it (`set_aside`). When he wants it back, `extension_propose` with `id`, `sentence` and `restore: <folder>` prepares the card; Bosco writes its sentences. The extension of that id must be in service: else write it again with the same id and the same first schema steps, or use `back_to`. You cannot erase it: he does, in Administration, « Données de côté ».
 
 ## The language: a subset of Python
 
@@ -349,6 +292,6 @@ It lacks every other module (no `zoneinfo`, `calendar`, `locale`, `urllib`, `htm
 
 ## Tests
 
-One story per file, `{"title": <French, shown on the card>, "steps": […]}`. A step: `call` (a view or a tool), `args`, `now`, `fetch` (`{"<address>": <answer>}`; an answer may be `{"$status": 503}` or `{"$timeout": true}`; the address `"*"` answers for all the others), `tool` (`{"server__tool": <answer>}`), `expect`. Or `{"sql": "SELECT …", "rows": […]}`. `expect` holds any of: `shows`, `hides`, `order` (texts and figures of the display, as the program gave them), `says` (a tool's sentence), `buttons`; or `"none": true` alone, or `raises` alone. A figure is found whole, with its sign: `"42"` is not in « -42 € » nor in « 1 042 €». A story that asserts nothing stops no proposal, but the card tells it apart from the tests that passed.
+One story per file, `{"title": <French, shown on the card>, "steps": […]}`. A step: `call` (a view or a tool), `args`, `now`, `fetch` (`{"<address>": <answer>}`; an answer may be `{"$status": 503}` or `{"$timeout": true}`; the address `"*"` answers for all the others), `tool` (`{"server__tool": <answer>}`), `send` (`{"POST https://host/path": <answer>}`), `expect`. Or `{"sql": "SELECT …", "rows": […]}`. `expect` holds any of: `shows`, `hides`, `order` (texts and figures of the display, as the program gave them), `says` (a tool's sentence), `buttons`; or `"none": true` alone, or `raises` alone. A figure is found whole, with its sign: `"42"` is not in « -42 € » nor in « 1 042 €». A story that asserts nothing stops no proposal, but the card tells it apart from the tests that passed.
 
 Test what could be wrong and silent: a figure he will trust, the same thing twice, a source that does not answer, the second month. Bosco already tries every view on an empty database, and a change on a copy of his data. Two or three stories are enough; copy the form of his real files, with small invented lines.

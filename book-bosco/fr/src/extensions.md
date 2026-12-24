@@ -83,6 +83,18 @@ En bas de sa page, ouvrez « Gérer cette extension ».
 - **Retirer cette extension** prépare une carte qui vous demande si les données sont gardées de côté ou effacées, et dit dans quel dossier elles vont.
 - **Ses données** se téléchargent en SQLite, ou table par table en CSV.
 
+### Les données de côté
+
+Administration, « Données de côté », liste les données des extensions retirées et celles qu’un retour a remplacées : l’extension, la version d’où elles viennent, le jour et l’heure, la taille, le nombre de lignes par table. Vous pouvez les télécharger (SQLite, ou CSV table par table) ou les effacer pour de bon, après confirmation.
+
+« Remettre ces données » prépare une carte, si une extension du même nom est en service. Sinon, demandez au Coordinateur de la réécrire, ou revenez à une version d’avant que Bosco garde encore. La carte dit d’où viennent ces données, si le programme en service est un autre et s’il pourrait les envoyer à l’extérieur, puis, table par table, ce qui est remplacé. Des données mises de côté par Bosco 0.13.0 n’ont pas d’origine connue. Les données d’aujourd’hui sont mises de côté à leur tour, jamais effacées.
+
+- Des données d’une forme plus ancienne reçoivent, sur une copie, les étapes de la version en service. D’une forme plus récente, ou avec des étapes différentes, Bosco les refuse.
+- Si l’une ou l’autre a changé depuis la carte, l’approbation est refusée.
+- Les rendez-vous gardent leur heure et rien de ce qui attendait n’est publié. Ce qu’ils ont signalé depuis que ces données ont été mises de côté pourra l’être de nouveau.
+
+Vous pouvez aussi demander au Coordinateur de lister ces données et de préparer la carte. Il ne peut ni effacer ni approuver.
+
 Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. Le reste de Bosco continue. Cliquez sur « Regarder de nouveau » une fois la cause réparée, ou demandez au Coordinateur.
 
 ## Un PDF ou un autre fichier
@@ -104,13 +116,42 @@ S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. S
 
 Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois par jour au plus ; la carte dit combien d’essais et d’appels ont été faits. La carte et la page nomment le modèle qui lit et son fournisseur, tels qu’ils sont réglés aujourd’hui : changer le modèle d’un persona ne demande pas de nouvelle carte. Si une nouvelle version change le programme qu’un rendez-vous lance, la carte le dit. Une pause vaut aussi pour un passage qu’un arrêt a laissé en route ; seul « Lancer maintenant » passe outre.
 
+## Quand elle vous écrit
+
+Un rendez-vous peut vous envoyer un message court, par exemple « Notez votre humeur » chaque jour à 18 h. La carte le dit avant que vous approuviez : quand, et au plus combien.
+
+- Il arrive sur Aujourd’hui et, si Telegram est configuré avec les notifications, dans votre conversation privée avec le bot. Il nomme l’extension, et son texte est cité.
+- Au plus un message par passage ; un message non lu est remplacé par le suivant.
+- Sur Telegram, son texte part vers les serveurs de Telegram : deux par heure au plus pour une extension, dans votre limite par heure, après ce que Bosco a lui-même à vous dire et jamais sur la dernière place de l’heure, hors des heures calmes. Un message publié quand Telegram n’était pas configuré, ou resté plus d’un jour en attente, reste sur Aujourd’hui.
+- Il ne part plus si, entre-temps, vous l’avez lu, coupé ou mis le rendez-vous en pause, ou si une autre version est en service.
+- « Ne plus recevoir ses messages », sous le message Telegram ou dans « Gérer cette extension », la fait taire. Ses rendez-vous continuent.
+- Sur un rendez-vous en pause, « Lancer maintenant » met la page à jour sans vous écrire.
+- Si Telegram le refuse ou si la confirmation manque, il reste sur Aujourd’hui et la page de l’extension le dit. Bosco ne renvoie pas ce qui a peut-être été reçu.
+
+## Les boutons qui agissent à l’extérieur
+
+Un bouton peut agir avec un outil capable d’agir, ou envoyer lui-même une demande à une adresse que la carte d’approbation nomme. Il ne part pas tout de suite. Bosco affiche « Envoyer ? » : l’extension, le bouton, l’outil ou la méthode et l’adresse entière, le nom de vos secrets qui partent avec (jamais leur valeur), et tout le contenu, en entier. Les caractères invisibles ou qui inversent le texte y sont écrits par leur code.
+
+- **Envoyer** envoie ce que vous lisez. Si ce qui partirait a changé entre-temps, ou si vous répondez après quinze minutes ou un redémarrage, rien ne part et Bosco vous redemande.
+- **Ne pas envoyer** laisse tout comme avant.
+- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil, et n’est retenu que si l’outil répond. Pour une demande à une adresse, cela vaut pour ce bouton, cette méthode et l’adresse telle que la carte la nomme : un `*` y couvre n’importe quel élément, et les paramètres sont libres. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
+
+Bosco ne suit aucune redirection : il dit que l’adresse a répondu par une redirection, sans prétendre que c’est fait. Un fichier que vous donnez ne part jamais par une telle demande. Si un secret change entre la question et votre réponse, Bosco vous redemande. Si une adresse renvoie votre secret, le programme reçoit « [secret] » à sa place. Après un succès, Bosco donne le numéro de la réponse (200, 202…) : il ne prétend pas que c’est fait. Un essai n’envoie rien.
+
+Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se perd ou tarde trop, il affiche « Résultat inconnu » : la demande a peut-être été faite. Il ne la renvoie jamais de lui-même : vérifiez à l’arrivée avant d’appuyer de nouveau. Si la demande a abouti mais que la suite a échoué, il affiche « C’est fait », et dit que les données n’ont pas été mises à jour.
+
+## Ce qu’un persona prépare pour elle
+
+Pour un travail qui revient et qui demande du jugement (une veille, une sélection), Bosco réunit trois choses : un persona qui cherche et choisit, un workflow qui le lance à l’heure, et une extension qui garde et montre. Le workflow lit dans l’extension (ce qui a déjà été dit, les sources suivies) puis y écrit. Rien ne part vers l’extérieur par ces appels. Pour chercher, le persona se sert des outils MCP que vous lui avez accordés (une recherche web, sa mémoire) : le workflow les nomme un par un et sa carte les montre. Il peut aussi lire n’importe quelle page publique du web, si la carte le dit, et adapter ainsi ses sources. Une fois le workflow approuvé, « Lancer maintenant », sur sa page, l’essaie sans attendre l’heure ; la prochaine échéance ne change pas. Retirer un de ces droits refuse l’appel suivant, sans arrêter l’exécution.
+
+L’extension doit ouvrir chaque action aux workflows, et vous devez approuver le workflow : sa carte dit quelle extension et quelle action, et s’il écrit. La page de l’extension dit quels workflows la lisent ou y écrivent. Si une nouvelle version de l’extension change une action, sa carte nomme les workflows qui ne fonctionneront plus ; ils ne sont pas lancés à l’aveugle et disent pourquoi. La page ouverte se relit d’elle-même quand un workflow a écrit.
+
 ## Ce qu’elle ne fait pas encore
 
-- Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.
-- Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
+- Elle n’envoie rien toute seule : ni à l’affichage d’une page, ni à un rendez-vous, ni depuis une conversation. Seul un appui de votre part envoie, à une adresse nommée sur la carte ou avec un outil que vous avez permis.
+- Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et aucun autre persona ne s’en sert en conversation.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessus).
-- Une fois l’extension retirée, Bosco ne sait ni montrer ni remettre en service les données gardées de côté. Téléchargez-les avant, dans « Ses données ».
 
 ## Écrire la vôtre
 

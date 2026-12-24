@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { ArrowsSplitIcon, BellIcon, CheckIcon, CheckSquareIcon, ClockIcon, CodeIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
-import { stepFailureWords, type GraphNode, type RunDetail } from "./api"
+import { causeCode, failureDetail, stepFailureWords, type GraphNode, type RunDetail } from "./api"
 import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { callsNative } from "./workflow-tool-text"
 
@@ -96,7 +96,7 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
   // Said first: the run's cause and the refused call read the same for any other refusal.
   if (run.right_withdrawn === node.id) return "Refusé : vous avez retiré le droit de cet appel"
   const checkpoint = run.path.findLast((step) => step.node_id === node.id)
-  if (checkpoint?.failure) return `Échec : ${stepFailureWords(checkpoint.failure)}`
+  if (checkpoint?.failure) return `Échec : ${stepFailureWords(checkpoint.failure)}${failureDetail(checkpoint.failure, run.failure_cause)}`
   const effect = toolEffect(node, trace, run)
   if (effect?.needed_rule) return neededRule(effect.needed_rule)
   if (effect) {
@@ -110,7 +110,7 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
     return words[0].toUpperCase() + words.slice(1)
   }
   if (trace.stopped === node.id && node.kind === "agent") {
-    const cause = run.failure_cause && AGENT_FAILURE[run.failure_cause]
+    const cause = run.failure_cause && AGENT_FAILURE[causeCode(run.failure_cause)!]
     return `Aucune réponse enregistrée${run.state === "timed_out" ? " : délai dépassé" : cause ? ` : ${cause}` : ""}`
   }
   if (trace.stopped === node.id) {
@@ -260,7 +260,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
                 {reached && duration !== undefined && <span className="ml-auto shrink-0 font-mono">{duration} ms</span>}
               </span>
               {node.ports.map((port, i) => {
-                const words = branchWords(node.kind, port.label)
+                const words = branchWords(node.kind, port.label, steps.get(node.id))
                 const route = !taken ? undefined : port.label === taken ? "taken" : "skipped"
                 return <span key={i} className="wf-port" data-port-label={port.label} data-route={route} data-taken={route === "taken" || (!!port.edge && trace?.wires.has(port.edge))}>
                   {route === "taken" && <CheckIcon aria-hidden className="size-3 shrink-0" />}

@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::{HostState, problem};
-use crate::extensions::{Extensions, Pressed};
+use crate::extensions::{Agree, Extensions, Pressed};
 
 /// `422 extension_refused`, its message in the owner's words.
 fn refused(message: String) -> Response {
@@ -120,6 +120,18 @@ struct Press {
     version: i64,
     /// The page's own name for this press: sent again after a lost reply, it is done once.
     call: String,
+    /// His answer to what this press asked him.
+    #[serde(default)]
+    agree: Option<Answered>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answered {
+    question: String,
+    send: bool,
+    #[serde(default)]
+    never: bool,
 }
 
 pub(super) async fn press(
@@ -134,13 +146,37 @@ pub(super) async fn press(
     if !(8..=64).contains(&press.call.len()) {
         return problem::malformed();
     }
-    match extensions
-        .press(&id, &press.tool, &press.with, &press.call, press.version)
-        .await
-    {
-        Ok(Pressed::Said(text)) => Json(json!({"said": text})).into_response(),
-        Ok(Pressed::Shown(display)) => Json(json!({"display": display})).into_response(),
+    let (tool, with, call, version) = (&press.tool, &press.with, &press.call, press.version);
+    let done = match press.agree {
+        None => extensions.press(&id, tool, with, call, version).await,
+        Some(agree) => {
+            let agree = Agree {
+                question: agree.question,
+                send: agree.send,
+                never: agree.never,
+            };
+            extensions
+                .answer(&id, tool, with, call, version, agree)
+                .await
+        }
+    };
+    match done {
+        Ok(pressed) => Json(answered(pressed)).into_response(),
         Err(why) => refused(why),
+    }
+}
+
+fn answered(pressed: Pressed) -> Value {
+    match pressed {
+        Pressed::Said(text) => json!({"said": text}),
+        Pressed::Shown(display) => json!({"display": display}),
+        Pressed::Ask(ask) => json!({"ask": ask}),
+        Pressed::Warned(text) => json!({"warn": text}),
+        Pressed::Sent { note, answer } => {
+            let mut body = answered(*answer);
+            body["sent"] = note.into();
+            body
+        }
     }
 }
 
@@ -162,6 +198,28 @@ enum Ask {
     Run,
     Pause,
     Resume,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfMessages {
+    silenced: bool,
+}
+
+/// `POST /api/v1/extensions/{id}/messages`: silences what it writes to him, or takes it again.
+pub(super) async fn messages(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (extensions, asked) = match (extensions(&state), read::<OfMessages>(body)) {
+        (Ok(extensions), Ok(asked)) => (extensions, asked),
+        (Err(response), _) | (_, Err(response)) => return *response,
+    };
+    match extensions.silence(&id, asked.silenced).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(why) => refused(why),
+    }
 }
 
 #[derive(Deserialize)]
@@ -277,16 +335,79 @@ pub(super) async fn export_table(
         Err(response) => return *response,
     };
     match extensions.export_table(&id, &table).await {
-        Ok(csv) => {
-            let safe: String = table.chars().filter(char::is_ascii_alphanumeric).collect();
-            attachment(
-                &format!("{id}-{safe}.csv"),
-                "text/csv; charset=utf-8",
-                csv.into_bytes(),
-            )
-        }
+        Ok(csv) => csv_attachment(&id, &table, csv),
         Err(why) => refused(why),
     }
+}
+
+/// `GET /api/v1/extensions-aside`: the data set aside.
+pub(super) async fn aside(State(state): State<HostState>) -> Response {
+    let items = blocking(&state, |extensions| extensions.aside_list()).await;
+    found(items.map(|items| Some(json!({"items": items}))))
+}
+
+pub(super) async fn aside_export(
+    State(state): State<HostState>,
+    Path(folder): Path<String>,
+) -> Response {
+    let extensions = match extensions(&state) {
+        Ok(extensions) => extensions,
+        Err(response) => return *response,
+    };
+    match extensions.aside_export(&folder).await {
+        Ok(body) => attachment(&format!("{folder}.sqlite"), "application/vnd.sqlite3", body),
+        Err(why) => refused(why),
+    }
+}
+
+pub(super) async fn aside_table(
+    State(state): State<HostState>,
+    Path((folder, table)): Path<(String, String)>,
+) -> Response {
+    let extensions = match extensions(&state) {
+        Ok(extensions) => extensions,
+        Err(response) => return *response,
+    };
+    match extensions.aside_table(&folder, &table).await {
+        Ok(csv) => csv_attachment(&folder, &table, csv),
+        Err(why) => refused(why),
+    }
+}
+
+/// `POST /api/v1/extensions-aside/{folder}/erase`: for good.
+pub(super) async fn aside_erase(
+    State(state): State<HostState>,
+    Path(folder): Path<String>,
+) -> Response {
+    let extensions = match extensions(&state) {
+        Ok(extensions) => extensions,
+        Err(response) => return *response,
+    };
+    match extensions.aside_erase(&folder).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(why) => refused(why),
+    }
+}
+
+/// `POST /api/v1/extensions-aside/{folder}/restore`: a card that brings the data back.
+pub(super) async fn aside_restore(
+    State(state): State<HostState>,
+    Path(folder): Path<String>,
+) -> Response {
+    match extensions(&state) {
+        Ok(extensions) => proposed(extensions.propose_restore(&folder).await),
+        Err(response) => *response,
+    }
+}
+
+/// The table's name stays out of the header as written: it is the program's own.
+fn csv_attachment(of: &str, table: &str, csv: String) -> Response {
+    let safe: String = table.chars().filter(char::is_ascii_alphanumeric).collect();
+    attachment(
+        &format!("{of}-{safe}.csv"),
+        "text/csv; charset=utf-8",
+        csv.into_bytes(),
+    )
 }
 
 pub(super) async fn media(State(state): State<HostState>, Path(key): Path<String>) -> Response {

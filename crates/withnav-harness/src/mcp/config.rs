@@ -13,8 +13,8 @@ pub(super) type ServerDeclaration = (String, Result<ServerConfig, String>);
 
 /// Which tools of a server in a [`ToolScope`] the host admits. Either way the server stays
 /// tool-only: no resources, prompts or MCP App calls.
-#[derive(Debug, Clone)]
-pub(super) enum ToolAdmission {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToolAdmission {
     /// Only these exact original names.
     Named(Arc<BTreeSet<String>>),
     /// Every tool the server offers, except those its declaration's `tools` globs deny.
@@ -96,12 +96,17 @@ impl ToolScope {
             .collect())
     }
 
+    /// The declared server ids.
+    pub fn ids(&self) -> Vec<&str> {
+        self.servers.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
     pub(super) fn into_parts(self) -> (Vec<ServerDeclaration>, ToolAllowlists) {
         (self.servers, self.allowlists)
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
     #[serde(rename = "type")]

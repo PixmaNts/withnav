@@ -68,7 +68,7 @@ impl PersonaAgents for HostAgents {
         let alias = crate::introspection::model_of(&core, &persona)?;
         let resolved = withnav_harness::provider::config::load_models(
             Some(&core.dirs.models_path()),
-            core.roots.get(&persona)?,
+            &core.root(&persona)?,
             &core.dirs.config_dir,
         )
         .ok()

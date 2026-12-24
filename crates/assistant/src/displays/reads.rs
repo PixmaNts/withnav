@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistant_core::display::Held;
+use assistant_core::display::{Held, OWN_READS as OWN};
 use assistant_engine::ports::tools::{ToolFailure, ToolRequest};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -28,15 +28,6 @@ pub(crate) const HOUSEKEEPING: [&str; 5] = [
     super::tool::DISPLAY_KEEP,
 ];
 
-/// The reads of Bosco's own engine.
-const OWN: [&str; 6] = [
-    "tasks_read",
-    "workflows_read",
-    "runs_read",
-    "cards_read",
-    "timers_read",
-    crate::mission_tools::MISSIONS_READ,
-];
 /// The native reads a workflow may also make alone.
 const NATIVE: [&str; 4] = ["read", "grep", "glob", "fetch"];
 /// How long one read may take when nobody watches.
@@ -246,6 +237,7 @@ async fn outside(
 
 fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
     ToolRequest {
+        step: None,
         persona: persona.id().to_owned(),
         server: assistant_core::definitions::rights::NATIVE_SERVER.to_owned(),
         name: call.tool.clone(),
@@ -268,7 +260,7 @@ fn admitted(
     persona: &Persona,
     tool: &str,
 ) -> Option<(String, String, AdmittedMcpTool)> {
-    let service = core.services.get(persona)?;
+    let service = core.service(persona)?;
     let tools = service.mcp_admitted_tools();
     let (server, name, _) = tools.into_iter().find(|(_, _, wire)| wire == tool)?;
     let admitted = service.admitted_mcp_tool(&server, &name)?;
@@ -280,7 +272,7 @@ fn refused(tool: &str, failure: &ToolFailure) -> String {
         ToolFailure::Unavailable(_) | ToolFailure::NoAnswer(_) => {
             format!("{} n’a pas répondu.", named(tool))
         }
-        ToolFailure::Rejected(_) | ToolFailure::Invalid(_) => {
+        ToolFailure::Rejected(_) | ToolFailure::Invalid(_) | ToolFailure::Unfit(_) => {
             format!("{} a refusé la demande.", named(tool))
         }
         ToolFailure::Refused(_) | ToolFailure::NeedsRule(_) => format!(

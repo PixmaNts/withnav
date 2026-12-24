@@ -348,7 +348,7 @@ async fn a_damaged_answer_is_named_and_takes_nothing_with_it() {
         .unwrap()
         .id;
     let whole = engine.keep_display(keep("as_is", None)).await.unwrap();
-    drop(engine);
+    engine.close();
     let path = dir.path().join("engine.db");
     rusqlite::Connection::open(&path)
         .unwrap()

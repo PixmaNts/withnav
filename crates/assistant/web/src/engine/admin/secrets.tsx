@@ -5,7 +5,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
-import { deleteAdminSecret, listAdminSecrets, storeAdminSecret, type AdminSecretItem } from "../admin-api"
+import { deleteAdminSecret, listAdminSecrets, secretUsers, storeAdminSecret, type AdminSecretItem } from "../admin-api"
 import { Banner, EmptyState, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { dateLabel, describe, explain } from "./shared"
 
@@ -30,6 +30,7 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
   const [value, setValue] = useState("")
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState<string | null>(null)
+  const [users, setUsers] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
   const valueField = useRef<HTMLInputElement>(null)
 
@@ -66,11 +67,15 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
     setBusy(true)
     notify(null)
     try {
-      await storeAdminSecret(name.trim(), value)
+      const applied = await storeAdminSecret(name.trim(), value)
       setName("")
       setValue("")
       await refresh()
-      notify({ tone: "ok", text: "Secret enregistré : sa valeur ne sera plus jamais affichée." })
+      const refused = [...new Set((applied.not_in_service ?? []).map((r) => `${r.server ?? "déclarations"} (${r.why})`))]
+      if (applied.telegram_problem) refused.push(`Telegram (${applied.telegram_problem})`)
+      notify(refused.length > 0
+        ? { tone: "warn", text: `Secret enregistré, mais non mis en service : ${refused.join(" ; ")}. L’ancienne connexion reste en service là où elle existait.` }
+        : { tone: "ok", text: "Secret enregistré : sa valeur ne sera plus jamais affichée." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
         onSignedOut()
@@ -82,13 +87,14 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
     }
   }
 
-  const remove = async (target: string) => {
+  const remove = async (target: string, confirmed: boolean) => {
     if (busy || locked) return
     setBusy(true)
     notify(null)
     try {
-      await deleteAdminSecret(target)
+      await deleteAdminSecret(target, confirmed)
       setConfirming(null)
+      setUsers(null)
       await refresh()
       notify({ tone: "ok", text: `Secret ${target} supprimé.` })
     } catch (error) {
@@ -96,7 +102,9 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
         onSignedOut()
         return
       }
-      notify({ tone: "bad", text: explain(error).text })
+      if (error instanceof EngineError && error.code === "secret_in_use") {
+        setUsers(secretUsers(error))
+      } else notify({ tone: "bad", text: explain(error).text })
     } finally {
       setBusy(false)
     }
@@ -139,17 +147,18 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
                         onClick={() => replace(item.name)}>Remplacer</Button>
                       <Button size="sm" variant="ghost" disabled={busy || locked}
                         aria-label={`Supprimer le secret ${item.name}`} data-action="delete-secret"
-                        onClick={() => setConfirming(item.name)}>
+                        onClick={() => { setConfirming(item.name); setUsers(null) }}>
                         <TrashIcon aria-hidden />Supprimer
                       </Button>
                     </div>
                     {confirming === item.name && (
                       <Callout tone="warn" title={`Supprimer le secret ${item.name} ?`}>
                         <p className="m-0">La valeur enregistrée sera effacée ; une configuration qui la nomme ne pourra plus lire ce secret.</p>
+                        {users && <p className="m-0 mt-1">{users}</p>}
                         <div className="mt-2 flex flex-wrap gap-2">
                           <Button size="sm" variant="destructive" disabled={busy || locked} data-action="confirm-delete-secret"
-                            onClick={() => void remove(item.name)}>
-                            <TrashIcon aria-hidden />Confirmer la suppression
+                            onClick={() => void remove(item.name, users !== null)}>
+                            <TrashIcon aria-hidden />{users ? "Supprimer quand même" : "Confirmer la suppression"}
                           </Button>
                           <Button size="sm" variant="outline" disabled={busy} data-action="cancel-delete-secret"
                             onClick={() => setConfirming(null)}>

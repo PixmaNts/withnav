@@ -11,7 +11,7 @@ const SOURCE: Record<string, string> = {
 }
 
 /** The questions asked most, with what each answer does. Any other reason stays as the runtime says it. */
-function permissionReasonFr(reason: string): string {
+export function permissionReasonFr(reason: string): string {
   if (reason === "no permission rule covers this call") return "Aucune règle ne dit si cet appel est permis : à vous de décider."
   const again = /^(\S+) was called (\d+) times in a row with the same arguments$/.exec(reason)
   if (!again) return reason

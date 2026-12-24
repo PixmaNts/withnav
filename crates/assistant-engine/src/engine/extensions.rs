@@ -27,7 +27,7 @@ impl Engine {
         };
         let done = self
             .store
-            .propose_extension(proposed, ids, self.clock.clone(), self.rules.clone())
+            .propose_extension(proposed, ids, self.clock.clone(), self.rules())
             .await?;
         proposal(done)
     }
@@ -53,6 +53,19 @@ impl Engine {
     /// approved one.
     pub fn approved_extension(&self, id: &str) -> Result<Option<i64>, EngineError> {
         Ok(self.store.approved_extension(id.to_owned())?)
+    }
+
+    /// The tool calls begun whose result is not recorded: what a host keeps to answer them once.
+    pub fn unsettled_tool_calls(&self) -> Result<Vec<String>, EngineError> {
+        Ok(self.store.unsettled_tool_calls()?)
+    }
+
+    /// The steps of workflows in service that call the extension `id`.
+    pub fn extension_callers(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(String, serde_json::Value)>, EngineError> {
+        Ok(self.store.extension_callers(id.to_owned())?)
     }
 
     pub fn extension_version(

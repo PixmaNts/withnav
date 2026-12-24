@@ -107,6 +107,7 @@ async fn a_cancelled_approval_holds_the_extension_until_its_work_ends() {
         option: APPROVE.into(),
         trial: None,
         compared: None,
+        aside: None,
     };
     let mut prepare = port.prepare(approval);
     let cut = tokio::time::timeout(Duration::from_millis(200), &mut prepare).await;

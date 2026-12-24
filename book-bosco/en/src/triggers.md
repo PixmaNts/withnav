@@ -46,7 +46,8 @@ This start needs a permission that the Coordinator does not have at first:
 1. Open **« Personas »** (personas), then **« Coordinateur »** (Coordinator).
 2. In **« Droits (outils) »** (permissions, tools), find **« Notes vers un workflow »** (notes to a workflow) and tick `workflow_run_note`.
 3. Click **« Enregistrer »** (save).
-4. Open a new conversation: a conversation already started keeps its old permissions.
+
+The permission applies from your next message, in a conversation already started too.
 
 Then write your note and say which workflow to send it to.
 

@@ -14,7 +14,7 @@ use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value, json};
 
 use super::call::Writes;
-use super::call::{Call, Done, Outside, Silence, World, run};
+use super::call::{Call, Done, Outgoing, Outside, Silence, World, run};
 use super::data::{Data, Mode};
 use super::files::{copy, erase};
 use super::reach;
@@ -635,6 +635,17 @@ impl Recorded<'_> {
 }
 
 impl World for Recorded<'_> {
+    fn send(&mut self, request: &Outgoing, _: Instant) -> Outside {
+        let asked = format!("{} {}", request.method, request.url);
+        match self.step["send"]
+            .get(&asked)
+            .or_else(|| self.step["send"].get("*"))
+        {
+            Some(answer) => Self::recorded(answer, reach::site(&request.url), None),
+            None => self.missing("send", &asked),
+        }
+    }
+
     fn fetch(&mut self, url: &str, form: Option<&str>, _: Instant) -> Outside {
         let answers = || self.step["fetch"].as_object().into_iter().flatten();
         let found = answers()

@@ -4,6 +4,7 @@
 //! per extension, the host's ([`crate::ports::extensions`]).
 #![allow(clippy::disallowed_macros)]
 
+use assistant_api::web::Diagnostic;
 use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, ExtensionVersion};
@@ -64,6 +65,9 @@ fn definition(proposed: &NewExtension) -> Value {
     if let Some(trial) = &proposed.trial {
         value["trial"] = json!(trial);
     }
+    if let Some(aside) = &proposed.aside {
+        value["aside"] = json!(aside);
+    }
     value
 }
 
@@ -123,6 +127,17 @@ fn propose(
         deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
     let id = proposed.id.as_str();
     let base = active_version(tx, id)?;
+    if proposed
+        .prepared_on
+        .is_some_and(|version| base != Some(version))
+    {
+        return Ok(Proposed::Invalid(vec![Diagnostic {
+            code: "stale_base".into(),
+            path: "/id".into(),
+            step_id: None,
+            message: "La version en service a changé pendant la préparation de la carte : aucune carte n’a été faite. Redemandez-la.".into(),
+        }]));
+    }
     let base_hash = match base {
         Some(version) => stored(tx, id, version)?.map(|(_, hash)| hash),
         None => None,
@@ -279,6 +294,7 @@ fn change(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<Option<Change
             sentence,
             evidence,
             files: new,
+            aside: definition["aside"].as_str().map(str::to_owned),
             tools: tools(&definition),
             old,
             old_tools,
@@ -327,6 +343,8 @@ pub(super) fn approve(
         .as_ref()
         .and_then(|files| assistant_core::extension::read(&change.id, files).ok());
     super::missions::follow_meetings(tx, &change.id, manifest.as_ref(), now_ms)?;
+    // Another program, or none: what he let it send without asking was said of the one before.
+    super::extension_actions::forget_waivers(tx, Some(&change.id))?;
     Ok(Some(Answered::Card(outcome)))
 }
 
@@ -379,6 +397,7 @@ impl Store {
                 files: change.proposal.files,
                 option,
                 trial: change.definition["trial"].as_str().map(str::to_owned),
+                aside: change.proposal.aside.clone(),
                 compared: change.proposal.evidence.data.and_then(|data| data.digest),
             }))
         })
@@ -431,6 +450,54 @@ impl Store {
                 return Ok(None);
             };
             self::version(tx, id.clone(), version)
+        })
+    }
+
+    /// The definition of the workflow `id` at its active version.
+    pub(crate) fn active_workflow(&self, id: String) -> Result<Option<Value>, StoreError> {
+        self.read(|tx| {
+            let text: Option<String> = tx
+                .query_row(
+                    "SELECT v.definition FROM workflow w
+                     JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                       AND v.version=w.active_version
+                     WHERE w.id=?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+        })
+    }
+
+    /// The steps of workflows in service that call the extension `id`: each workflow with the
+    /// `tool` object of its step.
+    pub(crate) fn extension_callers(&self, id: String) -> Result<Vec<(String, Value)>, StoreError> {
+        let server = format!("{}{id}", assistant_core::extension::WORKFLOW_SERVER);
+        self.read(|tx| {
+            let rows = tx
+                .prepare(
+                    "SELECT w.id, v.definition FROM workflow w
+                     JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                       AND v.version=w.active_version
+                     WHERE w.state<>'disabled' ORDER BY w.id",
+                )?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut calls = Vec::new();
+            for (workflow, text) in rows {
+                let Ok(definition) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                for step in assistant_core::definitions::blocks::all(&definition["steps"]) {
+                    if step["tool"]["server"] == server.as_str() {
+                        calls.push((workflow.clone(), step["tool"].clone()));
+                    }
+                }
+            }
+            Ok(calls)
         })
     }
 

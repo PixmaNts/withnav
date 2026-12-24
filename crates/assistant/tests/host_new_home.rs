@@ -178,6 +178,38 @@ async fn a_first_start_cut_short_is_finished_and_a_persona_he_wrote_is_kept() {
     );
 }
 
+// Bosco 0.13.0 wrote its definitions in English (install-service writes them before the first
+// start): that text is still Bosco's own, not the owner's, and stays on disk as it is.
+#[tokio::test]
+async fn the_english_definitions_of_an_earlier_version_are_not_taken_for_his() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path(), "home");
+    let personas = home.join("config/personas");
+    std::fs::create_dir_all(&personas).unwrap();
+    let header =
+        "tools:\n  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n---\n";
+    let budget = format!(
+        "---\ndescription: Reasons about budgets from supplied facts\n{header}Help the owner reason about budgets using supplied facts; distinguish estimates from verified amounts. Ask before consequential action.\n"
+    );
+    let ops = format!(
+        "---\ndescription: Plans operational work\n{header}Help plan operational work from supplied context. Do not execute changes or claim services were contacted.\n"
+    );
+    let shopper = format!(
+        "---\ndescription: Compares shopping choices\nmcp:\n  - server: searxng\n    tool: searxng_web_search\n{header}Help compare shopping choices using available information; do not purchase, order, or claim to contact a seller.\n"
+    );
+    let written = [("budget", budget), ("ops", ops), ("shopper", shopper)];
+    for (id, text) in &written {
+        std::fs::write(personas.join(format!("{id}.md")), text).unwrap();
+    }
+    let server = Server::start(&home);
+    assert_eq!(server.personas().await, ["coordinator"]);
+    assert_eq!(server.changes().await, offered());
+    for (id, text) in &written {
+        let file = personas.join(format!("{id}.md"));
+        assert_eq!(&std::fs::read_to_string(file).unwrap(), text);
+    }
+}
+
 #[tokio::test]
 async fn a_home_already_used_keeps_its_personas() {
     let root = tempfile::tempdir().unwrap();

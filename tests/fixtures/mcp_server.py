@@ -226,6 +226,9 @@ for line in sys.stdin:
             if os.environ.get("HANG_STDERR"):
                 sys.stderr.write("hung-init-stderr-line\n")
                 sys.stderr.flush()
+                # Says the line left: a report without it then lost it.
+                if os.environ.get("STDERR_SIGN"):
+                    open(os.environ["STDERR_SIGN"], "w").close()
             if os.environ.get("IGNORE_SIGTERM"):
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
             time.sleep(60)

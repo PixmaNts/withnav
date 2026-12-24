@@ -7,7 +7,7 @@
 //! faults answer `503 unavailable` without detail.
 
 use assistant_api::web::{WorkflowRetirementApplied, WorkflowRetirementRequest};
-use assistant_engine::{WorkflowRetirementAction, WorkflowRetirementOutcome};
+use assistant_engine::{HandStart, WorkflowRetirementAction, WorkflowRetirementOutcome};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -95,6 +95,32 @@ async fn confirm(
         Ok(WorkflowRetirementOutcome::Missing) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "confirming a workflow retirement failed");
+            unavailable()
+        }
+    }
+}
+
+/// `POST /api/v1/workflows/{id}/run`: the owner starts a scheduled workflow before its hour.
+/// `200 {"run_id", "already"}`, `already` when an earlier press stands for this one; `404`;
+/// `409 not_scheduled`, `not_in_service`, `paused`, `persona_paused` or
+/// `runs_per_day_reached` with nothing written; `503 unavailable`.
+pub(super) async fn run_now(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let started = |run_id: String, already: bool| {
+        Json(serde_json::json!({"run_id": run_id, "already": already})).into_response()
+    };
+    match state.engine.start_by_hand(&id).await {
+        Ok(HandStart::Started(run)) => started(run, false),
+        Ok(HandStart::Already(run)) => started(run, true),
+        Ok(HandStart::Refused(code)) => problem::problem(StatusCode::CONFLICT, code, vec![]),
+        Ok(HandStart::Missing) => problem::not_found(),
+        Err(error) => {
+            tracing::error!(%error, "starting a workflow by hand failed");
             unavailable()
         }
     }

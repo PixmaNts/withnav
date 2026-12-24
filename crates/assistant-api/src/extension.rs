@@ -77,6 +77,9 @@ pub struct ExtensionItem {
     /// Why it is suspended, in the owner's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Moves each time something was written in its data, when a workflow may write there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<u64>,
     /// The pending card that proposes, changes or removes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_id: Option<String>,
@@ -103,6 +106,9 @@ pub struct MeetingItem {
     pub model: Option<String>,
     #[serde(default)]
     pub paused: bool,
+    /// It may write to him.
+    #[serde(default)]
+    pub writes: bool,
     /// A run is under way: the page keeps what it showed.
     #[serde(default)]
     pub running: bool,
@@ -134,6 +140,9 @@ pub struct ViewItem {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Not read by itself after a workflow wrote: it reaches outside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,6 +196,34 @@ pub struct ExtensionDetail {
     pub versions: Vec<ExtensionVersion>,
     /// Copies of the data kept before a change: name and date.
     pub copies: Vec<String>,
+    /// Whether he silenced its messages; absent when nothing of it writes to him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silenced: Option<bool>,
+}
+
+/// The data one removal, or one return of set-aside data, put aside.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AsideItem {
+    /// The folder's name: what names it to the other routes.
+    pub folder: String,
+    pub id: String,
+    pub title: String,
+    /// When it was put aside, in the owner's zone, without offset.
+    pub at: String,
+    /// The bytes of the folder, kept copies included.
+    pub size: u64,
+    pub tables: Vec<(String, i64)>,
+    /// The version the data came from, when it was recorded; `title` is then its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    /// `active`, `suspended` or `none`: the extension of this id in service now.
+    pub state: String,
+    /// Why it is suspended, in the owner's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Without one in service: the last approved version Bosco can propose again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<u64>,
 }
 
 /// A display on a card, and where it comes from.
@@ -284,10 +321,69 @@ pub struct ExtensionCard {
     /// The card takes the extension away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removal: bool,
+    /// The card puts data set aside back in place; the extension itself does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restores: bool,
     pub abilities: Vec<Ability>,
     /// For a change: the rights it adds and the ones it gives up.
     pub added: Vec<String>,
     pub dropped: Vec<String>,
     pub evidence: Evidence,
     pub files: Vec<FileChange>,
+}
+
+/// What a button is about to send outside, asked before it leaves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendAsk {
+    /// Names this question: the answer holds for it alone.
+    pub id: String,
+    pub extension: String,
+    pub button: String,
+    /// Where it goes, in the owner's words.
+    pub target: String,
+    /// Everything that leaves.
+    pub fields: Vec<SendField>,
+    /// For a request of the extension's own, what `target` and `fields` do not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<SendRequest>,
+    /// His answer to the question before could not serve: nothing left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendField {
+    pub name: String,
+    pub value: String,
+    /// The value is not a text: it is written as JSON.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub data: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendRequest {
+    /// The declared method and address a standing word would cover.
+    pub covers: String,
+    /// The headers that carry a secret of his; never its value.
+    pub secrets: Vec<SendSecret>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendSecret {
+    pub header: String,
+    pub secret: String,
+    /// The fixed text the extension writes around it.
+    pub before: String,
+    pub after: String,
+}
+
+/// A button that sends without asking, by the owner's word.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionWaiver {
+    pub id: i64,
+    pub extension_id: String,
+    pub title: String,
+    pub button: String,
+    pub target: String,
+    pub granted_at: i64,
 }

@@ -30,21 +30,22 @@ pub use engine::{
     ALREADY_ACTIVE, AdminKeyOutcome, AdminWrite, AttemptCallOutcome, AutoTaskCounts,
     AutoTaskLimits, AutoTaskWaitReason, CancelTimer, CardAnswered, CatalogueConsent, ChangeKept,
     CheckedMission, ClaimedMission, ClockConfirmed, DelegatedTask, DelegationEnd, Edit, Engine,
-    EngineError, Finish, ImportOutcome, InvoiceSubmitted, KeepDisplay, MAX_ACTIVE_MISSIONS,
-    MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_KEPT, MAX_TIMER_MINUTES, NOT_FOUND, NamedUse,
-    NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, PersonaAutoTaskCounts,
-    PersonaAutoTaskLimits, PersonaResumed, PersonaRetired, PersonaUse, Proposal, ReplacementWrite,
-    ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
-    ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,
-    ReplayTaskEffectKind, ResolvedAutoTaskLimits, RestoreSettled, RestoredHome, RetentionSaved,
-    Rhythm, RunCancelOutcome, StopMission, TaskEdit, TestCasesOutcome, TimerCreator,
-    UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
+    EngineError, Finish, HandStart, ImportOutcome, InvoiceSubmitted, KeepDisplay,
+    MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_KEPT, MAX_TIMER_MINUTES,
+    NOT_FOUND, NamedUse, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted,
+    PersonaAutoTaskCounts, PersonaAutoTaskLimits, PersonaResumed, PersonaRetired, PersonaUse,
+    Proposal, ReplacementWrite, ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable,
+    ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect,
+    ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits, RestoreSettled, RestoredHome,
+    RetentionSaved, Rhythm, RunCancelOutcome, StopMission, TaskEdit, TestCasesOutcome,
+    TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
     WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, WorkflowRetirementAction,
     WorkflowRetirementOutcome, local_today, restored_position,
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 pub use store::latest_schema_version;
+pub use store::{Outgoing, Posted, Sending};
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.

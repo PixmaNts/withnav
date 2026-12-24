@@ -49,6 +49,7 @@ mod persona_definition;
 mod persona_lifecycle;
 mod persona_memory;
 mod problem;
+mod restart;
 mod retire;
 mod rights;
 mod rollback;
@@ -142,6 +143,7 @@ const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
 const WORKFLOW_RETIRE: &str = "/api/v1/workflows/{id}/retire";
 const WORKFLOW_RESTORE: &str = "/api/v1/workflows/{id}/restore";
+const WORKFLOW_RUN: &str = "/api/v1/workflows/{id}/run";
 const RUN_CANCELLATION: &str = "/api/v1/runs/{id}/cancellation";
 const RUN_CANCEL: &str = "/api/v1/runs/{id}/cancel";
 const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
@@ -175,6 +177,7 @@ const ADMIN_OIDC_LINK: &str = "/api/v1/admin/sign-in/oidc/link";
 const ADMIN_OIDC_OFF: &str = "/api/v1/admin/sign-in/oidc/off";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
 const ADMIN_PUBLIC_ACCESS: &str = "/api/v1/admin/public-access";
+const ADMIN_RESTART: &str = "/api/v1/admin/restart";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
@@ -198,6 +201,7 @@ const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
 const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
 const RIGHTS: &str = "/api/v1/admin/rights";
 const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
+const RIGHTS_EXTENSION: &str = "/api/v1/admin/rights/extensions/{id}";
 const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const DISPLAYS: &str = "/api/v1/displays";
@@ -216,10 +220,16 @@ const EXTENSION_VIEW: &str = "/api/v1/extensions/{id}/view";
 const EXTENSION_PRESS: &str = "/api/v1/extensions/{id}/press";
 const EXTENSION_RETRY: &str = "/api/v1/extensions/{id}/retry";
 const EXTENSION_MEETING: &str = "/api/v1/extensions/{id}/meeting";
+const EXTENSION_MESSAGES: &str = "/api/v1/extensions/{id}/messages";
 const EXTENSION_BACK: &str = "/api/v1/extensions/{id}/back";
 const EXTENSION_REMOVAL: &str = "/api/v1/extensions/{id}/removal";
 const EXTENSION_EXPORT: &str = "/api/v1/extensions/{id}/export";
 const EXTENSION_TABLE: &str = "/api/v1/extensions/{id}/export/{table}";
+const ASIDE: &str = "/api/v1/extensions-aside";
+const ASIDE_EXPORT: &str = "/api/v1/extensions-aside/{folder}/export";
+const ASIDE_TABLE: &str = "/api/v1/extensions-aside/{folder}/export/{table}";
+const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
+const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
 const EXTENSION_FILES: &str = "/api/v1/extension-files";
 const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
 
@@ -274,12 +284,16 @@ pub const ROUTES: &[Route] = &[
     route("GET", WORKFLOW_RETIREMENT, Class::Owner),
     route("POST", WORKFLOW_RETIRE, Class::Owner),
     route("POST", WORKFLOW_RESTORE, Class::Owner),
+    route("POST", WORKFLOW_RUN, Class::Owner),
     route("GET", WORKFLOW_VERSIONS, Class::Read),
     route("GET", ADMIN, Class::Read),
     route("POST", ADMIN_CATALOGUE, Class::Owner),
     route("POST", ADMIN_ASSIGNMENTS, Class::Owner),
     route("POST", ADMIN_KEY, Class::Owner),
     route("POST", ADMIN_KEY_CLEAR, Class::Owner),
+    route("GET", ADMIN_RESTART, Class::Owner),
+    route("POST", ADMIN_RESTART, Class::Owner),
+    route("DELETE", ADMIN_RESTART, Class::Owner),
     route("GET", ADMIN_SECRETS, Class::Owner),
     route("PUT", ADMIN_SECRET, Class::Owner),
     route("DELETE", ADMIN_SECRET, Class::Owner),
@@ -336,6 +350,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
     route("GET", RIGHTS, Class::Owner),
     route("DELETE", RIGHTS_RULE, Class::Owner),
+    route("DELETE", RIGHTS_EXTENSION, Class::Owner),
     route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
@@ -359,10 +374,16 @@ pub const ROUTES: &[Route] = &[
     route("POST", EXTENSION_PRESS, Class::Owner),
     route("POST", EXTENSION_RETRY, Class::Owner),
     route("POST", EXTENSION_MEETING, Class::Owner),
+    route("POST", EXTENSION_MESSAGES, Class::Owner),
     route("POST", EXTENSION_BACK, Class::Owner),
     route("POST", EXTENSION_REMOVAL, Class::Owner),
     route("GET", EXTENSION_EXPORT, Class::Owner),
     route("GET", EXTENSION_TABLE, Class::Owner),
+    route("GET", ASIDE, Class::Owner),
+    route("GET", ASIDE_EXPORT, Class::Owner),
+    route("GET", ASIDE_TABLE, Class::Owner),
+    route("POST", ASIDE_ERASE, Class::Owner),
+    route("POST", ASIDE_RESTORE, Class::Owner),
     route("POST", EXTENSION_FILES, Class::Owner),
     route("GET", EXTENSION_MEDIA, Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
@@ -539,6 +560,8 @@ pub struct HostState {
     /// What Administration needs to set the Telegram channel up; `None` answers those routes
     /// `503 telegram_unavailable`, so a host built without it never contacts Telegram.
     telegram: Option<Arc<crate::telegram::TelegramRuntime>>,
+    /// « Redémarrer Bosco »; `None` for a host nothing restarts.
+    restarter: Option<Arc<crate::restart::Restarter>>,
 }
 
 impl HostState {
@@ -590,6 +613,7 @@ impl HostState {
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
             telegram: None,
+            restarter: None,
         })
     }
 
@@ -608,6 +632,12 @@ impl HostState {
         Ok(self)
     }
 
+    /// Let the owner restart the process from the page.
+    pub fn with_restarter(mut self, restarter: Arc<crate::restart::Restarter>) -> Self {
+        self.restarter = Some(restarter);
+        self
+    }
+
     /// Serve Administration › Mises à jour from `updates`.
     pub fn with_updates(mut self, updates: Arc<crate::update::check::Updater>) -> Self {
         self.updates = updates;
@@ -615,8 +645,11 @@ impl HostState {
     }
 
     /// Serve the Telegram channel's setup from what `runtime` knows.
-    pub fn with_telegram(mut self, runtime: crate::telegram::TelegramRuntime) -> Self {
-        self.telegram = Some(Arc::new(runtime));
+    pub fn with_telegram(
+        mut self,
+        runtime: impl Into<Arc<crate::telegram::TelegramRuntime>>,
+    ) -> Self {
+        self.telegram = Some(runtime.into());
         self
     }
 
@@ -737,12 +770,16 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", WORKFLOW_RETIREMENT) => get(retire::read),
         ("POST", WORKFLOW_RETIRE) => post(retire::retire),
         ("POST", WORKFLOW_RESTORE) => post(retire::restore),
+        ("POST", WORKFLOW_RUN) => post(retire::run_now),
         ("GET", WORKFLOW_VERSIONS) => get(rollback::versions),
         ("GET", ADMIN) => get(admin::state),
         ("POST", ADMIN_CATALOGUE) => post(admin::write_catalogue),
         ("POST", ADMIN_ASSIGNMENTS) => post(admin::write_assignments),
         ("POST", ADMIN_KEY) => post(admin::store_key),
         ("POST", ADMIN_KEY_CLEAR) => post(admin::clear_key),
+        ("GET", ADMIN_RESTART) => get(restart::get),
+        ("POST", ADMIN_RESTART) => post(restart::post),
+        ("DELETE", ADMIN_RESTART) => delete(restart::delete),
         ("GET", ADMIN_SECRETS) => get(admin::list_secrets),
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
@@ -811,6 +848,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
         ("GET", RIGHTS) => get(rights::view),
         ("DELETE", RIGHTS_RULE) => delete(rights::withdraw_rule),
+        ("DELETE", RIGHTS_EXTENSION) => delete(rights::withdraw_extension),
         ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
@@ -834,10 +872,16 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", EXTENSION_PRESS) => post(extensions::press),
         ("POST", EXTENSION_RETRY) => post(extensions::retry),
         ("POST", EXTENSION_MEETING) => post(extensions::meeting),
+        ("POST", EXTENSION_MESSAGES) => post(extensions::messages),
         ("POST", EXTENSION_BACK) => post(extensions::back),
         ("POST", EXTENSION_REMOVAL) => post(extensions::removal),
         ("GET", EXTENSION_EXPORT) => get(extensions::export),
         ("GET", EXTENSION_TABLE) => get(extensions::export_table),
+        ("GET", ASIDE) => get(extensions::aside),
+        ("GET", ASIDE_EXPORT) => get(extensions::aside_export),
+        ("GET", ASIDE_TABLE) => get(extensions::aside_table),
+        ("POST", ASIDE_ERASE) => post(extensions::aside_erase),
+        ("POST", ASIDE_RESTORE) => post(extensions::aside_restore),
         ("POST", EXTENSION_FILES) => {
             // Room past the limit, so that the refusal names the file.
             let limit = crate::extensions::MAX_BINARY + (1 << 20);

@@ -339,6 +339,20 @@ pub struct NoticeItem {
     pub conversation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acknowledged_at: Option<String>,
+    /// Set on a message of an extension, which has no timer (`timer_id` is empty): its title is
+    /// `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<NoticeExtension>,
+    /// The text of that message: the extension's own words, never Bosco's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// The extension a message comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticeExtension {
+    pub id: String,
+    pub title: String,
 }
 
 /// One task with the fields only its detail shows.
@@ -496,6 +510,10 @@ pub struct CardChange {
     /// it (memory only: a restart forgets it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_report: Option<TestCasesReport>,
+    /// The MCP tools its agent steps list that are known to change nothing; the others may act
+    /// outside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reading_tools: Vec<String>,
 }
 
 /// `POST /api/v1/cards/{id}/answer` body: the option chosen (`approve`) or `refuse`, and the
@@ -1469,6 +1487,8 @@ pub struct RightsView {
     pub rules: Vec<RuleGrantItem>,
     pub workflows: Vec<WorkflowRightItem>,
     pub agent_tools: Vec<AgentStepTools>,
+    /// The buttons of extensions that send without asking.
+    pub extensions: Vec<crate::extension::ExtensionWaiver>,
 }
 
 /// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed
@@ -1534,6 +1554,9 @@ pub struct WorkflowDetail {
     /// Each set of the workflow's cross-run memory, ordered by set name; empty when none.
     #[serde(default)]
     pub seen: Vec<SeenSet>,
+    /// Why it cannot run as it is, in the owner's words: an extension it calls no longer fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// A run as its list shows it.
@@ -1561,6 +1584,9 @@ pub struct RunItem {
     /// `home_restored` for a run the first start of a restored home stopped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_cause: Option<String>,
+    /// The owner started it before its hour. Absent unless true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_hand: bool,
     /// An unfinished run asked to stop: the step under way ends first. Absent unless true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cancel_requested: bool,
@@ -1659,6 +1685,9 @@ pub struct PathStep {
     /// that simply ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// This step had nothing to choose from: no question was asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nothing_found: bool,
 }
 
 /// A declared output a run wrote, with its schema-typed value.

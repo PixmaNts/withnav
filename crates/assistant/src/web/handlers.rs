@@ -683,11 +683,7 @@ async fn claim_task_turn(
         .live
         .current()
         .persona(persona)
-        .filter(|target| {
-            host.services.contains_key(*target)
-                && host.roots.contains_key(*target)
-                && host.files.contains_key(*target)
-        })
+        .filter(|target| host.is_running(target))
         .cloned()
     else {
         return problem::problem(StatusCode::CONFLICT, "persona_unavailable", vec![]);

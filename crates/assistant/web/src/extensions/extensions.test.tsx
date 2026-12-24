@@ -6,6 +6,7 @@ import { CardView, answerAndDescribe } from "../engine/cards"
 import { useOwnPages } from "../engine/pages"
 import { EngineToday } from "../engine/today"
 import { forgetExtensions, refreshExtensions } from "./client"
+import { ExtensionRequest } from "./card"
 import { ExtensionScreen, pageOf } from "./screen"
 import { TodayViews, ViewBox, pageHref } from "./view"
 
@@ -23,7 +24,8 @@ const PAGE = {
 
 type Sent = { path: string; body: unknown }
 let sent: Sent[]
-let answers: Record<string, (body: unknown) => { status?: number; body?: unknown } | Error>
+type Answer = { status?: number; body?: unknown } | Error
+let answers: Record<string, (body: unknown) => Answer | Promise<Answer>>
 const reply = (status: number, body: unknown) => new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": status < 400 ? "application/json" : "application/problem+json" } })
 
 beforeEach(() => {
@@ -37,7 +39,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body
     if (init?.method === "POST") sent.push({ path, body })
-    const answer = answers[path.split("?")[0]]?.(body) ?? { status: 404, body: { code: "not_found" } }
+    const answer = (await answers[path.split("?")[0]]?.(body)) ?? { status: 404, body: { code: "not_found" } }
     if (answer instanceof Error) throw answer
     return reply(answer.status ?? 200, answer.body)
   })
@@ -246,6 +248,23 @@ describe("the rendez-vous of an extension", () => {
   })
 })
 
+describe("the messages of an extension", () => {
+  it("says on a rendez-vous that it may write, and lets him silence it", async () => {
+    let silenced = false
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, meetings: [{ name: "soir", title: "Humeur", when: "chaque jour à 18:00", paused: false, running: false, waiting: 0, writes: true }] }] } })
+    answers["/api/v1/extensions/budget"] = () => ({ body: { item: BUDGET, abilities: [], tables: [], versions: [], copies: [], silenced } })
+    answers["/api/v1/extensions/budget/messages"] = () => { silenced = true; return { status: 204 } }
+    await open()
+    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    expect(section.textContent).toContain("Peut vous écrire.")
+    const manage = document.querySelector<HTMLDetailsElement>("[data-section=extension-manage]")!
+    await act(async () => { manage.open = true; fireEvent(manage, new Event("toggle")) })
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Ne plus recevoir ses messages" })) })
+    expect(sent.filter((s) => s.path.endsWith("/messages")).map((s) => s.body)).toEqual([{ silenced: true }])
+    expect(await screen.findByRole("button", { name: "Recevoir de nouveau ses messages" })).toBeTruthy()
+  })
+})
+
 describe("Aujourd’hui", () => {
   it("shows the cards of extensions, nothing for one with nothing to say, and names a suspended one", async () => {
     answers["/api/v1/extensions"] = () => ({ body: { items: [BUDGET, { ...BUDGET, id: "vide", title: "Vide" }, { ...BUDGET, id: "casse", title: "Voitures", state: "suspended", reason: "Ses données ne s’ouvrent pas." }] } })
@@ -414,5 +433,255 @@ describe("readings that cross", () => {
     await act(async () => { waiting[0](answer("Avant.")) })
     expect(await screen.findByText("Après le rendez-vous.")).toBeTruthy()
     expect(screen.queryByText("Avant.")).toBeNull()
+  })
+})
+
+const ASIDE = { folder: "budget-2026-12-24T10h00h00", id: "budget", title: "Budget", at: "2026-12-24T10:00:00", size: 40_960, tables: [["line", 2]], state: "active" }
+
+describe("the data set aside", () => {
+  const admin = async () => {
+    const { AsideScreen } = await import("./aside")
+    render(<AsideScreen />)
+  }
+
+  it("lists it with its downloads, asks before erasing, and prepares the card that brings it back", async () => {
+    let items: object[] = [ASIDE]
+    const sent: string[] = []
+    answers["/api/v1/extensions-aside"] = () => ({ body: { items } })
+    answers[`/api/v1/extensions-aside/${ASIDE.folder}/erase`] = () => { sent.push("erase"); items = []; return { status: 204 } }
+    answers[`/api/v1/extensions-aside/${ASIDE.folder}/restore`] = () => { sent.push("restore"); return { status: 201, body: { card_id: "card-9" } } }
+    await admin()
+    expect(await screen.findByRole("link", { name: "Tout, en SQLite" })).toHaveProperty("href", expect.stringContaining(`/extensions-aside/${ASIDE.folder}/export`))
+    expect(screen.getByRole("link", { name: "line, en CSV (2 lignes)" })).toBeTruthy()
+    expect(screen.getByText(/40 Ko/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Effacer pour de bon" }))
+    expect(sent).toEqual([])
+    fireEvent.click(await screen.findByRole("button", { name: "Annuler" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remettre ces données" }))
+    await waitFor(() => expect(location.hash).toBe("#aujourdhui"))
+    fireEvent.click(screen.getByRole("button", { name: "Effacer pour de bon" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Oui, effacer" }))
+    expect(await screen.findByText("Aucune donnée de côté.")).toBeTruthy()
+    expect(sent).toEqual(["restore", "erase"])
+  })
+
+  it("tells apart two of the same minute, in the list and before erasing, with where each comes from", async () => {
+    const at = "2026-12-24T10:00:07"
+    answers["/api/v1/extensions-aside"] = () => ({ body: { items: [
+      { ...ASIDE, folder: "budget-2026-12-24T10h00h07-2", at, version: 3 },
+      { ...ASIDE, folder: "budget-2026-12-24T10h00h07", at },
+    ] } })
+    await admin()
+    const [second, first] = await screen.findAllByRole("listitem")
+    expect(second.textContent).toContain("10:00:07 (n° 2)")
+    expect(second.textContent).toContain("Version 3")
+    expect(first.textContent).not.toContain("n°")
+    expect(first.textContent).toContain("Origine inconnue")
+    fireEvent.click(within(second).getByRole("button", { name: "Effacer pour de bon" }))
+    expect(within(second).getByRole("group").textContent).toContain("10:00:07 (n° 2)")
+  })
+
+  it("says what to do without an extension in service", async () => {
+    answers["/api/v1/extensions-aside"] = () => ({ body: { items: [{ ...ASIDE, state: "none", back: 3 }] } })
+    await admin()
+    expect(await screen.findByText(/Demandez au Coordinateur de la réécrire, ou revenez à la version 3/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Remettre ces données" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Revenir à la version 3" })).toBeTruthy()
+  })
+
+  it("shows on the card of a return what is replaced, and nothing about rights or code", async () => {
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, restores: true, evidence: { data: { title: "Ce que ce retour remplace", changes: [{ text: "« line » : 2 lignes aujourd’hui, remplacées par 1 ligne.", warn: true }] } } } })
+    render(<ExtensionRequest card={card()} sending={false} onAnswer={() => {}} />)
+    expect(await screen.findByText(/remplacées par 1 ligne/)).toBeTruthy()
+    expect(screen.queryByText("Ce qu’elle peut faire")).toBeNull()
+    expect(screen.queryByText(/Empreinte de la version/)).toBeNull()
+  })
+})
+
+describe("a button that acts outside", () => {
+  const ASK = { id: "q1", extension: "Budget", button: "Envoyer le total", target: "l’outil « send » du serveur maison", fields: [{ name: "text", value: "a⟨U+202E⟩b\nsecond line", data: false }] }
+  const BUTTONS = { ...PAGE, do: [{ tool: "ring", label: "Envoyer le total", with: {}, asks: [] }] }
+  const presses = () => sent.filter((s) => s.path.endsWith("/press")).map((s) => s.body as Record<string, unknown>)
+
+  beforeEach(() => { answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: BUTTONS } }) })
+
+  it("shows all that would leave, and answers under the name of the press", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: times++ ? { said: "Envoyé." } : { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    const dialog = await popup("[data-section=extension-send]")
+    expect(dialog.getByText("l’outil « send » du serveur maison")).toBeTruthy()
+    expect(document.querySelector("[data-section=extension-send] pre")!.textContent).toBe("a⟨U+202E⟩b\nsecond line")
+    const box = dialog.getByRole("checkbox", { hidden }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
+    const [first, second] = presses()
+    expect(first.agree).toBeUndefined()
+    expect(second).toEqual({ ...first, agree: { question: "q1", send: true, never: true } })
+    expect(await screen.findByText("Envoyé.")).toBeTruthy()
+    expect(document.querySelector("[data-section=extension-send]")).toBeNull()
+  })
+
+  it("sends nothing when he says no, ticked or not", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: times++ ? { said: "" } : { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    const dialog = await popup("[data-section=extension-send]")
+    fireEvent.click(dialog.getByRole("checkbox", { hidden }))
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Ne pas envoyer", hidden })) })
+    expect(presses()[1].agree).toEqual({ question: "q1", send: false, never: false })
+  })
+
+  it("says an unknown outcome as an alert, in Bosco’s words", async () => {
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { warn: "Résultat inconnu : la demande est partie." } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    expect((await screen.findByRole("alert")).textContent).toContain("Résultat inconnu")
+  })
+
+  it("never says that nothing was done once a reply was lost", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => (times++ ? { status: 401, body: { code: "unauthorized" } } : new TypeError("network"))
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    const said = (await screen.findByRole("alert")).textContent!
+    expect(said).toContain("on ne sait pas si c’est fait")
+    expect(said).not.toContain("Rien n’a été fait")
+  })
+})
+
+describe("after a button that acts outside", () => {
+  const ASK = { id: "q1", extension: "Budget", button: "Envoyer le total", target: "l’outil « send » du serveur maison", fields: [{ name: "text", value: "12", data: false }] }
+  const BUTTONS = { ...PAGE, do: [{ tool: "ring", label: "Envoyer le total", with: {}, asks: [] }] }
+  const presses = () => sent.filter((s) => s.path.endsWith("/press")).map((s) => s.body as Record<string, unknown>)
+  const press = async () => { fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" })) }
+
+  beforeEach(() => { answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: BUTTONS } }) })
+
+  it("is an unknown outcome once both replies are lost, and only asks about the same press", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => (++times === 1 ? { body: { ask: ASK } } : times < 4 ? new TypeError("network") : { body: { said: "Envoyé." } })
+    await open()
+    await press()
+    const dialog = await popup("[data-section=extension-send]")
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
+    expect(dialog.getByText("Résultat inconnu")).toBeTruthy()
+    expect(dialog.queryByText("Rien n’est encore parti.")).toBeNull()
+    expect(dialog.queryByRole("button", { name: "Ne pas envoyer", hidden })).toBeNull()
+    expect(dialog.queryByRole("button", { name: "Envoyer", hidden })).toBeNull()
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Demander à Bosco ce qu’il en est", hidden })) })
+    const last = presses().at(-1)!
+    expect(last.call).toBe(presses()[0].call)
+    // An answer to no question: it can show what was done, and can send nothing.
+    expect(last.agree).toEqual({ question: "", send: true, never: false })
+    expect(await screen.findByText("Envoyé.")).toBeTruthy()
+  })
+
+  it("no longer says that nothing left once his agreement is on its way", async () => {
+    let first = true
+    let reply!: (value: { body: unknown }) => void
+    answers["/api/v1/extensions/budget/press"] = () => {
+      if (first) { first = false; return { body: { ask: ASK } } }
+      return new Promise((done) => { reply = done })
+    }
+    await open()
+    await press()
+    const dialog = await popup("[data-section=extension-send]")
+    expect(dialog.getByText("Rien n’est encore parti.")).toBeTruthy()
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
+    expect(dialog.queryByText("Rien n’est encore parti.")).toBeNull()
+    expect(dialog.getByText("Envoi en cours : la demande est peut-être déjà partie.")).toBeTruthy()
+    await act(async () => { reply({ body: { said: "Envoyé." } }) })
+  })
+
+  it("keeps a card of Aujourd’hui that has nothing left to show while Bosco has a warning on it", async () => {
+    let pressed = false
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: pressed ? { version: 1 } : { version: 1, display: BUTTONS } })
+    answers["/api/v1/extensions/budget/press"] = () => { pressed = true; return { body: { warn: "Résultat inconnu : la demande est partie." } } }
+    await act(async () => { render(<TodayViews />) })
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" })) })
+    expect(screen.getByRole("alert").textContent).toContain("Résultat inconnu")
+  })
+
+  it("shows Bosco’s sentence apart, and the extension’s answer as the extension’s", async () => {
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { said: "Rien n’a été fait.", sent: "Bosco : la demande a été reçue." } })
+    await open()
+    await press()
+    const own = await screen.findByRole("group", { name: "Réponse de l’extension Budget" })
+    expect(own.textContent).toContain("Rien n’a été fait")
+    expect(own.textContent).not.toContain("la demande a été reçue")
+    expect(screen.getByText("Bosco : la demande a été reçue.")).toBeTruthy()
+  })
+})
+
+describe("a request of the extension’s own", () => {
+  const ASK = { id: "q1", extension: "Budget", button: "Clore", target: "l’adresse POST https://a.example/items/7/close", request: { covers: "POST https://a.example/items/*/close", secrets: [{ header: "X-Key", secret: "meteo", before: "", after: "" }, { header: "Authorization", secret: "x", before: "Bearer", after: "" }] }, fields: [{ name: "Corps (JSON)", value: '{\n  "n": 1\n}', data: true }] }
+
+  it("shows the address, which secret goes, and what the box would cover", async () => {
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, do: [{ tool: "ring", label: "Clore", with: {}, asks: [] }] } } })
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Clore" }))
+    await popup("[data-section=extension-send]")
+    const said = document.querySelector("[data-section=extension-send]")!.textContent!
+    expect(said).toContain("l’adresse POST https://a.example/items/7/close")
+    expect(said).toContain("En-tête X-Key : votre secret « meteo »")
+    expect(said).toContain("à toute adresse couverte par « POST https://a.example/items/*/close »")
+    expect(said).toContain("En-tête Authorization : Bearer + votre secret « x » (sa valeur n’est pas montrée)")
+    expect(said).toContain("Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres.")
+  })
+})
+
+describe("a page a workflow writes in", () => {
+  it("is read again, without a reload, when the list says something was written", async () => {
+    let written = 1, views = 0
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, written }] } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    expect(await screen.findByText("lecture 2")).toBeTruthy()
+  })
+})
+
+describe("a view that reaches outside, once a workflow wrote", () => {
+  it("is not read by itself: it says there is new data and waits for his press", async () => {
+    let written = 1, views = 0
+    const items = () => [{ ...BUDGET, written, views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
+    answers["/api/v1/extensions"] = () => ({ body: { items: items() } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    expect(views).toBe(1)
+    expect(screen.getByText("Nouvelles données")).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Actualiser" })) })
+    expect(views).toBe(2)
+    expect(screen.queryByText("Nouvelles données")).toBeNull()
+  })
+})
+
+describe("a view that waits for his press", () => {
+  it("is not read by a rendez-vous that ends, nor by a change of version", async () => {
+    let written = 1, version = 1, last_at = "2026-12-24T07:30:00Z", views = 0
+    const items = () => [{ ...BUDGET, written, version, meetings: [{ name: "digest", title: "Veille", when: "07:30", paused: false, running: false, waiting: 0, last_at }], views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
+    answers["/api/v1/extensions"] = () => ({ body: { items: items() } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    last_at = "2026-12-24T08:30:00Z"
+    await act(async () => { await refreshExtensions() })
+    version = 2
+    await act(async () => { await refreshExtensions() })
+    expect(views).toBe(1)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Actualiser" })) })
+    expect(views).toBe(2)
   })
 })

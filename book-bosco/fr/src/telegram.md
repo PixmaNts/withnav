@@ -12,12 +12,7 @@ Le coffre des secrets doit exister : c’est l’[étape 6 de l’installation]
 4. Cliquez sur « Tester la connexion ».
 5. La page affiche un code court. Envoyez ce code, seul, à votre bot.
 6. Cliquez sur « Détecter ». Repérez la conversation marquée « Cette conversation a envoyé votre code. », puis cliquez sur son bouton « C’est moi ».
-7. Cochez « Canal activé », puis cliquez sur « Enregistrer le canal ».
-8. Redémarrez Bosco :
-
-   ```sh
-   systemctl --user restart bosco
-   ```
+7. Cochez « Canal activé », puis cliquez sur « Enregistrer le canal ». Le canal démarre aussitôt.
 
 Écrivez à votre bot : le Coordinateur répond. Ce que vous lui aviez envoyé avant ce premier démarrage est ignoré.
 
@@ -25,7 +20,7 @@ Le coffre des secrets doit exister : c’est l’[étape 6 de l’installation]
 
 1. Dans « Réglages », ouvrez « Notifications Telegram ».
 2. Cochez « Notifications activées ».
-3. Cliquez sur « Enregistrer les réglages », puis redémarrez Bosco.
+3. Cliquez sur « Enregistrer les réglages ». Le réglage vaut aussitôt.
 
 Vous serez prévenu quand un workflow échoue ou s’arrête, quand une tâche automatique finit, ou quand les sauvegardes ratent. Une [source HTTP](triggers.md#un-flux-public) qui échoue à trois vérifications de suite est dite une fois ; son retour n’est pas annoncé. Six alertes au plus partent par heure ; « Notifications par heure (1 à 60) » change ce nombre. Au-delà, les alertes attendent le message suivant, sauf celle d’une source qui remarche entre-temps. Un message liste dix alertes au plus ; une dernière ligne dit alors combien il en manque (`and 3 more: see the web app.`). « En panne », dans « Aujourd’hui », montre toutes les pannes en cours.
 

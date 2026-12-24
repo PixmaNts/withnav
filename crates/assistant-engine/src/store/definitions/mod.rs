@@ -23,6 +23,7 @@ use std::sync::Arc;
 use assistant_api::web::Diagnostic;
 use assistant_api::web::{WithdrawnRight, WorkflowRightKind};
 use assistant_core::definitions::{self, blocks, references, rights, validator};
+use assistant_core::extension::WORKFLOW_SERVER;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
@@ -170,14 +171,27 @@ fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
         return Vec::new();
     };
     let persona = definition["persona"].as_str().unwrap_or_default();
-    blocks::all(&definition["steps"])
-        .into_iter()
-        .filter_map(|step| {
-            let tool = step.get("tool")?;
-            let (server, name) = match tool.get("native") {
-                Some(native) => (rights::NATIVE_SERVER, native.as_str()?),
-                None => (tool["server"].as_str()?, tool["name"].as_str()?),
-            };
+    let steps = blocks::all(&definition["steps"]);
+    let called = steps.iter().filter_map(|step| {
+        let tool = step.get("tool")?;
+        match tool.get("native") {
+            Some(native) => Some((rights::NATIVE_SERVER, native.as_str()?)),
+            None => Some((tool["server"].as_str()?, tool["name"].as_str()?)),
+        }
+    });
+    // Those a persona's turn may call, each by its exact name.
+    let listed = steps
+        .iter()
+        .filter_map(|step| step["agent"]["tools"].as_array())
+        .flatten()
+        .filter_map(|tool| {
+            tool.as_str()?
+                .strip_prefix(validator::AGENT_MCP_TOOL_PREFIX)?
+                .split_once('/')
+        });
+    called
+        .chain(listed)
+        .filter_map(|(server, name)| {
             let described = tools.describe(persona, server, name)?;
             Some(DescribedTool {
                 server: server.to_owned(),
@@ -217,7 +231,10 @@ pub(super) fn missing_capabilities(definition: &Value, host: &Host) -> Vec<Strin
                 .iter()
                 .any(|t| t.server == server && t.name == name)
             {
-                missing.insert(format!("l’outil {server}/{name}"));
+                missing.insert(match server.strip_prefix(WORKFLOW_SERVER) {
+                    Some(id) => format!("l’action {name} de l’extension {id}"),
+                    None => format!("l’outil {server}/{name}"),
+                });
             }
         }
         if step.get("agent").is_some()
@@ -425,7 +442,7 @@ fn engine_checks(
             "unknown_persona",
             "/persona",
             &format!(
-                "no persona {persona:?}; expected one of {}",
+                "no persona {persona:?}; expected one of {}. For a new one, prepare it with persona_draft, wait until the owner has saved it and Bosco serves it, then propose this workflow again",
                 personas.join(", ")
             ),
         ));

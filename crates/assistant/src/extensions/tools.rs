@@ -70,7 +70,7 @@ impl Tool for ExtensionTool {
         let args = json!({"type": "object", "description": "Its inputs by name. A file the owner gave in the conversation: {\"path\": \"pieces-jointes/…\"}."});
         let (description, properties, required) = match self.name {
             SOURCES => (
-                "What an extension can be built on here: the extensions that exist, the tools of the declared MCP servers, the names of the secrets, the files the owner gave in his conversations, the date. Call it before asking the owner anything technical. With `server`, the exact inputs of that MCP server's tools.",
+                "What an extension can be built on here: the extensions that exist, the tools of the declared MCP servers, the names of the secrets, the files the owner gave in his conversations, the data of removed extensions set aside (`set_aside`: folder, day, rows), the date. Call it before asking the owner anything technical. With `server`, the exact inputs of that MCP server's tools.",
                 json!({"server": {"type": "string", "description": "An MCP server, to read the schema of its tools."}}),
                 json!([]),
             ),
@@ -111,7 +111,7 @@ impl Tool for ExtensionTool {
                 json!(["id", "call"]),
             ),
             PROPOSE => (
-                "Put the draft on a card for the owner to approve: Bosco checks it again, draws its views, and writes itself what it may do. It is in service only once he approves the card, never on a yes in the conversation. With `back_to`, the card asks to return to that earlier version. With `remove`, it asks to take the whole extension away.",
+                "Put the draft on a card for the owner to approve: Bosco checks it again, draws its views, and writes itself what it may do. It is in service only once he approves the card, never on a yes in the conversation. With `back_to`, the card asks to return to that earlier version. With `remove`, it asks to take the whole extension away. With `restore`, a folder of `set_aside`, the card asks to put that data back in place of the present data of the extension in service, which is then set aside; without one in service, write it again or use `back_to` first. Only the owner erases set-aside data, in Administration.",
                 json!({
                     "id": id,
                     "sentence": {"type": "string", "description": "In French, one sentence: what it does for him, or what this version changes."},
@@ -125,7 +125,8 @@ impl Tool for ExtensionTool {
                             "series": {"type": "string", "description": "The column or the series, likewise."}
                         }, "required": ["view", "item", "value"]},
                     "remove": {"type": "boolean", "description": "He wants this extension gone."},
-                    "back_to": {"type": "integer", "description": "The number of the version he wants back."}
+                    "back_to": {"type": "integer", "description": "The number of the version he wants back."},
+                    "restore": {"type": "string", "description": "The `folder` of the set-aside data he wants back."}
                 }),
                 json!(["id", "sentence"]),
             ),
@@ -204,6 +205,15 @@ fn id_of(args: &Value) -> Result<&str, String> {
         .ok_or_else(|| "id: 2 to 40 lowercase letters, digits or dashes, a letter first".to_owned())
 }
 
+/// Where a message of an extension reaches him: whether Telegram is set up, nothing more of it.
+fn reached(extensions: &Extensions) -> &'static str {
+    if crate::telegram::reaches_him(&extensions.dirs.config_dir) {
+        "A message reaches him on Aujourd'hui and on Telegram."
+    } else {
+        "A message reaches him on Aujourd'hui only: Telegram is not set up to tell him things. Say so."
+    }
+}
+
 fn listing(value: &Value) -> String {
     value.as_str().map_or_else(
         || serde_json::to_string_pretty(value).unwrap_or_default(),
@@ -280,10 +290,12 @@ impl ExtensionTool {
                 json!({"id": item.id, "title": item.title, "state": item.state, "version": item.version, "shows": titles, "suspended_because": item.reason, "proposal_waits": item.card_id.is_some()})
             })
             .collect();
+        let aside = extensions.aside_list()?;
         let secrets: Vec<String> = crate::secrets::list(&extensions.dirs.config_dir)
             .map(|all| all.into_iter().map(|secret| secret.name).collect())
             .unwrap_or_default();
         Ok(json!({
+            "set_aside": aside,
             "now": extensions.now(),
             "web": "Any public address; name its origin in the manifest, the owner approves it on the card. Look at it first with extension_look. An address of his home network needs his word before a trial: extension_allow.",
             "mcp_servers": servers,
@@ -293,9 +305,10 @@ impl ExtensionTool {
             "secrets": secrets,
             "files_given": extensions.attached(),
             "extensions": known,
-            "rendez_vous": "An extension may declare [meetings.<name>] that run by themselves at an hour; see the extension-authoring skill.",
+            "owner_reached_by": reached(extensions),
+            "rendez_vous": "An extension may declare [meetings.<name>] that run by themselves at an hour; see the extension-meetings skill.",
             "files": "A file that is no text (a PDF, a spreadsheet) reaches a program as its name, size, type and a reference, at most 10 MB; Bosco reads no format itself. A tool of an MCP server that reads it, listed under files in [reach], is handed it.",
-            "not_available": "An address or a mail it would write to, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
+            "not_available": "Writing to anyone but him (a message from a rendez-vous reaches him alone), a mail, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
         })
         .to_string())
     }
@@ -761,7 +774,7 @@ impl ExtensionTool {
         let call = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
         let how = (call, None, held);
         let done = extensions
-            .run_real(&draft, name, with, how, path, Some(&state))
+            .run_real(&draft, name, with, how, path, Some(&state), None)
             .await;
         if !blank && done.result.is_err() && had.made_up != state.made_up {
             // Nothing of a failed call is kept, so nothing typed is there. Read again: the call
@@ -812,6 +825,7 @@ impl ExtensionTool {
             extensions.trial(&draft, reset).await?
         };
         let id = draft.id.clone();
+        let run_writes = meeting.writes;
         let run = extensions.trial_run(draft, meeting, path)?;
         let mut seen = Seen::default();
         let outcome = extensions.run_meeting(&run, None, &mut seen).await;
@@ -848,6 +862,19 @@ impl ExtensionTool {
                 cut(&Value::Array(seen.collected).to_string(), 3_000)
             ));
         }
+        if run_writes {
+            let written = seen
+                .published
+                .as_ref()
+                .and_then(|result| rules::message(result).ok().flatten());
+            said.push_str(&match written {
+                Some((title, text)) => format!(
+                    "\nMessage it would write him (nothing was sent): {title} / {text}. {}",
+                    reached(extensions)
+                ),
+                None => format!("\nNo message this time. {}", reached(extensions)),
+            });
+        }
         if let Some(answer) = seen.answer {
             said.push_str(&format!(
                 "\nThe model answered: {}",
@@ -879,6 +906,8 @@ impl ExtensionTool {
             sentence: sentence.to_owned(),
             evidence,
             options: options.iter().map(|option| (*option).to_owned()).collect(),
+            aside: None,
+            prepared_on: None,
             conversation: Some(self.conversation.clone()),
         };
         // The page links the card to this conversation by reading this answer.
@@ -887,6 +916,17 @@ impl ExtensionTool {
                 .to_string()
         };
         const CARD: &str = "The card is shown here in the conversation and on Aujourd'hui. Nothing changes before he answers it there. The card is the decision: write no NEEDS_DECISION line.";
+        if let Some(folder) = args["restore"].as_str().filter(|folder| !folder.is_empty()) {
+            if args["remove"] == true || !args["back_to"].is_null() {
+                return Err("restore is asked alone: without remove and back_to".to_owned());
+            }
+            if super::aside::id_of(folder) != Some(id) {
+                return Err(format!("{folder} is not set-aside data of \"{id}\""));
+            }
+            let conversation = Some(self.conversation.clone());
+            let (card, version) = self.extensions.send_restore(folder, conversation).await?;
+            return Ok(put(&card, version, CARD.to_owned()));
+        }
         if args["remove"] == true {
             let known = self
                 .extensions
@@ -958,8 +998,15 @@ impl ExtensionTool {
             ));
         }
         let call = super::token();
-        let pressed =
-            extensions.pressed(id, name, &with, &call, running.version, From::Conversation);
+        let pressed = extensions.pressed(
+            id,
+            name,
+            &with,
+            &call,
+            running.version,
+            From::Conversation,
+            None,
+        );
         match pressed.await? {
             Pressed::Said(text) => Ok(if text.is_empty() {
                 "Done.".to_owned()
@@ -967,6 +1014,11 @@ impl ExtensionTool {
                 text
             }),
             Pressed::Shown(display) => Ok(as_text(&display)),
+            // Neither happens: a conversation sends nothing outside.
+            Pressed::Ask(_) | Pressed::Sent { .. } => {
+                Err("only the owner's press sends it".to_owned())
+            }
+            Pressed::Warned(text) => Ok(text),
         }
     }
 }
@@ -1079,5 +1131,98 @@ mod tests {
         drafts::keep_trial(&home.dirs, "garden", &trial).unwrap();
         assert!(says(TRY, run("add")));
         assert!(says(TRY, run("page")), "a view never acts");
+    }
+
+    // Given data set aside, and the extension installed again
+    // When the Coordinator looks at what there is, then asks for the card of one of them
+    // Then he reads it with its rows, the card waits for the owner, nothing changed, and no tool of
+    //   his erases
+    #[tokio::test]
+    async fn the_coordinator_lists_what_is_set_aside_and_prepares_the_card() {
+        let home = Home::new();
+        home.approve(garden()).await;
+        home.add("Basilic").await;
+        let id = home.extensions.propose_removal("garden").await.unwrap();
+        let card = home.engine.card(&id).unwrap().unwrap();
+        home.answer(&card, APPROVE).await;
+        home.approve(garden()).await;
+        let said = tool(&home, SOURCES).sources(&json!({})).await.unwrap();
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let aside = &said["set_aside"][0];
+        assert_eq!(aside["id"], "garden", "{said}");
+        assert!(aside["tables"].to_string().contains(r#"["plant",1]"#));
+        let args = json!({"id": "garden", "sentence": "Remet.", "restore": aside["folder"]});
+        let put = tool(&home, PROPOSE).propose(&args).await.unwrap();
+        let put: Value = serde_json::from_str(&put).unwrap();
+        let card = put["result"]["card_id"].as_str().unwrap();
+        assert!(home.extensions.card(card).unwrap().unwrap().restores);
+        assert_eq!(home.rows(), 0);
+        assert_eq!(home.extensions.aside_list().unwrap().len(), 1);
+    }
+
+    // Given data set aside of an extension whose id begins as another's, both in service
+    // When the Coordinator asks it back for the shorter one, or asks two things at once
+    // Then no card is made
+    #[tokio::test]
+    async fn the_coordinator_brings_back_only_what_the_id_names_and_one_thing_at_a_time() {
+        let home = Home::new();
+        home.approve(garden()).await;
+        home.add("Basilic").await;
+        let id = home.extensions.propose_removal("garden").await.unwrap();
+        let card = home.engine.card(&id).unwrap().unwrap();
+        home.answer(&card, APPROVE).await;
+        home.approve(garden()).await;
+        let mut other = garden();
+        let toml = other["extension.toml"].replace("id = \"garden\"", "id = \"garden-private\"");
+        other.insert("extension.toml".into(), toml);
+        let new = NewExtension {
+            id: "garden-private".into(),
+            title: "Privé".into(),
+            files: Some(other),
+            tools: Pins::new(),
+            trial: None,
+            sentence: "Privé.".into(),
+            evidence: Default::default(),
+            options: vec![APPROVE.to_owned()],
+            conversation: None,
+            aside: None,
+            prepared_on: None,
+        };
+        let (card, _) = home.extensions.send(new).await.unwrap();
+        let card = home.engine.card(&card).unwrap().unwrap();
+        home.answer(&card, APPROVE).await;
+        let folder = home.extensions.aside_list().unwrap().remove(0).folder;
+        let theirs = folder.replace("garden-", "garden-private-");
+        let at = home.extensions.aside();
+        std::fs::create_dir(at.join(&theirs)).unwrap();
+        std::fs::copy(
+            at.join(&folder).join("data.sqlite"),
+            at.join(&theirs).join("data.sqlite"),
+        )
+        .unwrap();
+        let propose = tool(&home, PROPOSE);
+        let args = |more: Value| {
+            let mut args = json!({"id": "garden", "sentence": "Remet."});
+            for (name, value) in more.as_object().unwrap() {
+                args[name] = value.clone();
+            }
+            args
+        };
+        for more in [
+            json!({"restore": theirs}),
+            json!({"restore": folder, "remove": true}),
+            json!({"restore": folder, "back_to": 1}),
+        ] {
+            let asked = args(more);
+            let said = propose.propose(&asked).await;
+            assert!(said.is_err(), "{asked}: {said:?}");
+        }
+        assert!(
+            home.extensions
+                .list()
+                .unwrap()
+                .iter()
+                .all(|item| item.card_id.is_none())
+        );
     }
 }

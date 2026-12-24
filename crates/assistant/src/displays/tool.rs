@@ -223,8 +223,8 @@ impl DisplayTool {
             ))
         };
         let core = host.get().and_then(Weak::upgrade).ok_or_else(gone)?;
-        let service = core.services.get(&self.persona).ok_or_else(gone)?;
-        let events = super::events(service, id).await.ok_or_else(gone)?;
+        let service = core.service(&self.persona).ok_or_else(gone)?;
+        let events = super::events(&service, id).await.ok_or_else(gone)?;
         let session = id.parse().map_err(|_| gone())?;
         let model = service
             .session_summary(session)
@@ -306,8 +306,8 @@ impl DisplayTool {
             );
         }
         let events = match host.get().and_then(Weak::upgrade) {
-            Some(core) => match core.services.get(&self.persona) {
-                Some(service) => super::events(service, id).await,
+            Some(core) => match core.service(&self.persona) {
+                Some(service) => super::events(&service, id).await,
                 None => None,
             },
             None => None,

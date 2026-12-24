@@ -22,21 +22,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::ports::tools::declared_result;
 use assistant_core::definitions::rights::NATIVE_SERVER;
 use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
 };
 use assistant_core::definitions::{blocks, origin};
+use assistant_core::extension::WORKFLOW_SERVER;
 use assistant_core::kanban::{
     Assignee, Creator, MAX_CATEGORY, MAX_TITLE, MAX_WAITING_FOR_KEYS, MAX_WAITING_FOR_VALUE,
     TaskKind, TaskState, fits, task::Task,
 };
 use assistant_core::n0::{eval, schema, syntax, value};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Notify;
 
+use super::answer;
+use super::choose;
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
@@ -155,6 +160,8 @@ pub(crate) struct HostPorts {
 pub(crate) struct CannedSteps {
     pub(crate) asks: BTreeMap<String, Option<String>>,
     pub(crate) calls: BTreeMap<String, Value>,
+    /// A replay stops at a list that has items: it has no answer to give. An empty one goes on.
+    pub(crate) stops_at_lists: bool,
 }
 
 /// Requeue the expired claims of the runs `sources` started, expire the pending step cards past
@@ -248,55 +255,72 @@ async fn drain_ids(
             Ok(_) => {}
         }
     }
+    // Several runs at once, so one long step does not hold back every other workflow; `Limits`
+    // still gives each workflow one run at a time, in order.
     let mut finished = 0;
     let work = Arc::new(DemoWork(sources));
+    let mut going = FuturesUnordered::new();
+    // A hook stands for a process that dies at that point, in the middle of one run.
+    let at_once = if before_finish.is_some() || before_step.is_some() {
+        1
+    } else {
+        DRIVEN_AT_ONCE
+    };
+    let (mut stopped, mut failed) = (false, None);
     loop {
-        store
-            .wake_schedules(
-                crate::run::clock_ms(clock.as_ref()).map_err(run_error)?,
-                Some(&work.0),
-            )
-            .await?;
-        store
-            .wake_workflow_call_parents(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
-            .await?;
-        let Some(claimed) = store
-            .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
-            .await
-            .map_err(run_error)?
-        else {
+        while !stopped && going.len() < at_once {
+            match claim(store, &clock, &work).await {
+                Ok(Some(claimed)) => going.push(drive(
+                    store,
+                    claimed,
+                    clock.clone(),
+                    &ports,
+                    rules,
+                    before_finish,
+                    before_step,
+                )),
+                Ok(None) => break,
+                Err(error) => {
+                    stopped = true;
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        if going.is_empty() {
             break;
+        }
+        // What is admitted or woken while the others go on is taken up without waiting for them.
+        let driven = tokio::select! {
+            driven = going.next() => driven,
+            () = tokio::time::sleep(LOOK_AGAIN) => continue,
         };
-        let driven = drive(
-            store,
-            claimed,
-            clock.clone(),
-            &ports,
-            rules,
-            before_finish,
-            before_step,
-        )
-        .await?;
         match driven {
-            Driven::Finished => finished += 1,
-            Driven::Lost => {}
-            Driven::Waited => {}
-            Driven::Stopped => break,
+            Some(Ok(Driven::Finished)) => finished += 1,
+            Some(Ok(Driven::Lost | Driven::Waited)) | None => {}
+            Some(Ok(Driven::Stopped)) => stopped = true,
+            // The others go on; the drain answers with the first failure once they ended.
+            Some(Err(error)) => {
+                tracing::error!(%error, "driving a run failed; the drain goes on without it");
+                failed.get_or_insert(error);
+            }
         }
     }
-    Ok(finished)
+    failed.map_or(Ok(finished), Err)
 }
 
-/// When the last claim on a run this driver drives, those of the installed HTTP sources
-/// included, expires (Unix milliseconds), if one is held: a drain before then leaves that run alone.
-pub(crate) fn claims_expire_at(store: &Store) -> Result<Option<i64>, EngineError> {
-    let mut latest = None;
-    let installed = store.http_sources()?.into_iter().map(|source| source.id);
-    for source in SOURCES.into_iter().map(str::to_owned).chain(installed) {
-        let expiry = store.latest_claim_expiry(source)?;
-        latest = latest.max(expiry);
-    }
-    Ok(latest)
+/// Wakes what may go on and claims the next run of these sources.
+async fn claim(
+    store: &Store,
+    clock: &Arc<dyn Clock>,
+    work: &Arc<DemoWork>,
+) -> Result<Option<ClaimedRun>, EngineError> {
+    let now = || crate::run::clock_ms(clock.as_ref()).map_err(run_error);
+    store.wake_schedules(now()?, Some(&work.0)).await?;
+    store.wake_workflow_call_parents(now()?).await?;
+    store
+        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
+        .await
+        .map_err(run_error)
 }
 
 /// How driving one run ended.
@@ -368,31 +392,46 @@ impl Reading {
             }
             return;
         }
-        let Some(ty) = blocks::result_type(located.step, &outputs) else {
-            return;
-        };
-        // The engine computed this result itself: a large finite float it wrote is read back as
-        // that float, never refused like outside integer text.
-        match value::Value::from_committed_json(result, &ty) {
-            Ok(value) => {
-                if loop_step.is_some_and(|step| {
-                    blocks::all(&step["loop"]["do"])
-                        .iter()
-                        .any(|body| body["id"] == node)
-                }) {
-                    self.loop_results
-                        .entry(node.to_owned())
-                        .or_default()
-                        .insert(iteration, value);
-                } else {
-                    self.results.insert(node.to_owned(), value);
+        // The item the owner chose is read like a loop's item: as the value it is.
+        let value = if located.step.pointer("/ask/choose").is_some() {
+            // An id the language gives a meaning of its own (`now`, `dates`) keeps it.
+            let Some(value) = result
+                .get("item")
+                .and_then(|item| json_value(&json!({"item": item})))
+                .filter(|_| blocks::readable(node))
+            else {
+                return;
+            };
+            value
+        } else {
+            let Some(ty) = blocks::result_type(located.step, &outputs) else {
+                return;
+            };
+            // The engine computed this result itself: a large finite float it wrote is read back
+            // as that float, never refused like outside integer text.
+            match value::Value::from_committed_json(result, &ty) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(
+                        step = node,
+                        error = %error.message,
+                        "a committed step result does not decode; later reads of it fail their step"
+                    );
+                    return;
                 }
             }
-            Err(error) => tracing::warn!(
-                step = node,
-                error = %error.message,
-                "a committed step result does not decode; later reads of it fail their step"
-            ),
+        };
+        if loop_step.is_some_and(|step| {
+            blocks::all(&step["loop"]["do"])
+                .iter()
+                .any(|body| body["id"] == node)
+        }) {
+            self.loop_results
+                .entry(node.to_owned())
+                .or_default()
+                .insert(iteration, value);
+        } else {
+            self.results.insert(node.to_owned(), value);
         }
     }
 
@@ -921,7 +960,7 @@ fn evaluate(expression: &Value, env: &eval::Env) -> Option<Value> {
 /// An N0 expression's value, or `None` when it does not parse or evaluate. Unlike [`evaluate`],
 /// the value keeps its dates and datetimes, which [`value_to_json`] serialises to text: the
 /// worker's `source` carries a date as `YYYY-MM-DD` and a datetime as RFC 3339.
-fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
+pub(super) fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
     let expr = syntax::parse(expression.as_str()?, &syntax::Limits::default()).ok()?;
     eval::evaluate(&expr, env, &eval::Limits::default()).ok()
 }
@@ -929,7 +968,7 @@ fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
 /// An N0 value as JSON: like [`value::Value::to_json`], except a date becomes `YYYY-MM-DD` text
 /// and a datetime RFC 3339 text, the forms the engine commits a date in and the worker reads it
 /// in. `None` only for a NaN or infinite float, which the checker already refuses.
-fn value_to_json(value: &value::Value) -> Option<Value> {
+pub(super) fn value_to_json(value: &value::Value) -> Option<Value> {
     use time::format_description::well_known::Iso8601;
     Some(match value {
         value::Value::None => Value::Null,
@@ -955,21 +994,43 @@ fn value_to_json(value: &value::Value) -> Option<Value> {
 enum AskStep {
     /// A card was created (or is still pending): the run is now `waiting`, worker released.
     Waited,
-    /// The owner chose this option: continue into `on_answer[option]`.
-    Answered(String),
+    /// The owner chose this option: continue into `on_answer[option]`. With a list, the option is
+    /// the number of the item and the item comes with it, as the card froze it.
+    Answered(String, Option<Value>),
+    /// The list to choose from was empty: continue into `on_refused` without a card.
+    Nothing,
     /// The owner refused, or the card expired: continue into `on_refused`.
     Refused,
     /// The card was withdrawn: the run it asked for was cancelled.
     Cancelled,
     /// The context could not be shown: the run fails without a card.
     Failed(FinishOutcome),
+    /// The list could not be offered: the run fails without a card, saying why.
+    Code(&'static str),
     /// The claim was lost under the driver.
     Lost,
 }
 
 /// A test case's canned answer to an `ask` step: the chosen option when the step offers it, a
 /// refusal for `None`; an option the step does not offer fails the run as a card would refuse it.
-fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
+fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
+    if ask.get("choose").is_some() {
+        let items = match prepare(ask, env) {
+            Ok((_, Some(listed))) => listed.items,
+            Ok((_, None)) => return AskStep::Failed(FinishOutcome::Failed),
+            Err(AskStep::Nothing) if choice.is_some() => return AskStep::Code(choose::UNLISTED),
+            Err(step) => return step,
+        };
+        let item = choice
+            .and_then(|number| number.parse::<usize>().ok())
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| items.get(index));
+        return match (choice, item) {
+            (Some(number), Some(item)) => AskStep::Answered(number.to_owned(), Some(item.clone())),
+            (Some(_), None) => AskStep::Code(choose::UNLISTED),
+            (None, _) => AskStep::Refused,
+        };
+    }
     let Some(option) = choice else {
         return AskStep::Refused;
     };
@@ -979,7 +1040,7 @@ fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
         .flatten()
         .any(|offer| offer.as_str() == Some(option));
     if offered {
-        AskStep::Answered(option.to_owned())
+        AskStep::Answered(option.to_owned(), None)
     } else {
         AskStep::Failed(FinishOutcome::Failed)
     }
@@ -988,6 +1049,27 @@ fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
 /// The most bytes an `ask` step's evaluated context may take, serialised: a card shows a short,
 /// whole question, never an unbounded dump of event data.
 const MAX_ASK_CONTEXT_BYTES: usize = 16 * 1024;
+
+/// What a question needs before it can be put: its context and, to choose from, its list. The list
+/// is settled first: an empty one asks nothing, so a context that could not be shown is never
+/// read. A run, a test case and a replay all prepare a list here.
+fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed>), AskStep> {
+    let listed = match ask.get("choose") {
+        Some(choose) => match choose::listed(choose, env) {
+            Ok(listed) if listed.items.is_empty() => return Err(AskStep::Nothing),
+            Ok(listed) => Some(listed),
+            Err(code) => return Err(AskStep::Code(code)),
+        },
+        None => None,
+    };
+    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), env)
+        .and_then(|value| value_to_json(&value))
+        .filter(|context| context.to_string().len() <= MAX_ASK_CONTEXT_BYTES);
+    match context {
+        Some(context) => Ok((context, listed)),
+        None => Err(AskStep::Failed(FinishOutcome::Failed)),
+    }
+}
 
 /// Park a run at its `ask` step behind a card, or read the card that already answers it. The
 /// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a card,
@@ -1001,25 +1083,29 @@ async fn drive_ask(
     clock: Arc<dyn Clock>,
     rules: &CardRules,
 ) -> Result<AskStep, EngineError> {
-    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), &reading.env())
-        .and_then(|value| value_to_json(&value));
-    let Some(context) = context else {
-        return Ok(AskStep::Failed(FinishOutcome::Failed));
+    let (context, listed) = match prepare(ask, &reading.env()) {
+        Ok(prepared) => prepared,
+        Err(step) => return Ok(step),
     };
-    if context.to_string().len() > MAX_ASK_CONTEXT_BYTES {
-        return Ok(AskStep::Failed(FinishOutcome::Failed));
-    }
-    let options: Vec<String> = ask["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let options: Vec<String> = match &listed {
+        Some(listed) => (1..=listed.items.len()).map(|n| n.to_string()).collect(),
+        None => ask["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    };
     let urgent = ask.get("urgent").and_then(Value::as_bool).unwrap_or(false);
     let mut request = json!({"context": context, "options": options});
     if urgent {
         request["urgent"] = json!(true);
+    }
+    if let Some(listed) = listed {
+        request["choose"] = json!({
+            "items": listed.items, "shown": listed.shown, "unshown": listed.unshown
+        });
     }
     let iteration = u64::try_from(at.iteration).unwrap_or_default();
     let card = NewCard {
@@ -1036,7 +1122,16 @@ async fn drive_ask(
     };
     match store.run_ask(clock, rules, token, card).await {
         Ok(crate::store::cards::AskResolved::Wait) => Ok(AskStep::Waited),
-        Ok(crate::store::cards::AskResolved::Answered(option)) => Ok(AskStep::Answered(option)),
+        Ok(crate::store::cards::AskResolved::Answered(option, request)) => {
+            // The item is read from the card, never from the list as computed now.
+            let item = option
+                .parse::<usize>()
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .and_then(|index| request.pointer(&format!("/choose/items/{index}")))
+                .cloned();
+            Ok(AskStep::Answered(option, item))
+        }
         Ok(crate::store::cards::AskResolved::Refused) => Ok(AskStep::Refused),
         Ok(crate::store::cards::AskResolved::Withdrawn) => Ok(AskStep::Cancelled),
         Err(RunError::StaleClaim) => Ok(AskStep::Lost),
@@ -1144,6 +1239,18 @@ async fn drive(
         if at.next_node == END_NODE {
             break;
         }
+        // Before the first step: a run that could not end would spend its persona's turns first.
+        if at.iteration == 0
+            && steps[0]["id"] == at.next_node.as_str()
+            && let Some(tools) = ports.tools.as_deref()
+            && let Some(reason) = blocks::all(&definition["steps"])
+                .into_iter()
+                .filter_map(|step| step.get("tool"))
+                .find_map(|tool| tools.unfit(tool))
+        {
+            let started = clock.monotonic_now();
+            return unfit(store, &token, &at, started, clock, &reason).await;
+        }
         let Some(located) = blocks::locate(steps, &at.next_node) else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
@@ -1218,6 +1325,9 @@ async fn drive(
                 ToolStep::Failed(outcome) => {
                     return finish(store, &token, outcome, &at, clock, None).await;
                 }
+                ToolStep::Unfit(reason) => {
+                    return unfit(store, &token, &at, started, clock, &reason).await;
+                }
                 ToolStep::Code(code) => {
                     return finish_with_code(
                         store,
@@ -1249,6 +1359,19 @@ async fn drive(
                 AgentStep::Failed(outcome) => {
                     return finish(store, &token, outcome, &at, clock, None).await;
                 }
+                AgentStep::Mismatch(fault) => {
+                    let code = "agent_result_mismatch";
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        code,
+                        json!({"reason": code, "fault": fault}),
+                    )
+                    .await;
+                }
                 AgentStep::Code(code) => {
                     return finish_with_code(
                         store,
@@ -1269,24 +1392,52 @@ async fn drive(
         let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
         let done: Option<StepDone>;
         if let Some(ask) = located.step.get("ask") {
+            if ask.get("choose").is_some()
+                && ports.canned.as_ref().is_some_and(|c| c.stops_at_lists)
+                && prepare(ask, &reading.env()).is_ok()
+            {
+                return Ok(Driven::Stopped);
+            }
             let asked = match ports
                 .canned
                 .as_deref()
                 .and_then(|c| c.asks.get(&at.next_node))
             {
-                Some(choice) => canned_ask(ask, choice.as_deref()),
+                Some(choice) => canned_ask(ask, choice.as_deref(), &reading.env()),
                 None => drive_ask(store, &token, &at, ask, &reading, clock.clone(), rules).await?,
             };
             match asked {
                 AskStep::Waited => return Ok(Driven::Waited),
-                AskStep::Answered(option) => {
+                AskStep::Answered(option, item) => {
+                    let arm = if item.is_some() { "chosen" } else { &option };
                     next = ask
                         .pointer("/on_answer")
                         .and_then(Value::as_object)
-                        .and_then(|answers| answers.get(&option))
+                        .and_then(|answers| answers.get(arm))
                         .and_then(blocks::first)
                         .or(next);
-                    done = Some(StepDone::result(json!({"answer": option})));
+                    let mut result = json!({"answer": option});
+                    if let Some(item) = item {
+                        result["item"] = item;
+                        reading.record(&definition, &at.next_node, at.iteration, &result);
+                    }
+                    done = Some(StepDone::result(result));
+                }
+                AskStep::Nothing => {
+                    next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
+                    done = Some(StepDone::result(json!({"found": 0})));
+                }
+                AskStep::Code(code) => {
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        code,
+                        json!({"reason": code}),
+                    )
+                    .await;
                 }
                 AskStep::Refused => {
                     next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
@@ -2171,7 +2322,14 @@ async fn finish_with_code(
         .checked_duration_since(started)
         .unwrap_or_default();
     let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-    let failure_cause = if code == "workflow_call_child_failed" {
+    let outcome = if code == UNFIT {
+        FinishOutcome::OutsideServiceUnavailable
+    } else {
+        FinishOutcome::Failed
+    };
+    let failure_cause = if code == UNFIT {
+        detail["reason"].as_str().map(str::to_owned)
+    } else if code == "workflow_call_child_failed" {
         detail["run_id"].as_str().map(|run| {
             let state = detail["state"].as_str().unwrap_or("unknown");
             format!("child workflow run {run} ended {state}")
@@ -2180,6 +2338,8 @@ async fn finish_with_code(
         detail["run_id"]
             .as_str()
             .map(|run| format!("{code}: child workflow run {run}"))
+    } else if let Some(fault) = detail["fault"].as_str() {
+        Some(format!("{code}: {fault}"))
     } else if detail.get("reason").is_some()
         || matches!(
             code,
@@ -2197,7 +2357,7 @@ async fn finish_with_code(
     match store
         .finish_run_with_result(
             token.clone(),
-            FinishOutcome::Failed,
+            outcome,
             (at.next_node.clone(), at.iteration),
             COORDINATOR.into(),
             clock,
@@ -2273,7 +2433,13 @@ pub(crate) async fn replay_drive(
         store,
         claimed,
         clock,
-        HostPorts::default(),
+        HostPorts {
+            canned: Some(Arc::new(CannedSteps {
+                stops_at_lists: true,
+                ..CannedSteps::default()
+            })),
+            ..HostPorts::default()
+        },
         rules,
         before_step,
     )
@@ -2337,32 +2503,46 @@ enum ToolStep {
     Held,
     /// The claim was lost under the driver.
     Lost,
+    /// An extension no longer offers its tool as the step expects it: why, in the owner's words.
+    Unfit(String),
+}
+
+/// The code of a run that ends because an extension no longer fits one of its steps.
+const UNFIT: &str = "extension_unfit";
+
+/// Ends the run with the sentence the owner reads. It does not count towards the failures that
+/// stop a workflow: the workflow runs again once the extension fits, or once it is revised.
+async fn unfit(
+    store: &Store,
+    token: &ClaimToken,
+    at: &RunPosition,
+    started: Instant,
+    clock: Arc<dyn Clock>,
+    reason: &str,
+) -> Result<Driven, EngineError> {
+    finish_with_code(
+        store,
+        token,
+        at,
+        started,
+        clock,
+        UNFIT,
+        json!({"reason": reason}),
+    )
+    .await
 }
 
 /// Time kept between a call's deadline and the claim's expiry, so the second commit lands
 /// while the claim still holds.
 const LEASE_MARGIN_MS: i64 = 5_000;
 
+/// The most runs one drain drives at once.
+const DRIVEN_AT_ONCE: usize = 4;
+/// How often a drain waiting on its runs looks for another to take.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The most a step's stored result takes, serialised.
 const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;
-
-/// The declared fields of `structured`, projected recursively onto each field's declared type
-/// and nothing else; `None` when one is missing or of another type, or when the projected result
-/// takes more than `max_bytes` serialised. Decoding then encoding back drops undeclared
-/// properties at every depth before the size is measured, so outside text keeps only what the
-/// definition declared.
-fn declared_result(structured: &Value, declared: &Value, max_bytes: usize) -> Option<Value> {
-    let fields = declared.as_object()?;
-    let mut kept = Map::new();
-    for (name, field) in fields {
-        let value = structured.get(name)?;
-        let ty = schema::from_schema(field).ok()?;
-        let projected = value::Value::from_json(value, &ty).ok()?.to_json().ok()?;
-        kept.insert(name.clone(), projected);
-    }
-    let kept = Value::Object(kept);
-    (kept.to_string().len() <= max_bytes).then_some(kept)
-}
 
 /// Why an answer that came back gives the step nothing: what is recorded on its call, and the
 /// code shown in the run's path, when there is one.
@@ -2468,6 +2648,9 @@ async fn call_tool(
     let Some(arguments) = arguments else {
         return refuse(FinishOutcome::Failed, "an argument does not evaluate");
     };
+    if let Some(reason) = tools.unfit(call.tool) {
+        return Ok(ToolStep::Unfit(reason));
+    }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
     let budget = at.remaining_ms.min(
         call.expires_at
@@ -2489,7 +2672,15 @@ async fn call_tool(
         ),
     };
     let effect_id = format!("tool:{}:{}:{}", token.run_id(), at.next_node, at.iteration);
+    let extension = server.starts_with(WORKFLOW_SERVER);
+    let class = match (native, extension) {
+        (Some(_), _) => "read",
+        (None, false) => "non_idempotent",
+        (None, true) if call.tool["access"] == "read" => "read",
+        (None, true) => "idempotent",
+    };
     let dispatch = ToolDispatch {
+        class,
         token: token.clone(),
         effect_id: effect_id.clone(),
         node_id: at.next_node.clone(),
@@ -2526,6 +2717,7 @@ async fn call_tool(
         requester: token.run_id().to_owned(),
         server: server.to_owned(),
         name: name.to_owned(),
+        step: extension.then(|| call.tool.clone()),
         arguments,
         timeout,
     };
@@ -2556,6 +2748,7 @@ async fn call_tool(
     let mut committed = None;
     let mut failed = FinishOutcome::Failed;
     let mut code = None;
+    let mut unfit = None;
     let settlement = match outcome {
         EffectOutcome::Succeeded(Ok(result)) => {
             let settlement = ToolSettlement::Sent {
@@ -2593,6 +2786,10 @@ async fn call_tool(
             ToolSettlement::Failed(reason)
         }
         EffectOutcome::Failed(ToolFailure::Invalid(reason)) => ToolSettlement::Refused(reason),
+        EffectOutcome::Failed(ToolFailure::Unfit(reason)) => {
+            unfit = Some(reason.clone());
+            ToolSettlement::Refused(reason)
+        }
         EffectOutcome::Failed(ToolFailure::Rejected(code)) => {
             ToolSettlement::Failed(format!("the server rejected the call (JSON-RPC {code})"))
         }
@@ -2600,6 +2797,10 @@ async fn call_tool(
         EffectOutcome::InDoubt if native.is_some() => {
             failed = FinishOutcome::OutsideServiceUnavailable;
             ToolSettlement::Failed("the native tool gave no answer in time".into())
+        }
+        // Nothing left Bosco, and the step is never resent: nothing to ask the owner about.
+        EffectOutcome::InDoubt if extension => {
+            ToolSettlement::Failed("the extension gave no answer in time".into())
         }
         EffectOutcome::InDoubt => ToolSettlement::Unknown {
             reason: "MCP tool call outcome unknown; it is never sent again".into(),
@@ -2614,6 +2815,9 @@ async fn call_tool(
         Ok(()) => {}
         Err(RunError::StaleClaim) => return Ok(ToolStep::Lost),
         Err(error) => return Err(run_error(error)),
+    }
+    if let Some(reason) = unfit {
+        return Ok(ToolStep::Unfit(reason));
     }
     Ok(match committed {
         Some(result) => ToolStep::Committed(result),
@@ -2639,6 +2843,8 @@ struct AgentTurn<'a> {
 
 /// How an agent step ended.
 enum AgentStep {
+    /// No object of its answers is the declared result; why, in the owner's words.
+    Mismatch(String),
     /// The persona's finished answer, to commit with the run's next position.
     Answered(Value),
     Code(&'static str),
@@ -2800,7 +3006,11 @@ async fn ask_agent(
     }
     let request = AgentRequest {
         persona: turn.persona.to_owned(),
-        goal: turn.agent["goal"].as_str().unwrap_or_default().to_owned(),
+        goal: format!(
+            "{}{}",
+            turn.agent["goal"].as_str().unwrap_or_default(),
+            result.map(answer::instruction).unwrap_or_default()
+        ),
         data,
         max_output_tokens: turn.agent["max_output_tokens"].as_u64().unwrap_or(1),
         max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
@@ -2816,6 +3026,7 @@ async fn ask_agent(
             clock: clock.clone(),
             active: Default::default(),
             refusal: Default::default(),
+            result: result.map(|schema| (schema.clone(), MAX_AGENT_ANSWER_BYTES)),
         })
     });
     let future = if let Some(journal) = &journal {
@@ -2837,7 +3048,7 @@ async fn ask_agent(
         // The journal refuses a call for a pause as for a withdrawn version. The run being still
         // allowed at its version, it was a pause, lifted since or not: the turn may run again
         // unless one of its calls may have acted.
-        if reason == Pinned::Withdrawn
+        if matches!(reason, Pinned::Withdrawn | Pinned::PersonaPaused)
             && matches!(
                 store.pinned_at(
                     token.run_id().to_owned(),
@@ -2885,32 +3096,12 @@ async fn ask_agent(
         }
     }
     match (answer, result) {
-        (Ok(answer), Some(schema)) => {
-            let projected = (answer.len() <= MAX_AGENT_ANSWER_BYTES)
-                .then(|| serde_json::from_str::<Value>(&answer).ok())
-                .flatten()
-                .and_then(|answer| {
-                    let typed = schema::from_schema(schema).ok()?;
-                    let projected = value::Value::from_json(&answer, &typed)
-                        .ok()?
-                        .to_json()
-                        .ok()?;
-                    let properties = schema.get("properties")?.as_object()?;
-                    let present = Value::Object(
-                        properties
-                            .iter()
-                            .filter(|(name, _)| projected.get(*name).is_some())
-                            .map(|(name, field)| (name.clone(), field.clone()))
-                            .collect(),
-                    );
-                    declared_result(&answer, &present, MAX_AGENT_ANSWER_BYTES)
-                });
-            Ok(
-                projected.map_or(AgentStep::Code("agent_result_mismatch"), |result| {
-                    AgentStep::Answered(json!({"result":result}))
-                }),
-            )
-        }
+        (Ok(answer), Some(schema)) => Ok(
+            match answer::read(&answer, schema, MAX_AGENT_ANSWER_BYTES) {
+                Ok(result) => AgentStep::Answered(json!({"result":result})),
+                Err(fault) => AgentStep::Mismatch(fault.words()),
+            },
+        ),
         (Ok(answer), None)
             if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES =>
         {

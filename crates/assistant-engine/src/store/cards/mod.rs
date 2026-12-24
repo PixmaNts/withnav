@@ -128,12 +128,12 @@ impl Store {
 }
 
 /// What the driver does with an `ask` step once it has looked up or created the step's card.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AskResolved {
     /// The card is fresh or still pending: the run is now `waiting`, its claim released.
     Wait,
-    /// The card was answered: the owner chose this option.
-    Answered(String),
+    /// The card was answered: the owner chose this option, on this request.
+    Answered(String, serde_json::Value),
     /// The card was refused or expired: the run takes `on_refused`.
     Refused,
     /// The run is asked to stop, or its card was withdrawn with it: it ends cancelled.
@@ -208,11 +208,11 @@ impl Store {
                 Ok(deadline) => deadline,
                 Err(_) => return Ok(Err(RunError::InvalidClock)),
             };
-            let existing: Option<(String, Option<String>)> = tx
+            let existing: Option<(String, Option<String>, String)> = tx
                 .query_row(
-                    "SELECT state, answer FROM card WHERE request_id=?1",
+                    "SELECT state, answer, request FROM card WHERE request_id=?1",
                     [&card.request_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
             match existing {
@@ -230,7 +230,7 @@ impl Store {
                     }
                     Ok(Ok(AskResolved::Wait))
                 }
-                Some((state, answer)) => match state.as_str() {
+                Some((state, answer, request)) => match state.as_str() {
                     "pending" => {
                         if !park_run(tx, &run_id, &owner, generation, now, "ask")? {
                             return Ok(Err(RunError::StaleClaim));
@@ -238,7 +238,10 @@ impl Store {
                         Ok(Ok(AskResolved::Wait))
                     }
                     "approved" => match answer {
-                        Some(option) => Ok(Ok(AskResolved::Answered(option))),
+                        Some(option) => match serde_json::from_str(&request) {
+                            Ok(request) => Ok(Ok(AskResolved::Answered(option, request))),
+                            Err(_) => Err(invalid("an ask card's request is not JSON".into())),
+                        },
                         None => Err(invalid("an approved ask card holds no answer".into())),
                     },
                     "refused" | "expired" => Ok(Ok(AskResolved::Refused)),

@@ -45,8 +45,10 @@ export const textRight = (call: Pick<TextCall, "server" | "name">) => call.serve
 /** Whether `right` is the right to call a native tool a step may name. */
 export const isNativeRight = (right: string) => NATIVE_TOOLS.has(NATIVE_RIGHT.exec(right)?.[1] ?? "")
 
-/** A withdrawable tool right in words: `<server>/<tool>` as it is, `native:<tool>` as the native tool it names. */
+/** A withdrawable tool right in words: an extension’s action by name, `<server>/<tool>` as it is, `native:<tool>` as the native tool it names. */
 export const toolWords = (target: string) => {
+  const extension = /^(?:mcp:)?extension:([a-z0-9_-]+)\/(.+)$/.exec(target)
+  if (extension) return `l’action ${extension[2]} de l’extension ${extension[1]}`
   const native = NATIVE_RIGHT.exec(target)
   return native ? `l’outil natif ${native[1]}` : target
 }

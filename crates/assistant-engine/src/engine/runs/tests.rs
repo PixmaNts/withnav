@@ -638,6 +638,7 @@ mod autostart;
 mod branch;
 mod callable;
 mod cancel;
+pub(crate) mod choose;
 mod clock;
 mod compose;
 mod cron;

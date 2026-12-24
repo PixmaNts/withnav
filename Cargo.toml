@@ -5,7 +5,7 @@ resolver = "2"
 # The version WithNav releases under, shared by `nav` and the harness it is built on so that the
 # version they report agrees.
 [workspace.package]
-version = "0.13.1"
+version = "0.14.0"
 
 # Versions used by more than one crate. Members add their own `features`; the base entry carries
 # only what every user needs.
@@ -143,6 +143,15 @@ http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 insta = "1.48"
 flate2 = "1.1"
+
+# Line numbers in a backtrace, no variables for a debugger: the test programs weighed 830 MB each
+# with them, and linking them took longer than compiling (measured on 2026-12-24). For a debugger:
+# CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 lto = "thin"

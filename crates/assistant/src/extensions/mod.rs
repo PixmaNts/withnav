@@ -11,7 +11,9 @@
 //! files is written down before the engine answers ([`approval::Unfinished`]): a stop in between is
 //! finished at the next start, and nothing runs on that extension until then.
 
+mod acting;
 mod approval;
+mod aside;
 mod call;
 mod changes;
 mod check;
@@ -23,13 +25,17 @@ mod given;
 mod handover;
 mod meetings;
 mod news;
+mod press;
 mod proposal;
 mod reach;
 mod reads;
 mod real;
+mod sending;
 mod story;
 mod tools;
 mod total;
+mod veil;
+mod workflows;
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -38,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use assistant_api::extension::SendSecret;
 use assistant_api::extension::{
     ExtensionCard, ExtensionDetail, ExtensionItem, FileChange, ToolItem, ViewItem, ViewShown,
 };
@@ -55,6 +62,8 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::AssistantDirs;
 use crate::persona_host::{HostCore, PersonaHost};
+pub(crate) use acting::target_words;
+use acting::{Act, Questions};
 pub(crate) use approval::Port;
 use call::{Call, Done, Writes, run};
 use data::Data;
@@ -66,8 +75,10 @@ pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;
 use handover::Held;
 pub use meetings::Outcome;
+pub use press::{Agree, Pressed};
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
+pub(crate) use workflows::Refused;
 
 /// The largest file an owner gives: five years of a bank's statements as CSV.
 pub(crate) const MAX_GIVEN: usize = 3 << 20;
@@ -127,6 +138,8 @@ pub struct Extensions {
     worker: Result<PathBuf, String>,
     host: OnceLock<Weak<HostCore>>,
     locks: Mutex<HashMap<String, Locks>>,
+    /// What buttons want to send, until the owner answers.
+    questions: Questions,
     /// Files dropped on a page, until a call reads them.
     given: Mutex<Vec<(String, given::Given)>>,
     /// The Coordinator's folder, where the owner's attachments are.
@@ -145,13 +158,6 @@ impl std::fmt::Debug for Extensions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Extensions").finish_non_exhaustive()
     }
-}
-
-/// What a tool of an extension answered.
-#[derive(Debug, PartialEq)]
-pub enum Pressed {
-    Said(String),
-    Shown(Box<assistant_api::display::Display>),
 }
 
 /// One version ready to run.
@@ -187,6 +193,7 @@ impl Extensions {
             worker,
             host: OnceLock::new(),
             locks: Mutex::default(),
+            questions: Questions::default(),
             given: Mutex::default(),
             folder: OnceLock::new(),
             agents: OnceLock::new(),
@@ -429,10 +436,11 @@ impl Extensions {
         trial: Option<&drafts::Trial>,
     ) -> Done {
         let none = (writes, None, Vec::new());
-        self.run_real(version, function, args, none, path, trial)
+        self.run_real(version, function, args, none, path, trial, None)
             .await
     }
 
+    #[expect(clippy::too_many_arguments, reason = "one call and what surrounds it")]
     async fn run_real(
         self: &Arc<Self>,
         version: &Running,
@@ -441,6 +449,7 @@ impl Extensions {
         (writes, from, files): (Option<Writes>, Option<From>, Vec<Held>),
         path: PathBuf,
         trial: Option<&drafts::Trial>,
+        press: Option<(Act, String)>,
     ) -> Done {
         let worker = match self.worker() {
             Ok(worker) => worker.to_owned(),
@@ -467,6 +476,8 @@ impl Extensions {
             .as_ref()
             .map(|running| running.manifest.reach.clone())
             .unwrap_or_default();
+        // What leaves in a header, to be taken out of what comes back.
+        let sealed = std::cell::RefCell::new(Vec::new());
         let headers = real::headers(
             &version.manifest,
             |origin, secret| {
@@ -478,8 +489,30 @@ impl Extensions {
                             .any(|h| h.origin == origin && h.secret == secret)
                 })
             },
-            |name| crate::secrets::get(&config, name).map_err(|error| error.to_string()),
+            |name| {
+                let value = crate::secrets::get(&config, name).map_err(|error| error.to_string());
+                sealed.borrow_mut().extend(value.clone().ok().flatten());
+                value
+            },
         );
+        let mut sealed = sealed.into_inner();
+        for headers in headers.values().flatten() {
+            sealed.extend(headers.iter().map(|(_, value)| value.clone()));
+        }
+        let mut secrets: std::collections::BTreeMap<String, Vec<SendSecret>> =
+            std::collections::BTreeMap::new();
+        for header in &version.manifest.reach.headers {
+            let carried = SendSecret {
+                header: header.name.clone(),
+                secret: header.secret.clone(),
+                before: header.before.clone(),
+                after: header.after.clone(),
+            };
+            secrets
+                .entry(header.origin.clone())
+                .or_default()
+                .push(carried);
+        }
         let grants = Grants {
             origins: had.fetch,
             files: had.files,
@@ -500,11 +533,18 @@ impl Extensions {
             id: version.id.clone(),
             blank: path.ends_with(drafts::BLANK),
         });
+        let (act, now) = match press {
+            Some((act, now)) => (Some(act), now),
+            None => (None, self.now()),
+        };
         let mut world = Real {
+            act,
             keeps,
             runtime: tokio::runtime::Handle::current(),
             tools,
             headers,
+            secrets,
+            veil: veil::Veil::new(sealed),
             reach: version.manifest.reach.fetch.clone(),
             grants,
             withheld: Vec::new(),
@@ -515,7 +555,7 @@ impl Extensions {
             refused_file: None,
             host: self.core().ok().map(PersonaHost::from_core),
         };
-        let (version, function, now) = (version.clone(), function.to_owned(), self.now());
+        let (version, function) = (version.clone(), function.to_owned());
         let root = self.root();
         let done = blocking(move || {
             let call = Call {
@@ -541,6 +581,7 @@ impl Extensions {
             }
             Done {
                 withheld: world.withheld,
+                asked: world.act.and_then(|act| act.asked),
                 ..done
             }
         });
@@ -587,7 +628,12 @@ impl Extensions {
             .view(name)
             .ok_or_else(|| format!("elle n’a pas de vue « {name} »"))?;
         let args = arguments(&view.input, with).map_err(|faults| faults.join(" ; "))?;
-        let stamp = json!([version.version, Data::existing(&self.data(id))?.calls()]);
+        let data = Data::existing(&self.data(id))?;
+        let (stamp, by_workflows) = (
+            json!([version.version, data.calls()]),
+            data.written_by_workflows(),
+        );
+        drop(data);
         let key = format!("{name} {args}");
         let path = self.dir(id).join("shown.json");
         let had = shown_before(&path)[&key].clone();
@@ -610,10 +656,10 @@ impl Extensions {
             let entry = match shown {
                 Ok((display, new)) => {
                     let news = named || new.is_some();
-                    json!({"display": display, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "error": null})
+                    json!({"display": display, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": null})
                 }
                 Err(why) => {
-                    json!({"display": had["display"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "error": why})
+                    json!({"display": had["display"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": why})
                 }
             };
             keep_shown(&path, &key, &entry);
@@ -631,73 +677,53 @@ impl Extensions {
         })
         .await
     }
-
-    /// What a button does. `call` names this press: the same one sent twice, after a reply that
-    /// was lost, is done once. `shown` is the version of the page it was pressed on.
-    pub async fn press(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        with: &Map<String, Value>,
-        call: &str,
-        shown: i64,
-    ) -> Result<Pressed, String> {
-        self.pressed(id, name, with, call, shown, From::Page).await
-    }
-
-    async fn pressed(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        with: &Map<String, Value>,
-        call: &str,
-        shown: i64,
-        from: From,
-    ) -> Result<Pressed, String> {
-        self.catch_up(id).await?;
-        // In the order an approval takes them: the other way round, each would wait for the other.
-        let locks = self.locks(id);
-        let write = locks.write.lock_owned().await;
-        let file = locks.file.read_owned().await;
-        holding((write, file), async {
-            let version = self.serving(id)?;
-            // What was asked, as it was sent: a file by its reference, which serves once.
-            let asked = json!([shown, with]);
-            let writes = Writes::new(format!("press:{call}"), name, &asked);
-            if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
-                return said(self, value, &version.manifest);
-            }
-            if shown != version.version {
-                return Err(
-                    "La page a changé : regardez-la de nouveau, puis recommencez.".to_owned(),
-                );
-            }
-            let tool = version
-                .manifest
-                .tool(name)
-                .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
-            let takes = !version.manifest.reach.files.is_empty();
-            let (with, files) = self.given_files(&tool.input, with, from, takes)?;
-            let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
-            let done = self
-                .run_real(
-                    &version,
-                    name,
-                    args,
-                    (Some(writes), Some(from), files),
-                    self.data(id),
-                    None,
-                )
-                .await;
-            said(self, done.result?, &version.manifest)
-        })
-        .await
-    }
 }
 
 /// Where every extension's data is.
 pub(crate) fn root(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extensions")
+}
+
+/// Beside the data of an extension: what waits in that file may not have been kept from Telegram.
+/// Nothing of it is handed to Bosco while this is there.
+const UNSURE: &str = "messages-held";
+
+/// For a restored home: the source home may have sent since the backup what waits in the files of
+/// the extensions. A file that cannot be reached now stays marked, and is tried again before
+/// anything of it is handed over; a mark that cannot be written fails the settling of the restore.
+pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) -> std::io::Result<()> {
+    let all = match std::fs::read_dir(root(dirs)) {
+        Ok(all) => all,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in all {
+        let entry = entry?;
+        // The lock of the backups is a file beside them.
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let folder = entry.path();
+        // A folder that cannot be looked into is no proof that nothing waits there.
+        if folder.join("data.sqlite").try_exists()? {
+            std::fs::File::create(folder.join(UNSURE))?.sync_all()?;
+            std::fs::File::open(&folder)?.sync_all()?;
+            if let Err(why) = release(&folder) {
+                tracing::warn!(why, "the restored messages of an extension are held");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keeps what waits in the marked file of `folder` from Telegram, then takes the mark away.
+fn release(folder: &Path) -> Result<(), String> {
+    let marked = folder.join(UNSURE).try_exists();
+    if !marked.map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    data::Data::existing(&folder.join("data.sqlite"))?.keep_from_telegram()?;
+    std::fs::remove_file(folder.join(UNSURE)).map_err(|error| error.to_string())
 }
 
 /// Where the data of a removed extension goes when the owner keeps it.
@@ -784,21 +810,6 @@ fn keep_shown(path: &Path, key: &str, entry: &Value) {
     if let Err(error) = kept {
         tracing::warn!(%error, "the display of an extension was not kept");
     }
-}
-
-/// What a tool returned: a display, or a sentence.
-fn said(extensions: &Extensions, value: Value, manifest: &Manifest) -> Result<Pressed, String> {
-    Ok(match value {
-        Value::Null => Pressed::Said(String::new()),
-        Value::String(text) => Pressed::Said(assistant_core::display::dated(&text)),
-        value if value.is_object() => {
-            match check::shown(&extensions.pictures(value, &manifest.reach.fetch), manifest)? {
-                Some(display) => Pressed::Shown(Box::new(display)),
-                None => Pressed::Said(String::new()),
-            }
-        }
-        other => Pressed::Said(other.to_string()),
-    })
 }
 
 #[cfg(test)]

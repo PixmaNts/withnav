@@ -115,7 +115,7 @@ impl Refresh {
             .live
             .current()
             .persona(&kept.source.persona)
-            .filter(|persona| core.services.contains_key(*persona))
+            .filter(|persona| core.is_running(persona))
             .cloned()
             .ok_or("Le persona qui avait répondu n’existe plus.")?;
         if core

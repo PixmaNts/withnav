@@ -82,13 +82,22 @@ describe("the administration shell", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
-    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Appareils", "Connexion", "Réglages", "Mises à jour"])
+    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Appareils", "Connexion", "Données de côté", "Réglages", "Mises à jour"])
     expect(menu.getByRole("button", { name: /^Fournisseurs/ }).getAttribute("aria-current")).toBe("page")
     for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Appareils", "Réglages", "Mises à jour", "Fournisseurs"]) {
       nav(title)
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy()
       expect(menu.getByRole("button", { name: new RegExp(`^${title}`) }).getAttribute("aria-current")).toBe("page")
     }
+  })
+
+  it("says nothing of the settings' last writing under the data set aside", async () => {
+    serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, last_change: { revision: 3, at: "2026-12-24T10:00:00Z" } } } : readState(call)))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    expect(document.querySelector("[data-section=admin-last-change]")).toBeTruthy()
+    nav("Données de côté")
+    expect(document.querySelector("[data-section=admin-last-change]")).toBeNull()
   })
 
   it("opens the devices from their own address", async () => {
@@ -154,7 +163,7 @@ describe("the administration shell", () => {
     render(<div style={{ width: 360 }}><Admin onSignedOut={signedOut} /></div>)
     await screen.findByText("OmniRoute du homelab")
     const menu = screen.getByRole("navigation", { name: "Administration" })
-    expect(within(menu).getAllByRole("button")).toHaveLength(10)
+    expect(within(menu).getAllByRole("button")).toHaveLength(11)
     expect(menu.querySelector("ul")!.className).toContain("overflow-x-auto")
     // The tabs are no-wrap, so their min-content is wide: without a zero-minimum column (and a nav that may shrink) the
     // one-column grid grew to fit them and pushed the screen past the viewport, clipped on the right (seen at 360 px, 2026-12-21).
@@ -964,6 +973,51 @@ describe("Secrets", () => {
     await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
   })
 
+  it("says what uses a secret before deleting it, and what a new value could not change", async () => {
+    let items = [{ name: NAME, set_at: "2026-12-20T09:00:00Z" }]
+    serve((call) => {
+      if (call.path === `/api/v1/admin/secrets/${NAME}` && call.method === "DELETE") return {
+        status: 409, problem: true,
+        body: { code: "secret_in_use", errors: [{ code: "server", path: "", message: "boite" }, { code: "telegram", path: "", message: "Telegram" }] },
+      }
+      if (call.path === `/api/v1/admin/secrets/${NAME}?confirm=true`) {
+        items = []
+        return { status: 204 }
+      }
+      if (call.path === `/api/v1/admin/secrets/${NAME}` && call.method === "PUT") return {
+        status: 200, body: { not_in_service: [{ persona: "budget", server: "boite", why: "401 Unauthorized", kept_former: true }] },
+      }
+      return secretsRoute(items)(call)
+    })
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    nav("Secrets")
+    await screen.findByText(NAME)
+    fireEvent.change(document.querySelector("[data-secret-name]")!, { target: { value: NAME } })
+    fireEvent.change(document.querySelector("[data-secret-value]")!, { target: { value: SECRET } })
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer le secret/ }))
+    expect(await screen.findByText(/boite \(401 Unauthorized\).*ancienne connexion reste en service/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: `Supprimer le secret ${NAME}` }))
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmer la suppression/ }))
+    expect(await screen.findByText(/serveur MCP boite, Telegram/)).toBeTruthy()
+    expect(screen.getByText(NAME)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /Supprimer quand même/ }))
+    await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
+  })
+
+  it("says when what names a secret could not be read", async () => {
+    serve((call) => call.method === "DELETE" ? { status: 409, problem: true, body: { code: "secret_in_use", errors: [{ code: "unreadable", path: "", message: "persona-mcp.json" }] } }
+      : secretsRoute([{ name: NAME, set_at: "2026-12-20T09:00:00Z" }])(call))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    nav("Secrets")
+    await screen.findByText(NAME)
+    fireEvent.click(screen.getByRole("button", { name: `Supprimer le secret ${NAME}` }))
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmer la suppression/ }))
+    expect(await screen.findByText(/Impossible de vérifier ce qui le nomme : persona-mcp\.json/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Supprimer quand même/ })).toBeTruthy()
+  })
+
   it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
     render(<Admin onSignedOut={signedOut} />)
@@ -1021,7 +1075,7 @@ describe("Réglages", () => {
     revision: "sha256:settings-one",
     telegram: { quiet_start: "22:00", quiet_end: "08:00", notify_enabled: false, max_per_hour: 6, web_url: null, digest_at: "08:00" },
     auto_tasks: { per_persona: 1, total: 4, per_hour: 6 },
-    applies: "restart",
+    applies: "now",
   }
   const settingsWrites = () => calls.filter((call) => call.method === "PUT" && call.path === "/api/v1/admin/settings")
   const setting = (key: string) => document.querySelector(`[data-setting="${key}"]`) as HTMLInputElement
@@ -1033,11 +1087,11 @@ describe("Réglages", () => {
     await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
   }
 
-  it("saves the settings with their revision and says a restart applies them", async () => {
+  it("saves the settings with their revision and says they apply at once", async () => {
     await open((call) => {
       if (call.path !== "/api/v1/admin/settings" || call.method !== "PUT") return undefined
       const body = call.body as { telegram: unknown; auto_tasks: unknown }
-      return { status: 200, body: { ...SETTINGS, revision: "sha256:settings-two", telegram: body.telegram, auto_tasks: body.auto_tasks, applies: "restart" } }
+      return { status: 200, body: { ...SETTINGS, revision: "sha256:settings-two", telegram: body.telegram, auto_tasks: body.auto_tasks, applies: "now" } }
     })
     expect(setting("quiet_start").value).toBe("22:00")
     expect(screen.queryByRole("button", { name: /Enregistrer les réglages/ })).toBeNull()
@@ -1057,7 +1111,7 @@ describe("Réglages", () => {
       telegram: { quiet_start: "21:30", quiet_end: "07:15", notify_enabled: true, max_per_hour: 12, web_url: "https://bosco.example/", digest_at: null },
       auto_tasks: { per_persona: 1, total: 8, per_hour: 6 },
     })
-    await waitFor(() => expect(document.querySelector("[data-applies=restart]")?.textContent).toMatch(/Redémarrez Bosco pour appliquer ce changement\./))
+    await waitFor(() => expect(document.querySelector("[data-applies=now]")?.textContent).toBe("Appliqué immédiatement."))
     await waitFor(() => expect(toast().textContent).toMatch(/Réglages enregistrés/))
   })
 

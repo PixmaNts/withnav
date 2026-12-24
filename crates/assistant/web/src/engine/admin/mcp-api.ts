@@ -9,7 +9,11 @@ export type McpServer = {
   unresolved?: { code: string; secret: string | null } | null
 }
 
-export type McpState = { revision: string; applies: "restart"; servers: McpServer[] }
+export type McpState = {
+  revision: string; applies: "next_message"; servers: McpServer[]
+  /** After a change: the personas that could not take it up, and why. */
+  not_in_service?: { persona: string; server: string | null; why: string; kept_former: boolean }[]
+}
 
 /** One entry of a refusal: the reason of a refused declaration, or one user (`persona`, `workflow`) of a server. */
 export type McpDetail = { code: string; message: string; path?: string }

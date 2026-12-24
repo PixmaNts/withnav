@@ -43,7 +43,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -52,28 +52,15 @@ impl Engine {
         finished
     }
 
-    /// [`Engine::drain_runs`] for a host that has just started, then once more as soon as the
-    /// claims still held on driven runs have expired: a run a stopped process left claimed
-    /// (mid-step, or with an MCP call recorded as dispatching) is recovered then, without waiting
-    /// for the next note. The runs of the HTTP sources, stopped ones included, are recovered the
-    /// same way. One recovery pass, no more; returns how many runs finished.
+    /// [`Engine::drain_runs`] for a host that has just started. The database is locked to this
+    /// process, so a run claimed when it was opened was left by a stopped one: its claim is taken
+    /// back at once, and it is recovered (mid-step, or with an MCP call recorded as dispatching)
+    /// without waiting for the next note. The runs of the HTTP sources, stopped ones included, are
+    /// recovered the same way. Returns how many runs finished.
     pub async fn drain_at_startup(&self) -> Result<u64, EngineError> {
-        let mut finished = self.drain_runs().await? + self.drive_resumable_runs().await?;
-        let Some(expiry) = drive::claims_expire_at(&self.store)? else {
-            return Ok(finished);
-        };
-        // Read on the engine's clock, a second at most between readings.
-        loop {
-            let now = crate::run::clock_ms(self.clock.as_ref())
-                .map_err(|error| EngineError::Store(format!("run: {error:?}")))?;
-            if now >= expiry {
-                break;
-            }
-            let wait = u64::try_from(expiry - now).unwrap_or(0).min(1_000);
-            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-        }
-        finished += self.drain_runs().await? + self.drive_resumable_runs().await?;
-        Ok(finished)
+        let left = std::mem::take(&mut *self.left.lock().unwrap_or_else(|e| e.into_inner()));
+        self.store.expire_claims(left, self.clock_now_ms()?).await?;
+        Ok(self.drain_runs().await? + self.drive_resumable_runs().await?)
     }
 
     /// [`Engine::drain_runs`] after an admission: the event is stored whatever the drain does, so
@@ -85,7 +72,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::EVENT_SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -105,7 +92,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::EVENT_SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -121,7 +108,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::CALL_SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -229,7 +216,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
-            &self.rules,
+            &self.rules(),
             Some(before_finish),
             None,
         )
@@ -247,7 +234,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             Some(before_step),
         )
@@ -407,4 +394,4 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

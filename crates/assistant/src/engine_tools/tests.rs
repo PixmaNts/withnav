@@ -67,7 +67,7 @@ fn another_persona_gets_the_shared_engine_tools_alone() {
     let hooks = EngineHooks::for_persona(
         engine.clone(),
         Persona::Shopper,
-        &workspace,
+        Arc::new(std::sync::RwLock::new(workspace.clone())),
         read.clone(),
         Presence::Owner,
     );
@@ -89,7 +89,7 @@ fn another_persona_gets_the_shared_engine_tools_alone() {
     let unattended = EngineHooks::for_persona(
         engine,
         Persona::Shopper,
-        &workspace,
+        Arc::new(std::sync::RwLock::new(workspace.clone())),
         read,
         Presence::Unattended,
     );

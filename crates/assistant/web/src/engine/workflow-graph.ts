@@ -59,8 +59,9 @@ export function definitionPlaces(definition: ObjectValue | undefined) {
 const IF_BRANCH: Record<string, string> = { then: "si vrai", else: "sinon" }
 const FIND_BRANCH: Record<string, string> = { none: "aucune", one: "une seule", several: "plusieurs" }
 /** A branch as the owner reads it: an `if` step's `then` and `else` or a `find_tasks` step's routes in words, any other branch by its own name. */
-export const branchWords = (kind: string | undefined, branch: string) =>
-  kind === "if" ? IF_BRANCH[branch] ?? branch : kind === "find_tasks" ? FIND_BRANCH[branch] ?? branch : branch
+export const branchWords = (kind: string | undefined, branch: string, step?: ObjectValue) =>
+  objectValue(step?.ask)?.choose ? (branch === "chosen" ? "un choisi" : "aucun")
+  : kind === "if" ? IF_BRANCH[branch] ?? branch : kind === "find_tasks" ? FIND_BRANCH[branch] ?? branch : branch
 
 type Port = { label: string; to?: string; edge?: GraphEdge }
 export function portsOf(node: GraphNode, edges: GraphEdge[], step: ObjectValue | undefined): Port[] {

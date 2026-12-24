@@ -339,6 +339,8 @@ struct PreparedSession {
     child_parent: Option<SessionId>,
     mcp_tools: crate::mcp::InstalledTools,
     incarnation: Ulid,
+    /// The composition count read before this session was built.
+    built_with: u64,
 }
 
 /// The `GET /v1/sessions/:id` body, from the wire contract shared with clients.
@@ -367,10 +369,16 @@ pub struct Service {
     attachments: Option<Arc<super::attachments::AttachmentStore>>,
     /// Editor context injected by the host binary.
     hooks: Arc<dyn SessionHooks>,
+    /// The folders the host moved, former path to current one. A session start holds it for
+    /// reading until registered, a move holds it for writing: no start straddles a move.
+    folders: Arc<tokio::sync::RwLock<HashMap<PathBuf, PathBuf>>>,
     /// The host's composition: contract, tool ceiling, agent roster, local instructions. Read
     /// when a session's actor is built (new, resumed, child): a session keeps the composition it
     /// was built with, and [`Service::replace_composition`] changes it for later builds only.
     host: Arc<std::sync::RwLock<Arc<crate::agent::host::HostComposition>>>,
+    /// Counts the compositions and tool scopes installed; an open root session behind it takes
+    /// the latest one up at its next message.
+    compositions: Arc<std::sync::atomic::AtomicU64>,
     /// The lifecycle gates: resume, close and delete of one conversation
     /// tree run one at a time, so a session id never has two runtimes and is
     /// never resumed while it is being stopped or deleted; shutdown excludes
@@ -633,12 +641,112 @@ impl Service {
         Arc::clone(&self.host.read().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Composes the sessions built from now on (new, resumed, or children) with `host`. A
-    /// session already running keeps the composition it was built with, so its turn, its tools
-    /// and its contract never change under it. The flow catalogue and the MCP servers stay the
-    /// ones the service started with: a host changing either must start a new service.
+    /// Composes with `host` the sessions built from now on (new, resumed, or children) and, from
+    /// its next message, every open root session: a turn under way ends with what it had, and a
+    /// child keeps what it was created with. The flow catalogue stays the one the service started
+    /// with.
     pub fn replace_composition(&self, host: Arc<crate::agent::host::HostComposition>) {
-        *self.host.write().unwrap_or_else(|e| e.into_inner()) = host;
+        let mut current = self.host.write().unwrap_or_else(|e| e.into_inner());
+        *current = host;
+        self.compositions
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Connects what `scope` changes in the service's MCP servers, beside those in service; see
+    /// [`crate::mcp::McpManager::stage`].
+    pub async fn stage_tool_scope(
+        &self,
+        scope: crate::mcp::config::ToolScope,
+    ) -> crate::mcp::StagedServers {
+        self.mcp.stage(scope).await
+    }
+
+    /// Gives up servers staged and not installed.
+    pub fn discard_tool_scope(&self, staged: crate::mcp::StagedServers) {
+        self.mcp.discard(staged);
+    }
+
+    /// [`Self::replace_composition`] with the staged MCP servers, in one step: no session takes
+    /// up one without the other. Returns the servers that could not be replaced.
+    pub fn replace_composition_and_tools(
+        &self,
+        host: Arc<crate::agent::host::HostComposition>,
+        staged: crate::mcp::StagedServers,
+    ) -> Vec<crate::mcp::ScopeRefusal> {
+        let refused = {
+            let mut current = self.host.write().unwrap_or_else(|e| e.into_inner());
+            *current = host;
+            // Counted before the servers are in service: a session that saw the new tools under
+            // the former number would take them up without the rest of the composition.
+            self.compositions
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.mcp.install(staged)
+        };
+        self.mcp.announce();
+        refused
+    }
+
+    pub(super) fn compositions(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.compositions.clone()
+    }
+
+    /// The composition and the MCP tools installed with it.
+    pub(super) fn composition_and_inventory(
+        &self,
+    ) -> (
+        Arc<crate::agent::host::HostComposition>,
+        Vec<crate::mcp::McpTool>,
+    ) {
+        let host = self.host.read().unwrap_or_else(|e| e.into_inner());
+        (Arc::clone(&host), self.mcp.inventory())
+    }
+
+    /// The skills a session in `workspace` loads now; `None` when the settings cannot be read.
+    pub(super) async fn session_skills(
+        &self,
+        workspace: &Path,
+        session: SessionId,
+    ) -> Option<crate::agent::skills::Skills> {
+        let captured = self.capture_preparation(workspace).ok()?;
+        let mut skills = self
+            .load_skills(workspace, session, true, &captured.settings)
+            .await;
+        skills.validation = Arc::new(crate::agent::skills::validation::SkillValidation {
+            data_dir: Some(self.config.data_dir.clone()),
+            ..Default::default()
+        });
+        Some(skills)
+    }
+
+    pub(super) fn configure_actor(
+        &self,
+        session: &super::hooks::StartedSession,
+        actor: &mut AgentActor,
+    ) {
+        self.hooks.configure_session_actor(session, actor);
+    }
+
+    /// The host moved the folder its conversations work in: those of `from`, open or stored,
+    /// are now `to`'s. An open one works there from its next message, taken up with the
+    /// composition installed after this call. A start under way is waited for; one still
+    /// naming `from` later works in `to`.
+    pub async fn move_workspace(&self, from: &Path, to: &Path) -> Result<(), ServerError> {
+        let mut folders = self.folders.write().await;
+        self.history
+            .move_workspace(from.display().to_string(), to.display().to_string())
+            .await
+            .map_err(ServerError::History)?;
+        for handle in self.lock_sessions().values_mut() {
+            if handle.workspace == from {
+                handle.workspace = to.to_path_buf();
+            }
+        }
+        folders.remove(to);
+        for moved in folders.values_mut().filter(|moved| *moved == from) {
+            *moved = to.to_path_buf();
+        }
+        folders.insert(from.to_path_buf(), to.to_path_buf());
+        Ok(())
     }
 
     /// The flow host of this service's sessions.
@@ -771,7 +879,9 @@ impl Service {
             history: Arc::new(history),
             attachments,
             hooks,
+            folders: Arc::default(),
             host: Arc::new(std::sync::RwLock::new(host)),
+            compositions: Arc::default(),
             gates: Arc::default(),
             admission_gate: Arc::new(tokio::sync::Mutex::new(())),
             admission_state: Arc::default(),
@@ -1859,7 +1969,10 @@ impl Service {
         let id = self
             .spawn_session(workspace, model, editor, agent, None, workspace, &variant)
             .await?;
-        self.initialize_memory_project(id, workspace).await;
+        let workspace = self.handle(id).map(|handle| handle.workspace);
+        if let Some(workspace) = workspace {
+            self.initialize_memory_project(id, &workspace).await;
+        }
         Ok(id)
     }
 
@@ -2411,7 +2524,12 @@ impl Service {
     }
 
     /// Finds the agents of a session once: the built-ins and every agent file.
-    async fn load_agents(&self, workspace: &Path, id: SessionId, resumed: bool) -> Arc<Agents> {
+    pub(super) async fn load_agents(
+        &self,
+        workspace: &Path,
+        id: SessionId,
+        resumed: bool,
+    ) -> Arc<Agents> {
         if let Some(agents) = &self.host().agents {
             return Arc::clone(agents);
         }
@@ -2521,6 +2639,14 @@ impl Service {
         } else {
             None
         };
+        let folders = self.folders.read().await;
+        let current = |path: &Path| {
+            folders
+                .get(path)
+                .map_or(path, PathBuf::as_path)
+                .to_path_buf()
+        };
+        let (workspace, resume_workspace) = (&current(workspace), &current(resume_workspace));
         let prepared = self
             .prepare_session_kind(
                 workspace,
@@ -2576,6 +2702,7 @@ impl Service {
         child_parent: Option<SessionId>,
         inherited: Option<SelectedModel>,
     ) -> Result<PreparedSession, ServerError> {
+        let built_with = self.compositions.load(std::sync::atomic::Ordering::Acquire);
         // Resume keeps the stored model/editor/workspace (the stored row is
         // the authority); a fresh session honors the request's.
         let session_id = match &resumed {
@@ -2831,7 +2958,6 @@ impl Service {
             resolved: resolved.clone(),
             api_key: api_key.clone(),
         });
-        let root_tools_enabled = child_policy.is_none() && role.mode.is_primary();
         // A child keeps the MCP tools its parent held when it was created. A root session
         // starts with what is ready now and refreshes it between two turns.
         let mcp_tools = match &child_policy {
@@ -2869,32 +2995,8 @@ impl Service {
             None => session_id,
         };
         actor.tool_context.secrets = Some(self.secret_access(secret_owner, &workspace));
-        if root_tools_enabled && role.access != crate::agent::definitions::AgentAccess::ReadOnly {
-            use crate::tools::memory_scope::{Action, MemoryScope};
-            for action in Action::ALL {
-                actor.registry.register(Box::new(MemoryScope {
-                    service: self.clone(),
-                    session: session_id,
-                    action,
-                }));
-            }
-        }
-        if root_tools_enabled && role.mode.is_primary() {
-            actor.registry.register(Box::new(
-                crate::tools::decide_subagent::DecideSubagent::new(self.clone(), session_id),
-            ));
-            actor
-                .registry
-                .register(Box::new(crate::tools::steer_subagent::SteerSubagent::new(
-                    self.clone(),
-                    session_id,
-                )));
-            actor
-                .registry
-                .register(Box::new(crate::tools::task::TaskTool::new(
-                    self.clone(),
-                    session_id,
-                )));
+        if child_policy.is_none() {
+            self.register_root_tools(&mut actor, session_id, &role);
         }
         if let Some(loaded) = &resumed {
             actor.transcript = loaded.transcript.clone();
@@ -2962,15 +3064,7 @@ impl Service {
         }
         actor.compaction_catalog = Some(self.catalog.clone());
         actor.yolo = execution.yolo;
-        // The review reads the file once per session. A word it does not know turns the review
-        // off, never on: a review nobody asked for would spend the Captain's Instinct calls.
-        actor.review = match settings.permissions_review() {
-            Ok(mode) => mode,
-            Err(error) => {
-                tracing::warn!("permissions.review ignored, review off: {error}");
-                crate::settings::ReviewMode::Off
-            }
-        };
+        actor.review = review_mode(settings);
         // An unavailable database is an explicit degraded mode: no rules can
         // be read or saved, but the floor and permission flows still apply.
         // Opened on the blocking pool: the database may wait on another
@@ -3006,86 +3100,12 @@ impl Service {
                 actor.permissions_unavailable = Some(reason);
             }
         }
-        let config_root = scratch_config_root(&self.config.config_dir);
-        for path in &execution.scratch_choice {
-            let path = match scratch_candidate(config_root.as_deref(), path) {
-                Ok(path) => path,
-                Err(error) => {
-                    warn_scratch_once(&error);
-                    continue;
-                }
-            };
-            match prepare_scratch(&path) {
-                Ok(root) => {
-                    actor.tool_context.writable_roots.push(root.clone());
-                    actor.scratch_roots.push(root);
-                }
-                Err(error) => warn_scratch_once(&error),
-            }
-        }
+        self.add_scratch(&mut actor, &execution);
         if let Some((_, _, captain_task, _, _, _)) = &child_policy {
             actor.captain_task = captain_task.clone();
         }
-        if self.preparation_snapshot.is_none()
-            && let Ok((models, _)) = crate::provider::config::load_models(
-                self.config.models_path.as_deref(),
-                &workspace,
-                &self.config.config_dir,
-            )
-        {
-            let settings = crate::settings::load(&self.config.config_dir)
-                .map_err(|e| ServerError::History(e.to_string()))?;
-            actor.compaction_chunk_tokens = settings
-                .compaction_chunk_tokens()
-                .map_err(ServerError::History)?;
-            if settings.compaction_writer().map_err(ServerError::History)? == "metacognition" {
-                actor.compaction_writer = async {
-                    let assigned = crate::provider::layers::assigned(
-                        &models,
-                        &self.config.config_dir,
-                        crate::provider::assignments::Layer::Metacognition,
-                    )
-                    .ok()?;
-                    let resolved = &assigned.resolved;
-                    let api_key = crate::provider::auth::resolve_key(
-                        &self.config.config_dir,
-                        &resolved.provider_name,
-                        resolved.provider.api_key_env.as_deref(),
-                    )
-                    .ok()?;
-                    let chat = crate::provider::catalog::resolve_chat(
-                        &self.catalog,
-                        resolved,
-                        &api_key,
-                        &self.client_cache,
-                    )
-                    .await
-                    .ok()?;
-                    let variant = crate::provider::layers::chat_variant(&assigned, &chat).ok()?;
-                    let max_tokens = resolved
-                        .model
-                        .max_output_tokens
-                        .map(|n| n.min(crate::agent::compaction::SUMMARY_MAX_BYTES as u64));
-                    let budget = crate::agent::context::Budget::compute(
-                        chat.window,
-                        chat.max_input_tokens,
-                        max_tokens,
-                        chat.reported_output,
-                    )
-                    .ok()?;
-                    Some(crate::agent::compaction::SummaryWriter {
-                        provider: resolved.provider.clone(),
-                        api_key,
-                        model: resolved.model.model.clone(),
-                        variant,
-                        max_tokens,
-                        input_budget: budget.input_budget,
-                        max_message_tokens: resolved.model.max_message_tokens,
-                    })
-                }
-                .await;
-            }
-        }
+        self.apply_compaction_settings(&mut actor, &workspace)
+            .await?;
         let incarnation = Ulid::generate();
         let actor_cx = super::hooks::StartedSession {
             id: session_id,
@@ -3150,7 +3170,137 @@ impl Service {
             child_parent,
             mcp_tools,
             incarnation,
+            built_with,
         })
+    }
+
+    /// Gives `actor` what `config.json` says now of how a conversation is compacted.
+    pub(super) async fn apply_compaction_settings(
+        &self,
+        actor: &mut AgentActor,
+        workspace: &Path,
+    ) -> Result<(), ServerError> {
+        actor.compaction_writer = None;
+        if self.preparation_snapshot.is_none()
+            && let Ok((models, _)) = crate::provider::config::load_models(
+                self.config.models_path.as_deref(),
+                workspace,
+                &self.config.config_dir,
+            )
+        {
+            let settings = crate::settings::load(&self.config.config_dir)
+                .map_err(|e| ServerError::History(e.to_string()))?;
+            actor.compaction_chunk_tokens = settings
+                .compaction_chunk_tokens()
+                .map_err(ServerError::History)?;
+            if settings.compaction_writer().map_err(ServerError::History)? == "metacognition" {
+                actor.compaction_writer = async {
+                    let assigned = crate::provider::layers::assigned(
+                        &models,
+                        &self.config.config_dir,
+                        crate::provider::assignments::Layer::Metacognition,
+                    )
+                    .ok()?;
+                    let resolved = &assigned.resolved;
+                    let api_key = crate::provider::auth::resolve_key(
+                        &self.config.config_dir,
+                        &resolved.provider_name,
+                        resolved.provider.api_key_env.as_deref(),
+                    )
+                    .ok()?;
+                    let chat = crate::provider::catalog::resolve_chat(
+                        &self.catalog,
+                        resolved,
+                        &api_key,
+                        &self.client_cache,
+                    )
+                    .await
+                    .ok()?;
+                    let variant = crate::provider::layers::chat_variant(&assigned, &chat).ok()?;
+                    let max_tokens = resolved
+                        .model
+                        .max_output_tokens
+                        .map(|n| n.min(crate::agent::compaction::SUMMARY_MAX_BYTES as u64));
+                    let budget = crate::agent::context::Budget::compute(
+                        chat.window,
+                        chat.max_input_tokens,
+                        max_tokens,
+                        chat.reported_output,
+                    )
+                    .ok()?;
+                    Some(crate::agent::compaction::SummaryWriter {
+                        provider: resolved.provider.clone(),
+                        api_key,
+                        model: resolved.model.model.clone(),
+                        variant,
+                        max_tokens,
+                        input_budget: budget.input_budget,
+                        max_message_tokens: resolved.model.max_message_tokens,
+                    })
+                }
+                .await;
+            }
+        }
+        Ok(())
+    }
+
+    /// The tools only a root session holds: the memory register's and a primary agent's
+    /// delegation.
+    pub(super) fn register_root_tools(
+        &self,
+        actor: &mut AgentActor,
+        session_id: SessionId,
+        role: &AgentDefinition,
+    ) {
+        if !role.mode.is_primary() {
+            return;
+        }
+        if role.access != crate::agent::definitions::AgentAccess::ReadOnly {
+            use crate::tools::memory_scope::{Action, MemoryScope};
+            for action in Action::ALL {
+                actor.registry.register(Box::new(MemoryScope {
+                    service: self.clone(),
+                    session: session_id,
+                    action,
+                }));
+            }
+        }
+        actor.registry.register(Box::new(
+            crate::tools::decide_subagent::DecideSubagent::new(self.clone(), session_id),
+        ));
+        actor
+            .registry
+            .register(Box::new(crate::tools::steer_subagent::SteerSubagent::new(
+                self.clone(),
+                session_id,
+            )));
+        actor
+            .registry
+            .register(Box::new(crate::tools::task::TaskTool::new(
+                self.clone(),
+                session_id,
+            )));
+    }
+
+    /// Makes the session's scratch folders and gives the actor the right to write there.
+    pub(super) fn add_scratch(&self, actor: &mut AgentActor, execution: &EffectiveExecution) {
+        let config_root = scratch_config_root(&self.config.config_dir);
+        for path in &execution.scratch_choice {
+            let path = match scratch_candidate(config_root.as_deref(), path) {
+                Ok(path) => path,
+                Err(error) => {
+                    warn_scratch_once(&error);
+                    continue;
+                }
+            };
+            match prepare_scratch(&path) {
+                Ok(root) => {
+                    actor.tool_context.writable_roots.push(root.clone());
+                    actor.scratch_roots.push(root);
+                }
+                Err(error) => warn_scratch_once(&error),
+            }
+        }
     }
 
     async fn store_prepared(&self, prepared: &PreparedSession) -> Result<(), ServerError> {
@@ -3205,6 +3355,7 @@ impl Service {
             child_parent,
             mcp_tools,
             incarnation,
+            built_with,
         } = prepared;
         let next_seq = resumed
             .as_ref()
@@ -3612,6 +3763,16 @@ impl Service {
             Arc::clone(&actor.host.contract),
         );
         let skills = actor.skills.clone();
+        if child_parent.is_none() && self.preparation_snapshot.is_none() {
+            let session = super::recompose::OpenSession {
+                id: session_id,
+                editor,
+                incarnation,
+                selected: selected_model.clone(),
+                mcp_tools: mcp_tools.clone(),
+            };
+            status.install_recomposer(self.recomposer(session, built_with));
+        }
         // Installed before the runtime starts, so the first question already finds it.
         if child_parent.is_none() && self.preparation_snapshot.is_none() {
             self.install_permission_review(
@@ -3733,6 +3894,15 @@ impl Service {
         }
         Ok(session_id)
     }
+}
+
+/// The second opinion the settings ask for. A word the harness does not know turns the review
+/// off, never on: a review nobody asked for would spend the Captain's Instinct calls.
+pub(super) fn review_mode(settings: &crate::settings::Settings) -> crate::settings::ReviewMode {
+    settings.permissions_review().unwrap_or_else(|error| {
+        tracing::warn!("permissions.review ignored, review off: {error}");
+        crate::settings::ReviewMode::Off
+    })
 }
 
 fn child_tool_allowed(tool: &str, child: &AgentDefinition, parent: &AgentDefinition) -> bool {

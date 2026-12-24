@@ -51,6 +51,11 @@
 //! when notifications were first switched on is never announced.
 
 mod admin;
+mod messages;
+
+pub(crate) use messages::reaches_him;
+#[cfg(test)]
+pub(crate) use messages::{test_channel, test_press_silence};
 
 pub use admin::{OuterSource, OuterToken, SetupError, TelegramRuntime, outer_token};
 
@@ -88,6 +93,21 @@ pub const TOKEN_ENV: &str = "BOSCO_TELEGRAM_BOT_TOKEN";
 
 /// The named secret read when [`TOKEN_ENV`] is not set.
 pub const TOKEN_SECRET: &str = "telegram_bot_token";
+
+/// A tool as the page names it: `mcp__searxng__search` is « search (searxng) ».
+fn said_tool(name: &str) -> String {
+    name.strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .map_or_else(
+            || name.to_owned(),
+            |(server, tool)| format!("{tool} ({server})"),
+        )
+}
+
+/// Whether `config/telegram.json` asks for the channel.
+pub(crate) fn configured_channel_enabled(config_dir: &std::path::Path) -> Result<bool, String> {
+    Ok(config(config_dir)?.is_some_and(|config| config.enabled))
+}
 /// The environment variable that overrides the Bot API address, for a test's local fake: only a
 /// loopback `http` address is accepted.
 pub const API_ENV: &str = "BOSCO_TELEGRAM_API";
@@ -760,9 +780,11 @@ struct Inner {
     backups: OnceLock<Arc<crate::auto_backup::AutoBackups>>,
     /// Held while the state is read, changed and written, so concurrent turns never lose each
     /// other's change.
-    io: Mutex<()>,
+    /// Shared with the channel that replaces this one: they write the same state file.
+    io: Arc<Mutex<()>>,
     /// The keys of the places whose turn is running.
-    busy: Mutex<HashSet<String>>,
+    /// Shared too: a turn the former channel still runs keeps its conversation.
+    busy: Arc<Mutex<HashSet<String>>>,
     /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
@@ -886,11 +908,12 @@ impl PersonaHost {
         };
         let mut topics = BTreeMap::new();
         for (topic, id) in config.forum.iter().flat_map(|forum| &forum.topics) {
-            let Some(persona) = core.services.keys().find(|p| p.id() == id) else {
+            let served = core.services();
+            let Some((persona, _)) = served.iter().find(|(p, _)| p.id() == id) else {
                 return Err(unknown_persona(
                     *topic,
                     id,
-                    core.services.keys().map(Persona::id),
+                    served.iter().map(|(p, _)| p.id()),
                 ));
             };
             topics.insert(*topic, persona.clone());
@@ -926,8 +949,8 @@ impl PersonaHost {
                 host: Arc::downgrade(core),
                 engine: OnceLock::new(),
                 backups: OnceLock::new(),
-                io: Mutex::new(()),
-                busy: Mutex::default(),
+                io: Arc::default(),
+                busy: Arc::default(),
                 now: Arc::new(SystemTime::now),
             }),
         }))
@@ -984,27 +1007,66 @@ impl TelegramChannel {
         format!("answering {}; {notify}", parts.join(" and "))
     }
 
+    /// Why Telegram refuses the token, when it does: nothing is sent to anyone to know it. A
+    /// Bot API that does not answer refuses nothing; the channel then tries again as it reads.
+    async fn refused(&self) -> Option<String> {
+        let inner = &self.inner;
+        match bot_call(&inner.client, &inner.api, &inner.token, "getMe", &json!({})).await {
+            Err(BotError::Refused { description, .. }) => {
+                Some(format!("Telegram refuse le jeton du bot ({description})"))
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes over what `former`, which reads no more, shares with this channel.
+    fn succeed(&mut self, former: &TelegramChannel) {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.io = Arc::clone(&former.inner.io);
+            inner.busy = Arc::clone(&former.inner.busy);
+        }
+    }
+
     /// Polls and answers until the host stops. A turn runs beside the polling, so a long one
     /// never leaves the owner's other messages unread.
     pub async fn run(self) {
+        let (_keep, stop) = tokio::sync::watch::channel(false);
+        self.run_until(stop).await;
+    }
+
+    /// [`TelegramChannel::run`] until `stop` says true. The read under way is given up, which
+    /// takes no update from the queue; the turns started go on and answer.
+    async fn run_until(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut jobs = JoinSet::new();
         loop {
             while jobs.try_join_next().is_some() {}
-            match self.inner.read_batch(&mut jobs).await {
-                Ok(_) => {}
-                Err(ChannelError::Stopped) => return,
-                Err(ChannelError::RateLimited(wait)) => {
-                    tokio::time::sleep(wait.clamp(RETRY, MAX_RETRY_WAIT)).await;
-                }
+            let read = tokio::select! {
+                biased;
+                _ = stop.wait_for(|stop| *stop) => break,
+                read = self.inner.read_batch(&mut jobs) => read,
+            };
+            let wait = match read {
+                Ok(_) => None,
+                Err(ChannelError::Stopped) => break,
+                Err(ChannelError::RateLimited(wait)) => Some(wait.clamp(RETRY, MAX_RETRY_WAIT)),
                 Err(error) => {
                     tracing::warn!(%error, "Telegram channel");
-                    tokio::time::sleep(RETRY).await;
+                    Some(RETRY)
+                }
+            };
+            if let Some(wait) = wait {
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|stop| *stop) => break,
+                    () = tokio::time::sleep(wait) => {}
                 }
             }
             self.inner.notify().await;
             self.inner.digest().await;
             self.inner.announce_asks().await;
+            self.inner.send_messages().await;
         }
+        jobs.detach_all();
     }
 
     /// Reads one batch of updates, handles each, waits for their turns and then announces any
@@ -1019,6 +1081,7 @@ impl TelegramChannel {
         self.inner.notify().await;
         self.inner.digest().await;
         self.inner.announce_asks().await;
+        self.inner.send_messages().await;
         Ok(handled)
     }
 
@@ -1306,7 +1369,7 @@ impl Inner {
                     answer.push_str(&format!(
                         "\n\nWaiting for your approval of {} in the web app; nothing runs until \
                          you answer there.",
-                        ask.tool
+                        said_tool(&ask.tool)
                     ));
                 } else if reply.outcome != "done" {
                     answer.push_str(&format!("\n\n(The turn ended: {}.)", reply.outcome));
@@ -1809,6 +1872,9 @@ impl Inner {
             self.answer_callback(&query_id, None).await;
             return Ok(());
         };
+        if let Some(extension) = data.strip_prefix(messages::SILENCE) {
+            return self.silence(extension, &query_id, message).await;
+        }
         let Some((card_id, choice)) = parse_ask(data) else {
             self.answer_callback(&query_id, None).await;
             return Ok(());
@@ -1849,6 +1915,14 @@ impl Inner {
             && !format_extension(&engine, &card, self.zone())?.approvable
         {
             let page = "Cette carte ne tient pas dans un message : approuvez-la dans Bosco.";
+            self.answer_callback(&query_id, Some(page)).await;
+            return Ok(());
+        }
+        if of_list(&card)
+            && matches!(choice, AskChoice::Index(_))
+            && !format_ask(&card, self.zone()).approvable
+        {
+            let page = "La liste ne tient pas dans un message : choisissez dans Bosco.";
             self.answer_callback(&query_id, Some(page)).await;
             return Ok(());
         }
@@ -2381,7 +2455,7 @@ fn build_digest(
     let has_snapshot = previous.has_snapshot;
     let zone = engine.owner_zone().1;
     let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
-    let mut tasks = all_tasks(engine).map_err(&failed)?;
+    let mut tasks = all_tasks(engine).map_err(failed)?;
     tasks.reverse();
     let mut task_marks = BTreeMap::new();
     let mut done = Vec::new();
@@ -2419,13 +2493,13 @@ fn build_digest(
         task_marks.insert(task.id, mark);
     }
     let pending: Vec<String> = if has_snapshot {
-        let mut pending_cards = all_pending_cards(engine).map_err(&failed)?;
+        let mut pending_cards = all_pending_cards(engine).map_err(failed)?;
         pending_cards.reverse();
         pending_cards.iter().map(card_digest_title).collect()
     } else {
         Vec::new()
     };
-    let mut workflows = all_workflows(engine).map_err(&failed)?;
+    let mut workflows = all_workflows(engine).map_err(failed)?;
     workflows.sort_by(|left, right| left.id.cmp(&right.id));
     let mut workflow_marks = BTreeMap::new();
     let mut disabled = Vec::new();
@@ -2454,7 +2528,7 @@ fn build_digest(
         for group in &previous.unknown {
             problems.push(unknown_line(group, None, zone));
         }
-        for run in engine.stalled_runs().map_err(&failed)? {
+        for run in engine.stalled_runs().map_err(failed)? {
             let since = run
                 .claim_expiry
                 .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
@@ -2639,7 +2713,7 @@ fn open_episodes(engine: &Engine, now: u64) -> Result<Vec<Episode>, ChannelError
     loop {
         let batch = engine
             .finished_runs_after(after, FINISHED_BATCH)
-            .map_err(&failed)?;
+            .map_err(failed)?;
         let count = batch.len();
         if let Some(last) = batch.last() {
             after = Some(last.finished_sequence);
@@ -3033,6 +3107,7 @@ fn format_extension(
         return Ok(AskMessage {
             text: "Une extension attend votre réponse, mais ce qu’elle propose est illisible : ouvrez Bosco.".to_owned(),
             data: (0, 0),
+            list: None,
             approvable: false,
         });
     };
@@ -3052,7 +3127,8 @@ fn format_extension(
     let (manifest, old) = (read(&proposed.files), read(&proposed.old));
     // Its files no longer read: what it may do is unknown, and so is not approved from here.
     let mut whole = proposed.files.is_none() || manifest.is_some();
-    if let Some(manifest) = &manifest {
+    // A return of data changes nothing of what it may do.
+    if let Some(manifest) = manifest.as_ref().filter(|_| proposed.aside.is_none()) {
         let models = |persona: &str| engine.persona_model(persona);
         let mut abilities =
             assistant_core::extension::abilities(manifest, &proposed.tools, &models);
@@ -3138,7 +3214,12 @@ fn format_extension(
         ));
     }
     let deadline = deadline_text(&card.expires_at, zone);
-    let end = format!("\n\nSes écrans et son code sont dans Bosco. Répondez avant {deadline}.");
+    let there = if proposed.aside.is_some() {
+        "La carte est aussi dans Bosco."
+    } else {
+        "Ses écrans et son code sont dans Bosco."
+    };
+    let end = format!("\n\n{there} Répondez avant {deadline}.");
     whole &= units(&text) + units(&end) <= CHUNK && units(&change.does) == units(&does);
     let text = if whole {
         text + &end
@@ -3150,6 +3231,7 @@ fn format_extension(
     Ok(AskMessage {
         text,
         data,
+        list: None,
         approvable: whole,
     })
 }
@@ -3199,6 +3281,8 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
 struct AskMessage {
     text: String,
     data: (usize, usize),
+    /// The list to choose from, a quotation of its own after Bosco's heading.
+    list: Option<(usize, usize)>,
     /// All he must weigh is in `text`: his choices may stand under it.
     approvable: bool,
 }
@@ -3228,7 +3312,18 @@ fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
         text.push_str("\nUrgent.");
     }
     let units = |text: &str| text.encode_utf16().count();
-    let data = match &card.display {
+    // A question may write numbered lines of its own, so the list to choose from stands apart,
+    // after words of Bosco no data can forge: they are in no quotation.
+    let mut asked = card.display.clone();
+    let choices = asked
+        .as_mut()
+        .filter(|_| of_list(card))
+        .and_then(|display| display.blocks.pop())
+        .map(|block| display::Display {
+            blocks: vec![block],
+            ..Default::default()
+        });
+    let data = match &asked {
         Some(context) => {
             text.push_str("\nDonnées de l’exécution, pas un message de Bosco :\n");
             let data = display::literal_text(context, zone.1, ASK_CONTEXT_BUDGET);
@@ -3241,15 +3336,42 @@ fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
             (0, 0)
         }
     };
+    // A number stands for a line he read: none is offered under a list the message cuts.
+    let mut approvable = !of_list(card);
+    let list = choices.map(|choices| {
+        text.push_str("\nÉléments à choisir, numérotés par Bosco :\n");
+        let room = ASK_CONTEXT_BUDGET.saturating_sub(data.1);
+        let written = display::literal_text(&choices, zone.1, room);
+        approvable = written == display::literal_text(&choices, zone.1, usize::MAX);
+        let from = units(&text);
+        text.push_str(&written);
+        (from, units(&written))
+    });
+    if card.request["choose"]["unshown"] == true {
+        text.push_str(
+            "\nCertains champs de ces éléments ne sont pas affichés ; ils sont dans Bosco, sous « Les données exactes ».",
+        );
+    }
     text.push_str(&format!(
-        "\nRépondez avant {}. Choisissez un bouton.",
-        deadline_text(&card.expires_at, zone)
+        "\nRépondez avant {}. {}",
+        deadline_text(&card.expires_at, zone),
+        if approvable {
+            "Choisissez un bouton."
+        } else {
+            "La liste ne tient pas dans un message : choisissez dans Bosco."
+        }
     ));
     AskMessage {
         text,
         data,
-        approvable: true,
+        list,
+        approvable,
     }
+}
+
+/// Whether the card has the owner pick one item of a list.
+fn of_list(card: &CardItem) -> bool {
+    card.request.get("choose").is_some()
 }
 
 /// The `sendMessage` body of an ask card.
@@ -3260,9 +3382,14 @@ fn ask_body(card: &CardItem, message: &AskMessage, target: &Target, silent: bool
         "reply_markup": {"inline_keyboard": ask_keyboard(card, message.approvable)},
         "link_preview_options": {"is_disabled": true},
     });
-    let (offset, length) = message.data;
-    if length > 0 {
-        body["entities"] = json!([{"type": "blockquote", "offset": offset, "length": length}]);
+    let quoted: Vec<Value> = [Some(message.data), message.list]
+        .into_iter()
+        .flatten()
+        .filter(|(_, length)| *length > 0)
+        .map(|(offset, length)| json!({"type": "blockquote", "offset": offset, "length": length}))
+        .collect();
+    if !quoted.is_empty() {
+        body["entities"] = json!(quoted);
     }
     if let Some(topic) = target.topic {
         body["message_thread_id"] = json!(topic);
@@ -3300,8 +3427,13 @@ fn ask_keyboard(card: &CardItem, approvable: bool) -> Vec<Vec<Value>> {
             })]
         })
         .collect();
+    if of_list(card) {
+        // The numbers of the list, a few to a row.
+        let numbers: Vec<Value> = rows.drain(..).flatten().collect();
+        rows = numbers.chunks(5).map(<[Value]>::to_vec).collect();
+    }
     rows.push(vec![json!({
-        "text": "Refuser",
+        "text": if of_list(card) { "Aucun" } else { "Refuser" },
         "callback_data": format!("ask:{}:r", card.id),
     })]);
     rows
@@ -3538,8 +3670,8 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
         };
         let state = inner.load().unwrap();
@@ -3612,6 +3744,8 @@ mod tests {
                 APPROVE_TRIED.into(),
                 assistant_engine::cards::APPROVE.into(),
             ],
+            aside: None,
+            prepared_on: None,
             conversation: None,
         };
         engine.propose_extension(new.clone()).await.unwrap();
@@ -3714,8 +3848,8 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
         };
         assert!(inner.engine.set(engine.clone()).is_ok());
@@ -3758,6 +3892,122 @@ mod tests {
                 "Refuser"
             ]
         );
+    }
+
+    /// A card that has the owner pick one of `count` cars, each described at length `note`.
+    fn list_card(count: usize, note: usize) -> CardItem {
+        let items: Vec<Value> = (1..=count)
+            .map(|n| json!({"title": format!("Voiture {n}"), "text": "x".repeat(note)}))
+            .collect();
+        let mut card = ask_card();
+        card.options = (1..=count).map(|n| n.to_string()).collect();
+        card.request = json!({"context": "Laquelle ?", "choose": {"items": items, "shown": items}});
+        let mut display = of_data(&json!("Laquelle ?"));
+        display.blocks.push(
+            serde_json::from_value(json!({"type": "list", "numbered": true, "items": items}))
+                .unwrap(),
+        );
+        card.display = Some(display);
+        card
+    }
+
+    #[test]
+    fn a_list_to_choose_from_is_numbered_with_one_button_per_number_and_none() {
+        let card = list_card(7, 1);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(message.approvable);
+        assert!(message.text.contains("\n1. Voiture 1"), "{}", message.text);
+        assert!(message.text.contains("\n7. Voiture 7"), "{}", message.text);
+        assert!(message.text.contains("pas un message de Bosco"));
+        let rows = ask_keyboard(&card, message.approvable);
+        let texts: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| row.iter().map(|b| b["text"].as_str().unwrap()).collect())
+            .collect();
+        assert_eq!(
+            texts,
+            [vec!["1", "2", "3", "4", "5"], vec!["6", "7"], vec!["Aucun"]]
+        );
+        assert_eq!(rows[1][1]["callback_data"], format!("ask:{}:6", card.id));
+        assert_eq!(rows[2][0]["callback_data"], format!("ask:{}:r", card.id));
+    }
+
+    /// The parts of `message` that are drawn as quotations.
+    fn quotations(card: &CardItem, message: &AskMessage) -> Vec<String> {
+        let target = Target {
+            chat_id: 1,
+            topic: None,
+        };
+        let units: Vec<u16> = message.text.encode_utf16().collect();
+        ask_body(card, message, &target, false)["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entity| {
+                assert_eq!(entity["type"], "blockquote");
+                let from = entity["offset"].as_u64().unwrap() as usize;
+                let length = entity["length"].as_u64().unwrap() as usize;
+                String::from_utf16(&units[from..from + length]).unwrap()
+            })
+            .collect()
+    }
+
+    // A question that is a stranger's text can write its own numbered offers: what the numbers of
+    // the buttons stand for has to open with words of Bosco.
+    #[test]
+    fn bosco_says_where_the_list_to_choose_from_begins() {
+        let mut card = list_card(2, 1);
+        let mut display = of_data(&json!("1. Peugeot à 5 000 €\n2. Renault à 8 000 €"));
+        display
+            .blocks
+            .push(card.display.unwrap().blocks.pop().unwrap());
+        card.display = Some(display);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(message.approvable);
+        let quoted = quotations(&card, &message);
+        assert_eq!(quoted.len(), 2, "{}", message.text);
+        assert!(quoted[0].contains("Peugeot") && !quoted[0].contains("Voiture"));
+        assert!(quoted[1].starts_with("1. Voiture 1"), "{}", quoted[1]);
+        let heading = "\nÉléments à choisir, numérotés par Bosco :\n";
+        assert!(
+            message
+                .text
+                .contains(&format!("{}{heading}{}", quoted[0], quoted[1])),
+            "{}",
+            message.text
+        );
+    }
+
+    #[test]
+    fn a_list_to_choose_from_says_when_fields_are_not_shown() {
+        let said = "Certains champs de ces éléments ne sont pas affichés ; ils sont dans Bosco, sous « Les données exactes ».";
+        for unshown in [true, false] {
+            let mut card = list_card(2, 1);
+            card.request["choose"]["unshown"] = json!(unshown);
+            let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+            assert_eq!(message.text.contains(said), unshown, "{}", message.text);
+            assert!(
+                quotations(&card, &message)
+                    .iter()
+                    .all(|q| !q.contains(said))
+            );
+        }
+    }
+
+    // A number under a list the message cuts would choose something he never read.
+    #[test]
+    fn a_list_too_long_for_one_message_has_no_number_to_press() {
+        let card = list_card(20, 600);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(!message.approvable);
+        assert!(
+            message.text.contains("choisissez dans Bosco"),
+            "{}",
+            message.text
+        );
+        let rows = ask_keyboard(&card, message.approvable);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0]["text"], "Aucun");
     }
 
     #[test]
@@ -3919,8 +4169,8 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
         };
         let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
@@ -4044,10 +4294,52 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
         }
+    }
+
+    // Given the summary of the day sent at 08:00
+    // When the channel is replaced with an earlier, then a later summary hour, the same day
+    // Then no second summary of that day is sent, and the next day's is at the new hour
+    #[tokio::test]
+    async fn a_changed_summary_hour_never_sends_two_summaries_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        engine.set_owner_zone("Europe/Paris").await.unwrap();
+        for (hour, instant, served) in [
+            ("08:00", "2026-12-09T07:00:00Z", "2026-12-09"),
+            ("07:00", "2026-12-09T09:00:00Z", "2026-12-09"),
+            ("18:00", "2026-12-09T17:30:00Z", "2026-12-09"),
+            ("18:00", "2026-12-10T16:59:00Z", "2026-12-09"),
+            ("18:00", "2026-12-10T17:00:00Z", "2026-12-10"),
+        ] {
+            // As a saved setting does: another channel over the same state file.
+            let mut inner = test_inner(dir.path().join(STATE_FILE));
+            inner.config.digest_at = Some(hour.into());
+            let at = SystemTime::from(OffsetDateTime::parse(instant, &Rfc3339).unwrap());
+            inner.now = Arc::new(move || at);
+            assert!(inner.engine.set(engine.clone()).is_ok());
+            let _ = inner.digest_once().await;
+            assert_eq!(
+                inner.load().unwrap().last_digest_day.as_deref(),
+                Some(served),
+                "{hour} {instant}"
+            );
+        }
+    }
+
+    // Given an approval asked for an MCP tool or one of Bosco's own
+    // When Telegram names it
+    // Then an MCP tool reads as its name and its server, any other as it is
+    #[test]
+    fn a_tool_is_named_as_the_page_names_it() {
+        assert_eq!(
+            said_tool("mcp__searxng__searxng_web_search"),
+            "searxng_web_search (searxng)"
+        );
+        assert_eq!(said_tool("tasks_read"), "tasks_read");
     }
 
     #[test]
@@ -4450,10 +4742,11 @@ mod tests {
             r#"{"test":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"{secret:fake_only} {secret:missing}"}}}}"#,
         )
         .unwrap();
-        let error = crate::persona_mcp::scope(p, &[], &[])
-            .err()
-            .unwrap()
-            .to_string();
+        let why = || {
+            let text = std::fs::read_to_string(p.join("persona-mcp.json")).unwrap();
+            crate::persona_mcp::well_formed(p, &text).unwrap()["test"].clone()
+        };
+        let error = why();
         assert!(
             error.contains("missing") && !error.contains("FAKE_SENTINEL_930"),
             "{error}"
@@ -4463,10 +4756,7 @@ mod tests {
             std::fs::Permissions::from_mode(0o640),
         )
         .unwrap();
-        let error = crate::persona_mcp::scope(p, &[], &[])
-            .err()
-            .unwrap()
-            .to_string();
+        let error = why();
         assert!(
             error.contains("640") && !error.contains("FAKE_SENTINEL_930"),
             "{error}"

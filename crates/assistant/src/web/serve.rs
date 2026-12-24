@@ -23,7 +23,7 @@ pub async fn serve(
     home: Option<std::path::PathBuf>,
     listen: SocketAddr,
     flags: PublicAccess,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let token = crate::credentials::credential_or_env(
         crate::credentials::HOST_TOKEN_CREDENTIAL,
         crate::service::BEARER_ENV,
@@ -122,24 +122,8 @@ pub async fn serve(
     // the host keeps serving so the owner can diagnose it from the screen and health.
     let outer = crate::telegram::outer_token();
     let api = std::env::var_os(crate::telegram::API_ENV);
-    let started = match &outer {
-        Ok(token) => personas.telegram(token.as_ref().map(|(_, token)| token.clone()), api.clone()),
-        Err(error) => Err(error.clone()),
-    };
-    let (telegram, start_problem) = match started {
-        Ok(channel) => (
-            channel.map(|channel| channel.with_engine(engine.clone())),
-            None,
-        ),
-        Err(error) => {
-            eprintln!("Telegram: not started: {error}");
-            (None, Some(error))
-        }
-    };
-    // What Administration shows and compares with to say whether a restart is needed.
     let telegram_runtime =
-        crate::telegram::TelegramRuntime::new(&dirs.config_dir, outer, api, telegram.is_some())
-            .with_start_problem(start_problem);
+        std::sync::Arc::new(crate::telegram::TelegramRuntime::new(outer, api, false));
     // Earlier releases polled a mailbox described here. The file is left where it is, so an owner
     // who upgrades is told why that mail stopped arriving.
     if dirs.config_dir.join("mail-intake.json").exists() {
@@ -180,11 +164,14 @@ pub async fn serve(
     if updates.channel() == &crate::update::check::Channel::Enabled {
         updates.recover_interrupted();
     }
+    let restarter = crate::restart::Restarter::of_this_process();
+    let restart = restarter.clone();
     let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
         .with_assistant_dirs(&dirs)
-        .with_telegram(telegram_runtime)
+        .with_telegram(telegram_runtime.clone())
+        .with_restarter(restarter.clone())
         .with_updates(updates.clone())
         .with_trusted_proxies(access.trusted_proxies.clone(), flags.clone());
     if dirs.authentication_off {
@@ -250,7 +237,7 @@ pub async fn serve(
         tokio::spawn(std::sync::Arc::clone(&extensions).take_up_meetings());
         extensions.watch_inbox().await;
     });
-    let missions = tokio::spawn(personas.run_missions(engine));
+    let missions = tokio::spawn(personas.run_missions(engine.clone()));
     // What the owner's finished conversations teach about him; its own task, so a slow model
     // delays nothing else.
     let learning = tokio::spawn(personas.run_learning());
@@ -264,18 +251,6 @@ pub async fn serve(
         .map(|backups| tokio::spawn(backups.run()));
     // Once a day, only when this host may update itself; a failed check is logged, never fatal.
     let update_check = tokio::spawn(updates.run_daily());
-    let telegram = telegram.map(|channel| {
-        let channel = channel.with_backups(automatic_backups);
-        eprintln!("Telegram: {}", channel.summary());
-        // Held as long as the channel runs, for health in this or another process.
-        let mark = crate::health::mark_telegram_running(&dirs.data_dir)
-            .inspect_err(|error| tracing::warn!(%error, "the Telegram channel is not marked"))
-            .ok();
-        tokio::spawn(async move {
-            let _mark = mark;
-            channel.run().await;
-        })
-    });
     let stop_clock = clock.abort_handle();
     let stop_cron = cron.abort_handle();
     let stop_source_schedule = source_schedule.abort_handle();
@@ -284,6 +259,14 @@ pub async fn serve(
     let stop_events = events.abort_handle();
     let stop_auto_tasks = auto_tasks.abort_handle();
     let stop_learning = learning.abort_handle();
+    // The owner's Telegram places, only when config/telegram.json opts in; the bot token is
+    // never printed. Polled only once the listener is bound, so a host that fails to start never
+    // reads or answers a Telegram message.
+    let telegram = tokio::spawn(telegram_runtime.supervise(
+        &personas,
+        engine.clone(),
+        automatic_backups.clone(),
+    ));
     let shutdown_state = state.clone();
     let url = config
         .public_origin
@@ -301,7 +284,10 @@ pub async fn serve(
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown().await;
+        tokio::select! {
+            () = shutdown() => {}
+            () = restart.requested() => eprintln!("restarting, as asked from the page"),
+        }
         // Before the personas close: a drain still running would otherwise find their tools
         // gone. A call it leaves recorded as dispatching is recovered at the next start.
         stop_retention.abort();
@@ -327,10 +313,8 @@ pub async fn serve(
     if let Some(backups) = backups {
         backups.abort();
     }
-    if let Some(telegram) = telegram {
-        telegram.abort();
-    }
-    Ok(())
+    telegram.abort();
+    Ok(restarter.was_requested())
 }
 
 /// The public address and the trusted proxies in use, and where each comes from; nothing for a

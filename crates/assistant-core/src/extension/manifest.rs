@@ -3,8 +3,10 @@
 
 use toml::{Table, Value};
 
+use super::act::Sends;
 use super::input::{Input, Kind};
 use super::meeting::{self, Form, MAX_MEETINGS, Meeting, ModelStep};
+use super::workflow::{Access, reaches_outside};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -21,6 +23,30 @@ pub struct Manifest {
     pub color: Option<String>,
 }
 
+/// Whether the header `name` says where a request goes, how it is made or what its body is: written
+/// by an extension, a server could act on another address or method than the owner read.
+fn writes(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    WRITTEN.contains(&name.as_str()) || name.starts_with("x-forwarded-")
+}
+
+/// The headers of a request that say where it goes and what its body is.
+const WRITTEN: [&str; 13] = [
+    "host",
+    "content-length",
+    "content-type",
+    "content-encoding",
+    "transfer-encoding",
+    "connection",
+    "forwarded",
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+    "x-original-url",
+    "x-original-uri",
+    "x-rewrite-url",
+];
+
 /// Everything outside its own data that the program may ask Bosco for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reach {
@@ -31,6 +57,8 @@ pub struct Reach {
     /// The tools of `read` that receive the files the owner gives.
     pub files: Vec<String>,
     pub headers: Vec<Header>,
+    /// The requests `send` may make, by a button alone.
+    pub act: Vec<Sends>,
 }
 
 /// A header Bosco adds to the requests of one origin, its secret inside. No program, page or model
@@ -71,6 +99,8 @@ pub struct Tool {
     pub label: String,
     pub description: String,
     pub input: Vec<Input>,
+    /// What a workflow's step may do with it; `None` for one only a button calls.
+    pub workflow: Option<Access>,
 }
 
 /// `https://host[:port]`, without a path; `None` when the address is not of that form or holds a
@@ -106,6 +136,11 @@ pub fn within(origins: &[String], url: &str) -> bool {
 impl Reach {
     pub fn covers(&self, url: &str) -> bool {
         within(&self.fetch, url)
+    }
+
+    /// The declaration this request falls under.
+    pub fn sends(&self, method: &str, url: &str) -> Option<&Sends> {
+        self.act.iter().find(|sends| sends.covers(method, url))
     }
 
     pub fn web(&self) -> impl Iterator<Item = &str> {
@@ -337,6 +372,14 @@ impl Faults {
                 ));
             }
         }
+        for tool in tools.iter().filter(|tool| tool.workflow.is_some()) {
+            if let Some(outside) = reaches_outside(program, &tool.name) {
+                self.say(format!(
+                    "[tools.{}]: a tool open to a workflow only reads and writes its own data, but its code can call {outside}(); move what reaches outside to another function, or leave workflow out",
+                    tool.name
+                ));
+            }
+        }
         Manifest {
             id: id.to_owned(),
             title,
@@ -488,14 +531,33 @@ impl Faults {
 
     fn tool(&mut self, name: &str, table: &Table) -> Tool {
         let at = format!("[tools.{name}]");
-        self.keys(&at, table, &["label", "description"], &["input", "labels"]);
+        self.keys(
+            &at,
+            table,
+            &["label", "description"],
+            &["input", "labels", "workflow"],
+        );
+        let workflow = table.get("workflow").and_then(|value| {
+            let access = value.as_str().and_then(Access::read);
+            if access.is_none() {
+                self.say(format!(
+                    "{at}: workflow is \"read\" or \"write\": what a workflow's step may do with this tool"
+                ));
+            }
+            access
+        });
+        let input = self.inputs(&at, table, true);
+        if workflow.is_some() && input.iter().any(|input| input.kind == Kind::File) {
+            self.say(format!("{at}: a tool open to workflows takes no file"));
+        }
         Tool {
             name: name.to_owned(),
+            workflow,
             label: self.words(&at, table, "label", 40).unwrap_or_default(),
             description: self
                 .words(&at, table, "description", 300)
                 .unwrap_or_default(),
-            input: self.inputs(&at, table, true),
+            input,
         }
     }
 
@@ -505,7 +567,7 @@ impl Faults {
             &at,
             table,
             &["title", "before", "after"],
-            &["at", "on", "every", "model"],
+            &["at", "on", "every", "model", "message"],
         );
         let title = self.words(&at, table, "title", 60).unwrap_or_default();
         let mut function = |key: &str| {
@@ -528,7 +590,16 @@ impl Faults {
                 None
             }
         };
+        let writes = match table.get("message") {
+            None => false,
+            Some(Value::Boolean(writes)) => *writes,
+            Some(_) => {
+                self.say(format!("{at}: message is true or false"));
+                false
+            }
+        };
         Some(Meeting {
+            writes,
             name: name.to_owned(),
             title,
             when: when?,
@@ -573,19 +644,11 @@ impl Faults {
     }
 
     fn reach(&mut self, table: &Table) -> Reach {
-        if table.contains_key("act") {
-            self.say("[reach]: act: an extension cannot send, order or change anything outside yet; it only reads. Tell the owner, and leave that button out");
-        }
-        let known: Table = table
-            .iter()
-            .filter(|(key, _)| *key != "act")
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
         self.keys(
             "[reach]",
-            &known,
+            table,
             &[],
-            &["fetch", "read", "headers", "files"],
+            &["fetch", "read", "headers", "files", "act"],
         );
         let fetch = self.strings("[reach]", table, "fetch");
         for asked in &fetch {
@@ -617,12 +680,21 @@ impl Faults {
                 "[reach]: files names the tools of read that receive his files; \"{tool}\" is not in read"
             ));
         }
+        let mut act = Vec::new();
+        for asked in self.strings("[reach]", table, "act") {
+            match Sends::read(&asked) {
+                Some(sends) => act.push(sends),
+                None => self.say(format!(
+                    "[reach]: act holds requests such as \"POST https://api.example.org/items/*/close\": POST, PUT, PATCH or DELETE, then the address up to its path, in lowercase, without a query; * stands for one whole segment, never in the host. Not \"{asked}\""
+                )),
+            }
+        }
         let mut headers = Vec::new();
         let written = table.get("headers").and_then(Value::as_table);
         for (asked, names) in written.into_iter().flatten() {
-            if !fetch.contains(asked) {
+            if !fetch.contains(asked) && !act.iter().any(|a| origin(&a.url) == Some(asked)) {
                 self.say(format!(
-                    "[reach.headers.\"{asked}\"]: this origin is not in fetch"
+                    "[reach.headers.\"{asked}\"]: this origin is not in fetch nor in act"
                 ));
             }
             if asked.contains('*') {
@@ -630,7 +702,14 @@ impl Faults {
                     "[reach.headers.\"{asked}\"]: a secret goes to one named host, not to every host under a name"
                 ));
             }
+            let sent_to = act.iter().any(|a| origin(&a.url) == Some(asked));
             for (name, value) in names.as_table().into_iter().flatten() {
+                // One of these would name another host, or another body, than the owner reads.
+                if sent_to && writes(name) {
+                    self.say(format!(
+                        "[reach.headers.\"{asked}\"]: Bosco writes itself {name} on what it sends; leave it out"
+                    ));
+                }
                 let read = value.as_str().and_then(|text| {
                     let (before, rest) = text.split_once("{secret:")?;
                     let (secret, after) = rest.split_once('}')?;
@@ -655,6 +734,7 @@ impl Faults {
             read,
             files,
             headers,
+            act,
         }
     }
 }

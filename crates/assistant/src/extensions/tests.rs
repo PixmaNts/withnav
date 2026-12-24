@@ -10,9 +10,12 @@ use assistant_engine::{CardAnswered, Proposal};
 
 use super::*;
 
-/// The fenced block that follows the line naming `file` in the author's guide.
+/// The fenced block that follows the line naming `file` in the author's guides.
 fn block(file: &str) -> String {
-    let guide = include_str!("../../assets/skills/extension-authoring/SKILL.md");
+    let guide = concat!(
+        include_str!("../../assets/skills/extension-authoring/SKILL.md"),
+        include_str!("../../assets/skills/extension-meetings/SKILL.md")
+    );
     let (_, after) = guide.split_once(&format!("\n`{file}`")).expect(file);
     let (_, code) = after.split_once("```").unwrap();
     let (_, code) = code.split_once('\n').unwrap();
@@ -80,6 +83,8 @@ impl Home {
             sentence: "Suit vos plantes.".into(),
             evidence: Evidence::default(),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
+            aside: None,
+            prepared_on: None,
             conversation: None,
         };
         match self.engine.propose_extension(new).await.unwrap() {
@@ -608,11 +613,11 @@ async fn a_removal_asks_about_the_data() {
         assert_eq!(card.options, [APPROVE, APPROVE_ERASE]);
         let shown = home.extensions.card(&id).unwrap().unwrap();
         assert!(shown.removal);
-        // He reads where it goes, and that Bosco cannot bring it back.
+        // He reads where it goes, and where to find it again.
         let data = shown.evidence.data.unwrap();
         assert!(
             data.changes[0].text.contains(&*aside.to_string_lossy())
-                && data.changes[0].text.contains("ne sait pas encore"),
+                && data.changes[0].text.contains("« Données de côté »"),
             "{data:?}"
         );
         home.answer(&card, option).await;
@@ -716,6 +721,7 @@ async fn a_view_names_what_is_new_in_a_bounded_list_of_keys() {
     }
 }
 
+mod aside;
 mod changes;
 mod guards;
 mod meetings;

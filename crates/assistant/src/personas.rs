@@ -144,6 +144,23 @@ pub const BUILTIN: [(Persona, &str); 4] = [
     ),
 ];
 
+/// The English definitions Bosco wrote up to 0.13.0 (2026-12-24). One still on disk, unchanged, is
+/// Bosco's own text: taken for the owner's, it would add its persona to a home never used.
+pub(crate) const EARLIER: [(Persona, &str); 3] = [
+    (
+        Persona::Budget,
+        include_str!("../assets/personas/earlier/budget.md"),
+    ),
+    (
+        Persona::Ops,
+        include_str!("../assets/personas/earlier/ops.md"),
+    ),
+    (
+        Persona::Shopper,
+        include_str!("../assets/personas/earlier/shopper.md"),
+    ),
+];
+
 /// Harness tools no persona definition may grant: the plain-text secret store, the editor's
 /// tools and the harness's memory register.
 pub const EXCLUDED_TOOLS: [&str; 7] = [
@@ -182,7 +199,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 15] = [
+pub const TOOL_GROUPS: [ToolGroup; 16] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -247,6 +264,13 @@ pub const TOOL_GROUPS: [ToolGroup; 15] = [
         whole: true,
         coordinator_only: true,
     },
+    // Bosco's settings, read and drafted; only the owner's press saves.
+    ToolGroup {
+        id: "settings",
+        members: &crate::settings_tools::TOOLS,
+        whole: true,
+        coordinator_only: true,
+    },
     // Another persona's turn, run now for the Coordinator: granted by name only.
     ToolGroup {
         id: "delegation",
@@ -284,6 +308,7 @@ pub const TOOL_GROUPS: [ToolGroup; 15] = [
             "cards_read",
             "workflow_propose",
             "workflow_test",
+            "workflow_start",
             "source_propose",
         ],
         whole: true,
@@ -335,6 +360,10 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     if crate::introspection::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
+    }
+    if crate::settings_tools::TOOLS.contains(&name) {
+        return (!persona.is_coordinator())
+            .then(|| format!("{name} prepares Bosco's settings, granted to the Coordinator only"));
     }
     if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;
@@ -1193,12 +1222,18 @@ mod tests {
                     "task_create",
                     "workflow_propose",
                     "workflow_test",
+                    "workflow_start",
                     "source_propose",
+                    "personas_list",
+                    "models_list",
+                    "mcp_servers",
+                    "persona_draft",
                     "display",
                     "display_keep",
                 ]
                 .into_iter()
                 .chain(crate::extensions::TOOLS)
+                .chain(crate::settings_tools::TOOLS)
                 .chain(files)
                 .collect()
             } else {
@@ -1244,6 +1279,32 @@ mod tests {
             assert!(!host.permits(name));
         }
         assert_eq!(host.contract.as_ref(), EXTRACTION_CONTRACT);
+    }
+
+    // The Personas page of a new home is in French: it shows each built-in description and role.
+    #[test]
+    fn built_ins_are_described_in_french() {
+        let roster = builtin();
+        let said: Vec<&str> = BUILTIN
+            .iter()
+            .map(|(p, _)| {
+                roster
+                    .definition(p.clone())
+                    .unwrap()
+                    .agent
+                    .description
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Coordonne vos demandes, les tâches du moteur et les propositions de workflows",
+                "Raisonne sur les budgets à partir des éléments fournis",
+                "Planifie le travail opérationnel",
+                "Compare des choix d’achat",
+            ]
+        );
     }
 
     // Given a fresh definitions folder
@@ -1615,6 +1676,7 @@ mod tests {
                     .chain(crate::introspection::TOOLS)
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
+                    .chain(crate::settings_tools::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
                     .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)

@@ -20,9 +20,13 @@
 //! ask the owner is refused. Its answer is always text.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use assistant_core::definitions::{rights::NATIVE_SERVER, validator::STEP_NATIVE_TOOLS};
+use assistant_core::extension::WORKFLOW_SERVER;
+
+use crate::extensions::Refused;
 use assistant_engine::Permit;
 use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
 use assistant_engine::ports::tools::{
@@ -86,8 +90,7 @@ fn lookup(core: &HostCore, id: &str, server: &str, name: &str) -> Lookup {
         return Lookup::NotGranted;
     }
     let Some(admitted) = core
-        .services
-        .get(&persona)
+        .service(&persona)
         .and_then(|service| service.admitted_mcp_tool(server, name))
     else {
         return Lookup::NotAdmitted(persona);
@@ -186,7 +189,7 @@ fn native_holder(core: &HostCore, id: &str, name: &str) -> Option<Persona> {
         .grants
         .granted(&persona)
         .is_ok_and(|names| names.contains(name));
-    (defined && granted && core.services.contains_key(&persona)).then_some(persona)
+    (defined && granted && core.is_running(&persona)).then_some(persona)
 }
 
 /// One native call being decided: who makes it, where its files are and what it names.
@@ -253,7 +256,7 @@ async fn decide_unattended(
     requester: &str,
     (name, args, target): (&str, &Value, Option<&Path>),
 ) -> Result<Option<Rule>, Withheld> {
-    let root = core.roots.get(persona).ok_or(Withheld::Unreadable)?;
+    let root = core.root(persona).ok_or(Withheld::Unreadable)?;
     let call = ToolCall {
         id: format!("unattended:{requester}"),
         name: name.to_owned(),
@@ -302,10 +305,9 @@ async fn decide_unattended(
         validated: false,
         bound: target,
     };
-    match decide::decide_with(&input, Ok(lookup), &NoFlows)
-        .await
-        .verdict
-    {
+    let decision = decide::decide_with(&input, Ok(lookup), &NoFlows).await;
+    let protected = decision.trace.floor.is_some();
+    match decision.verdict {
         Verdict::Run {
             approved_by: ApprovedBy::Rule,
         } => Ok(rule),
@@ -313,7 +315,7 @@ async fn decide_unattended(
         Verdict::Deny { message, .. } => Err(Withheld::Refused(message)),
         Verdict::AskCaptain { reason, .. } => {
             let reason = format!("it would ask the owner, who is not there: {reason}");
-            Err(if rule.is_some() {
+            Err(if rule.is_some() || protected {
                 Withheld::Refused(reason)
             } else {
                 Withheld::NoRule(reason)
@@ -346,6 +348,11 @@ impl FetchGuard for WrittenRules {
                         .zip(url.parse().ok())
                         .is_some_and(|(rule, url)| names_host(&rule.resource, &url)),
                 },
+                // A step's approved list is the consent to read the public web; an address that is
+                // not public still needs a rule that names it.
+                Err(Withheld::NoRule(_)) if !self.held => {
+                    FetchVerdict::Allowed { names_host: false }
+                }
                 Err(Withheld::NoRule(_)) => FetchVerdict::NeedsRule,
                 Err(Withheld::Refused(reason)) => FetchVerdict::Refused(reason),
                 Err(Withheld::Unreadable) => {
@@ -356,8 +363,8 @@ impl FetchGuard for WrittenRules {
     }
 }
 
-/// The `fetch` of an approved agent step: the same rules as a tool step's, since nobody attends
-/// either, with the version's own list of tools as its grant.
+/// The `fetch` of an approved agent step: the version's own list of tools is its grant and reads
+/// any public address; a written `deny` or `ask` rule still refuses.
 pub(crate) fn agent_step_fetch(
     core: &Arc<HostCore>,
     persona: &Persona,
@@ -369,6 +376,197 @@ pub(crate) fn agent_step_fetch(
         requester: requester.to_owned(),
         held: false,
     })))
+}
+
+/// The most of an MCP answer a turn reads: the context of a research is many of them.
+const STEP_ANSWER: usize = 16 << 10;
+
+/// One MCP tool an approved agent step lists, for one turn of its persona. The version's card
+/// named it, which is the consent; the persona must hold it at this call, and a written `deny`
+/// or `ask` rule still refuses, since nobody is there to be asked.
+struct StepTool {
+    core: Weak<HostCore>,
+    persona: Persona,
+    requester: String,
+    server: String,
+    tool: String,
+    /// Its name in a session.
+    name: String,
+    schema: Value,
+    /// Raised for the step's observer when a call's outcome is unknown.
+    unknown: Arc<AtomicBool>,
+    /// The arguments of the calls that may have been done: never sent again.
+    in_doubt: Mutex<Vec<Value>>,
+}
+
+/// The tool `name` of `server` as a step's turn offers it. One whose server does not answer is
+/// still offered: the call says so, and the turn goes on.
+pub(crate) async fn agent_step_mcp(
+    core: &Arc<HostCore>,
+    persona: &Persona,
+    requester: &str,
+    server: &str,
+    name: &str,
+    unknown: &Arc<AtomicBool>,
+) -> Box<dyn Tool> {
+    let service = core.service(persona);
+    let mut admitted = service
+        .as_ref()
+        .and_then(|service| service.admitted_mcp_tool(server, name));
+    if admitted.is_none()
+        && let Some(service) = &service
+    {
+        // A server still starting, just after the host started.
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(10), service.wait_for_mcp()).await;
+        admitted = service.admitted_mcp_tool(server, name);
+    }
+    let schema = service
+        .as_ref()
+        .and_then(|service| service.mcp_tool_schema(server, name));
+    Box::new(StepTool {
+        core: Arc::downgrade(core),
+        persona: persona.clone(),
+        requester: requester.to_owned(),
+        server: server.to_owned(),
+        tool: name.to_owned(),
+        name: admitted.map_or_else(|| format!("mcp__{server}__{name}"), |tool| tool.wire),
+        schema: schema.unwrap_or_else(|| {
+            json!({"description": format!("{name} of the server {server}, which does not answer now"),
+                "parameters": {"type": "object"}})
+        }),
+        unknown: Arc::clone(unknown),
+        in_doubt: Mutex::default(),
+    })
+}
+
+impl StepTool {
+    async fn answer(&self, args: Value, cancel: &CancellationToken) -> Result<ToolResult, String> {
+        let core = self.core.upgrade().ok_or("Bosco's personas are stopped")?;
+        let admitted = match lookup(&core, self.persona.id(), &self.server, &self.tool) {
+            Lookup::Granted(_, admitted) => admitted,
+            Lookup::NotGranted => {
+                return Err("you are not granted this tool now: go on without it".into());
+            }
+            Lookup::NotAdmitted(_) => {
+                return Err("its server does not answer now: go on without it".into());
+            }
+        };
+        let in_doubt = |calls: &Mutex<Vec<Value>>| {
+            calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&args)
+        };
+        if !admitted.read_only && in_doubt(&self.in_doubt) {
+            return Err("this same call may already have been done: do not repeat it".into());
+        }
+        let call = (admitted.wire.as_str(), &args, None);
+        match decide_unattended(&core, &self.persona, &self.requester, call).await {
+            // No rule says anything, or one allows it: the approved version's list is the consent.
+            Ok(_) | Err(Withheld::NoRule(_)) => {}
+            Err(Withheld::Refused(reason)) => {
+                return Err(format!("a written rule refuses this call: {reason}"));
+            }
+            Err(Withheld::Unreadable) => return Err("the permission rules cannot be read".into()),
+        }
+        let (Some(service), Some(root)) = (core.service(&self.persona), core.root(&self.persona))
+        else {
+            return Err("you are not served now".into());
+        };
+        let arguments = args.as_object().cloned().unwrap_or_default();
+        let outcome = service
+            .call_mcp_consented(
+                withnav_harness::session::UnattendedCall {
+                    workspace: &root,
+                    agent: self.persona.id(),
+                    requester: &self.requester,
+                    server: &self.server,
+                    tool: &self.tool,
+                    wire: &admitted.wire,
+                    arguments,
+                },
+                cancel,
+            )
+            .await
+            .map_err(|refusal| format!("nothing was sent: {}", reason(&refusal)))?;
+        match outcome {
+            DirectOutcome::Answered {
+                structured,
+                text,
+                is_error,
+                ..
+            } => {
+                let mut said = match structured {
+                    Some(value) => value.to_string(),
+                    None => text.map_or_else(String::new, |text| {
+                        if text.cut {
+                            format!("{}\n[cut here by Bosco]", text.text)
+                        } else {
+                            text.text
+                        }
+                    }),
+                };
+                if said.len() > STEP_ANSWER {
+                    said.truncate(said.floor_char_boundary(STEP_ANSWER));
+                    said.push_str("\n[cut here by Bosco: ask for less at once]");
+                }
+                Ok(if is_error {
+                    ToolResult::error(
+                        "tool_error",
+                        format!("the tool answered with an error: {said}"),
+                    )
+                } else {
+                    ToolResult::ok(said)
+                })
+            }
+            DirectOutcome::NotSent => {
+                Err("its server does not answer now: go on without it".into())
+            }
+            DirectOutcome::Rejected(code) => Err(format!(
+                "the server refused the request ({code}): check the names of its arguments"
+            )),
+            DirectOutcome::Unknown(_) => {
+                self.unknown.store(true, Ordering::SeqCst);
+                // The owner may have replaced the server since the look above: the tool that was
+                // called is the one of that name now, which may act.
+                let reads_now = matches!(
+                    lookup(&core, self.persona.id(), &self.server, &self.tool),
+                    Lookup::Granted(_, now) if now.read_only
+                );
+                if admitted.read_only && reads_now {
+                    return Err("no answer came: ask again or go on without it".into());
+                }
+                let mut calls = self.in_doubt.lock().unwrap_or_else(|e| e.into_inner());
+                calls.push(args.clone());
+                Err("no usable answer came: it may have been done, so do not repeat it; go on without it".into())
+            }
+        }
+    }
+}
+
+impl Tool for StepTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn schema(&self) -> Value {
+        self.schema.clone()
+    }
+
+    fn call<'a>(
+        &'a self,
+        args: Value,
+        cancel: CancellationToken,
+        _cx: &'a ToolContext,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            Ok(self
+                .answer(args, &cancel)
+                .await
+                .unwrap_or_else(|why| ToolResult::error("tool_unavailable", why)))
+        })
+    }
 }
 
 /// What the caller is told of a call the written rules withhold.
@@ -434,8 +632,7 @@ pub(crate) async fn call_native(
     let (tool, call) = prepare_native(core, request, false).await?;
     // Read again right before the call: a grant withdrawn during the decision stops it.
     let root = core
-        .roots
-        .get(&call.gate(GatePoint::Dispatch)?)
+        .root(&call.gate(GatePoint::Dispatch)?)
         .ok_or_else(|| refused("the persona has no working folder"))?;
     let mut args = call.args.clone();
     // The tool opens the path that was judged, not the spelling, and checks again that it lies in
@@ -490,8 +687,7 @@ async fn prepare_native<'a>(
         .ok_or_else(|| refused("a workflow step calls no such native tool"))?;
     let persona = native_holder(core, &request.persona, &request.name)
         .ok_or_else(|| refused("the persona does not hold this native tool now"))?;
-    let (Some(root), Some(files)) = (core.roots.get(&persona), core.files.get(&persona).cloned())
-    else {
+    let (Some(root), Some(files)) = (core.root(&persona), core.files(&persona)) else {
         return Err(refused("the persona has no working folder"));
     };
     let args = Value::Object(request.arguments.clone());
@@ -584,7 +780,9 @@ impl Actuator for HostTools {
     type Error = ToolFailure;
 
     fn effect_class(&self, request: &ToolRequest) -> EffectClass {
-        if request.server == NATIVE_SERVER {
+        if request.server.starts_with(WORKFLOW_SERVER) {
+            EffectClass::Idempotent
+        } else if request.server == NATIVE_SERVER {
             EffectClass::Read
         } else {
             EffectClass::NonIdempotent
@@ -597,6 +795,9 @@ impl Actuator for HostTools {
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
+            if let Some(id) = request.server.strip_prefix(WORKFLOW_SERVER) {
+                return self.call_extension(permit, id, &request).await;
+            }
             self.call_mcp(permit, request, |answer| ToolAnswer {
                 structured: answer.structured,
                 is_error: answer.is_error,
@@ -614,6 +815,32 @@ struct McpAnswer {
 }
 
 impl HostTools {
+    /// One call of an extension's tool for a step: its own data, never the outside.
+    async fn call_extension(
+        &self,
+        permit: Permit,
+        id: &str,
+        request: &ToolRequest,
+    ) -> EffectOutcome<ToolAnswer, ToolFailure> {
+        let Some(core) = self.core.upgrade() else {
+            let why = "Bosco's personas are stopped".to_owned();
+            return EffectOutcome::Failed(ToolFailure::Unavailable(why));
+        };
+        let answer = core
+            .extensions
+            .workflow_call(id, request, permit.effect_key())
+            .await;
+        drop(permit);
+        match answer {
+            Ok(value) => EffectOutcome::Succeeded(ToolAnswer {
+                structured: Some(value),
+                is_error: false,
+            }),
+            Err(Refused::Unfit(why)) => EffectOutcome::Failed(ToolFailure::Unfit(why)),
+            Err(Refused::Failed(why)) => EffectOutcome::Failed(ToolFailure::Invalid(why)),
+        }
+    }
+
     /// One call of an MCP tool as the persona, its answer read by `read`.
     async fn call_mcp<T>(
         &self,
@@ -630,7 +857,7 @@ impl HostTools {
         // A server still starting (just after the host started) is waited for, within the
         // call's own time, before the tool is taken as unreachable.
         if let Lookup::NotAdmitted(persona) = &found
-            && let Some(service) = core.services.get(persona)
+            && let Some(service) = core.service(persona)
         {
             let _ = tokio::time::timeout(request.timeout, service.wait_for_mcp()).await;
             found = lookup(&core, &request.persona, &request.server, &request.name);
@@ -693,6 +920,11 @@ impl HostTools {
 impl PersonaTools for HostTools {
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription> {
         let core = self.core.upgrade()?;
+        if let Some(id) = server.strip_prefix(WORKFLOW_SERVER) {
+            return Some(ToolDescription {
+                input_schema: Some(core.extensions.opened(id, name)?),
+            });
+        }
         if server == NATIVE_SERVER {
             native_holder(&core, persona, name)?;
             let mut schema = native_tool(name)?.schema()["parameters"].take();
@@ -708,6 +940,17 @@ impl PersonaTools for HostTools {
             }),
             Lookup::NotGranted | Lookup::NotAdmitted(_) => None,
         }
+    }
+
+    fn only_reads(&self, persona: &str, server: &str, name: &str) -> bool {
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
+        matches!(lookup(&core, persona, server, name), Lookup::Granted(_, tool) if tool.read_only)
+    }
+
+    fn unfit(&self, tool: &Value) -> Option<String> {
+        self.core.upgrade()?.extensions.unfit(tool)
     }
 
     fn perform_text(

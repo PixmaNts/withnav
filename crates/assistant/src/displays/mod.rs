@@ -188,9 +188,9 @@ async fn turn_of(
     source: &AnswerRef,
 ) -> Option<(Persona, Turn, Vec<Answered>, Answer)> {
     let persona = core.live.current().persona(&source.persona)?.clone();
-    let service = core.services.get(&persona)?;
+    let service = core.service(&persona)?;
     let turn = Turn::of(
-        &events(service, &source.conversation).await?,
+        &events(&service, &source.conversation).await?,
         Some(&source.call),
     );
     let call = turn

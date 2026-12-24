@@ -383,7 +383,7 @@ impl Service {
             _ => {
                 return Err(CommandFailure::Refused(format!(
                     "unknown agent {wanted}; the primary agents are {}",
-                    super::service::primary_list(selection.agents())
+                    super::service::primary_list(&selection.agents())
                 )));
             }
         };

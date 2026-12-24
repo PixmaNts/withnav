@@ -324,6 +324,7 @@ pub(super) fn scrub(value: Value, issued: &[(String, String)]) -> Value {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn held(handle: &str) -> Held {
         Held {
             handle: handle.to_owned(),
@@ -332,6 +333,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn by_path(data: &Path) -> Result<Vec<Temp>, (Raise, String)> {
         let mut args = Map::new();
         args.insert(

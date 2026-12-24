@@ -309,8 +309,8 @@ async fn delegate(
 }
 
 /// A target persona's conversation opened for one unattended turn.
-pub(crate) struct Turn<'a> {
-    pub service: &'a withnav_harness::session::Service,
+pub(crate) struct Turn {
+    pub service: withnav_harness::session::Service,
     pub id: SessionId,
     pub target: Persona,
 }
@@ -319,26 +319,20 @@ pub(crate) struct Turn<'a> {
 /// (its root, model, definition), and marks it unattended before its first turn: from its first
 /// call on, the gate checks it as a service nobody attends. The error is a stable code and the
 /// reason.
-pub(crate) async fn open_turn<'a>(
-    host: &'a HostCore,
+pub(crate) async fn open_turn(
+    host: &HostCore,
     target: &Persona,
-) -> Result<Turn<'a>, (&'static str, String)> {
-    let (Some(service), Some(root), Some(files)) = (
-        host.services.get(target),
-        host.roots.get(target),
-        host.files.get(target),
-    ) else {
+) -> Result<Turn, (&'static str, String)> {
+    let (Some(service), Some(root), Some(files)) =
+        (host.service(target), host.root(target), host.files(target))
+    else {
         return Err((
             "not_served",
-            format!(
-                "{} is not running in Bosco: a persona added since it started is served \
-                 after the next restart",
-                target.id()
-            ),
+            format!("{} is not running in Bosco", target.id()),
         ));
     };
     let id = service
-        .create_session_as(root, host.model.as_deref(), false, Some(target.id()))
+        .create_session_as(&root, host.model.as_deref(), false, Some(target.id()))
         .await
         .map_err(|error| ("unavailable", format!("{}: {error}", target.id())))?;
     files.mark_unattended(&id.to_string());
@@ -364,11 +358,11 @@ pub(crate) enum OpenTaskError {
 /// never drop it midway through setup. A conversation not opened within [`LEASE_MARGIN`]
 /// yields [`OpenTaskError::TimedOut`] and a session that appears after the deadline is closed
 /// without receiving a prompt.
-pub(crate) async fn open_task_turn<'a>(
-    host: &'a Arc<HostCore>,
+pub(crate) async fn open_task_turn(
+    host: &Arc<HostCore>,
     target: &Persona,
     cancel: &CancellationToken,
-) -> Result<Turn<'a>, OpenTaskError> {
+) -> Result<Turn, OpenTaskError> {
     if cancel.is_cancelled() {
         return Err(OpenTaskError::Cancelled);
     }
@@ -380,8 +374,8 @@ pub(crate) async fn open_task_turn<'a>(
             .map(|turn| (turn.service.clone(), turn.id))
     });
     match tokio::time::timeout(LEASE_MARGIN, &mut opening).await {
-        Ok(Ok(Ok((_, id)))) => Ok(Turn {
-            service: &host.services[target],
+        Ok(Ok(Ok((service, id)))) => Ok(Turn {
+            service,
             id,
             target: target.clone(),
         }),
@@ -511,7 +505,7 @@ pub(crate) async fn run_owner_task(
 pub(crate) async fn track_attempt(
     host: &HostCore,
     engine: &Engine,
-    turn: &Turn<'_>,
+    turn: &Turn,
     task: &str,
     lock: &str,
     generation: u64,
@@ -522,12 +516,9 @@ pub(crate) async fn track_attempt(
         .await
     {
         Ok(true) => {
-            host.files[&turn.target].track_attempt(
-                session,
-                engine.clone(),
-                task.into(),
-                generation,
-            );
+            host.files(&turn.target)
+                .expect("a served persona")
+                .track_attempt(session, engine.clone(), task.into(), generation);
             true
         }
         result => {
@@ -553,7 +544,7 @@ pub(crate) fn attempt_open_failed(evidence: Vec<String>) -> DelegationEnd {
 /// turn that stops on a card, fails or is cancelled has its conversation stopped: nothing is
 /// left waiting on the owner or running past this call, and nothing answers the card.
 pub(crate) async fn run_turn(
-    turn: &Turn<'_>,
+    turn: &Turn,
     source: &str,
     prompt: &str,
     cancel: &CancellationToken,
@@ -563,7 +554,7 @@ pub(crate) async fn run_turn(
 }
 
 async fn run_turn_inner(
-    turn: &Turn<'_>,
+    turn: &Turn,
     source: &str,
     prompt: &str,
     cancel: &CancellationToken,
@@ -576,7 +567,7 @@ async fn run_turn_inner(
             (None, true, false)
         } else {
             let run = crate::host::send_and_wait_owner_task(
-                turn.service,
+                &turn.service,
                 turn.id,
                 source,
                 prompt,
@@ -601,7 +592,7 @@ async fn run_turn_inner(
         (
             tokio::select! {
                 () = cancel.cancelled() => None,
-                end = crate::host::send_and_wait(turn.service, turn.id, source, prompt, TURN_TIMEOUT) => Some(end),
+                end = crate::host::send_and_wait(&turn.service, turn.id, source, prompt, TURN_TIMEOUT) => Some(end),
             },
             false,
             false,

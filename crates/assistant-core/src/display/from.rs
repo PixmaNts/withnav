@@ -7,7 +7,7 @@
 //! one the reader can find in the source.
 
 use super::limits as max;
-use super::words::hidden;
+use super::words::{CARRIED, OWN_READS, field_name, hidden};
 use assistant_api::display::Display;
 use assistant_api::web::Diagnostic;
 use serde_json::{Map, Value, json};
@@ -675,7 +675,9 @@ pub fn values_only(authored: &Value) -> Option<(Value, Vec<String>)> {
             }
             continue;
         };
-        let title = super::tool_name(tool_of(from.get("read")?.as_str()?));
+        let tool = tool_of(from.get("read")?.as_str()?);
+        let own = OWN_READS.contains(&tool);
+        let title = super::tool_name(tool);
         if !titles.contains(&title) {
             titles.push(title);
         }
@@ -684,10 +686,9 @@ pub fn values_only(authored: &Value) -> Option<(Value, Vec<String>)> {
         measured(&mut from, &mut gone);
         let mut bare = json!({"type": block["type"]});
         let rows = from.get("rows").and_then(Value::as_str).unwrap_or_default();
-        let marked = rows.split('.').any(|name| name == QUOTED);
         let names = |name: &str| {
             let paths = from.get(name).and_then(Value::as_array)?;
-            Some(named(paths, marked))
+            Some(named(paths, rows, own))
         };
         match block["type"].as_str()? {
             "list" => {
@@ -699,7 +700,8 @@ pub fn values_only(authored: &Value) -> Option<(Value, Vec<String>)> {
                 } else {
                     // Its entries name themselves, and nothing says of what.
                     let paths = ["title", "value"].map(|name| from.get(name).cloned());
-                    let names = named(&paths.into_iter().flatten().collect::<Vec<_>>(), marked);
+                    let paths: Vec<Value> = paths.into_iter().flatten().collect();
+                    let names = named(&paths, rows, own);
                     let mut label = names.first()?.clone();
                     if let Some(value) = names.get(1) {
                         label = format!("{label}, {value}");
@@ -769,32 +771,44 @@ fn relabel(parts: &Value, field: &str, names: &[String], gone: &mut Vec<String>)
         .collect()
 }
 
-/// What the data calls the value at each path: its field, with the fields around it where two
-/// would read the same (« Paid › sum »). A name that is more than an identifier is a text of its
-/// source, quoted like any other; so is any name behind [`QUOTED`], which names nothing itself.
-/// `marked`: the paths start behind it.
-fn named(paths: &[Value], marked: bool) -> Vec<String> {
-    let parts: Vec<Vec<(&str, bool)>> = paths
+/// What the data calls the value at each path, in French for a field of Bosco's own
+/// reads (`own`): its field, with the fields around it where two would read the same
+/// (« Paid › sum »). A name that is more than an identifier is a text of its source, quoted like
+/// any other; so is any name behind [`QUOTED`], which names nothing itself.
+/// `rows`: where the paths start.
+fn named(paths: &[Value], rows: &str, own: bool) -> Vec<String> {
+    let marked = rows.split('.').any(|name| name == QUOTED);
+    // The first `result` is the envelope of an engine read, not something it carries.
+    let carried = |path: &str| {
+        let mut names = path.split('.').filter(|name| !name.is_empty()).peekable();
+        names.next_if_eq(&"result");
+        names.any(|name| CARRIED.contains(&name))
+    };
+    let parts: Vec<Vec<(&str, bool, Option<&str>)>> = paths
         .iter()
         .map(|path| {
             let path = path.as_str().unwrap_or_default();
             let mut outside = marked;
+            let mut before = rows.to_owned();
             path.split('.')
                 .filter(|name| !name.is_empty())
                 .filter_map(|name| {
                     outside |= name == QUOTED;
-                    (name != QUOTED).then_some((name, outside))
+                    let french = field_name(name).filter(|_| own && !carried(&before));
+                    before = format!("{before}.{name}");
+                    (name != QUOTED).then_some((name, outside, french))
                 })
                 .collect()
         })
         .collect();
-    let name = |parts: &[(&str, bool)], depth: usize| {
+    let name = |parts: &[(&str, bool, Option<&str>)], depth: usize| {
         let last = &parts[parts.len().saturating_sub(depth)..];
         let words: Vec<String> = last
             .iter()
-            .map(|(part, outside)| match *part {
+            .map(|(part, outside, french)| match *part {
                 KEY => "nom".to_owned(),
                 VALUE => "valeur".to_owned(),
+                _ if !outside && french.is_some() => french.unwrap_or_default().to_owned(),
                 part if !outside
                     && part
                         .chars()
@@ -819,7 +833,7 @@ fn named(paths: &[Value], marked: bool) -> Vec<String> {
         // A place in a list names nothing by itself.
         let places = parts
             .iter()
-            .any(|p| p.last().is_some_and(|(p, _)| p.parse::<usize>().is_ok()));
+            .any(|p| p.last().is_some_and(|(p, ..)| p.parse::<usize>().is_ok()));
         if apart.len() == names.len() && !(places && depth == 1 && deepest > 1) {
             break;
         }

@@ -1640,7 +1640,7 @@ async fn settings_round_trip_writes_bosco_json_without_creating_telegram_json() 
         first["auto_tasks"],
         json!({"per_persona": 1, "total": 4, "per_hour": 6})
     );
-    assert_eq!(first["applies"], json!("restart"));
+    assert_eq!(first["applies"], json!("now"));
 
     let saved = home
         .owner(
@@ -1661,7 +1661,7 @@ async fn settings_round_trip_writes_bosco_json_without_creating_telegram_json() 
         saved["auto_tasks"],
         json!({"per_persona": 2, "total": 5, "per_hour": 9})
     );
-    assert_eq!(saved["applies"], json!("restart"));
+    assert_eq!(saved["applies"], json!("now"));
     let new_revision = saved["revision"].as_str().unwrap().to_owned();
     assert_ne!(new_revision, revision);
     assert!(
@@ -1763,7 +1763,7 @@ async fn settings_update_telegram_json_and_bosco_json_preserving_other_fields() 
             "digest_at": null
         })
     );
-    assert_eq!(saved["applies"], json!("restart"));
+    assert_eq!(saved["applies"], json!("now"));
     let telegram: Value = serde_json::from_slice(
         &std::fs::read(home.dirs().config_dir.join("telegram.json")).unwrap(),
     )
@@ -2425,7 +2425,7 @@ async fn conversation_settings_default_to_the_harness_values() {
         json!({"review": "on", "compaction_writer": "metacognition", "chunk_tokens": 64000})
     );
     assert_eq!(state["metacognition_assigned"], false);
-    assert_eq!(state["applies"], "new_conversations");
+    assert_eq!(state["applies"], "next_message");
     assert_eq!(
         home.bearer("GET", CONVERSATIONS, None).await.status(),
         StatusCode::FORBIDDEN

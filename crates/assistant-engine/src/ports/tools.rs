@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use assistant_core::n0::{schema, value};
 use serde_json::{Map, Value};
 
 use super::actuator::{Actuator, ActuatorFuture, EffectOutcome};
@@ -24,6 +25,9 @@ pub struct ToolRequest {
     pub requester: String,
     pub server: String,
     pub name: String,
+    /// For an extension's tool, the `tool` object of the step the owner approved: what it may do,
+    /// what each value it gives means and what it keeps of the answer.
+    pub step: Option<Value>,
     pub arguments: Map<String, Value>,
     /// How long the call may take; the host gives up after it.
     pub timeout: Duration,
@@ -66,6 +70,9 @@ pub enum ToolFailure {
     Invalid(String),
     /// The server refused the request with this JSON-RPC error code.
     Rejected(i32),
+    /// An extension no longer offers its tool as the step was written for it. Why, in the owner's
+    /// words; nothing was read nor written.
+    Unfit(String),
 }
 
 /// A tool as the host describes it now to a persona allowed to call it.
@@ -73,6 +80,24 @@ pub enum ToolFailure {
 pub struct ToolDescription {
     /// The input schema the server advertises, when it does.
     pub input_schema: Option<Value>,
+}
+
+/// The declared fields of `structured`, projected recursively onto each field's declared type
+/// and nothing else; `None` when one is missing or of another type, or when the projected result
+/// takes more than `max_bytes` serialised. Decoding then encoding back drops undeclared
+/// properties at every depth before the size is measured, so outside text keeps only what the
+/// definition declared.
+pub fn declared_result(structured: &Value, declared: &Value, max_bytes: usize) -> Option<Value> {
+    let fields = declared.as_object()?;
+    let mut kept = Map::new();
+    for (name, field) in fields {
+        let value = structured.get(name)?;
+        let ty = schema::from_schema(field).ok()?;
+        let projected = value::Value::from_json(value, &ty).ok()?.to_json().ok()?;
+        kept.insert(name.clone(), projected);
+    }
+    let kept = Value::Object(kept);
+    (kept.to_string().len() <= max_bytes).then_some(kept)
 }
 
 /// The host's tools. `describe` is read while a definition is checked (proposal and
@@ -83,6 +108,18 @@ pub trait PersonaTools:
     /// `persona`'s tool `name` on `server`, if exactly one admitted tool is it and the persona
     /// is granted it now.
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription>;
+
+    /// Whether the tool is known to change nothing: what a card says of it otherwise is that it
+    /// may act outside.
+    fn only_reads(&self, _persona: &str, _server: &str, _name: &str) -> bool {
+        false
+    }
+
+    /// Why the `tool` object of a step that calls an extension cannot run as it is written, in the
+    /// owner's words; `None` when it can, and for any other tool.
+    fn unfit(&self, _tool: &Value) -> Option<String> {
+        None
+    }
 
     /// The same call as [`Actuator::perform`], under the same checks, read as text.
     fn perform_text(

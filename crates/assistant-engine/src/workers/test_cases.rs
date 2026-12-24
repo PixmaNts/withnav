@@ -245,6 +245,15 @@ fn when(fits: bool, reason: &'static str) -> Result<(), &'static str> {
 /// the run as failed, which a test would read as a bug in the workflow instead of in the case.
 fn fixture_need(step: &Value) -> Result<Option<Shaped>, ()> {
     if step.get("ask").is_some() {
+        if step.pointer("/ask/choose").is_some() {
+            // Whether the number is in the list is known once the list is computed.
+            return Ok(Some(|_, fixture| {
+                when(
+                    fixture.is_null() || fixture.is_u64(),
+                    "a list to choose from takes the number of an item, or null",
+                )
+            }));
+        }
         Ok(Some(|step, fixture| {
             let Some(choice) = fixture.as_str() else {
                 return when(
@@ -690,7 +699,10 @@ pub(crate) async fn run_cases(
                     .fixtures
                     .iter()
                     .filter(|(step, _)| is_step(definition, step, "ask"))
-                    .map(|(step, answer)| (step.clone(), answer.as_str().map(str::to_owned)))
+                    .map(|(step, answer)| {
+                        let number = answer.as_u64().map(|number| number.to_string());
+                        (step.clone(), answer.as_str().map(str::to_owned).or(number))
+                    })
                     .collect(),
                 calls: case
                     .fixtures
@@ -698,6 +710,7 @@ pub(crate) async fn run_cases(
                     .filter(|(step, _)| is_step(definition, step, "call"))
                     .map(|(step, outputs)| (step.clone(), outputs.clone()))
                     .collect(),
+                stops_at_lists: false,
             })),
         };
         let driven = drive::simulated_drive(&store, claimed, clock, ports, rules, &hook).await?;
@@ -707,6 +720,18 @@ pub(crate) async fn run_cases(
             .replay_run_snapshot(run_id)?
             .ok_or_else(|| EngineError::Store("a test-case run could not be read back".into()))?;
         reports.push(match driven {
+            ReplayDriven::Finished
+                if run.failure_cause.as_deref() == Some(crate::workers::choose::UNLISTED) =>
+            {
+                let step = run.next_node.clone().unwrap_or_default();
+                let found = vec![mismatch(
+                    "fixture_invalid",
+                    format!("fixtures/{step}"),
+                    "the number is not one of the items of the list".into(),
+                    None,
+                )];
+                report(index, case, TestVerdict::Fail, None, trace, found, None)
+            }
             ReplayDriven::Finished => {
                 let tasks = store.replay_created_tasks()?;
                 let mismatches = check(case, &run, &tasks);

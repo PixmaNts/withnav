@@ -928,15 +928,21 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   their files written from `assets/personas` when absent) and every other `<id>.md` the owner
   added (`Persona::Custom`, id checked by `Persona::custom`). Anything iterating personas reads the
   roster, never `CONVERSATIONAL` (the built-ins alone); the Coordinator's privileges are checked
-  with `Persona::is_coordinator`. An added persona runs from the next start.
+  with `Persona::is_coordinator`. An added persona is served as soon as its file is written.
 
 - A conversational persona's definition is its `.md` file, read by `personas.rs`
   (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
   routes in `web/persona_definition.rs`) writes that file and installs the result through
   `PersonaHost`'s shared state: `LiveRoster` for the gates and
-  `withnav_harness::session::Service::replace_composition` for the persona's next sessions. A
-  running session keeps the composition it was built with. Anything a persona service builds once
-  (MCP servers, root, engine hook) is reported as waiting for a restart, never swapped live.
+  `withnav_harness::session::Service::replace_composition` for its sessions. Nothing the owner
+  changes waits for a restart: `HostCore::put_in_service` stages the persona's MCP servers beside
+  those in service (`McpManager::stage`/`install`: unchanged connections kept, a change that does
+  not start leaves the former one, a replaced one closed once nothing holds its tools), and an open
+  root session takes the composition up when its next message arrives while nothing is pending
+  (`bus/runtime/recompose.rs`, `session/recompose.rs`), keeping its history and a model it chose. A
+  moved root carries its conversations with it (`Service::move_workspace`). The map of served
+  personas (`HostCore::running`) is a leaf lock. What only a start reads (public address, trusted proxies) is applied by `restart.rs` (`/api/v1/admin/restart`): the server stops
+  and the process runs its own command again, under the same process id.
   An MCP server granted whole (`mcp_servers`) is admitted with `ToolScope::add_configured`, bounded
   by `ToolCeiling::OnlyWithServers` and checked by the gate through `PersonaGrants::whole_servers`;
   a server granted by name keeps exact names. What declared servers offer is read for the owner
@@ -979,8 +985,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - Creating, pausing, renaming and deleting a persona: `persona_lifecycle.rs` over the engine's
   `engine/persona.rs`; `persona_erase.rs` is the only code that removes a persona's files. A pause
-  holds what the persona would start; a deletion is agreed to on an exact list, then finished at
-  the next start, once its conversation database is closed (`docs/adr/0036-persona-lifecycle.md`).
+  holds what the persona would start; a deletion is agreed to on an exact list, the persona's
+  service is closed and its data erased at once; one cut short is finished by the next start
+  (`docs/adr/0036-persona-lifecycle.md`).
 
 - `store/cancel.rs` is the only code that ends a run early: the owner's cancellation of one run, and
   the retirement of its workflow. A run somebody executes is asked to stop, never ended under it.
@@ -1000,7 +1007,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
   `reach.rs` the requests, `given.rs` the owner's files, `handover.rs` a file that is no text handed to an MCP tool (Bosco reads no format), `check.rs` and `story.rs` the checks and the tests,
   `proposal.rs` and `total.rs` a draft's card, `changes.rs` what an answer does to the data, read by
-  comparing two files, `approval.rs` what follows an answer, `tools.rs` the
+  comparing two files, `approval.rs` what follows an answer, `aside.rs` the data set aside and its return, `tools.rs` the
   Coordinator's tools). An approval crosses the two through
   `ports/extensions.rs`: the host prepares the next data file on a copy, the host
   writes down what it will do (`approval::Unfinished`), the engine records the answer, the host puts the file
@@ -1009,6 +1016,31 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
+
+- MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
+  (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at
+  each call, a written `deny` or `ask` rule or a protected target refuses, and the refusal is a result the
+  model reads. The call goes through `Service::call_mcp_consented`, recorded like any call of the step, so
+  an interrupted one is never repeated.
+- A start by hand (`store/hand_start.rs`) is an event of the workflow's own clock under an id no occurrence
+  has, so the schedule neither counts it nor moves; its limits are checked in the admission's transaction.
+- A persona step's `result` is read by `workers/answer.rs`; the turn asks again through the call observer.
+- A drain drives up to four runs at once (`workers/drive.rs`); a workflow keeps one at a time, in order.
+  At start, the claims the database held when it was opened are taken back at once: it is locked to one
+  process.
+- A workflow on an extension: a `tool` step whose server is `extension:<id>` (`assistant-core`
+  `extension/workflow.rs`: the manifest's `workflow = "read"|"write"`, the refusal of any outside reach,
+  and `fit`, whether a step still matches). The host runs it (`extensions/workflows.rs`) with no outside
+  at all; a write keeps the engine's effect name in the same transaction, so a step made again after a
+  stop writes nothing more. The engine asks `PersonaTools::unfit` before a run and before each call, and
+  ends a run that no longer fits without counting it against the workflow.
+- A button that acts outside: `press.rs` is one press, `acting.rs` the gate every request that acts
+  goes through (`Act::leave`: one per press, the owner's agreement to the exact content or his standing
+  word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record
+  and the standing words are the engine's (`store/extension_actions.rs`, migration 36), outside the
+  extension's data, which is in one transaction during the call and can be brought back to an earlier
+  day. Questions are held in memory. An approval of a version and a restored home forget the standing
+  words. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
 - Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
   functions, the model step and its closed form). The clock is the missions': the transaction that records
@@ -1024,6 +1056,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   tied to the version and the installation (`_bosco_install`) it began with: another one in service ends it
   without `after`. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
+- A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): kept in the
+  extension's file (`_bosco_message`; `_bosco_said`, the identities: words and collections published) in
+  the publication's transaction, both Bosco's records that data brought back does not roll back, then handed to
+  `engine.db` (`extension_message`, migration 37) under its key, again after a stop. The page reads it with
+  the reminders' notices; `telegram/messages.rs` sends it, marked before it leaves, within the hourly budget
+  of the automatic messages (never its last place) and 2 per extension, outside the quiet hours; the claim
+  checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
 - A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
   before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
   that builds a host itself keeps the four.
@@ -1039,12 +1078,16 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   holds a run's content must be added to it, and to the rows its ADR says are kept
   (`docs/adr/0035-run-retention.md`).
 
+- An `ask` step offers fixed `options` or `choose`s one item of a list the run computed
+  (`workers/choose.rs`: 20 items at most, never cut; items and what is shown of them are frozen in
+  the card's request, and the item later steps read comes from there).
 - The rights approved workflow versions hold live in `store/grants.rs` (read, withdrawn and
   brought back there only); the "Always" rules live in the harness's permission database.
   `web/rights.rs` shows both.
 
 - A workflow's `tool` step reaches MCP servers and the granted native tools through
   `persona_tools.rs`, on a written `allow` rule only, since nobody is there to answer. A `fetch`
+  listed in an `agent` step needs no rule for a public address: the approved version is the consent. A `fetch`
   nobody watches is judged at every hop on the address it connects to
   (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
   host. Text that came from outside keeps its mark through `assistant-core`'s
@@ -1115,7 +1158,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
   `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `PersonaHooks`,
   they read `HostCore` through a weak reference filled once the host is built, and reuse the
-  editor's model precedence, pending-restart rule and MCP catalogue, the services' MCP status and
+  editor's model precedence and MCP catalogue, the services' MCP status and
   `withnav_session_http::catalog::list_models`. A new question about the host is a field there,
   never a second store.
 
@@ -1147,6 +1190,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   failed, waiting on the engine's clock (`Engine::wait_for_missions`). The Coordinator's
   `mission_draft` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group `missions`)
   only call `Engine::check_mission` and `Engine::missions`: the owner's route alone creates one.
+
+- Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
+  (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
+  read six documents (settings, time zone, conversations, retention, backups, memory), listing
+  every value that may leave, and check changes with the saves' own validation, writing nothing.
+  The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
+  the revision the draft was made on.
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

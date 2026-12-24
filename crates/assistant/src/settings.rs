@@ -19,9 +19,10 @@ use crate::dirs::{AutoTaskSettings, SETTINGS_FILE, parse_auto_tasks};
 use crate::public_access::{Network, PublicAccess, parse_origin};
 use crate::telegram::{self, CONFIG_FILE};
 
-/// The settings are read by the Telegram channel and the automatic-task loop at start: a save
-/// applies at the next start.
+/// The public address and the trusted proxies are bound at start: a save applies at the next.
 pub const APPLIES_RESTART: &str = "restart";
+/// A save is in effect once written.
+const APPLIES_NOW: &str = "now";
 
 /// The `bosco.json` key that turns authentication off. Written by hand only: no route of the
 /// page reads or changes it.
@@ -219,6 +220,23 @@ pub fn write_backups(
     config_dir: &Path,
     request: &AdminAutomaticBackupsWrite,
 ) -> Result<BackupsWriteOutcome, String> {
+    let settings = match check_backups(request) {
+        Ok(settings) => settings,
+        Err(errors) => return Ok(BackupsWriteOutcome::Refused(errors)),
+    };
+    let value = (settings != BackupSettings::default()).then(|| serde_json::json!(settings));
+    Ok(
+        match write_key(config_dir, &request.revision, BACKUPS, value)? {
+            Some(current) => BackupsWriteOutcome::Stale { current },
+            None => BackupsWriteOutcome::Applied,
+        },
+    )
+}
+
+/// The settings a write asks for, or every value it would refuse.
+pub(crate) fn check_backups(
+    request: &AdminAutomaticBackupsWrite,
+) -> Result<BackupSettings, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     if let Err(message) = telegram::check_hh_mm("at", &request.at) {
         errors.push(diagnostic("/at", message));
@@ -233,20 +251,13 @@ pub fn write_backups(
         ));
     }
     let Some(keep) = keep.filter(|_| errors.is_empty()) else {
-        return Ok(BackupsWriteOutcome::Refused(errors));
+        return Err(errors);
     };
-    let settings = BackupSettings {
+    Ok(BackupSettings {
         enabled: request.enabled,
         at: request.at.clone(),
         keep,
-    };
-    let value = (settings != BackupSettings::default()).then(|| serde_json::json!(settings));
-    Ok(
-        match write_key(config_dir, &request.revision, BACKUPS, value)? {
-            Some(current) => BackupsWriteOutcome::Stale { current },
-            None => BackupsWriteOutcome::Applied,
-        },
-    )
+    })
 }
 
 /// The `bosco.json` key holding the memory's switches, there only while a value differs from its
@@ -493,7 +504,7 @@ pub fn read(config_dir: &Path) -> Result<AdminSettingsState, String> {
         revision,
         telegram,
         auto_tasks: wire_auto(auto_tasks),
-        applies: APPLIES_RESTART.to_owned(),
+        applies: APPLIES_NOW.to_owned(),
     })
 }
 
@@ -560,13 +571,12 @@ pub fn write(
         revision,
         telegram,
         auto_tasks: wire_auto(auto_tasks),
-        applies: APPLIES_RESTART.to_owned(),
+        applies: APPLIES_NOW.to_owned(),
     }))
 }
 
-/// Each session reads these keys of `config.json` when it starts: a save applies to the
-/// conversations opened or resumed afterwards, without a restart.
-const APPLIES_NEW_CONVERSATIONS: &str = "new_conversations";
+/// A save applies to new conversations and, from their next message, to the open ones.
+const APPLIES_NEXT_MESSAGE: &str = "next_message";
 
 /// The lowest summary chunk the page writes, in tokens (bytes / 4). A chunk must hold at least
 /// one call with its whole result, and one tool result is bounded at 64 KiB, so 16 384 tokens,
@@ -646,7 +656,7 @@ fn conversation_state(settings: &Settings, revision: String) -> AdminConversatio
             .collect(),
         problems,
         metacognition_assigned: settings.get_dotted("layers.metacognition").is_some(),
-        applies: APPLIES_NEW_CONVERSATIONS.to_owned(),
+        applies: APPLIES_NEXT_MESSAGE.to_owned(),
     }
 }
 
@@ -654,6 +664,49 @@ fn conversation_state(settings: &Settings, revision: String) -> AdminConversatio
 pub fn read_conversations(config_dir: &Path) -> Result<AdminConversationSettings, SettingsError> {
     let (settings, revision) = withnav_harness::settings::load_with_revision(config_dir)?;
     Ok(conversation_state(&settings, revision))
+}
+
+/// Sets the three values of `request` in `settings`, or says every one the save refuses.
+fn set_conversations(
+    settings: &mut Settings,
+    request: &AdminConversationWrite,
+) -> Result<(), Vec<Diagnostic>> {
+    let held = conversation_values(settings).0;
+    // A lower value already in the file is carried over unchanged by a save of the others.
+    if let Some(chunk) = request.chunk_tokens
+        && chunk < CHUNK_TOKENS_FLOOR
+        && !(chunk == held.chunk_tokens && chunk > 0)
+    {
+        return Err(vec![diagnostic(
+            "/chunk_tokens",
+            format!("compaction.chunk_tokens must be at least {CHUNK_TOKENS_FLOOR}"),
+        )]);
+    }
+    for (name, key) in CONVERSATION_KEYS {
+        let value = match name {
+            "review" => serde_json::json!(request.review),
+            "compaction_writer" => serde_json::json!(request.compaction_writer),
+            _ => serde_json::json!(request.chunk_tokens),
+        };
+        settings.set_dotted(key, value);
+    }
+    let problems = conversation_values(settings).1;
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// Every value of `request` the save would refuse, writing nothing.
+pub(crate) fn check_conversations(
+    config_dir: &Path,
+    request: &AdminConversationWrite,
+) -> Result<Vec<Diagnostic>, SettingsError> {
+    let (mut settings, _) = withnav_harness::settings::load_with_revision(config_dir)?;
+    Ok(set_conversations(&mut settings, request)
+        .err()
+        .unwrap_or_default())
 }
 
 /// Writes the three settings at the revision read, under the lock every writer of `config.json`
@@ -666,30 +719,9 @@ pub fn write_conversations(
         if request.revision != revision {
             return Err(ConversationWriteError::Stale(revision.to_owned()));
         }
-        let held = conversation_values(settings).0;
-        let before = held.review;
-        // A lower value already in the file is carried over unchanged by a save of the others.
-        if let Some(chunk) = request.chunk_tokens
-            && chunk < CHUNK_TOKENS_FLOOR
-            && !(chunk == held.chunk_tokens && chunk > 0)
-        {
-            return Err(ConversationWriteError::Refused(vec![diagnostic(
-                "/chunk_tokens",
-                format!("compaction.chunk_tokens must be at least {CHUNK_TOKENS_FLOOR}"),
-            )]));
-        }
-        for (name, key) in CONVERSATION_KEYS {
-            let value = match name {
-                "review" => serde_json::json!(request.review),
-                "compaction_writer" => serde_json::json!(request.compaction_writer),
-                _ => serde_json::json!(request.chunk_tokens),
-            };
-            settings.set_dotted(key, value);
-        }
-        let (after, problems) = conversation_values(settings);
-        if !problems.is_empty() {
-            return Err(ConversationWriteError::Refused(problems));
-        }
+        let before = conversation_values(settings).0.review;
+        set_conversations(settings, request).map_err(ConversationWriteError::Refused)?;
+        let (after, _) = conversation_values(settings);
         // `on` lets a model allow a call the owner would have been asked about; `off` drops the
         // second opinion altogether. `shadow` never answers a question.
         if after.review != before && after.review != "shadow" && !request.confirm_review {
@@ -706,7 +738,7 @@ pub fn write_conversations(
     })
 }
 
-fn validate_telegram(
+pub(crate) fn validate_telegram(
     settings: &AdminTelegramSettings,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<AdminTelegramSettings> {
@@ -758,7 +790,7 @@ fn validate_telegram(
     })
 }
 
-fn validate_auto_tasks(
+pub(crate) fn validate_auto_tasks(
     settings: &AdminAutoTaskSettings,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<AutoTaskSettings> {
@@ -897,7 +929,7 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn diagnostic(path: &str, message: impl Into<String>) -> Diagnostic {
+pub(crate) fn diagnostic(path: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
         code: "invalid".to_owned(),
         path: path.to_owned(),

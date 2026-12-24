@@ -129,9 +129,9 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
     <form aria-labelledby={`${at}-title`} onSubmit={(ev) => void submit(ev)} className="flex min-w-0 max-w-3xl flex-1 flex-col gap-4 px-7 pt-6 pb-12 @max-[40rem]:px-4">
       <div>
         <h1 id={`${at}-title`} className="m-0 font-heading text-title font-semibold tracking-tight">Créer un persona</h1>
-        <p className="m-0 mt-1 text-muted-foreground">Il sera servi au prochain démarrage de Bosco ; ses droits se règlent ensuite sur sa page. Vous pouvez aussi demander un brouillon au Coordinateur.</p>
+        <p className="m-0 mt-1 text-muted-foreground">Il est servi aussitôt ; ses droits se règlent ensuite sur sa page. Vous pouvez aussi demander un brouillon au Coordinateur.</p>
       </div>
-      {created && <p role="status" className="m-0 rounded-lg bg-tint px-3 py-2 text-accent-text">« {created} » est créé. Il apparaîtra ici après le prochain démarrage de Bosco.</p>}
+      {created && <p role="status" className="m-0 rounded-lg bg-tint px-3 py-2 text-accent-text">« {created} » est créé.</p>}
       <Field className="max-w-md">
         <FieldLabel htmlFor={`${at}-source`}>Partir de</FieldLabel>
         <NativeSelect id={`${at}-source`} className="w-full" value={source} onChange={(ev) => setSource(ev.currentTarget.value)}>

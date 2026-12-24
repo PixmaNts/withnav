@@ -67,8 +67,8 @@ pub struct Confinement {
     /// The sessions of an owner's service that run unattended all the same: a turn another
     /// persona delegated ([`crate::delegation`]). Kept for the process's life, so a delegated
     /// conversation never gains the owner's presence later.
-    unattended: std::sync::RwLock<BTreeSet<String>>,
-    attempts: std::sync::RwLock<BTreeMap<String, Attempt>>,
+    unattended: Arc<std::sync::RwLock<BTreeSet<String>>>,
+    attempts: Arc<std::sync::RwLock<BTreeMap<String, Attempt>>>,
 }
 
 #[derive(Clone)]
@@ -169,8 +169,8 @@ impl Confinement {
             canonical_root,
             protected: spellings,
             presence,
-            unattended: std::sync::RwLock::default(),
-            attempts: std::sync::RwLock::default(),
+            unattended: Default::default(),
+            attempts: Default::default(),
         })
     }
 
@@ -200,6 +200,13 @@ impl Confinement {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session.to_owned());
+    }
+
+    /// Shares what `former` knows of its sessions: the persona's folder moved, and a delegated
+    /// conversation stays unattended, a task turn bound to its lock.
+    pub(crate) fn keep_sessions_of(&mut self, former: &Confinement) {
+        self.unattended = Arc::clone(&former.unattended);
+        self.attempts = Arc::clone(&former.attempts);
     }
 
     /// The root the persona works in, resolved.
@@ -579,6 +586,7 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
         || crate::memory_tool::TOOLS.contains(&query.tool)
         || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)
+        || crate::settings_tools::TOOLS.contains(&query.tool)
     {
         // A shell or a fetch reaches past the persona's files, a delegation starts another
         // persona's turn, a drawing is for his eyes: only in the owner's own conversation. There the harness's permission
@@ -653,7 +661,8 @@ mod tests {
             for name in roster.granted(&persona) {
                 // Without a folder nobody attends either: a drawing is for the owner's eyes.
                 let runs = !FILE_TOOLS.contains(&name.as_str())
-                    && !crate::displays::tool::TOOLS.contains(&name.as_str());
+                    && !crate::displays::tool::TOOLS.contains(&name.as_str())
+                    && !crate::settings_tools::TOOLS.contains(&name.as_str());
                 assert_eq!(
                     check(&gate, &name) == GateVerdict::Run,
                     runs,
@@ -1240,5 +1249,64 @@ mod tests {
                 "{tool} yielded to an absent owner"
             );
         }
+    }
+
+    // Given an owner's host where a session is marked unattended (a delegated, task or
+    //   mission turn)
+    // When the gate is asked about the settings tools there, then in his own conversation
+    // Then a Coordinator holding them is refused unattended and allowed with him
+    #[test]
+    fn the_settings_tools_run_only_in_the_owners_own_conversation() {
+        let p = place();
+        let files = Arc::new(
+            Confinement::new(&p.root, std::slice::from_ref(&p.config), Presence::Owner).unwrap(),
+        );
+        let gate = GrantGate::persona(
+            Persona::Coordinator,
+            Arc::new(crate::personas::Roster::builtin()),
+            Some(Arc::clone(&files)),
+        );
+        files.mark_unattended("delegated");
+        for tool in crate::settings_tools::TOOLS {
+            let check = |session: &str| {
+                gate.check(&GateQuery {
+                    session,
+                    agent: None,
+                    point: GatePoint::Dispatch,
+                    call_id: Some("call"),
+                    tool,
+                    args: &json!({}),
+                    target: None,
+                })
+            };
+            assert!(
+                matches!(check("delegated"), GateVerdict::Refuse(reason) if reason.contains("own conversations")),
+                "{tool}"
+            );
+            assert_eq!(check("own"), GateVerdict::Run, "{tool}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod moved_tests {
+    use super::*;
+
+    // Given a delegated conversation of a persona
+    // When its folder moves
+    // Then the conversation is still unattended under the new folder, marks made later included
+    #[test]
+    fn a_moved_folder_keeps_which_conversations_nobody_attends() {
+        let dir = tempfile::tempdir().unwrap();
+        let former = Confinement::new(dir.path(), &[], Presence::Owner).unwrap();
+        former.mark_unattended("delegated");
+        let other = tempfile::tempdir().unwrap();
+        let mut moved = Confinement::new(other.path(), &[], Presence::Owner).unwrap();
+        moved.keep_sessions_of(&former);
+        former.mark_unattended("later");
+        for session in ["delegated", "later"] {
+            assert_eq!(moved.presence_in(session), Presence::Unattended);
+        }
+        assert_eq!(moved.presence_in("the owner's"), Presence::Owner);
     }
 }

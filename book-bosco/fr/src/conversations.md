@@ -8,7 +8,7 @@
 
 ## À qui parler
 
-Une nouvelle installation n’a que le Coordinateur. Les trois autres s’ajoutent dans « Personas », sous « Ajouter un persona fourni », et sont servis au prochain démarrage de Bosco.
+Une nouvelle installation n’a que le Coordinateur. Les trois autres s’ajoutent dans « Personas », sous « Ajouter un persona fourni » et sont disponibles aussitôt.
 
 | Persona | Pour quoi |
 |---|---|
@@ -40,7 +40,7 @@ On ne peut rien presser dans une réponse dessinée. Seuls les liens vers des pa
 | Façon | Ce qui change ensuite |
 |---|---|
 | « Telle quelle » | Rien. C’est une copie datée. |
-| « Recalculée » | Les chiffres, quand vous cliquez sur « Actualiser ». Aucun modèle n’est appelé. Tous les mots du modèle disparaissent, titres compris : ils parlaient des anciens chiffres. Les noms deviennent ceux des données, parfois en anglais. Une unité comme € reste, et la ligne dit que le modèle l’a donnée. |
+| « Recalculée » | Les chiffres, quand vous cliquez sur « Actualiser ». Aucun modèle n’est appelé. Tous les mots du modèle disparaissent, titres compris : ils parlaient des anciens chiffres. Les noms deviennent ceux des données : en français pour les champs de Bosco (tâches, workflows, rappels…), tels quels pour un outil extérieur, parfois en anglais. Une unité comme € reste, et la ligne dit que le modèle l’a donnée. |
 | « Redemandée » | Toute la réponse. Bosco relit, puis repose votre question au modèle, à l’heure que vous choisissez. Chaque fois prend jusqu’à cinq appels au modèle, peut-être facturés. |
 
 3. Lisez le nom proposé et changez-le si vous voulez.

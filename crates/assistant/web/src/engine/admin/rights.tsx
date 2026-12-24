@@ -3,8 +3,9 @@ import { Button } from "@/components/ui/button"
 import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import { FoldSummary, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
-import { getRights, withdrawRule, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
+import { getRights, withdrawRule, withdrawWaiver, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
 import { toolWords } from "../workflow-tool-text"
+import { agentToolWords } from "../api"
 import { dateLabel, describe } from "./shared"
 
 const ORIGIN: Record<string, string> = {
@@ -29,6 +30,11 @@ function ruleScope(rule: RuleGrant): string {
   if (rule.scope === "folder") return `toute persona travaillant dans ${rule.folder ?? "ce dossier"} (${who})`
   return who
 }
+
+/** What a standing word leaves free of an address. */
+const free = (target: string) =>
+  !target.startsWith("l’adresse ") ? ""
+    : target.includes("*") ? " Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres." : " Les paramètres après « ? » sont libres."
 
 /** How a withdrawn workflow right comes back: only by the owner's approval of a card naming it. */
 const GIVE_BACK = "Pour redonner ce droit : demandez au Coordinateur une nouvelle version du workflow (ou revenez à une ancienne sur sa page), puis approuvez une carte qui nomme ce droit. Rien d’autre ne le rend."
@@ -240,7 +246,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
               <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
                 {rights.agent_tools.map((item) => (
                   <li key={`${item.workflow}-${item.version}-${item.step}`} className="px-4 py-2.5 [overflow-wrap:anywhere]">
-                    <p className="m-0 font-medium"><a className="text-info" href={`#workflows/${encodeURIComponent(item.workflow)}`}>{item.workflow}</a>, étape {item.step} : {item.tools.join(", ")}</p>
+                    <p className="m-0 font-medium"><a className="text-info" href={`#workflows/${encodeURIComponent(item.workflow)}`}>{item.workflow}</a>, étape {item.step} : {item.tools.map(agentToolWords).join(", ")}</p>
                     <p className="m-0 text-meta text-muted-foreground">
                       {item.approved_at === undefined ? "Accordé" : `Accordé le ${when(item.approved_at)}`} avec la version {item.version}
                       {item.active ? " (active)" : " (ancienne, encore utilisée par une exécution)"}.{item.persona ? ` Persona : ${item.persona}.` : ""}{item.state === "enabled" ? "" : " Workflow inactif."}
@@ -249,6 +255,24 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
                 ))}
               </ul>
             </section>
+          )}
+          <h2 className="m-0 font-heading text-lead font-semibold">Boutons qui envoient sans demander</h2>
+          {rights.extensions.length === 0 && <p className="m-0 text-muted-foreground">Aucun : chaque bouton qui agit à l’extérieur vous demande avant d’envoyer.</p>}
+          {rights.extensions.length > 0 && (
+            <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
+              {rights.extensions.map((item) => {
+                const id = `waiver-${item.id}`
+                return (
+                  <Right key={id} {...controls(id)} confirm={() => void run(() => withdrawWaiver(item.id),
+                    // The button may hold another of these: only this destination asks again.
+                    `Droit retiré pour ${item.target} : le bouton vous demandera avant d’envoyer là.`)}
+                    label={`Retirer « Ne plus demander » au bouton ${item.button} de ${item.title} pour ${item.target}`}
+                    title={<>{item.title} : bouton « {item.button} », vers {item.target}</>}
+                    facts={<>Coché « Ne plus demander » le {when(item.granted_at)}.{free(item.target)}</>}
+                    warning={<p className="m-0">Ce bouton vous montrera de nouveau le contenu avant d’envoyer à {item.target}. Ce qui est déjà parti n’est pas annulé.</p>} />
+                )
+              })}
+            </ul>
           )}
           {withdrawn.length > 0 && (
             <details>

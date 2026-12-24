@@ -8,7 +8,6 @@ import { EngineError } from "../api"
 import { getUpdate, getUpdateStatus, installUpdate, type UpdateStatus, type UpdateView } from "../admin-api"
 import { Banner, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { dateLabel, describe } from "./shared"
-import { setHostChannel } from "../restart"
 
 /**
  * Administration › Mises à jour: the release offered with its changelog, « Installer » or « Plus tard », and the
@@ -43,7 +42,7 @@ export function useUpdateOffer(onSignedOut: () => void): { version: string | nul
   useEffect(() => {
     let live = true
     getUpdate().then(
-      (view) => { if (live) { setHostChannel(view.channel); setVersion(view.available && view.latest ? view.latest.version : null) } },
+      (view) => { if (live) { setVersion(view.available && view.latest ? view.latest.version : null) } },
       (e: unknown) => { if (live && e instanceof EngineError && e.status === 401) onSignedOut() },
     )
     return () => { live = false }
@@ -86,6 +85,11 @@ function Disabled({ view }: { view: UpdateView }) {
     <Callout title="Version de développement">
       <span data-update-disabled="dev_build">Cette installation a été compilée hors du flux de publication : elle ne se met jamais à jour toute seule,
         pour ne pas remplacer vos modifications locales. Mettez-la à jour depuis le dépôt.</span>
+    </Callout>
+  )
+  if (reason === "nix_package") return (
+    <Callout title="Installé par NixOS">
+      <span data-update-disabled="nix_package">La page ne propose pas de mise à jour ici : votre configuration NixOS s’en charge. Mettez-y à jour l’entrée qui fournit Bosco, puis lancez <code className="font-mono">nixos-rebuild switch</code>.</span>
     </Callout>
   )
   if (reason === "no_release_key") return (
@@ -186,7 +190,6 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
     setReadError(null)
     try {
       const [next, current] = await Promise.all([getUpdate(refresh), getUpdateStatus()])
-      setHostChannel(next.channel)
       setView(next)
       setStatus(current)
     } catch (e) {
@@ -240,7 +243,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
     }
   }
 
-  const head = <PageHead title="Mises à jour" sub={<>Version installée : <span className="font-mono" data-update-current>{view?.current ?? "…"}</span>. L’installation redémarre le service ; la page se recharge toute seule.</>} />
+  const head = <PageHead title="Mises à jour" sub={<>Version installée : <span className="font-mono" data-update-current>{view?.current ?? "…"}</span>.{view?.channel.state === "disabled" && view.channel.reason === "nix_package" ? null : " L’installation redémarre le service ; la page se recharge toute seule."}</>} />
   if (readError && !view) return <div className="flex flex-col gap-4">{head}<ReadError title="Impossible de lire les mises à jour" detail={readError} onRetry={() => void read()} /></div>
   if (!view) return <div className="flex flex-col gap-4">{head}<Loading rows={2} label="Lecture des mises à jour" /></div>
 

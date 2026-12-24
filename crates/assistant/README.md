@@ -1108,7 +1108,8 @@ token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`assistant` records the validation in
-`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `workflow-authoring`,
+`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `extension-authoring`,
+`extension-meetings`, `display-authoring`, `workflow-authoring`,
 `workflow-tasks`, `workflow-triggers`, `workflow-steps` and `persona-authoring`, and `python`
 for every persona granted `bash` (written or removed when the
 owner saves its definition). Granting `bash` does not grant `skill`: the persona lists and loads

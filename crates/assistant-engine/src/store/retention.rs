@@ -370,6 +370,11 @@ impl Store {
     /// The next runs to erase at `now` in id order, after run `after`. Read outside the writer,
     /// so going through every run never holds a claim renewal back; [`Store::erase_runs`] checks
     /// each again.
+    /// How many runs `retention` would erase at `now`, as its save counts them.
+    pub(crate) fn would_erase(&self, retention: Retention, now: i64) -> Result<u64, StoreError> {
+        self.read(|tx| cutoff(retention, now).map_or(Ok(0), |cutoff| eligible_count(tx, cutoff)))
+    }
+
     pub(crate) fn erasable_runs(
         &self,
         now: i64,

@@ -12,6 +12,7 @@ use assistant_api::web::{
     AgentStepTools, RightsView, RuleGrantItem, WorkflowRightItem, WorkflowRightKind,
     WorkflowRightWithdrawal,
 };
+use assistant_core::display::exact;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -52,12 +53,12 @@ fn reach(host: &HostCore, scope: &RuleScope) -> (&'static str, Option<String>, V
         canonical_path(path).map_or_else(|_| path_key(path), |path| path_key(&path))
     };
     let personas = host
-        .services
-        .keys()
+        .services()
+        .into_iter()
+        .map(|(persona, _)| persona)
         .filter(|persona| {
             let inside = |folder: &std::path::Path| {
-                host.files
-                    .get(*persona)
+                host.files(persona)
                     .is_some_and(|files| key(files.canonical_root()) == key(folder))
             };
             match scope {
@@ -90,6 +91,10 @@ fn called_action(right: &WorkflowRightItem) -> Option<String> {
         return Some("fetch".into());
     }
     let (server, tool) = right.target.split_once('/')?;
+    // An extension's tool runs by the approval alone: no written rule decides it.
+    if server.starts_with(assistant_core::extension::WORKFLOW_SERVER) {
+        return None;
+    }
     Some(format!("mcp__{server}__{tool}"))
 }
 
@@ -213,16 +218,30 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
             Ok(tools) => tools,
             Err(_) => return unavailable(),
         };
+    let extensions =
+        match engine_read(state.engine.clone(), |engine| engine.extension_waivers()).await {
+            Ok(extensions) => extensions
+                .into_iter()
+                .map(|mut item| {
+                    item.title = exact(&item.title);
+                    item.button = exact(&item.button);
+                    item.target = exact(&crate::extensions::target_words(&item.target));
+                    item
+                })
+                .collect(),
+            Err(_) => return unavailable(),
+        };
     let calls = Calls::of(&workflows, &agent_tools);
     let mut view = RightsView {
         rules_available: false,
         rules: Vec::new(),
         workflows,
         agent_tools,
+        extensions,
     };
     if let Some(conversations) = &state.conversations {
         // Every persona's service reads the same permission database.
-        if let Some(service) = conversations.host.services.values().next() {
+        if let Some((_, service)) = conversations.host.services().first() {
             view.rules = match rules(&conversations.host, service, &calls).await {
                 Ok(rules) => rules,
                 Err(error) => {
@@ -248,7 +267,8 @@ pub(super) async fn withdraw_rule(
     let Some(service) = state
         .conversations
         .as_ref()
-        .and_then(|conversations| conversations.host.services.values().next())
+        .and_then(|conversations| conversations.host.services().into_iter().next())
+        .map(|(_, service)| service)
     else {
         return no_conversations();
     };
@@ -261,6 +281,25 @@ pub(super) async fn withdraw_rule(
         Ok(Withdrawal::NotAGrant) => problem::problem(StatusCode::CONFLICT, "not_a_grant", vec![]),
         Err(error) => {
             tracing::error!(%error, "withdrawing a permission rule failed");
+            unavailable()
+        }
+    }
+}
+
+/// `DELETE /api/v1/admin/rights/extensions/{id}`: `204` once the button asks again; `404
+/// not_found` when there is no such word; `503`.
+pub(super) async fn withdraw_extension(
+    State(state): State<HostState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    match state.engine.withdraw_extension_waiver(id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => problem::not_found(),
+        Err(error) => {
+            tracing::error!(%error, "withdrawing an extension's right failed");
             unavailable()
         }
     }

@@ -25,7 +25,7 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
     };
     let before = kept(&db);
     migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 35);
+    assert_eq!(version(&db), 39);
     assert_eq!(kept(&db), before);
     assert!(rows(&db, "SELECT * FROM run_erasure").is_empty());
     assert!(rows(&db, "SELECT * FROM run_end_seen").is_empty());
@@ -50,7 +50,7 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
         db.execute("INSERT INTO run_erasure VALUES ('absent', 1)", [])
             .is_err()
     );
-    let backup = Connection::open(sidecar(&path, ".pre-migration-31-to-35.db")).unwrap();
+    let backup = Connection::open(sidecar(&path, ".pre-migration-31-to-39.db")).unwrap();
     assert_eq!(version(&backup), 31);
     assert_eq!(kept(&backup), before);
 }
@@ -271,4 +271,55 @@ fn version_25_adds_callable_call_identity_and_keeps_every_earlier_row() {
             [],
         )
         .unwrap();
+}
+
+// Given a database at version 38 holding agent calls settled, interrupted and outstanding
+// When it is upgraded by this build
+// Then every call is kept as it was, references and integrity hold, and an unknown outcome is
+//   accepted from then on
+#[test]
+fn version_39_keeps_every_agent_call_and_accepts_an_unknown_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..38]).unwrap();
+    db.execute_batch(
+        "INSERT INTO workflow (id, mode, state) VALUES ('w','parallel','enabled');
+         INSERT INTO run (id, workflow_id, state, admission_sequence) VALUES ('r','w','stopped',1);
+         INSERT INTO agent_call VALUES ('r','a',1,0,'read',1,10,11,'ok');
+         INSERT INTO agent_call VALUES ('r','a',2,0,'bash',0,12,13,'error');
+         INSERT INTO agent_call VALUES ('r','a',3,0,'write',0,14,15,'denied');
+         INSERT INTO agent_call VALUES ('r','a',4,0,'bash',0,16,17,'interrupted');
+         INSERT INTO agent_call VALUES ('r','a',5,0,'bash',0,18,NULL,NULL);",
+    )
+    .unwrap();
+    let before = rows(&db, "SELECT * FROM agent_call ORDER BY seq");
+    assert!(
+        db.execute(
+            "INSERT INTO agent_call VALUES ('r','a',6,0,'x',0,1,2,'unknown')",
+            []
+        )
+        .is_err()
+    );
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 39);
+    assert_eq!(rows(&db, "SELECT * FROM agent_call ORDER BY seq"), before);
+    assert!(rows(&db, "PRAGMA foreign_key_check").is_empty());
+    assert_eq!(
+        rows(&db, "PRAGMA integrity_check"),
+        [vec![rusqlite::types::Value::Text("ok".into())]]
+    );
+    db.execute(
+        "INSERT INTO agent_call VALUES ('r','a',6,0,'x',0,1,2,'unknown')",
+        [],
+    )
+    .unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    assert!(
+        db.execute(
+            "INSERT INTO agent_call VALUES ('absent','a',1,0,'x',0,1,NULL,NULL)",
+            []
+        )
+        .is_err()
+    );
 }

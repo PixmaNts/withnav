@@ -136,6 +136,21 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
 
 /// A sessionless caller's record of admitted work, awaited on both sides of dispatch.
 pub trait BoundedCallObserver: Send + Sync {
+    /// Asked before each request to the model; false stops the turn there.
+    fn may_ask(&self) -> CallRecord<'_> {
+        Box::pin(std::future::ready(true))
+    }
+
+    /// How many times a final answer the host cannot take may be asked again.
+    fn answer_retries(&self) -> usize {
+        0
+    }
+
+    /// Why the host cannot take `answer`, in words for the model.
+    fn answer_fault(&self, _answer: &str) -> Option<String> {
+        None
+    }
+
     fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
     fn settled<'a>(
         &'a self,
@@ -162,6 +177,8 @@ pub struct HostComposition {
     pub flows: Arc<FlowProfile>,
     /// What the model writing a compaction summary is told it is doing.
     pub summary_prompt: Arc<str>,
+    /// Whether the model is told in a message when the tools of its conversation change.
+    pub tool_change_note: bool,
     /// The host's policy on every action; `None` is WithNav's: no check at all.
     pub gate: Option<Arc<dyn ToolGate>>,
 }
@@ -174,6 +191,7 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         local_instructions: true,
         flows: FlowProfile::withnav(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
+        tool_change_note: false,
         gate: None,
     })
 });

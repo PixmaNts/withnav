@@ -219,15 +219,15 @@ impl AssistantDirs {
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
         self.auto_tasks = auto_task_settings(settings.auto_tasks, &invalid)?;
         // Checked here so a hand edit is refused at start; the server reads the value itself.
-        crate::settings::time_zone_of(settings.timezone.as_ref()).map_err(&invalid)?;
-        crate::settings::backups_of(settings.backups.as_ref()).map_err(&invalid)?;
-        crate::settings::memory_of(settings.memory.as_ref()).map_err(&invalid)?;
+        crate::settings::time_zone_of(settings.timezone.as_ref()).map_err(invalid)?;
+        crate::settings::backups_of(settings.backups.as_ref()).map_err(invalid)?;
+        crate::settings::memory_of(settings.memory.as_ref()).map_err(invalid)?;
         // Read by `serve` alone, which can be told to use other values: a wrong address must not
         // stop the command that repairs it.
         let _ = settings.public_access;
         self.authentication_off =
             crate::settings::authentication_off(settings.authentication.as_ref())
-                .map_err(&invalid)?;
+                .map_err(invalid)?;
         for (field, value, slot) in [
             (
                 "personas_dir",

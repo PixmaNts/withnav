@@ -68,6 +68,32 @@ pub enum CardAnswered {
 }
 
 impl Engine {
+    /// The MCP tools the agent steps of `definition` list that the host knows to only read.
+    fn reading_tools(&self, definition: &str) -> Vec<String> {
+        use assistant_core::definitions::{blocks, validator::AGENT_MCP_TOOL_PREFIX};
+        let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let (Some(tools), Ok(definition)) = (tools, serde_json::from_str::<Value>(definition))
+        else {
+            return Vec::new();
+        };
+        let persona = definition["persona"].as_str().unwrap_or_default();
+        let mut reading: Vec<String> = blocks::all(&definition["steps"])
+            .into_iter()
+            .filter_map(|step| step["agent"]["tools"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|tool| {
+                tool.strip_prefix(AGENT_MCP_TOOL_PREFIX)
+                    .and_then(|target| target.split_once('/'))
+                    .is_some_and(|(server, name)| tools.only_reads(persona, server, name))
+            })
+            .map(str::to_owned)
+            .collect();
+        reading.sort();
+        reading.dedup();
+        reading
+    }
+
     /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow or as a
     /// new version of the existing workflow its id names. The bytes go to the strict parser as
     /// they are: duplicate keys and fractional numbers are refused there, never folded by an
@@ -111,7 +137,7 @@ impl Engine {
                 bytes,
                 ids,
                 self.clock.clone(),
-                self.rules.clone(),
+                self.rules(),
                 self.host(),
                 base,
             )
@@ -139,13 +165,7 @@ impl Engine {
         };
         let proposed = self
             .store
-            .propose_source(
-                bytes,
-                ids,
-                self.clock.clone(),
-                self.rules.clone(),
-                self.host(),
-            )
+            .propose_source(bytes, ids, self.clock.clone(), self.rules(), self.host())
             .await?;
         self.completed(proposal(proposed)?)
     }
@@ -206,7 +226,7 @@ impl Engine {
                 stored_version,
                 ids,
                 self.clock.clone(),
-                self.rules.clone(),
+                self.rules(),
                 self.host(),
             )
             .await?;
@@ -325,6 +345,7 @@ impl Engine {
         };
         let definition = serde_json::from_str(&change.definition)
             .map_err(|_| EngineError::Store("a card's definition is not JSON".into()))?;
+        change.reading_tools = self.reading_tools(&change.definition);
         change.withdrawn_rights = self
             .store
             .withdrawn_workflow_rights(change.target_id.clone(), definition)?;
@@ -480,8 +501,20 @@ pub(super) fn render(record: CardRecord) -> CardItem {
     item.change = change.and_then(|change| change_view(&item, change));
     if matches!(item.subject, CardSubject::Step { .. }) {
         item.display = item.request.get("context").map(display::of_data);
+        if let Some(list) = chosen_from(&item.request) {
+            item.display.get_or_insert_default().blocks.push(list);
+        }
     }
     item
+}
+
+/// The list a question has the owner pick from, as frozen with its card.
+fn chosen_from(request: &Value) -> Option<assistant_api::display::Block> {
+    let shown = request.pointer("/choose/shown")?;
+    serde_json::from_value(
+        serde_json::json!({"type": "list", "numbered": true, "exact": true, "items": shown}),
+    )
+    .ok()
 }
 
 fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
@@ -551,6 +584,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,
         withdrawn_rights: Vec::new(),
+        reading_tools: Vec::new(),
         base_definition: base.and_then(|base| serde_json::to_string_pretty(&base).ok()),
         test_report: None,
     })
@@ -563,6 +597,10 @@ fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Optio
     let does = display::visible(item.request["sentence"].as_str().unwrap_or_default());
     let removed = value["removed"] == true;
     let starts = match (removed, change.base_version) {
+        _ if value["aside"].is_string() => format!(
+            "Remet des données de côté dans l’extension « {} ».",
+            display::visible(title)
+        ),
         (true, _) => format!("Retire l’extension « {} ».", display::visible(title)),
         (_, None) => format!("Nouvelle extension « {} ».", display::visible(title)),
         (_, Some(base)) => format!(
@@ -587,6 +625,7 @@ fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Optio
         schedule: None,
         definition: serde_json::to_string_pretty(value).ok()?,
         withdrawn_rights: Vec::new(),
+        reading_tools: Vec::new(),
         base_definition: None,
         test_report: None,
     })

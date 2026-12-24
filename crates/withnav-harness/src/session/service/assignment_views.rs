@@ -293,7 +293,7 @@ impl Service {
                     return Err(diagnostic("session_id belongs to a different workspace"));
                 }
                 if let Some(handle) = self.handle(id) {
-                    snapshot.agents = handle.status.selection.agents().clone();
+                    snapshot.agents = (*handle.status.selection.agents()).clone();
                 }
                 Some(row)
             }

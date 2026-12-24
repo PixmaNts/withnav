@@ -16,7 +16,6 @@ import { TimeZoneSection } from "./timezone"
 import { TelegramSetup } from "./telegram"
 import { WebhookSetup } from "./webhook"
 import { Part, PartNav, partHref } from "./settings-parts"
-import { RestartNote } from "../restart"
 
 type LimitsDraft = {
   quiet_start: string
@@ -56,7 +55,7 @@ const FIELD_OF: Record<string, string> = {
 /**
  * Réglages: quiet hours, notifications, web link and morning digest, beside the automatic-task bounds. A save
  * names the revision read and replaces both files; the answer says when it applies, and the screen tells the owner
- * it waits for the next start. Edits wait in a bar until saved or given up; a revision that moved under the page
+ * it is in effect at once. Edits wait in a bar until saved or given up; a revision that moved under the page
  * refuses every save until the owner reloads, so nothing newer is overwritten.
  */
 export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: () => void; notify: Notify; onDirty: (dirty: boolean) => void }) {
@@ -283,9 +282,6 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           </p>
         </div>
       </Group>
-      {applies === "restart" && (
-        <p className="m-0" data-applies="restart"><RestartNote /></p>
-      )}
       {applies === "now" && (
         <p className="m-0" data-applies="now">Appliqué immédiatement.</p>
       )}

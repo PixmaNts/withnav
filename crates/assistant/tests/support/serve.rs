@@ -59,7 +59,12 @@ pub fn stored(home: &Path) -> Value {
 /// Starts `serve` with `flags` on `home`.
 pub fn serve(home: &Path, flags: &[&str]) -> Server {
     let mut child = command(home)
-        .args(["serve", "--listen", "127.0.0.1:0"])
+        .arg("serve")
+        .args(if flags.contains(&"--listen") {
+            &[][..]
+        } else {
+            &["--listen", "127.0.0.1:0"][..]
+        })
         .args(flags)
         .stderr(Stdio::piped())
         .stdout(Stdio::null())

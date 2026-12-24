@@ -29,6 +29,11 @@ pub struct NewExtension {
     pub options: Vec<String>,
     /// The conversation it was proposed in.
     pub conversation: Option<String>,
+    /// The data set aside that the approval puts back in place of the present one.
+    pub aside: Option<String>,
+    /// The version that must still be in service when the card is made: one prepared from its
+    /// program, then bound to a newer one, would bring the older program and its rights back.
+    pub prepared_on: Option<i64>,
 }
 
 /// What an extension's card holds, checked against its digests.
@@ -43,6 +48,8 @@ pub struct ProposedExtension {
     pub evidence: Evidence,
     /// `None` for a removal.
     pub files: Option<Files>,
+    /// The data set aside it puts back.
+    pub aside: Option<String>,
     pub tools: Tools,
     /// The files of the version it replaces, and the tools it was approved with.
     pub old: Option<Files>,
@@ -72,4 +79,57 @@ pub struct KnownExtension {
     pub card_id: Option<String>,
     /// The build of Bosco its tests last passed with.
     pub checked_with: Option<String>,
+}
+
+/// One action of a press, about to leave.
+#[derive(Clone, Debug)]
+pub struct NewAction {
+    pub extension: String,
+    pub version: i64,
+    pub button: String,
+    /// The name of the press, and the digest of what was pressed.
+    pub call: String,
+    pub what: String,
+    /// Where it goes, what the owner's standing word covers of that, and how it was declared.
+    pub target: String,
+    pub covers: String,
+    pub declaration: String,
+    /// Everything that is about to leave, as JSON.
+    pub content: String,
+    /// The owner read this very content and agreed to it.
+    pub agreed: bool,
+    /// He asked not to be asked again, once this one is answered; with the extension's title and the button's label.
+    pub never: Option<(String, String)>,
+}
+
+/// Whether an action may leave.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Start {
+    /// It is recorded: send it, once.
+    Send,
+    /// The owner is asked first.
+    Ask,
+    /// This press already sent one.
+    Already,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActionState {
+    /// It left, and nobody knows what came of it.
+    Unknown,
+    Done,
+    /// The other side answered that it failed, after receiving it.
+    Error,
+    /// It answered by sending elsewhere, which is not followed: nothing says it was done.
+    Moved,
+}
+
+/// What a press is known to have sent.
+#[derive(Clone, Debug)]
+pub struct ActionMade {
+    pub what: String,
+    pub target: String,
+    pub state: ActionState,
+    /// The HTTP status an address answered with.
+    pub status: Option<u16>,
 }

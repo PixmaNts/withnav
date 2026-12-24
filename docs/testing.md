@@ -14,7 +14,7 @@ Three levels. Each one runs what the previous one cannot see.
 
 | You changed | Run |
 | --- | --- |
-| Rust code | `cargo build --workspace --bins`, `cargo test --workspace --features test-support`, `cargo clippy --workspace --all-targets --features test-support -- -D warnings`, `cargo fmt --check` |
+| Rust code | `cargo build --workspace --bins`, `cargo test --workspace --features test-support` (or `cargo nextest run --workspace --features test-support`, faster, then `cargo test --workspace --features test-support --doc`), `cargo clippy --workspace --all-targets --features test-support -- -D warnings`, `cargo fmt --check` |
 | nav's web client, `webui/` | `npm run typecheck`, `npm test`, then `npm run build` and commit `dist/` |
 | Bosco's page, `crates/assistant/web/` | the same, and commit `dist-single/`. It uses parts of `webui/src`: run both when you change those |
 | the VS Code extension | `npm run compile`, `npm test` in `vscode-withnav/` |

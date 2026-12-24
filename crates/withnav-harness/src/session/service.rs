@@ -636,6 +636,32 @@ impl Service {
         &self.config
     }
 
+    /// Records the owner's word that `alias` may read the conversation `id`, though the host
+    /// keeps its conversations to another model.
+    pub fn confirm_reader(&self, id: SessionId, alias: &str) -> Result<(), ServerError> {
+        let handle = self
+            .handle(id)
+            .ok_or_else(|| ServerError::SessionNotFound(id.to_string()))?;
+        let (resolved, _) = self.resolve_model(&handle.workspace, alias)?;
+        *handle
+            .status
+            .confirmed_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(runtime::ConfirmedReader {
+            alias: alias.to_owned(),
+            reader: crate::provider::openai::Reader::new(
+                &resolved.provider,
+                &crate::provider::auth::resolve_key(
+                    &self.config.config_dir,
+                    &resolved.provider_name,
+                    resolved.provider.api_key_env.as_deref(),
+                )?,
+            ),
+            model: resolved.model.model,
+        });
+        Ok(())
+    }
+
     /// The composition the next session built by this service starts with.
     pub fn host(&self) -> Arc<crate::agent::host::HostComposition> {
         Arc::clone(&self.host.read().unwrap_or_else(|e| e.into_inner()))
@@ -647,6 +673,7 @@ impl Service {
     /// with.
     pub fn replace_composition(&self, host: Arc<crate::agent::host::HostComposition>) {
         let mut current = self.host.write().unwrap_or_else(|e| e.into_inner());
+        self.flows.close_decisions(host.only_model.is_some());
         *current = host;
         self.compositions
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -675,6 +702,7 @@ impl Service {
     ) -> Vec<crate::mcp::ScopeRefusal> {
         let refused = {
             let mut current = self.host.write().unwrap_or_else(|e| e.into_inner());
+            self.flows.close_decisions(host.only_model.is_some());
             *current = host;
             // Counted before the servers are in service: a session that saw the new tools under
             // the former number would take them up without the rest of the composition.
@@ -866,13 +894,17 @@ impl Service {
             mcp,
             secrets,
             mcp_bridge,
-            flows: Arc::new(crate::flows::host::Host::with_profile(
-                config.config_dir.clone(),
-                config.data_dir.clone(),
-                config.models_path.clone(),
-                client_cache.clone(),
-                host.flows.clone(),
-            )),
+            flows: {
+                let flows = crate::flows::host::Host::with_profile(
+                    config.config_dir.clone(),
+                    config.data_dir.clone(),
+                    config.models_path.clone(),
+                    client_cache.clone(),
+                    host.flows.clone(),
+                );
+                flows.close_decisions(host.only_model.is_some());
+                Arc::new(flows)
+            },
             _instance: instance,
             sessions,
             config: Arc::new(config),
@@ -2702,7 +2734,12 @@ impl Service {
         child_parent: Option<SessionId>,
         inherited: Option<SelectedModel>,
     ) -> Result<PreparedSession, ServerError> {
-        let built_with = self.compositions.load(std::sync::atomic::Ordering::Acquire);
+        let mut built_with = self.compositions.load(std::sync::atomic::Ordering::Acquire);
+        // A stored conversation may run a model the host no longer lets read it: it takes the
+        // composition up again at its next message, which moves it.
+        if resumed.is_some() && self.host().only_model.is_some() {
+            built_with = built_with.wrapping_sub(1);
+        }
         // Resume keeps the stored model/editor/workspace (the stored row is
         // the authority); a fresh session honors the request's.
         let session_id = match &resumed {
@@ -3053,7 +3090,7 @@ impl Service {
                 session_id: session_id.to_string(),
             }) as crate::agent::images::SharedLoader
         });
-        if self.preparation_snapshot.is_none() {
+        if self.preparation_snapshot.is_none() && self.host().only_model.is_none() {
             actor.compaction_decision = compaction_decision(
                 self.config.models_path.as_deref(),
                 &workspace,
@@ -3182,6 +3219,7 @@ impl Service {
     ) -> Result<(), ServerError> {
         actor.compaction_writer = None;
         if self.preparation_snapshot.is_none()
+            && self.host().only_model.is_none()
             && let Ok((models, _)) = crate::provider::config::load_models(
                 self.config.models_path.as_deref(),
                 workspace,
@@ -3747,6 +3785,23 @@ impl Service {
                 )
             }),
         };
+        // What he confirms later for this conversation alone is let through its own clients.
+        if let Some(gate) = self.client_cache.gate().cloned() {
+            let confirmed = status.confirmed_reader.clone();
+            actor.client_cache = Arc::new(crate::provider::openai::ClientCache::gated(
+                crate::provider::openai::Gate(Arc::new(move |reader, model| {
+                    let his = confirmed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .is_some_and(|c| c.reader == *reader && c.model == model);
+                    match his {
+                        true => Ok(true),
+                        false => (gate.0)(reader, model),
+                    }
+                })),
+            ));
+        }
         status.install_model_switcher(self.model_switcher(
             session_id,
             workspace.clone(),
@@ -4110,7 +4165,7 @@ mod scratch_candidate_tests {
 
 /// The session's Instinct layer as the judge compaction asks which old tool
 /// outputs still matter, each call recorded; `None` when Instinct is unavailable.
-fn compaction_decision(
+pub(super) fn compaction_decision(
     models_path: Option<&std::path::Path>,
     workspace: &std::path::Path,
     config: &SessionConfig,

@@ -79,6 +79,8 @@ export type Delegation = {
   persona: string
   conversation: string
   model: string | null
+  /** Whether the persona that delegated keeps to its own model. */
+  callerOnlyModel: boolean
   /** The task's state when the call ended: done, blocked, failure, cancelled, or unrecorded. */
   state: string
   answer: string | null
@@ -96,6 +98,7 @@ export function delegationsIn(view: SessionView): Delegation[] {
     out.push({
       call: call.id, taskId: r.task_id, persona: r.persona, conversation: r.conversation_id,
       model: typeof r.model === "string" ? r.model : null,
+      callerOnlyModel: r.caller_only_model === true,
       state: typeof r.state === "string" ? r.state : call.status === "ok" ? "done" : "failure",
       answer: typeof r.answer === "string" ? r.answer : null,
       reason: typeof r.reason === "string" ? r.reason : null,

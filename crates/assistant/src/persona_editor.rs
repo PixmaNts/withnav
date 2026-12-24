@@ -147,6 +147,10 @@ pub struct DefinitionView {
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
+    /// Whether only the persona's model may read what it reads.
+    pub only_model: bool,
+    /// Who reads what the persona reads, and what does not run, with today's settings.
+    pub readers: crate::persona_readers::Readers,
     /// What a save could not put in service, and why; the former connection stays.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) not_in_service: Vec<crate::persona_host::NotInService>,
@@ -283,6 +287,9 @@ pub struct DefinitionEdit {
     /// Turns automatic tasks on or off; absent keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_tasks: Option<bool>,
+    /// Turns "only this model" on or off; absent keeps it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_model: Option<bool>,
     /// Sets the persona's concurrent automatic-task limit; `null` inherits the global default,
     /// absent keeps it as it is. A signed integer is read so negatives reach the field's
     /// range refusal instead of failing body deserialization.
@@ -459,6 +466,7 @@ impl DefinitionView {
             auto_tasks: None,
             auto_tasks_concurrent: None,
             auto_tasks_per_hour: None,
+            only_model: None,
         }
     }
 }
@@ -486,11 +494,50 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
         auto_tasks: None,
         auto_tasks_concurrent: None,
         auto_tasks_per_hour: None,
+        only_model: None,
+    }
+}
+
+impl HostCore {
+    /// The model `persona` answers with now, and where it comes from.
+    pub(crate) fn model_view(&self, persona: &Persona, definition: &Definition) -> ModelView {
+        let settings = withnav_harness::settings::load(&self.dirs.config_dir).ok();
+        let assigned = |agent: &str| {
+            settings
+                .as_ref()
+                .and_then(|s| s.agent_assignment(agent).ok().flatten())
+                .map(|a| a.model)
+        };
+        let assignment = assigned(persona.id());
+        let default_agent = settings
+            .as_ref()
+            .and_then(|s| s.default_agent().ok().map(str::to_owned))
+            .and_then(|agent| assigned(&agent));
+        let configured = definition.agent.model.clone();
+        let host_override = self.model.clone();
+        let (effective, source) = [
+            (&host_override, "host"),
+            (&assignment, "assignment"),
+            (&configured, "definition"),
+            (&default_agent, "default_agent"),
+        ]
+        .into_iter()
+        .find_map(|(model, source)| model.clone().map(|m| (Some(m), source)))
+        .unwrap_or((None, "unassigned"));
+        ModelView {
+            configured,
+            assignment,
+            default_agent,
+            host_override,
+            effective,
+            source,
+            options: format!("/api/v1/personas/{}/models", persona.id()),
+        }
     }
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 12] = [
+const FIELDS: [&str; 13] = [
     "name",
     "description",
     "role",
@@ -503,6 +550,7 @@ const FIELDS: [&str; 12] = [
     "auto_tasks",
     "auto_tasks_concurrent",
     "auto_tasks_per_hour",
+    "only_model",
 ];
 
 impl PersonaEditor {
@@ -1194,6 +1242,9 @@ impl PersonaEditor {
             }
             false => {}
         }
+        if edit.only_model.unwrap_or(before.only_model) {
+            header.push_str("only_model: true\n");
+        }
         if auto_tasks {
             header.push_str("auto_tasks: true\n");
         }
@@ -1274,6 +1325,8 @@ impl PersonaEditor {
             auto_tasks_per_hour: definition.auto_tasks_per_hour,
             auto_tasks_note: AUTO_TASKS_NOTE,
             applied,
+            only_model: definition.only_model,
+            readers: crate::persona_readers::readers(&self.core, persona, definition),
             not_in_service: Vec::new(),
         }
     }
@@ -1302,38 +1355,7 @@ impl PersonaEditor {
     }
 
     pub(crate) fn model_view(&self, persona: &Persona, definition: &Definition) -> ModelView {
-        let settings = withnav_harness::settings::load(&self.core.dirs.config_dir).ok();
-        let assigned = |agent: &str| {
-            settings
-                .as_ref()
-                .and_then(|s| s.agent_assignment(agent).ok().flatten())
-                .map(|a| a.model)
-        };
-        let assignment = assigned(persona.id());
-        let default_agent = settings
-            .as_ref()
-            .and_then(|s| s.default_agent().ok().map(str::to_owned))
-            .and_then(|agent| assigned(&agent));
-        let configured = definition.agent.model.clone();
-        let host_override = self.core.model.clone();
-        let (effective, source) = [
-            (&host_override, "host"),
-            (&assignment, "assignment"),
-            (&configured, "definition"),
-            (&default_agent, "default_agent"),
-        ]
-        .into_iter()
-        .find_map(|(model, source)| model.clone().map(|m| (Some(m), source)))
-        .unwrap_or((None, "unassigned"));
-        ModelView {
-            configured,
-            assignment,
-            default_agent,
-            host_override,
-            effective,
-            source,
-            options: format!("/api/v1/personas/{}/models", persona.id()),
-        }
+        self.core.model_view(persona, definition)
     }
 
     fn mcp_view(
@@ -1633,6 +1655,7 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
         "root" => a.root != b.root,
         "memory" => a.memory != b.memory,
+        "only_model" => a.only_model != b.only_model,
         "auto_tasks" => a.auto_tasks != b.auto_tasks,
         "auto_tasks_concurrent" => a.auto_tasks_concurrent != b.auto_tasks_concurrent,
         "auto_tasks_per_hour" => a.auto_tasks_per_hour != b.auto_tasks_per_hour,

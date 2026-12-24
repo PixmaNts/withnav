@@ -952,6 +952,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a server granted by name keeps exact names. What declared servers offer is read for the owner
   by the editor's own `McpManager` (`McpManager::offered_tools`), never given to a session.
 
+- Who may read a persona's conversations is `HostComposition::only_model` (nav leaves it `None`).
+  A new harness feature that sends conversation text to a model must honour it, and the persona's
+  page must list it (`crates/assistant/src/persona_readers.rs`). Every model request of a persona
+  passes the gate of its client cache (`withnav_provider`'s `ClientCache::gated`), so build no
+  other cache for one. Text handed to another persona is refused by `Engine::refused_handover`, a
+  workflow step by `other_reader` (`assistant-engine`'s `store/definitions`), for the run's persona
+  and for every persona that called it.
 - Bosco's engine state lives in `assistant-engine` (sole writer of `engine.db`);
   `crates/assistant` composes the web host, pairing and the harness host. See the
   [Bosco README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a

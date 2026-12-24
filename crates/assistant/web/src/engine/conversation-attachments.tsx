@@ -326,3 +326,27 @@ export function ImageDialog({ shown, onClose }: { shown: ShownImage; onClose: ()
     </div>
   )
 }
+
+/** The question before a conversation is read by another model than the persona's only one. */
+export function useReaderQuestion(): { ask: (words: string) => Promise<boolean>; question: ReactNode } {
+  const [asked, setAsked] = useState<string | null>(null)
+  const answer = useRef<((yes: boolean) => void) | null>(null)
+  const settle = useCallback((yes: boolean) => {
+    answer.current?.(yes)
+    answer.current = null
+    setAsked(null)
+  }, [])
+  useEffect(() => () => answer.current?.(false), [])
+  const ask = useCallback((words: string) => new Promise<boolean>((resolve) => {
+    answer.current?.(false)
+    answer.current = resolve
+    setAsked(words)
+  }), [])
+  const question = asked === null ? null : (
+    <ConfirmDialog title="Faire lire cette conversation par un autre modèle ?" icon={null} danger error={null} busy={false} confirmLabel="Changer de modèle" cancelLabel="Annuler"
+      onConfirm={() => settle(true)} onDismiss={() => settle(false)}>
+      <div>{asked}</div>
+    </ConfirmDialog>
+  )
+  return { ask, question }
+}

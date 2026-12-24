@@ -61,6 +61,9 @@ pub fn reader(persona: &str, now: Option<&ModelNow>) -> String {
         if let Some(provider) = &now.provider {
             out.push_str(&format!(" (chez {provider})"));
         }
+        if now.only {
+            out.push_str(", le seul qu’il utilise");
+        }
     }
     out
 }

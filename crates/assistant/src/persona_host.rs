@@ -11,7 +11,7 @@
 //! skills under `<personas_dir>/<id>/.agents/skills` (the only skill folder its sessions'
 //! discovery is given), its conversation database `<data>/personas/<id>.db` and the MCP servers
 //! its grants name (`persona_mcp`, reached as `config/persona-mcp.json` declares them;
-//! `config.json`'s `mcp` is never started). Shared: the model client cache, `config.json`, the
+//! `config.json`'s `mcp` is never started). Shared: `config.json`, the
 //! permission rules and skill validations of `data/withnav.db`, secrets and memory.
 //!
 //! A conversation is reached in its persona's root. A root moved from the page takes its
@@ -38,7 +38,8 @@ use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition, AgentId,
 use withnav_harness::agent::host::{BoundedCallObserver, CallRecord, HostComposition};
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::error::ServerError;
-use withnav_harness::provider::openai::ClientCache;
+use withnav_harness::provider::config::ModelsConfig;
+use withnav_harness::provider::openai::{ClientCache, Gate, Reader};
 use withnav_harness::session::{
     BoundedTurn, OneShotError, OneShotTurn, Service, SessionConfig, SessionHooks, SessionId,
     StartedSession,
@@ -254,7 +255,6 @@ pub(crate) struct HostCore {
     /// Whether a persona created from now on is served: not by a host started for some alone.
     pub(crate) serves_new: bool,
     presence: Presence,
-    cache: Arc<ClientCache>,
     /// Filled once the host exists: the Coordinator's introspection tools read it through a
     /// weak reference, so its services (which hold the hooks) never keep the host alive.
     introspected: crate::introspection::HostCell,
@@ -442,7 +442,6 @@ impl PersonaHost {
             running: Default::default(),
             serves_new,
             presence,
-            cache: Arc::new(ClientCache::new()),
             introspected: Default::default(),
             model,
             grants,
@@ -1004,7 +1003,7 @@ impl HostCore {
                 grants: Arc::clone(&self.grants),
                 files: Arc::clone(&files),
             }),
-            Arc::clone(&self.cache),
+            self.gated_cache(persona),
             hooks,
         )?;
         // engine.db's lock makes this process the only server of the personas' databases: what
@@ -1309,13 +1308,63 @@ impl HostCore {
 
     /// `persona`'s composition from `roster`, with the host's grants and file confinement.
     /// With its memory on, the contract carries the persona's remembered facts after its role.
+    /// The model clients of `persona`: while it keeps to its own model, nothing is sent to
+    /// another, whoever builds the request.
+    pub(crate) fn gated_cache(&self, persona: &Persona) -> Arc<ClientCache> {
+        let (host, persona) = (Arc::clone(&self.introspected), persona.clone());
+        Arc::new(ClientCache::gated(Gate(Arc::new(
+            move |reader, model| match host.get().and_then(std::sync::Weak::upgrade) {
+                Some(core) => core.may_read(&persona, reader, model),
+                // Before the host is built nothing is sent; after it is gone neither.
+                None => Err("Bosco s’arrête : rien n’est envoyé.".to_owned()),
+            },
+        ))))
+    }
+
+    /// Whether `reader`'s `model` may read what `persona` reads, or why not; `true` when the
+    /// persona keeps to it.
+    fn may_read(&self, persona: &Persona, reader: &Reader, model: &str) -> Result<bool, String> {
+        let live = self.live.current();
+        let Some(definition) = live.definition(persona).filter(|d| d.only_model) else {
+            return Ok(false);
+        };
+        let only = self
+            .model_view(persona, definition)
+            .effective
+            .unwrap_or_default();
+        let resolved = ModelsConfig::load(&self.dirs.models_path())
+            .ok()
+            .and_then(|models| models.resolve(&only).ok());
+        if resolved.is_some_and(|resolved| {
+            let key = withnav_harness::provider::auth::resolve_key(
+                &self.dirs.config_dir,
+                &resolved.provider_name,
+                resolved.provider.api_key_env.as_deref(),
+            );
+            resolved.model.model == model
+                && key.is_ok_and(|key| Reader::new(&resolved.provider, &key) == *reader)
+        }) {
+            return Ok(true);
+        }
+        Err(format!(
+            "« {} » n’est lu que par son modèle ({only}) : rien n’est envoyé à un autre. Commencez \
+             une nouvelle conversation, ou choisissez à nouveau l’autre modèle et confirmez.",
+            persona.id()
+        ))
+    }
+
     pub(crate) fn composition(&self, roster: &Roster, persona: &Persona) -> Arc<HostComposition> {
-        let host = service_composition(
+        let mut host = service_composition(
             roster,
             persona,
             Arc::clone(&self.grants),
             self.files(persona),
         );
+        if let Some(definition) = roster.definition(persona).filter(|d| d.only_model) {
+            let own = self.model_view(persona, definition).effective;
+            // With no model at all, the empty name resolves to none: nothing else reads.
+            Arc::make_mut(&mut host).only_model = Some(own.unwrap_or_default());
+        }
         if !self.memory_read.load(std::sync::atomic::Ordering::Acquire)
             || !roster.definition(persona).is_some_and(|d| d.memory)
         {

@@ -179,6 +179,12 @@ pub struct HostComposition {
     pub summary_prompt: Arc<str>,
     /// Whether the model is told in a message when the tools of its conversation change.
     pub tool_change_note: bool,
+    /// The one model that may read the sessions' conversations; `None` is WithNav's: each layer
+    /// reads with its own. With one, summaries, the permission review and the goal check use it,
+    /// the work of a decision model (pruning, permission flows, watchdogs) is not run, and a
+    /// model that cannot be used is never replaced by another. Without the flows' judgement the
+    /// written rules decide, and there is nothing left for a review to read.
+    pub only_model: Option<String>,
     /// The host's policy on every action; `None` is WithNav's: no check at all.
     pub gate: Option<Arc<dyn ToolGate>>,
 }
@@ -192,6 +198,7 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         flows: FlowProfile::withnav(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
         tool_change_note: false,
+        only_model: None,
         gate: None,
     })
 });
@@ -238,6 +245,7 @@ mod tests {
         assert!(Arc::ptr_eq(&host.flows, &FlowProfile::withnav()));
         assert_eq!(&*host.summary_prompt, SUMMARY_PROMPT);
         assert!(host.gate.is_none());
+        assert!(host.only_model.is_none());
         for tool in ["read", "write", "edit", "bash", "mcp__x__y", "anything"] {
             assert!(host.permits(tool));
         }

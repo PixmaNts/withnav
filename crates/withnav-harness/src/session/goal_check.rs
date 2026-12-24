@@ -320,13 +320,17 @@ impl Service {
     /// metacognition layer there is no watcher at all. Subscribes before returning, so a turn
     /// that ends right after registration is seen.
     pub(super) async fn watch_goal_checks(&self, handle: &SessionHandle, session_id: SessionId) {
-        let Some(checker) = self.goal_checker(&handle.workspace) else {
+        let workspace = handle.workspace.clone();
+        // A host that checks every action may change who reads meanwhile: it looks again at
+        // each turn. WithNav's checker is the one found here.
+        let changing = self.host().gate.is_some();
+        let found = self.goal_checker(&workspace).map(Arc::new);
+        if found.is_none() && !changing {
             return;
-        };
+        }
         let Ok(subscription) = handle.sequencer.subscribe_live().await else {
             return;
         };
-        let checker = Arc::new(checker);
         let (service, status, cancel, sequencer) = (
             self.clone(),
             handle.status.clone(),
@@ -370,13 +374,14 @@ impl Service {
                     goal,
                     done: event.payload["outcome"] == "done",
                 };
-                service.start_goal_check(
-                    turn,
-                    checker.clone(),
-                    &status,
-                    &sequencer,
-                    cancel.clone(),
-                );
+                let checker = match changing {
+                    true => service.goal_checker(&workspace).map(Arc::new),
+                    false => found.clone(),
+                };
+                let Some(checker) = checker else {
+                    continue;
+                };
+                service.start_goal_check(turn, checker, &status, &sequencer, cancel.clone());
             }
         });
     }
@@ -437,7 +442,6 @@ impl Service {
                 &line,
                 service.notes_on(),
                 cancel.is_cancelled(),
-                // The turn id names the check: one turn end makes at most one check.
                 |text| {
                     noted = Some(text.clone());
                     status.queue_flow_note_report(

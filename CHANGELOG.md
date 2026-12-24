@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: each persona's page says which models read what it reads, and when. « N'utiliser que ce
+  modèle », off by default, keeps its conversations, tasks and workflow steps to its own model:
+  background work uses it or is not run, no other model replaces it, a workflow handing its data
+  elsewhere is refused, and another model for a conversation asks first.
 - Bosco: after an update, Aujourd’hui and Personas say in words what a built-in persona can now do
   and give those permissions in one press, to choose from, or not at all. A permission you removed
   is not proposed again. A new version of a role is shown for comparison and never applied alone.

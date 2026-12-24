@@ -499,6 +499,8 @@ pub(crate) struct RootWatchdog {
     pub notice: Option<String>,
     /// Where the session's events are stored, so a review reads the session ledger.
     history: crate::session::store::HistoryStore,
+    /// Read at each check: the host may have restricted the session to its model meanwhile.
+    service: Service,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -623,7 +625,9 @@ impl Service {
             }
             None => (clock, judge, reviewer),
         };
-        let notice = (interval != 0 && judge.is_none())
+        let restricted = self.host().only_model.is_some();
+        let judge = judge.filter(|_| !restricted);
+        let notice = (interval != 0 && judge.is_none() && !restricted)
             .then(|| {
                 crate::provider::layers::instinct_problem(&self.config.config_dir, models.as_ref())
             })
@@ -642,6 +646,7 @@ impl Service {
             judge,
             reviewer,
             history: self.history().clone(),
+            service: self.clone(),
         })
     }
 }
@@ -670,7 +675,10 @@ impl RootWatchdog {
             let mut watched = Facts::new(self.clock.now());
             loop {
                 tokio::select! { biased; _ = cancel.cancelled() => break, _ = status.watchdog.supervisor_cancel.cancelled() => break, _ = self.clock.sleep(interval) => {} }
-                if !watchdog.due() || !status.watchdog_eligible() {
+                if self.service.host().only_model.is_some()
+                    || !watchdog.due()
+                    || !status.watchdog_eligible()
+                {
                     continue;
                 }
                 let Some(generation) = status.watchdog.generation() else {

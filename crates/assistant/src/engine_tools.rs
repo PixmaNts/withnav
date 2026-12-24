@@ -528,6 +528,15 @@ impl EngineTool {
             .map_err(|error| Refusal::invalid(format!("task_create: {error}")))?;
         // The engine checks the assignee against the personas the host runs.
         let assignee = args.assignee.unwrap_or_else(|| "owner".into());
+        if let Some(to) = assignee.strip_prefix("persona:")
+            && to != self.creator.id()
+            && let Some(message) = self.engine.refused_handover(self.creator.id(), to)
+        {
+            return Err(Refusal {
+                code: "other_model",
+                message,
+            });
+        }
         let task = NewTask {
             title: args.title,
             description: args.description.unwrap_or_default(),

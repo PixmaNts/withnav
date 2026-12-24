@@ -38,6 +38,8 @@ pub use workflow::{
 pub struct ModelNow {
     pub model: String,
     pub provider: Option<String>,
+    /// Whether the persona keeps to this model: nothing else reads what it reads.
+    pub only: bool,
 }
 
 /// The files of one version, by name.

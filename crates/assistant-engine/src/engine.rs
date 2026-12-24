@@ -3,6 +3,7 @@
 //! a new workflow and answer its card ([`definitions`]). Nothing here starts an effect or hands
 //! out a permit.
 
+use crate::store::definitions::{hands, other_reader, other_reader_words};
 use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -615,6 +616,77 @@ impl Engine {
             next_cursor: page.next_cursor,
             watermark: page.watermark,
         })
+    }
+
+    /// The models that read `persona`'s data in the workflows in service it owns or may call:
+    /// each workflow and the model, `decide` steps and other personas' steps.
+    pub fn workflow_readers(&self, persona: &str) -> Result<Vec<(String, String)>, EngineError> {
+        let (workflows, agents) = (self.workflows_by_id()?, self.agents());
+        let model_of = |persona: &str| agents.as_ref()?.model_name(persona);
+        let mut found = std::collections::BTreeSet::new();
+        for (id, definition) in &workflows {
+            let callable = definition["callable"]["allow"]
+                .as_array()
+                .is_some_and(|allowed| allowed.iter().any(|caller| caller == persona));
+            if definition["persona"] != persona && !callable {
+                continue;
+            }
+            for (_, _, model) in hands(definition, persona, &workflows, &model_of) {
+                found.insert((id.clone(), model));
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
+    /// Why `caller`, restricted to its model, cannot hand its data to the workflow `id`.
+    pub fn refused_reader(&self, caller: &str, id: &str) -> Result<Option<String>, EngineError> {
+        let Some(agents) = self.agents() else {
+            return Ok(None);
+        };
+        let Some(only) = agents.only_model(caller) else {
+            return Ok(None);
+        };
+        let workflows = self.workflows_by_id()?;
+        Ok(workflows.get(id).and_then(|definition| {
+            other_reader(definition, caller, &only, &workflows, &|persona| {
+                agents.kept_to(persona)
+            })
+            .map(|(_, model)| other_reader_words(caller, &only, &model))
+        }))
+    }
+
+    /// Why `from`, restricted to its model, cannot hand its own text to the persona `to`.
+    pub fn refused_handover(&self, from: &str, to: &str) -> Option<String> {
+        let agents = self.agents()?;
+        let only = agents.only_model(from)?;
+        if agents.only_model(to).as_deref() == Some(only.as_str()) {
+            return None;
+        }
+        let why = match agents.model_name(to) {
+            Some(theirs) if theirs == only => format!(
+                "« {to} » peut confier ce qu’il lit à d’autres modèles : activez « N’utiliser \
+                 que ce modèle » sur sa page"
+            ),
+            theirs => format!(
+                "« {to} » lit avec {}",
+                theirs.as_deref().unwrap_or("un autre modèle")
+            ),
+        };
+        Some(format!(
+            "« {from} » n’est lu que par son modèle ({only}) : {why}. Rien ne lui est envoyé ; le \
+             propriétaire peut lui confier ce travail lui-même depuis la page."
+        ))
+    }
+
+    pub(crate) fn workflows_by_id(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, EngineError> {
+        Ok(self
+            .store
+            .active_workflows()?
+            .into_iter()
+            .filter_map(|found| Some((found["id"].as_str()?.to_owned(), found)))
+            .collect())
     }
 
     /// Why the version in service of the workflow `id` cannot run now: the first of its steps

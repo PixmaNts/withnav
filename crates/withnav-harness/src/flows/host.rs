@@ -20,6 +20,8 @@ pub struct Host {
     /// The catalogue, built-ins and inputs every workspace store of this host loads with.
     profile: Arc<FlowProfile>,
     workspaces: Mutex<BTreeMap<PathBuf, Workspace>>,
+    /// Set while the sessions are restricted to their own model: no decision model is asked.
+    decisions_closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Workspace {
@@ -47,6 +49,11 @@ impl Host {
                 .shutdown(deadline.saturating_duration_since(std::time::Instant::now()));
         }
     }
+    /// Stops, or resumes, asking the decision model, in every workspace's flows at once.
+    pub fn close_decisions(&self, closed: bool) {
+        self.decisions_closed
+            .store(closed, std::sync::atomic::Ordering::Release);
+    }
     /// WithNav's flow host.
     pub fn new(
         config: PathBuf,
@@ -71,6 +78,7 @@ impl Host {
             client_cache,
             profile,
             workspaces: Mutex::default(),
+            decisions_closed: Arc::default(),
         }
     }
     fn workspace(&self, path: &Path) -> PathBuf {
@@ -119,7 +127,8 @@ impl Host {
         let runtime = Some(Arc::new(
             FlowRuntime::new(store.clone(), client, Arc::new(NoEffects))
                 .with_records(records.clone())
-                .with_instinct(instinct),
+                .with_instinct(instinct)
+                .with_closed_switch(self.decisions_closed.clone()),
         ));
         Workspace {
             store,

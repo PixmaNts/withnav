@@ -7,6 +7,8 @@ Ouvrez « Personas » et choisissez celui à régler. Après une modification,
 - « Rôle » dit au persona qui il est et ce qu’il doit faire. Écrivez-le à la deuxième personne. Ceux d’origine sont en français, et vous pouvez les réécrire. Dans une installation faite avant la version 0.14, ils restent en anglais : Bosco ne réécrit jamais une définition déjà enregistrée.
 - « Modèle de ce persona » remplace le modèle par défaut.
 
+**Choisir qui lit.** Sous le modèle, « Qui lit ce que lit ce persona » liste chaque modèle, avec ce qu’il reçoit et quand, selon les réglages enregistrés. Cochez « N’utiliser que ce modèle » pour que rien d’autre ne lise ses conversations : les résumés, l’apprentissage, la relecture et la vérification de l’objectif passent par son modèle ; le jugement des permissions, le tri avant résumé et la surveillance des longs travaux ne sont plus faits, et un appel sans règle écrite vous est demandé. Aucun autre modèle ne prend sa place, même en panne. Un workflow qui confierait ses données à un autre modèle est refusé, à la proposition comme à l’exécution. Il ne peut ni déléguer ni confier une tâche à un persona qui lit avec un autre modèle, ou qui n’a pas lui-même « N’utiliser que ce modèle » ; vous le pouvez depuis la page. Le Coordinateur, avec son propre modèle, peut encore lire les tâches que ce persona écrit et ses réponses à une délégation. Choisir un autre modèle dans une conversation reste possible après confirmation ; après un redémarrage de Bosco, confirmez à nouveau.
+
 ## Donner un droit
 
 Dans « Droits (outils) », une case cochée permet au persona d’utiliser un outil. Il peut encore vous demander votre accord à chaque fois.

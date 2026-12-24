@@ -1895,3 +1895,6 @@ async fn a_backup_takes_what_was_learned() {
     assert_eq!(host.readings().await.len(), before);
     host.close().await;
 }
+
+#[path = "host_learning/one_model.rs"]
+mod one_model;

@@ -243,7 +243,9 @@ export type DefinitionServer = { id: string; declared: boolean; state: string | 
 export type NotInService = { persona: string; server: string | null; why: string; kept_former: boolean }
 
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
-export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour"
+export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour" | "only_model"
+/** Who reads what a persona reads, computed by the host with today's settings. */
+export type Readers = { lines: { model: string; provider: string | null; jobs: string[] }[]; not_run: string[]; note: string; coordinator_note?: string | null }
 /**
  * `GET /api/v1/personas/{persona}/definition` (crates/assistant/src/persona_editor.rs): the definition file as it holds
  * it now, its revision (an edit must name it), the model layers and the grants. `applied` only answers a save.
@@ -270,6 +272,9 @@ export type DefinitionView = {
   auto_tasks_per_hour?: number | null
   /** The host's own note for the switch; the page shows its French wording instead. */
   auto_tasks_note?: string
+  /** Whether only the persona's model may read what it reads; absent from an older host. */
+  only_model?: boolean
+  readers?: Readers
   pending_restart: DefinitionField[]
   applied?: { now?: DefinitionField[]; next_message: DefinitionField[] }
   /** What a save could not put in service; the former connection stays. */
@@ -294,6 +299,8 @@ export type DefinitionEdit = {
   auto_tasks_concurrent?: number | null
   /** Sets the hourly automatic-start limit; null inherits the default, left out it stays. */
   auto_tasks_per_hour?: number | null
+  /** Turns « N’utiliser que ce modèle » on or off; left out, it stays as it is. */
+  only_model?: boolean
 }
 
 /** One fact the owner asked a persona to remember. */
@@ -389,7 +396,7 @@ const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
  * is. `onStored` is told of each file once it is in the persona's folder, before any message names it. `onModelToSize`
  * is told of the model whose context size made the host refuse a request.
  */
-export function assistantSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}, onModelToSize: (model: string) => void = () => {}): SessionClient {
+export function assistantSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}, onModelToSize: (model: string) => void = () => {}, confirmReader: (words: string) => Promise<boolean> = async () => false): SessionClient {
   const BASE = `${personaPath(persona)}/conversations`
   const one = (id: string) => `${BASE}/${encodeURIComponent(id)}`
   const call = <T,>(method: string, path: string, body?: unknown) => request<T>(onUnauthorized, method, path, body).catch((e: unknown) => {
@@ -398,12 +405,19 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     throw e
   })
 
+  // A model other than the persona's only one reads the conversation only once the owner said so.
+  const choosing = <T,>(path: string, body: Record<string, unknown>) => call<T>("POST", path, body).catch(async (e: unknown) => {
+    if (!(e instanceof HttpError) || e.reason !== "other_reader") throw e
+    if (!(await confirmReader(e.message))) throw new Error("Le modèle n’a pas été changé.")
+    return call<T>("POST", path, { ...body, other_reader_confirmed: true })
+  })
+
   return {
     scope: `assistant:${persona}`,
     list: () => call<{ sessions?: import("@withnav/chat").SessionListEntry[] }>("GET", BASE).then((b) => b.sessions ?? []),
     summary: (id) => call("GET", one(id)),
     // The agent is the persona's, the server's choice: the request names the model and variant only.
-    create: ({ model, variant }) => call("POST", BASE, { ...(model ? { model } : {}), ...(variant !== undefined ? { variant } : {}) }),
+    create: ({ model, variant }) => choosing(BASE, { ...(model ? { model } : {}), ...(variant !== undefined ? { variant } : {}) }),
     resume: (id) => call("POST", BASE, { resume: id }),
     remove: (id) => call("DELETE", one(id)),
     models: () => call("GET", `${personaPath(persona)}/models`),
@@ -412,7 +426,7 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     send: (id, content) => call("POST", `${one(id)}/messages`, { mode: "next-turn", content }),
     answerQuestion: (id, answer) => call("POST", `${one(id)}/messages`, { mode: "next-turn", content: [], answer }),
     stop: (id) => call("POST", `${one(id)}/stop`),
-    selectModel: (id, model) => call("POST", `${one(id)}/model`, { model }),
+    selectModel: (id, model) => choosing(`${one(id)}/model`, { model }),
     selectVariant: (id, variant) => call("POST", `${one(id)}/model`, { variant }),
     answerPermission: (id, requestId, decision, message, binding) =>
       call("POST", `${one(id)}/permissions/${encodeURIComponent(requestId)}`, {

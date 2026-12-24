@@ -28,6 +28,12 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 
 « Accès » sur « Lecture seule » retire au persona ses outils d’écriture et `bash`, mais ne change rien aux outils des serveurs MCP.
 
+## Après une mise à jour
+
+Quand une version apporte de nouveaux droits à un persona fourni avec Bosco, « Aujourd’hui » et « Personas » les disent en mots : « Bosco peut maintenant : … Donner ces droits au Coordinateur ? ». « Donner ces droits » les accorde aussitôt ; « Choisir » les précoche dans le persona, sans rien enregistrer ; « Non merci » les écarte. Un droit que vous avez retiré vous-même n’est pas reproposé. Sur une installation plus ancienne, Bosco ne peut pas toujours le savoir : il le signale par « Certains ont peut-être été retirés par vous ».
+
+Le rôle n’est jamais changé tout seul. Si le vôtre est l’ancien, vous pouvez prendre le nouveau après comparaison. Si vous l’avez modifié, Bosco signale seulement qu’une nouvelle version existe.
+
 ## Lui faire retenir des informations
 
 1. Dans « Mémoire », activez « Mémoire activée ».

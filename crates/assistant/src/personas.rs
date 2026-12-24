@@ -161,6 +161,25 @@ pub(crate) const EARLIER: [(Persona, &str); 3] = [
     ),
 ];
 
+/// Every definition Bosco shipped under another text than today's, oldest first: a role or a
+/// tool list still equal to one of these is Bosco's writing, not the owner's
+/// ([`crate::persona_update`]). A release that changes a shipped definition adds the former
+/// text here.
+pub(crate) fn shipped_earlier(persona: &Persona) -> impl Iterator<Item = &'static str> + '_ {
+    const COORDINATOR: [&str; 3] = [
+        include_str!("../assets/personas/earlier/coordinator-0.12.md"),
+        include_str!("../assets/personas/earlier/coordinator-0.13.md"),
+        include_str!("../assets/personas/earlier/coordinator-0.14.md"),
+    ];
+    let coordinator = persona.is_coordinator().then_some(COORDINATOR);
+    coordinator.into_iter().flatten().chain(
+        EARLIER
+            .iter()
+            .filter(move |(of, _)| of == persona)
+            .map(|(_, text)| *text),
+    )
+}
+
 /// Harness tools no persona definition may grant: the plain-text secret store, the editor's
 /// tools and the harness's memory register.
 pub const EXCLUDED_TOOLS: [&str; 7] = [

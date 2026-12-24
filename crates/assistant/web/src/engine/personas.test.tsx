@@ -954,3 +954,81 @@ describe("Personas memory", () => {
     expect(writes()).toEqual([])
   })
 })
+
+describe("what an update brings", () => {
+  it("« Choisir » ticks the new rights, saves nothing, and declines what he leaves once he saves", async () => {
+    let answered: unknown
+    host({ override: (c) => {
+      if (c.path === "/api/v1/persona-updates") return { status: 200, body: { updates: answered ? [] : [{ persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "memory_remember", words: "retenir un fait" }, { tool: "fetch", words: "lire une page" }] }] } }
+      if (c.path === "/api/v1/personas/shopper/update") { answered = JSON.parse(c.body!); return { status: 200, body: { updates: [] } } }
+    } })
+    await open("personas/shopper")
+    await act(async () => { fireEvent.click(await screen.findByText("Choisir")) })
+    await settle()
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("true")
+    expect(puts()).toHaveLength(0)
+    await act(async () => { fireEvent.click(box(group("Web"), "fetch")) })
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Enregistrer/ })) })
+    await settle()
+    expect(puts()).toHaveLength(1)
+    expect(answered).toEqual({ revision: "sha256:shopper-2", take: false, tools: ["fetch"] })
+  })
+})
+
+describe("declining after « Choisir »", () => {
+  const offer = { persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "memory_remember", words: "retenir un fait" }, { tool: "fetch", words: "lire une page" }] }
+  const serve = () => {
+    let declined = false
+    host({ override: (c) => {
+      if (c.path === "/api/v1/persona-updates") return { status: 200, body: { updates: declined ? [] : [offer] } }
+      if (c.path === "/api/v1/personas/shopper/update") { declined = true; return { status: 200, body: { updates: [] } } }
+    } })
+  }
+  const press = async (element: HTMLElement) => { await act(async () => { fireEvent.click(element) }); await settle() }
+
+  it("unticks what the offer ticked and nothing he ticked himself", async () => {
+    serve()
+    await open("personas/shopper")
+    await press(box(group("Shell"), "bash"))
+    await press(await screen.findByText("Choisir"))
+    await press(screen.getByText("Non merci"))
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+    expect(box(group("Shell"), "bash").getAttribute("aria-checked")).toBe("true")
+  })
+
+  it("unticks them too when he pressed « Choisir » twice", async () => {
+    serve()
+    await open("personas/shopper")
+    await press(await screen.findByText("Choisir"))
+    await press(screen.getByText("Choisir"))
+    await press(screen.getByText("Non merci"))
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+  })
+
+  it("does not save rights declined in another page since", async () => {
+    let elsewhere = false
+    host({ override: (c) => (c.path === "/api/v1/persona-updates" ? { status: 200, body: { updates: elsewhere ? [] : [offer] } } : undefined) })
+    await open("personas/shopper")
+    await press(await screen.findByText("Choisir"))
+    await press(box(group("Shell"), "bash"))
+    elsewhere = true
+    await press(screen.getByRole("button", { name: /^Enregistrer/ }))
+    expect(puts()).toHaveLength(0)
+    expect(document.body.textContent).toContain("refusés dans une autre page")
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+    expect(box(group("Shell"), "bash").getAttribute("aria-checked")).toBe("true")
+    await press(screen.getByRole("button", { name: /^Enregistrer/ }))
+    expect(puts()).toHaveLength(1)
+    expect(puts()[0].body).not.toContain("fetch\"")
+  })
+
+  it("ticks once: what he unticked stays so when he comes back", async () => {
+    serve()
+    await open("personas/shopper")
+    await press(await screen.findByText("Choisir"))
+    await press(box(group("Web"), "fetch"))
+    await goTo("personas/coordinator")
+    await goTo("personas/shopper")
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+  })
+})

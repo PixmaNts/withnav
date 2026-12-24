@@ -15,6 +15,7 @@ import { useExtensions } from "../extensions/client"
 import { TodayViews } from "../extensions/view"
 import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
+import { PersonaOffers } from "./persona-offers"
 import { NoticeCard } from "./reminder-views"
 
 const describe = (e: unknown) => reasonOf(e)
@@ -125,6 +126,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         </p>
       </header>
       {notice && <OutcomeLine outcome={notice} />}
+      <PersonaOffers onUnauthorized={onSignedOut} />
 
       <Lanes data-section="today-lanes">
         {/* The title above already says how many things wait: the name of this part is for a screen reader. */}

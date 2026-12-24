@@ -133,6 +133,8 @@ const PERSONA_RESUME: &str = "/api/v1/personas/{persona}/resume";
 const PERSONA_DELETION: &str = "/api/v1/personas/{persona}/deletion";
 const PERSONA_RESTORE: &str = "/api/v1/personas/{persona}/restore";
 const PERSONA_CHANGES: &str = "/api/v1/persona-changes";
+const PERSONA_UPDATES: &str = "/api/v1/persona-updates";
+const PERSONA_UPDATE: &str = "/api/v1/personas/{persona}/update";
 const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
 const KNOWN: &str = "/api/v1/memory";
@@ -404,6 +406,8 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", PERSONA_DELETION, Class::Owner),
     route("POST", PERSONA_RESTORE, Class::Owner),
     route("GET", PERSONA_CHANGES, Class::Owner),
+    route("GET", PERSONA_UPDATES, Class::Owner),
+    route("POST", PERSONA_UPDATE, Class::Owner),
     route("GET", MEMORY, Class::Owner),
     route("POST", MEMORY, Class::Owner),
     route("DELETE", FACT, Class::Owner),
@@ -908,6 +912,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("DELETE", PERSONA_DELETION) => delete(persona_lifecycle::dismiss),
         ("POST", PERSONA_RESTORE) => post(persona_lifecycle::restore),
         ("GET", PERSONA_CHANGES) => get(persona_lifecycle::changes),
+        ("GET", PERSONA_UPDATES) => get(persona_definition::updates),
+        ("POST", PERSONA_UPDATE) => post(persona_definition::answer_update),
         ("GET", MEMORY) => get(persona_memory::list),
         ("POST", MEMORY) => post(persona_memory::add),
         ("DELETE", FACT) => delete(persona_memory::remove),

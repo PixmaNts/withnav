@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: after an update, Aujourd’hui and Personas say in words what a built-in persona can now do
+  and give those permissions in one press, to choose from, or not at all. A permission you removed
+  is not proposed again. A new version of a role is shown for comparison and never applied alone.
 - Bosco: ask the Coordinator to connect an MCP server. It prepares a sheet with a password field for
   the token, which goes to the secrets vault and never into the conversation or to the model.
   « Tester » says what is wrong, then lists the tools to tick; « Enregistrer » saves the secret, the
@@ -17,6 +20,14 @@ requests land in `develop`.
 - Bosco: with the chat kept beside, the Conversation page holds two conversations at once, the
   page's on the left and the one beside on the right, never the same one twice. Where both would not
   stay readable, one is shown and a button leads to the other.
+
+### Fixed
+
+- Bosco: keeping an answer whose conversation could not be read says to try again, not that the
+  answer is gone.
+- Bosco: when what you ask needs your context, the persona the Coordinator drafts gets the memory
+  tools the Coordinator holds.
+- Bosco: a long model name is shortened instead of pushing « Envoyer » to a second line.
 
 ## [0.14.0] - 2026-12-24
 

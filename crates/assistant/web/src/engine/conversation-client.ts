@@ -358,6 +358,18 @@ export const getDefinition = (persona: string, onUnauthorized: () => void) =>
 export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthorized: () => void) =>
   request<DefinitionView>(onUnauthorized, "PUT", `${personaPath(persona)}/definition`, edit)
 
+/** What this version's default definitions bring to a built-in persona (crates/assistant/src/persona_update.rs). */
+export type PersonaUpdate = {
+  persona: string; revision: string; maybe_removed: boolean
+  rights: { tool: string; words: string }[]
+  role: { edited: boolean; current: string; proposed: string; digest: string } | null
+}
+const updatesOf = (b: { updates?: PersonaUpdate[] }) => (Array.isArray(b?.updates) ? b.updates : [])
+export const personaUpdates = (onUnauthorized: () => void) =>
+  request<{ updates?: PersonaUpdate[] }>(onUnauthorized, "GET", "/api/v1/persona-updates").then(updatesOf)
+export const answerPersonaUpdate = (persona: string, answer: { revision: string; take: boolean; tools?: string[]; role?: string }, onUnauthorized: () => void) =>
+  request<{ updates?: PersonaUpdate[] }>(onUnauthorized, "POST", `${personaPath(persona)}/update`, answer).then(updatesOf)
+
 /** The models a conversation of `persona`, and so its definition, may name. */
 export const personaModels = (persona: string, onUnauthorized: () => void) =>
   request<{ models?: { name: string; gateway?: string; provider_group?: string; disabled_reason?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])

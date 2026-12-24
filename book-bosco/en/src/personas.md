@@ -28,6 +28,12 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 
 **« Accès »** (access) set to **« Lecture seule »** (read only) removes the persona’s writing tools and `bash`, but changes nothing for the tools of MCP servers.
 
+## After an update
+
+When a version brings new permissions to a persona that comes with Bosco, **« Aujourd’hui »** (today) and **« Personas »** say them in words: « Bosco peut maintenant : … Donner ces droits au Coordinateur ? » (Bosco can now… give these permissions to the Coordinator?). **« Donner ces droits »** (give them) grants them at once; **« Choisir »** (choose) ticks them in the persona without saving; **« Non merci »** (no thanks) declines. A permission you removed yourself is not proposed again. On an older installation Bosco cannot always tell: it says « Certains ont peut-être été retirés par vous » (some may have been removed by you).
+
+The role is never changed by itself. If yours is the former one, you can compare and take the new one. If you edited it, Bosco only says that a new version exists.
+
 ## Make it remember information
 
 1. In **« Mémoire »** (memory), turn on **« Mémoire activée »** (memory enabled).

@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::conversations::{Params, owner_only, params, served};
 use super::{Caller, HostState, problem};
-use crate::persona_editor::{DefinitionEdit, EditError, NEW};
+use crate::persona_editor::{DefinitionEdit, EditError, NEW, UpdateAnswer};
 
 fn edit_problem(error: EditError) -> Response {
     let (status, code, path) = match &error {
@@ -125,5 +125,50 @@ pub(super) async fn put(
                 Err(error) => edit_problem(error),
             }
         }
+    }
+}
+
+/// `GET /api/v1/persona-updates`: what this version's default definitions bring that the
+/// owner's built-in definitions do not have.
+pub(super) async fn updates(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    if let Err(refused) = owner_only(caller) {
+        return *refused;
+    }
+    let editor = match super::conversations::editor(&state) {
+        Ok(editor) => editor,
+        Err(refused) => return *refused,
+    };
+    match editor.updates().await {
+        Ok(updates) => Json(serde_json::json!({ "updates": updates })).into_response(),
+        Err(error) => edit_problem(error),
+    }
+}
+
+/// `POST /api/v1/personas/{persona}/update`: takes or declines it; answers what remains.
+pub(super) async fn answer_update(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw: Params<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(refused) = owner_only(caller) {
+        return *refused;
+    }
+    let (persona, editor) = match params(raw).and_then(|persona| served(&state, &persona)) {
+        Ok(found) => found,
+        Err(refused) => return *refused,
+    };
+    let Some(answer) = body
+        .ok()
+        .and_then(|body| serde_json::from_slice::<UpdateAnswer>(&body).ok())
+    else {
+        return problem::malformed();
+    };
+    match editor.answer_update(&persona, answer).await {
+        Ok(()) => updates(State(state), Extension(caller)).await,
+        Err(error) => edit_problem(error),
     }
 }

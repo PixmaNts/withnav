@@ -61,6 +61,7 @@ pub mod persona_lifecycle;
 pub mod persona_mcp;
 pub mod persona_memory;
 pub(crate) mod persona_tools;
+pub(crate) mod persona_update;
 pub mod personas;
 pub mod profile;
 pub mod public_access;

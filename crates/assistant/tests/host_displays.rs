@@ -817,3 +817,39 @@ async fn his_words_prepare_the_box_and_only_he_keeps() {
     let (status, _) = host.keeping(&id, &calls[0], json!({})).await;
     assert_eq!(status, 404, "its conversation is gone");
 }
+
+// Given a drawn answer whose conversation cannot be read
+// When the owner asks how to keep it, keeps it, or says « garde ça »
+// Then each says to try again, never that there is no such answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_read_is_not_a_missing_answer() {
+    let host = Host::new(keeping, false, None).await;
+    let (id, calls) = host.says("montre").await;
+    let db =
+        rusqlite::Connection::open(host.dirs.data_dir.join("personas/coordinator.db")).unwrap();
+    let first: String = db
+        .query_row("SELECT envelope FROM events WHERE seq = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    db.execute("UPDATE events SET envelope = 'broken' WHERE seq = 1", [])
+        .unwrap();
+    let call = calls[0]["tool_call_id"].as_str().unwrap();
+    let path = format!("{DISPLAYS}/offer?persona=coordinator&conversation={id}&call={call}");
+    let (status, body) = host.send("GET", &path, Value::Null).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (503, &json!("conversation_unread")),
+        "{body}"
+    );
+    let (status, body) = host.keeping(&id, &calls[0], json!({})).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (503, &json!("conversation_unread")),
+        "{body}"
+    );
+    assert!(host.kept().await.is_empty());
+    db.execute("UPDATE events SET envelope = ?1 WHERE seq = 1", [first])
+        .unwrap();
+    host.keep(&id, &calls[0], json!({})).await;
+}

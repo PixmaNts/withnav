@@ -55,10 +55,13 @@ function host() {
 
 /** A screen `width` px wide: every `min-width` query is answered from it. */
 let width = 1600
+const followers = new Set<() => void>()
+const resize = async (to: number) => { width = to; await act(async () => { followers.forEach((l) => l()) }); await settle() }
 function media() {
+  followers.clear()
   vi.stubGlobal("matchMedia", (query: string) => ({
     get matches() { const at = query.match(/min-width:\s*(\d+)px/); return at ? width >= Number(at[1]) : false },
-    media: query, addEventListener: () => {}, removeEventListener: () => {},
+    media: query, addEventListener: (_: string, l: () => void) => followers.add(l), removeEventListener: (_: string, l: () => void) => followers.delete(l),
   }))
 }
 
@@ -179,6 +182,29 @@ describe("two chats on the Conversation screen", () => {
     expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
     await go("conversation/coordinator/c1")
     expect([area(left()).value, area(right()).value]).toEqual(["brouillon c1", "brouillon c2"])
+  })
+
+  it("keeps what was typed beside while the window is too narrow for a chat beside", async () => {
+    beside("c2")
+    host()
+    await open("conversation/coordinator/c1")
+    await type(right(), "brouillon c2")
+    await resize(390)
+    expect(shown()).toHaveLength(1)
+    await resize(1600)
+    expect(area(right()).value).toBe("brouillon c2")
+  })
+
+  it("keeps the chat beside on the right with the nav on the right, its edge pulling that way", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1600)
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 500 } as DOMRect)
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "right", dock: true }))
+    beside("c2")
+    host()
+    await open("conversation/coordinator/c1")
+    fireEvent.keyDown(within(right()).getByRole("separator", { name: "Largeur du chat" }), { key: "ArrowLeft" })
+    expect(JSON.parse(localStorage.getItem("assistant.layout")!).dockW).toBe(524)
+    vi.restoreAllMocks()
   })
 
   it("shows one alone where both would not stay readable, the other a press away", async () => {

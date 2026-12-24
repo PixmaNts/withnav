@@ -154,7 +154,8 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const visible: Slot[] = fullChat ? (two ? [chats.pageSlot, sideSlot] : [beside && asideShown ? sideSlot : chats.pageSlot]) : beside ? [sideSlot] : []
   // A chat once shown stays while one is kept beside, out of sight, with what was typed in it.
   const seen = useRef(new Set<Slot>())
-  if (!beside) seen.current.clear()
+  // A window narrowed under two chats keeps both; a phone never had two.
+  if (!layout.dock || (!beside && seen.current.size < 2)) seen.current.clear()
   for (const slot of visible) seen.current.add(slot)
   const mounted = ([0, 1] as const).filter((slot) => visible.includes(slot) || (seen.current.has(slot) && (chats.side !== null || slot === chats.pageSlot)))
   // Which of the two places the owner is in: the page's until he touches the other.
@@ -329,12 +330,12 @@ function ChatPane({ slot, side, away, docked, plain, focused, onTouch, other, be
     <ChatContainer docked={docked || away} inert={away} aria-hidden={away || undefined} onPointerDownCapture={onTouch} onFocusCapture={onTouch}
       aria-label={side ? "Conversation à côté" : "Conversation"} data-section={side ? "chat-dock" : "chat-full"}
       data-chat-pane="" data-away={away || undefined}
-      className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", away ? "wn-away flex" : docked ? "wn-dock border-l [[data-nav=right]>&]:border-r [[data-nav=right]>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
-      {docked && !away && <DockEdge />}
+      className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", away ? "wn-away flex" : docked ? "wn-dock border-l [[data-nav=right]:not([data-two])>&]:border-r [[data-nav=right]:not([data-two])>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
+      {docked && !away && <DockEdge two={plain} />}
       {side && <div className="flex shrink-0 items-center gap-1.5 border-b bg-sidebar py-1.5 pr-2 pl-3.5 text-meta">
         <ChatsCircleIcon aria-hidden className="size-4" />
         <span className="font-semibold">Chat</span>
-        <span className="truncate text-muted-foreground">à côté de {beside}</span>
+        {!plain && <span className="truncate text-muted-foreground">à côté de {beside}</span>}
         <span className="ml-auto" />
         {other && <OtherChat {...other} />}
         <Button variant="ghost" size="sm" data-action="dock-full" onClick={() => { setLayout({ dock: false }); promoteSide() }}>
@@ -370,12 +371,13 @@ const restore = (shell: HTMLElement | null | undefined) => {
  * The dock's edge: dragged, moved with the arrow keys, or double-clicked (Enter) for the usual width. The width follows
  * the pointer in the stylesheet's variable alone and is kept once, when it is let go.
  */
-function DockEdge() {
+function DockEdge({ two }: { two: boolean }) {
   const { nav, dockW } = useLayout()
   const edge = useRef<HTMLDivElement>(null)
   const from = useRef<{ id: number; x: number; width: number } | null>(null)
-  // The chat sits on the right, except when the nav does: pulling its edge away from it widens it.
-  const sign = nav === "right" ? 1 : -1
+  // The chat sits on the right, except when the nav does (never beside another chat): pulling its edge away from it
+  // widens it.
+  const sign = nav === "right" && !two ? 1 : -1
   const pane = () => edge.current?.parentElement?.getBoundingClientRect().width ?? DOCK_MIN_PX
   const frame = () => edge.current?.closest<HTMLElement>(".wn-shell")
   const taken = (part: string) => frame()?.querySelector(part)?.getBoundingClientRect().width ?? 0

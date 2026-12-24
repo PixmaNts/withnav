@@ -1,5 +1,5 @@
 import { ownerZone, dayOf } from "./owner-zone"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
 import { ArrowRightIcon, FlowArrowIcon, ListIcon, PlusIcon, PuzzlePieceIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
@@ -222,9 +222,11 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     const payload = envelope.payload as { name?: unknown } | null
     if (OFFER_KINDS.has(envelope.kind) || (envelope.kind === "command.result" && (payload?.name === "mcp_tools" || payload?.name === "tools_changed"))) setToolsRevision((n) => n + 1)
     setChanged((all) => toolsReports(all, envelope))
+    // The other chat lists the same persona's conversations: a finished turn changes their order and title.
+    if (envelope.kind === "turn.end") listChanged(qc, client.scope!)
     const report = unsentIn(envelope)
     if (report) setUnsent((all) => (all.some((r) => r.seq === report.seq) ? all : [...all, report]))
-  }, [])
+  }, [qc, client])
   const chat = useSessionChat(client, id, onCreated, { onEnvelope })
   const thread = useMemo(() => placed(withToolsChanged(withUnsentImages(chat.view, unsent), changed)), [chat.view, unsent, changed])
   const list = useSessionsQuery(client)
@@ -620,6 +622,8 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
 }
 
 function Context({ settingsDrafts, settingsOutcome, onOpenSettingsDraft, missionDrafts, missionOutcome, onOpenMissionDraft, delegations, tasks, drafts, draftOutcome, onOpenDraft, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { settingsDrafts: SettingsDraft[]; settingsOutcome: (d: SettingsDraft) => DraftOutcome | undefined; onOpenSettingsDraft: (call: string) => void; missionDrafts: ChatMissionDraft[]; missionOutcome: (d: ChatMissionDraft) => MissionDraftOutcome | undefined; onOpenMissionDraft: (call: string) => void; delegations: Delegation[]; tasks: EngineTask[] | null; drafts: PersonaDraft[]; draftOutcome: (d: PersonaDraft) => DraftOutcome | undefined; onOpenDraft: (call: string) => void; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
+  // Two chats can each show their context: the headings' ids are this one's.
+  const uid = useId()
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
@@ -633,8 +637,8 @@ function Context({ settingsDrafts, settingsOutcome, onOpenSettingsDraft, mission
   const count = waiting.length + cards.length + notices.length + openDrafts.length + openSettings.length + openMissions.length
   return (
     <div className="flex flex-col gap-5 p-3.5 text-meta">
-      <section aria-labelledby="ctx-wait" className="flex flex-col gap-1.5">
-        <h2 id="ctx-wait" className="m-0 flex items-center gap-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+      <section aria-labelledby={`${uid}ctx-wait`} className="flex flex-col gap-1.5">
+        <h2 id={`${uid}ctx-wait`} className="m-0 flex items-center gap-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
           En attente de vous{count > 0 && <Badge className="num">{count}</Badge>}
         </h2>
         {count === 0 && <p className="m-0 text-muted-foreground">Rien à répondre dans cette conversation.</p>}
@@ -658,16 +662,16 @@ function Context({ settingsDrafts, settingsOutcome, onOpenSettingsDraft, mission
         ))}
       </section>
       {delegations.length > 0 && (
-        <section aria-labelledby="ctx-delegated" className="flex flex-col gap-1.5">
-          <h2 id="ctx-delegated" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Délégué depuis ce fil</h2>
+        <section aria-labelledby={`${uid}ctx-delegated`} className="flex flex-col gap-1.5">
+          <h2 id={`${uid}ctx-delegated`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Délégué depuis ce fil</h2>
           <ul aria-label="Délégué depuis ce fil" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {delegations.map((d) => <li key={d.call}><DelegationItem delegation={d} task={tasks?.find((t) => t.id === d.taskId) ?? null} /></li>)}
           </ul>
           <p className="m-0 text-muted-foreground">Une délégation lance un tour du persona dans sa propre conversation, sans vous ; ce qui demande votre accord la bloque.</p>
         </section>
       )}
-      <section aria-labelledby="ctx-work" className="flex flex-col gap-1.5">
-        <h2 id="ctx-work" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Travail créé ici</h2>
+      <section aria-labelledby={`${uid}ctx-work`} className="flex flex-col gap-1.5">
+        <h2 id={`${uid}ctx-work`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Travail créé ici</h2>
         {linked.length === 0 ? <p className="m-0 text-muted-foreground">Aucune tâche ni proposition créée dans cette conversation.</p> : (
           <ul aria-label="Travail créé dans cette conversation" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {linked.map((l) => (
@@ -692,26 +696,26 @@ function Context({ settingsDrafts, settingsOutcome, onOpenSettingsDraft, mission
         <p className="m-0 text-muted-foreground">Lu dans le moteur : les tâches vivent dans Travail, jamais seulement dans une conversation.</p>
       </section>
       {doneMissions.length > 0 && (
-        <section aria-labelledby="ctx-mission-drafts" className="flex flex-col gap-1.5">
-          <h2 id="ctx-mission-drafts" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Missions proposées traitées</h2>
+        <section aria-labelledby={`${uid}ctx-mission-drafts`} className="flex flex-col gap-1.5">
+          <h2 id={`${uid}ctx-mission-drafts`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Missions proposées traitées</h2>
           {doneMissions.map((d) => <MissionDraftItem key={d.call} draft={d} outcome={missionOutcome(d)} onOpen={() => onOpenMissionDraft(d.call)} />)}
         </section>
       )}
       {doneSettings.length > 0 && (
-        <section aria-labelledby="ctx-settings-drafts" className="flex flex-col gap-1.5">
-          <h2 id="ctx-settings-drafts" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Réglages proposés traités</h2>
+        <section aria-labelledby={`${uid}ctx-settings-drafts`} className="flex flex-col gap-1.5">
+          <h2 id={`${uid}ctx-settings-drafts`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Réglages proposés traités</h2>
           {doneSettings.map((d) => <SettingsDraftItem key={d.call} draft={d} conversation={conversation!} outcome={settingsOutcome(d)} onOpen={() => onOpenSettingsDraft(d.call)} />)}
         </section>
       )}
       {doneDrafts.length > 0 && (
-        <section aria-labelledby="ctx-drafts" className="flex flex-col gap-1.5">
-          <h2 id="ctx-drafts" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Brouillons de persona traités</h2>
+        <section aria-labelledby={`${uid}ctx-drafts`} className="flex flex-col gap-1.5">
+          <h2 id={`${uid}ctx-drafts`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Brouillons de persona traités</h2>
           {doneDrafts.map((d) => <DraftItem key={d.call} draft={d} outcome={draftOutcome(d)} onOpen={() => onOpenDraft(d.call)} />)}
         </section>
       )}
       {timers.length > 0 && (
-        <section aria-labelledby="ctx-timers" className="flex flex-col gap-1.5">
-          <h2 id="ctx-timers" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Rappels posés ici</h2>
+        <section aria-labelledby={`${uid}ctx-timers`} className="flex flex-col gap-1.5">
+          <h2 id={`${uid}ctx-timers`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Rappels posés ici</h2>
           <ul aria-label="Rappels posés dans cette conversation" className="m-0 list-none divide-y rounded-lg border bg-card p-0">{timers.map((t) => <TimerLine key={t.id} timer={t} showOrigin={false} />)}</ul>
           <p className="m-0 text-muted-foreground">Un rappel vous prévient ; il ne relance pas la conversation.</p>
         </section>

@@ -33,7 +33,16 @@ pub enum ProbeFailure {
     NotMcp,
 }
 
-/// The names of the tools the server at `url` offers, reached with `headers` as they are.
+/// A tool as the server tells it: its words, not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbedTool {
+    pub name: String,
+    pub description: String,
+    /// The server says it changes nothing (`readOnlyHint: true`). Its word, not a proof.
+    pub read_only: bool,
+}
+
+/// The tools the server at `url` offers, reached with `headers` as they are.
 ///
 /// # Errors
 /// Why it could not be reached or read, within `timeout`.
@@ -41,7 +50,7 @@ pub async fn probe(
     url: &str,
     headers: &[(String, String)],
     timeout: Duration,
-) -> Result<Vec<String>, ProbeFailure> {
+) -> Result<Vec<ProbedTool>, ProbeFailure> {
     let mut custom = HashMap::new();
     for (name, value) in headers {
         let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
@@ -56,7 +65,7 @@ pub async fn probe(
     );
     let list = async {
         let mut client = ().serve(transport).await.map_err(|e| initialize(&e))?;
-        let mut names = Vec::new();
+        let mut tools = Vec::new();
         let mut cursor = None;
         for _ in 0..MAX_PAGES {
             let page = client
@@ -66,22 +75,28 @@ pub async fn probe(
                 ))
                 .await
                 .map_err(|_| ProbeFailure::NotMcp)?;
-            names.extend(
+            tools.extend(
                 page.tools
                     .into_iter()
-                    .map(|tool| tool.name.into_owned())
-                    .filter(|name| !name.is_empty() && name.len() <= MAX_NAME),
+                    .filter(|tool| !tool.name.is_empty() && tool.name.len() <= MAX_NAME)
+                    .map(|tool| ProbedTool {
+                        name: tool.name.into_owned(),
+                        description: tool
+                            .description
+                            .map_or_else(String::new, |d| d.into_owned()),
+                        read_only: tool.annotations.and_then(|a| a.read_only_hint) == Some(true),
+                    }),
             );
             cursor = page.next_cursor;
-            if cursor.is_none() || names.len() >= MAX_TOOLS {
+            if cursor.is_none() || tools.len() >= MAX_TOOLS {
                 break;
             }
         }
         let _ = client.close().await;
-        names.truncate(MAX_TOOLS);
-        names.sort();
-        names.dedup();
-        Ok(names)
+        tools.truncate(MAX_TOOLS);
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        tools.dedup_by(|a, b| a.name == b.name);
+        Ok(tools)
     };
     tokio::time::timeout(timeout, list)
         .await

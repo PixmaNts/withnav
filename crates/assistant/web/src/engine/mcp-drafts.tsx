@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { CheckIcon, PlugsIcon, XIcon } from "@phosphor-icons/react"
 import type { SessionView } from "@withnav/chat"
 import { Button } from "@/components/ui/button"
@@ -6,8 +6,10 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { typo } from "../display/values"
-import { installMcp, McpError, mcpRequest, testMcp, type McpSheetServer } from "./admin/mcp-api"
+import { TokenTarget } from "./admin/address"
+import { installMcp, McpError, mcpRequest, testMcp, type McpHolder, type McpSheetServer, type McpTool } from "./admin/mcp-api"
 import { outcomeOf, record, useDraftOutcomes, type DraftOutcome } from "./persona-drafts"
+import { nameOf } from "./persona-names"
 
 /**
  * The MCP server the Coordinator prepared in a conversation with its `mcp_draft` tool
@@ -18,6 +20,8 @@ export type McpDraft = {
   call: string
   id: string
   url: string
+  /** The origin the host read in `url`, in ASCII: where a token really goes. */
+  origin: string
   tokenHeader: string | null
   headers: Record<string, string>
   tools: string[]
@@ -37,9 +41,9 @@ export function mcpDraftsIn(view: SessionView): McpDraft[] {
     try { parsed = JSON.parse(call.output) } catch { continue }
     if (!isObject(parsed) || parsed.saved !== false || !isObject(parsed.draft)) continue
     const d = parsed.draft
-    if (typeof d.id !== "string" || typeof d.url !== "string" || typeof d.persona !== "string" || typeof d.base_revision !== "string" || !isObject(d.headers)) continue
+    if (typeof d.id !== "string" || typeof d.url !== "string" || typeof d.origin !== "string" || typeof d.persona !== "string" || typeof d.base_revision !== "string" || !isObject(d.headers)) continue
     out.push({
-      call: call.id, id: d.id, url: d.url, persona: d.persona, baseRevision: d.base_revision, tools: strings(d.tools),
+      call: call.id, id: d.id, url: d.url, origin: d.origin, persona: d.persona, baseRevision: d.base_revision, tools: strings(d.tools),
       tokenHeader: typeof d.token_header === "string" ? d.token_header : null,
       headers: Object.fromEntries(Object.entries(d.headers).map(([name, value]) => [name, String(value)])),
     })
@@ -59,6 +63,7 @@ const REFUSALS: Record<string, string> = {
   ...PROBLEMS,
   mcp_exists: "Un serveur de ce nom a été déclaré entre-temps. Cochez « Remplacer » pour l’écraser.",
   mcp_invalid: "La déclaration n’est pas acceptée (jeton sur une seule ligne, sans accent ; outils proposés par le serveur).",
+  mcp_rolled_back: "L’enregistrement n’a pas pu être terminé : tout a été annulé.",
   mcp_linked: "persona-mcp.json est un lien symbolique : modifiez le fichier qu’il désigne.",
   mcp_unreadable: "Le fichier persona-mcp.json ne peut pas être lu : ouvrez Administration › Serveurs MCP.",
   persona_refused: "Les droits de ce persona n’ont pas pu être enregistrés.",
@@ -86,7 +91,10 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
   const [present, setPresent] = useState<{ revision: string; exists: boolean } | { error: true } | null>(null)
   const [base, setBase] = useState(draft.baseRevision)
   const [token, setToken] = useState("")
-  const [offered, setOffered] = useState<string[] | null>(null)
+  const [offered, setOffered] = useState<McpTool[] | null>(null)
+  const [holders, setHolders] = useState<McpHolder[]>([])
+  // Counts what was typed or reread: an answer about an earlier value is dropped.
+  const asked = useRef(0)
   const [ticked, setTicked] = useState<string[]>([])
   const [persona, setPersona] = useState(draft.persona)
   const [replace, setReplace] = useState(false)
@@ -128,17 +136,20 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
     setBusy("test")
     setNotice(null)
     setOffered(null)
+    const asking = ++asked.current
     try {
       const result = await testMcp(server())
+      if (asking !== asked.current) return
       if (result.ok) {
         setOffered(result.tools)
-        setTicked(draft.tools.filter((tool) => result.tools.includes(tool)))
+        setTicked(draft.tools.filter((tool) => result.tools.some((t) => t.name === tool)))
+        setHolders(result.holders ?? [])
         setNotice({ bad: false, text: result.tools.length > 0 ? "Connexion réussie." : "Connexion réussie, mais le serveur ne propose aucun outil." })
       } else {
         if (result.problem === "token_refused" || result.problem === "oauth") setNeedsToken(true)
         setNotice({ bad: true, text: PROBLEMS[result.problem] ?? "La connexion a échoué." })
       }
-    } catch (e) { failed(e) } finally { setBusy(null) }
+    } catch (e) { if (asking === asked.current) failed(e) } finally { setBusy(null) }
   }
 
   const save = async () => {
@@ -152,9 +163,9 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
       const refused = done.not_in_service ?? []
       setNotice(refused.length > 0
         ? { bad: true, text: `Enregistré, mais non mis en service : ${refused.map((r) => r.why).join(" ; ")}.${kept}` }
-        : { bad: false, text: `Enregistré.${kept} Les outils cochés sont disponibles dès le prochain message.` })
+        : { bad: false, text: `Enregistré.${kept} Les outils cochés sont disponibles dès le prochain message.${holders.length > 0 ? " Les droits sur l’ancien serveur ont été retirés, sauf les outils cochés." : ""}` })
     } catch (e) {
-      if (e instanceof McpError && e.status < 500) {
+      if (e instanceof McpError && (e.status < 500 || e.code === "mcp_rolled_back")) {
         if (e.code === "mcp_exists" || e.code === "mcp_changed") void read()
         if (e.code !== "mcp_changed") setNotice({ bad: true, text: `Rien n’a été enregistré. ${REFUSALS[e.code] ?? "Refusé."}` })
         if (e.status === 401) onUnauthorized()
@@ -171,6 +182,7 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
     const revision = await read()
     if (!revision) return
     setBase(revision)
+    asked.current++
     setOffered(null)
     setNotice(null)
   }
@@ -192,10 +204,11 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
             ))}
           </dl>
           {!outcome && <>
+            {header && <TokenTarget url={draft.url} origin={draft.origin} />}
             {header && <Field>
               <FieldLabel htmlFor="mcp-draft-token">Jeton (en-tête {header})</FieldLabel>
               <Input id="mcp-draft-token" type="password" autoComplete="off" value={token}
-                onChange={(event: { target: { value: string } }) => { setToken(event.target.value); setOffered(null) }} />
+                onChange={(event: { target: { value: string } }) => { asked.current++; setToken(event.target.value); setOffered(null); setNotice(null) }} />
               <p className="m-0 text-meta text-muted-foreground">{typo("Il va directement dans le coffre des secrets. Il n’entre ni dans la conversation ni chez le modèle.")}</p>
             </Field>}
             {present && "error" in present && <p role="alert" className="m-0 text-meta text-destructive">{typo("Les serveurs MCP sont illisibles : ouvrez Administration › Serveurs MCP.")}</p>}
@@ -211,20 +224,32 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
             <Field>
               <FieldLabel htmlFor="mcp-draft-persona">Qui reçoit ces outils</FieldLabel>
               <select id="mcp-draft-persona" className="h-9 rounded-md border bg-card px-2" value={persona} onChange={(event) => setPersona(event.target.value)}>
-                {[...new Set([draft.persona, ...personas])].map((id) => <option key={id} value={id}>{id}</option>)}
+                {[...new Set([draft.persona, ...personas])].map((id) => <option key={id} value={id}>{nameOf(id)}</option>)}
               </select>
             </Field>
             <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
               <legend className="mb-1 p-0 font-medium">Outils à accorder</legend>
+              {offered.length > 3 && <div><Button size="sm" variant="outline" onClick={() => setTicked(offered.map((t) => t.name))}>Tout cocher</Button></div>}
               {offered.map((tool) => (
-                <label key={tool} className="flex items-start gap-2 pointer-coarse:min-h-11 [overflow-wrap:anywhere]">
-                  <input type="checkbox" className="mt-1" checked={ticked.includes(tool)}
-                    onChange={() => setTicked((now) => (now.includes(tool) ? now.filter((t) => t !== tool) : [...now, tool]))} />
-                  {tool}
+                <label key={tool.name} className="flex items-start gap-2 pointer-coarse:min-h-11 [overflow-wrap:anywhere]">
+                  <input type="checkbox" className="mt-1" checked={ticked.includes(tool.name)}
+                    onChange={() => setTicked((now) => (now.includes(tool.name) ? now.filter((t) => t !== tool.name) : [...now, tool.name]))} />
+                  <span className="min-w-0">
+                    {tool.name} <span className="text-meta text-muted-foreground">· {tool.read_only ? "lit seulement" : "peut agir"}</span>
+                    {tool.description && <span className="block text-meta text-muted-foreground">{typo(`Le serveur dit : « ${tool.description} »`)}</span>}
+                  </span>
                 </label>
               ))}
             </fieldset>
           </>}
+          {!outcome && offered && holders.length > 0 && <div className="flex flex-col gap-1 text-meta text-warn">
+            <p className="m-0">{typo("Des droits existent déjà sur un serveur de ce nom. En enregistrant, ils sont retirés, sauf les outils cochés :")}</p>
+            <ul className="m-0 pl-4">
+              {[...new Set([...holders.map((h) => h.persona), ...(ticked.length > 0 ? [persona] : [])])].map((id) => (
+                <li key={id}>{typo(`${nameOf(id)} : ${id === persona && ticked.length > 0 ? `gardera ${ticked.join(", ")}` : "ne gardera aucun outil"}`)}</li>
+              ))}
+            </ul>
+          </div>}
           {!outcome && exists && <label className="flex items-start gap-2 text-warn pointer-coarse:min-h-11">
             <input type="checkbox" className="mt-1" checked={replace} onChange={() => setReplace(!replace)} />
             {typo(`Remplacer le serveur « ${draft.id} » déjà déclaré`)}

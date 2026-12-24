@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{HostState, problem};
+use crate::mcp_journal::{Change, Journal};
 use crate::{persona_editor::present_option, persona_mcp, settings::revision_of};
 
 /// Variables that decide which program, library or start-up code an interpreter or the loader runs.
@@ -678,7 +679,9 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
                 "invalid value for header (value omitted)".to_owned(),
             );
         };
-        let Ok(name) = crate::mcp_sheet::free_secret_name(dir, &id) else {
+        let Ok(name) = crate::mcp_sheet::free_secret_name(dir, &id, |name| {
+            super::admin::secret_users(&state, dir, name)
+        }) else {
             return refused(
                 StatusCode::BAD_REQUEST,
                 "mcp_invalid",
@@ -765,26 +768,41 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             Err(response) => return *response,
         }
     }
+    let text = next.text.clone().unwrap_or_default();
+    // With a token, the secret and the declaration are one save.
+    let mut journal = None;
     if let Some((name, value)) = &token {
-        let journal = crate::mcp_journal::Journal {
-            secret: Some(name.clone()),
-            changes: Vec::new(),
+        let mut save = Journal {
+            secret: None,
+            changes: vec![Change {
+                file: file.clone(),
+                before: current.text.clone(),
+                after: text.clone(),
+            }],
         };
-        if let Err(error) = journal.record(dir) {
-            tracing::error!(%error, "recording an MCP save failed");
-            return problem::internal();
+        match save.store_secret(dir, name, value) {
+            Ok(true) => {}
+            Ok(false) => {
+                take_back(dir);
+                return issue(
+                    StatusCode::CONFLICT,
+                    "mcp_changed",
+                    "the secrets changed; reload before saving",
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "storing an MCP token failed");
+                take_back(dir);
+                return issue(
+                    StatusCode::CONFLICT,
+                    "vault_locked",
+                    "the secrets vault is locked",
+                );
+            }
         }
-        if let Err(error) = crate::secrets::set(dir, name, value) {
-            tracing::warn!(%error, "storing an MCP token failed");
-            take_back(dir);
-            return issue(
-                StatusCode::CONFLICT,
-                "vault_locked",
-                "the secrets vault is locked",
-            );
-        }
+        journal = Some(save);
         // Checked again now that the secret it names is stored.
-        next = match parsed(dir, next.text.take().unwrap_or_default()) {
+        next = match parsed(dir, text.clone()) {
             Ok(next) if !next.unresolved.contains_key(&id) => next,
             _ => {
                 take_back(dir);
@@ -796,7 +814,6 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             }
         };
     }
-    let text = next.text.as_deref().unwrap_or_default();
     match crate::persona_editor::replace_unchanged(
         &file,
         current.text.as_deref().map(str::as_bytes),
@@ -817,10 +834,15 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             return problem::internal();
         }
     }
-    if token.is_some()
-        && let Err(error) = crate::mcp_journal::Journal::commit(dir)
+    if let Some(journal) = journal
+        && let Err(error) = journal.finish(dir)
     {
         tracing::error!(%error, "closing an MCP save failed");
+        return issue(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "mcp_rolled_back",
+            "the save could not be completed and was taken back",
+        );
     }
     let status = if action == Action::Create {
         StatusCode::CREATED

@@ -68,6 +68,15 @@ async fn install(host: &Host, url: &str, token: &str, extra: Value) -> (StatusCo
     answer(host, INSTALL, &body).await
 }
 
+/// The tool `name` of a test's answer.
+fn listed<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
+    body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+}
+
 /// Every file under `dir` that holds `needle`.
 fn holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
@@ -164,7 +173,7 @@ async fn a_token_in_the_arguments_is_refused_and_a_program_is_left_to_administra
         with(secret, json!(true)),
     ] {
         let (_, result) = draft(&host, &id, args.clone()).await;
-        assert!(result.contains("dans la feuille"), "{args}: {result}");
+        assert!(result.contains("dans la fiche"), "{args}: {result}");
         assert!(!result.contains(secret), "{args}: {result}");
     }
     for args in [
@@ -278,13 +287,7 @@ async fn testing_says_what_is_wrong_and_saves_nothing() {
     )
     .await;
     assert_eq!(body["ok"], true, "{body}");
-    assert!(
-        body["tools"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(support::SEARCH)),
-        "{body}"
-    );
+    assert!(listed(&body, support::SEARCH).is_some(), "{body}");
     let sent = mcp.received_requests().await.unwrap();
     assert_eq!(
         sent[0].headers["authorization"].to_str().unwrap(),
@@ -506,9 +509,12 @@ async fn a_save_cut_by_a_stop_is_taken_back_at_the_next_start() {
     vault_support::store_secret(&host.dirs.config_dir, "mcp_camofox", "half-saved");
     std::fs::write(&file, after).unwrap();
     let journal = host.dirs.config_dir.join(".mcp-install.json");
+    let set_at = assistant::secrets::list(&host.dirs.config_dir).unwrap()[0]
+        .set_at
+        .clone();
     std::fs::write(
         &journal,
-        json!({"secret": "mcp_camofox",
+        json!({"secret": {"name": "mcp_camofox", "set_at": set_at},
                "changes": [{"file": file, "before": null, "after": after}]})
         .to_string(),
     )
@@ -517,4 +523,93 @@ async fn a_save_cut_by_a_stop_is_taken_back_at_the_next_start() {
     assert_eq!(declarations(&host), None);
     assert!(secret_names(&host).is_empty());
     assert!(!journal.exists());
+}
+
+// Given tools the server describes, one declared read-only with a long description
+// When the owner presses « Tester »
+// Then each comes with the server's words cut at 120 characters and whether it only reads
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_test_tells_what_each_tool_does_and_whether_it_acts() {
+    let (host, _) = coordinator().await;
+    let long: &'static str = Box::leak(format!("look|{}", "é".repeat(300)).into_boxed_str());
+    let mcp = fixture(&["click", long]).await;
+    let (_, body) = answer(
+        &host,
+        TEST,
+        &sheet(&format!("{}/mcp", mcp.uri()), TOKEN_TYPED),
+    )
+    .await;
+    let click = listed(&body, "click").unwrap();
+    assert_eq!(click["description"], "fixture tool", "{body}");
+    assert_eq!(click["read_only"], false);
+    let look = listed(&body, "look").unwrap();
+    assert_eq!(look["read_only"], true, "{body}");
+    assert_eq!(
+        look["description"].as_str().unwrap(),
+        format!("{}…", "é".repeat(120))
+    );
+}
+
+// Given a declaration naming a secret that is not stored, under the name a save would take
+// When the owner saves a server with that name
+// Then the token gets another name, so the other server never receives it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_another_declaration_waits_for_is_not_free() {
+    let (host, _) = coordinator().await;
+    let mcp = fixture(&[support::SEARCH]).await;
+    std::fs::write(
+        host.dirs.config_dir.join("persona-mcp.json"),
+        r#"{"other":{"withnav":{"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"Bearer {secret:mcp_camofox}"}}}}"#,
+    )
+    .unwrap();
+    let (status, saved) =
+        install(&host, &format!("{}/mcp", mcp.uri()), TOKEN_TYPED, json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["secret"], "mcp_camofox_2");
+}
+
+// Given Budget granted a tool of a server
+// When the owner replaces that server by another, ticking a tool for the Coordinator
+// Then the test names Budget and what it holds, and after the save Budget keeps nothing of the
+//   former server, on disk and in service, while the Coordinator has what was ticked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_server_withdraws_the_former_grants() {
+    let (host, _) = coordinator().await;
+    let former = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let (status, saved) = install(
+        &host,
+        &format!("{}/mcp", former.uri()),
+        TOKEN_TYPED,
+        json!({"persona": "budget", "tools": [support::SEARCH]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let other = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let url = format!("{}/mcp", other.uri());
+    let (_, tested) = answer(&host, TEST, &sheet(&url, TOKEN_TYPED)).await;
+    assert_eq!(
+        tested["holders"],
+        json!([{"persona": "budget", "tools": [support::SEARCH], "whole": false}]),
+        "{tested}"
+    );
+    let (status, saved) = install(&host, &url, TOKEN_TYPED, json!({"replace": true})).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let budget = std::fs::read_to_string(host.dirs.personas_dir.join("budget.md")).unwrap();
+    assert!(!budget.contains("camofox"), "{budget}");
+    assert!(coordinator_file(&host).contains("camofox"));
+    let id = host.create("budget").await;
+    let requests = host.turn_all("budget", &id, "Bonjour").await;
+    let offered = support::offered(&requests[0]);
+    assert!(
+        !offered.iter().any(|t| t.starts_with("mcp__camofox")),
+        "{offered:?}"
+    );
+}
+
+// Given the Coordinator's role
+// Then it names the page's thing as the guide does, « la fiche »
+#[test]
+fn the_coordinator_calls_it_la_fiche() {
+    let role = include_str!("../../assets/personas/coordinator.md");
+    assert!(role.contains("la fiche") && !role.contains("la feuille"));
 }

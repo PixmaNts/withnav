@@ -398,4 +398,12 @@ describe("a token typed in the form", () => {
     expect(await screen.findByText("HTTP : https://one.test")).toBeTruthy()
     expect(sent(1).body).toEqual({ revision: "first", id: "remote", type: "http", url: "https://one.test/mcp", token: { header: "Authorization", value: "typed-token" } })
   })
+
+  it("shows where it will really be sent", async () => {
+    await open(reply(listing([])))
+    click("Ajouter un serveur HTTP")
+    type("Adresse", "https://c\u0430mofox.example/mcp")
+    expect(screen.getByRole("form").textContent).toContain("Le jeton sera envoyé à https://xn--")
+    expect(screen.getByText(/caractères non latins ou accentués/)).toBeTruthy()
+  })
 })

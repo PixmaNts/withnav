@@ -300,7 +300,11 @@ async fn apply_secret(state: &HostState) -> Response {
 
 /// What names the secret `name`, one diagnostic each: its code says what it is, its message
 /// which. What cannot be read to know it is one too, code `unreadable`.
-fn secret_users(state: &HostState, config_dir: &std::path::Path, name: &str) -> Vec<Diagnostic> {
+pub(super) fn secret_users(
+    state: &HostState,
+    config_dir: &std::path::Path,
+    name: &str,
+) -> Vec<Diagnostic> {
     let user = |code: &str, message: String| Diagnostic {
         code: code.to_owned(),
         path: String::new(),

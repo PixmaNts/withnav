@@ -16,11 +16,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use withnav_harness::mcp::probe::{ProbeFailure, probe};
+use withnav_harness::mcp::probe::{ProbeFailure, ProbedTool, probe};
 
 use super::{HostState, problem};
 use crate::mcp_journal::{Change, Journal, undo};
-use crate::persona_editor::{PersonaEditor, ServerEdit};
+use crate::persona_editor::{DefinitionEdit, PersonaEditor, ServerEdit};
+use crate::persona_host::HostCore;
+use crate::personas::Persona;
 
 /// A token, a few references and a list of tool names; anything larger is not this body.
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -136,7 +138,7 @@ enum Unconnected {
 }
 
 /// The server's tools, reached with its references resolved and its token as typed.
-async fn connect(config_dir: &Path, server: &Checked) -> Result<Vec<String>, Unconnected> {
+async fn connect(config_dir: &Path, server: &Checked) -> Result<Vec<ProbedTool>, Unconnected> {
     let mut headers = Vec::new();
     for (name, value) in &server.headers {
         let secret = crate::mcp_sheet::named_secret(value).unwrap_or_default();
@@ -165,7 +167,12 @@ async fn connect(config_dir: &Path, server: &Checked) -> Result<Vec<String>, Unc
         .map_err(|failure| Unconnected::Server(problem_of(failure)))?;
     // A name is shown, written in a definition and told to a model: never one holding the token.
     if let Some((_, token)) = &server.token {
-        tools.retain(|tool| !tool.contains(token.as_str()));
+        tools.retain(|tool| !tool.name.contains(token.as_str()));
+        for tool in &mut tools {
+            if tool.description.contains(token.as_str()) {
+                tool.description.clear();
+            }
+        }
     }
     Ok(tools)
 }
@@ -178,7 +185,48 @@ fn locked() -> Response {
     )
 }
 
-/// `POST /api/v1/admin/mcp-test`: `200` with `{ok: true, tools}` or `{ok: false, problem}`;
+/// The most of a server's words shown under a tool.
+const MAX_DESCRIPTION: usize = 120;
+
+fn told(tool: ProbedTool) -> Value {
+    // One line of plain text: what could reorder or hide the line is a space.
+    let line: String = tool
+        .description
+        .chars()
+        .map(|c| match c {
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let description = match line.char_indices().nth(MAX_DESCRIPTION) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    };
+    json!({"name": tool.name, "description": description, "read_only": tool.read_only})
+}
+
+/// The personas granted something of server `id`: what a save over that id withdraws.
+fn holders(core: &HostCore, id: &str) -> Vec<(Persona, Vec<String>, bool)> {
+    let roster = core.live.current();
+    roster
+        .personas()
+        .filter_map(|persona| {
+            let definition = roster.definition(persona)?;
+            let whole = definition.mcp_servers.iter().any(|server| server == id);
+            let tools: Vec<String> = definition
+                .mcp
+                .iter()
+                .filter(|grant| grant.server == id)
+                .map(|grant| grant.tool.clone())
+                .collect();
+            (whole || !tools.is_empty()).then(|| (persona.clone(), tools, whole))
+        })
+        .collect()
+}
+
+/// `POST /api/v1/admin/mcp-test`: `200` with `{ok: true, tools, holders}` or `{ok: false, problem}`;
 /// nothing is written.
 pub(super) async fn test(
     State(state): State<HostState>,
@@ -195,7 +243,18 @@ pub(super) async fn test(
         Err(response) => return *response,
     };
     match connect(dir, &checked).await {
-        Ok(tools) => Json(json!({"ok": true, "tools": tools})).into_response(),
+        Ok(tools) => {
+            let holders: Vec<Value> = state
+                .conversations
+                .iter()
+                .flat_map(|conversations| holders(&conversations.host, &server.id))
+                .map(|(persona, tools, whole)| {
+                    json!({"persona": persona.id(), "tools": tools, "whole": whole})
+                })
+                .collect();
+            let tools: Vec<Value> = tools.into_iter().map(told).collect();
+            Json(json!({"ok": true, "tools": tools, "holders": holders})).into_response()
+        }
         Err(Unconnected::Server(problem)) => {
             Json(json!({"ok": false, "problem": problem})).into_response()
         }
@@ -245,6 +304,56 @@ pub(super) async fn install(
         .unwrap_or_else(|_| problem::internal())
 }
 
+/// A sheet's save under way: what it wrote, to take back together.
+struct Save<'a> {
+    dir: &'a Path,
+    editor: &'a PersonaEditor,
+    journal: Journal,
+    personas: Vec<Persona>,
+}
+
+impl Save<'_> {
+    /// Saves `persona`'s definition with `change`, recorded first.
+    async fn grant(
+        &mut self,
+        persona: &Persona,
+        change: impl FnOnce(&mut DefinitionEdit),
+    ) -> Result<(), Box<Response>> {
+        let refuse = |error: crate::persona_editor::EditError| {
+            Box::new(refused(
+                StatusCode::CONFLICT,
+                "persona_refused",
+                error.to_string(),
+            ))
+        };
+        let mut edit = self.editor.view(persona).await.map_err(refuse)?.as_edit();
+        change(&mut edit);
+        let (file, before, after) = self.editor.preview(persona, &edit).await.map_err(refuse)?;
+        self.journal.changes.push(Change {
+            file,
+            before: Some(before),
+            after,
+        });
+        self.personas.push(persona.clone());
+        if let Err(error) = self.journal.record(self.dir) {
+            tracing::error!(%error, "recording an MCP save failed");
+            return Err(Box::new(problem::internal()));
+        }
+        self.editor.save(persona, edit).await.map_err(refuse)?;
+        Ok(())
+    }
+
+    async fn take_back(&self, response: Response) -> Response {
+        if let Err(error) = undo(self.dir) {
+            tracing::error!(%error, "taking back an MCP save failed");
+        }
+        for persona in &self.personas {
+            self.editor.reread(persona).await;
+        }
+        response
+    }
+}
+
 async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Response {
     let (Some(dir), Some(conversations)) = (state.config_dir.as_deref(), &state.conversations)
     else {
@@ -273,7 +382,10 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
         }
         Err(Unconnected::Here(response)) => return *response,
     };
-    if tools.iter().any(|tool| !offered.contains(tool)) {
+    if tools
+        .iter()
+        .any(|tool| !offered.iter().any(|offered| &offered.name == tool))
+    {
         return refused(
             StatusCode::BAD_REQUEST,
             "mcp_invalid",
@@ -291,12 +403,9 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
     let Some(found) = core.live.current().persona(&persona).cloned() else {
         return refused(StatusCode::BAD_REQUEST, "mcp_invalid", "no such persona");
     };
-    let view = match editor.view(&found).await {
-        Ok(view) => view,
-        Err(error) => {
-            return refused(StatusCode::CONFLICT, "persona_refused", error.to_string());
-        }
-    };
+    if let Err(error) = editor.view(&found).await {
+        return refused(StatusCode::CONFLICT, "persona_refused", error.to_string());
+    }
     let file = dir.join(crate::persona_mcp::FILE);
     let before = match std::fs::read_to_string(&file) {
         Ok(text) => Some(text),
@@ -328,7 +437,9 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
     }
     let secret = match &checked.token {
         None => None,
-        Some(_) => match crate::mcp_sheet::free_secret_name(dir, &id) {
+        Some(_) => match crate::mcp_sheet::free_secret_name(dir, &id, |name| {
+            super::admin::secret_users(&state, dir, name)
+        }) {
             Ok(name) => Some(name),
             Err(_) => return locked(),
         },
@@ -344,30 +455,46 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
             "invalid server id or header",
         );
     }
-    let mut journal = Journal {
-        secret: secret.clone(),
-        changes: vec![Change {
-            file: file.clone(),
-            before: before.clone(),
-            after: after.clone(),
-        }],
+    let mut save = Save {
+        dir,
+        editor: &editor,
+        journal: Journal {
+            secret: None,
+            changes: Vec::new(),
+        },
+        personas: Vec::new(),
     };
-    let take_back = |response: Response| {
-        if let Err(error) = undo(dir) {
-            tracing::error!(%error, "taking back an MCP save failed");
+    // What was granted of a former server of this id goes first, so no persona ever holds a
+    // tool of the new one that the owner did not tick.
+    for (holder, ..) in holders(&core, &id) {
+        if let Err(response) = save
+            .grant(&holder, |edit| {
+                edit.mcp.retain(|server| server.server != id)
+            })
+            .await
+        {
+            return save.take_back(*response).await;
         }
-        response
-    };
-    let saved = core.edits.lock().await;
-    if let Err(error) = journal.record(dir) {
-        tracing::error!(%error, "recording an MCP save failed");
-        return problem::internal();
     }
-    if let (Some(name), Some((_, value))) = (&secret, &checked.token)
-        && let Err(error) = crate::secrets::set(dir, name, value)
-    {
-        tracing::warn!(%error, "storing an MCP token failed");
-        return take_back(locked());
+    save.journal.changes.push(Change {
+        file: file.clone(),
+        before: before.clone(),
+        after: after.clone(),
+    });
+    let recorded = match (&secret, &checked.token) {
+        (Some(name), Some((_, value))) => save.journal.store_secret(dir, name, value),
+        _ => save.journal.record(dir).map(|()| true),
+    };
+    match recorded {
+        Ok(true) => {}
+        Ok(false) => {
+            let changed = refused(StatusCode::CONFLICT, "mcp_changed", "the secrets changed");
+            return save.take_back(changed).await;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "storing an MCP token failed");
+            return save.take_back(locked()).await;
+        }
     }
     let written = crate::persona_editor::replace_unchanged(
         &file,
@@ -377,58 +504,39 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
     match written {
         Ok(true) => {}
         Ok(false) => {
-            return take_back(refused(
+            let changed = refused(
                 StatusCode::CONFLICT,
                 "mcp_changed",
                 "MCP configuration changed; prepare the sheet again",
-            ));
+            );
+            return save.take_back(changed).await;
         }
         Err(error) => {
             tracing::error!(%error, "writing persona-mcp.json failed");
-            return take_back(problem::internal());
+            return save.take_back(problem::internal()).await;
         }
     }
-    drop(saved);
-
     if !tools.is_empty() {
-        let mut edit = view.as_edit();
-        let mut granted = tools.clone();
-        match edit.mcp.iter_mut().find(|server| server.server == id) {
-            // Granted whole already: every tool it offers is in.
-            Some(server) if server.whole == Some(true) => {}
-            Some(server) => {
-                granted.retain(|tool| !server.tools.contains(tool));
-                server.tools.append(&mut granted);
-            }
-            None => edit.mcp.push(ServerEdit {
+        let grant = |edit: &mut DefinitionEdit| {
+            edit.mcp.retain(|server| server.server != id);
+            edit.mcp.push(ServerEdit {
                 server: id.clone(),
                 whole: Some(false),
-                tools: granted,
-            }),
-        }
-        let persona_refused = |error: crate::persona_editor::EditError| {
-            refused(StatusCode::CONFLICT, "persona_refused", error.to_string())
+                tools: tools.clone(),
+            });
         };
-        let (file, before, after) = match editor.preview(&found, &edit).await {
-            Ok(preview) => preview,
-            Err(error) => return take_back(persona_refused(error)),
-        };
-        journal.changes.push(Change {
-            file,
-            before: Some(before),
-            after,
-        });
-        if let Err(error) = journal.record(dir) {
-            tracing::error!(%error, "recording an MCP save failed");
-            return take_back(problem::internal());
-        }
-        if let Err(error) = editor.save(&found, edit).await {
-            return take_back(persona_refused(error));
+        if let Err(response) = save.grant(&found, grant).await {
+            return save.take_back(*response).await;
         }
     }
-    if let Err(error) = Journal::commit(dir) {
+    if let Err(error) = save.journal.finish(dir) {
         tracing::error!(%error, "closing an MCP save failed");
-        return take_back(problem::internal());
+        let rolled_back = refused(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "mcp_rolled_back",
+            "the save could not be completed and was taken back",
+        );
+        return save.take_back(rolled_back).await;
     }
     // A replaced server, or a grant written before it was declared, may be another persona's too.
     let saved = core.edits.lock().await;

@@ -10,6 +10,8 @@ type Call = { method: string; path: string; body: string | null }
 let calls: Call[] = []
 let revision = "r1"
 let declared: object[] = []
+let proposed: unknown
+let holdTest: Promise<void> | null = null
 const TOKEN = "owner-token-typed-in-the-sheet"
 
 const draft = { draft: { id: "camofox", url: "https://camofox.example/mcp", origin: "https://camofox.example", token_header: "Authorization", headers: {}, tools: ["browse"], persona: "coordinator", base_revision: "r1" }, saved: false, next: "" }
@@ -18,18 +20,21 @@ const events = () => [
   frame(0, "session.start", { agent: "coordinator", model: "mock/mock-model" }),
   frame(1, "turn.start", { turn_id: "t1" }),
   frame(2, "tool.pre_call", { turn_id: "t1", tool_call_id: "m1", name: "mcp_draft", args: {} }),
-  frame(3, "tool.post_call", { turn_id: "t1", tool_call_id: "m1", name: "mcp_draft", status: "ok", output: JSON.stringify(draft) }),
+  frame(3, "tool.post_call", { turn_id: "t1", tool_call_id: "m1", name: "mcp_draft", status: "ok", output: JSON.stringify(proposed) }),
   frame(4, "turn.end", { turn_id: "t1", outcome: "done" }),
 ].join("")
 
+const tool = (name: string, description = "", read_only = false) => ({ name, description, read_only })
 type Answer = { status: number; body: unknown }
-let tested: Answer = { status: 200, body: { ok: true, tools: ["browse", "click"] } }
+let tested: Answer = { status: 200, body: { ok: true, tools: [tool("browse"), tool("click")] } }
 let installed: Answer = { status: 201, body: { id: "camofox", secret: "mcp_camofox", not_in_service: [] } }
 function host() {
   calls = []
   revision = "r1"
   declared = []
-  tested = { status: 200, body: { ok: true, tools: ["browse", "click"] } }
+  proposed = draft
+  holdTest = null
+  tested = { status: 200, body: { ok: true, tools: [tool("browse"), tool("click")] } }
   installed = { status: 201, body: { id: "camofox", secret: "mcp_camofox", not_in_service: [] } }
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1:8711")
@@ -38,7 +43,7 @@ function host() {
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": status < 400 ? "application/json" : "application/problem+json" } })
     const p = url.pathname
     if (p === "/api/v1/admin/mcp") return json(200, { revision, applies: "next_message", servers: declared })
-    if (p === "/api/v1/admin/mcp-test") return json(tested.status, tested.body)
+    if (p === "/api/v1/admin/mcp-test") { await holdTest; return json(tested.status, tested.body) }
     if (p === "/api/v1/admin/mcp-install") return json(installed.status, installed.body)
     if (p === "/api/v1/session") return json(200, { via: "cookie" })
     if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
@@ -83,7 +88,7 @@ async function openSheet() {
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('[data-section="mcp-draft-sheet"] button')].find((b) => b.textContent === name)
 const press = async (name: string) => { fireEvent.click(button(name)!); await settle() }
 const typeToken = (value: string) => fireEvent.change(screen.getByLabelText(/^Jeton/), { target: { value } })
-const box = (name: string) => screen.getByLabelText(name) as HTMLInputElement
+const box = (name: string) => [...document.querySelectorAll("label")].find((l) => l.textContent?.replace(/\u00a0/g, " ").startsWith(name))!.querySelector("input")!
 const save = () => button("Enregistrer")!
 
 beforeEach(() => { localStorage.clear(); sessionStorage.clear(); host() })
@@ -107,6 +112,7 @@ describe("the sheet of a proposed MCP server", () => {
     expect(box("browse").checked).toBe(true)
     expect(box("click").checked).toBe(false)
     expect((screen.getByLabelText("Qui reçoit ces outils") as HTMLSelectElement).value).toBe("coordinator")
+    expect(screen.getByRole("option", { name: "Coordinateur", hidden: true })).toBeTruthy()
     fireEvent.click(box("click"))
     await press("Enregistrer")
     expect(posts("/api/v1/admin/mcp-install")).toEqual([{ id: "camofox", url: "https://camofox.example/mcp", headers: {}, token_header: "Authorization", token: TOKEN, revision: "r1", persona: "coordinator", tools: ["browse", "click"], replace: false }])
@@ -138,7 +144,7 @@ describe("the sheet of a proposed MCP server", () => {
     typeToken(TOKEN)
     await press("Tester")
     expect(save().disabled).toBe(true)
-    fireEvent.click(box("Remplacer le serveur « camofox » déjà déclaré"))
+    fireEvent.click(box("Remplacer le serveur « camofox »"))
     installed = { status: 201, body: { id: "camofox", secret: "mcp_camofox_2", not_in_service: [] } }
     await press("Enregistrer")
     expect(posts("/api/v1/admin/mcp-install")[0].replace).toBe(true)
@@ -171,5 +177,51 @@ describe("the sheet of a proposed MCP server", () => {
     await openSheet()
     await press("Écarter")
     expect(writes()).toEqual([])
+  })
+
+  it("shows where the token will really go, and warns of letters that look like others", async () => {
+    proposed = { ...draft, draft: { ...draft.draft, url: "https://c\u0430mofox.example/mcp", origin: "https://xn--cmofox-2ye.example" } }
+    const sheet = await openSheet()
+    expect(said(sheet)).toContain("Le jeton sera envoyé à https://xn--cmofox-2ye.example")
+    expect(said(sheet)).toContain("Attention : cette adresse contient des caractères non latins ou accentués")
+  })
+
+  it("does not count a test's answer once the token changed", async () => {
+    await openSheet()
+    let answer = () => {}
+    holdTest = new Promise<void>((resolve) => { answer = resolve })
+    typeToken(TOKEN)
+    await press("Tester")
+    typeToken("another")
+    answer()
+    await settle()
+    expect(screen.queryByLabelText("Qui reçoit ces outils")).toBeNull()
+    expect(document.body.textContent).not.toContain("Connexion réussie")
+    expect(save().disabled).toBe(true)
+  })
+
+  it("says what each tool does in the server's words, whether it acts, and ticks them all", async () => {
+    const sheet = await openSheet()
+    tested = { status: 200, body: { ok: true, tools: [tool("browse", "Opens a page"), tool("click"), tool("read", "", true), tool("type")] } }
+    typeToken(TOKEN)
+    await press("Tester")
+    expect(said(sheet)).toContain("Le serveur dit : « Opens a page »")
+    expect(said(box("browse").closest("label"))).toContain("peut agir")
+    expect(said(box("read").closest("label"))).toContain("lit seulement")
+    await press("Tout cocher")
+    expect([...document.querySelectorAll<HTMLInputElement>("fieldset input")].map((i) => i.checked)).toEqual([true, true, true, true])
+  })
+
+  it("names who loses its rights when a server is replaced", async () => {
+    declared = [{ id: "camofox" }]
+    tested = { status: 200, body: { ok: true, tools: [tool("browse")], holders: [{ persona: "shopper", tools: ["click"], whole: false }, { persona: "coordinator", tools: [], whole: true }] } }
+    const sheet = await openSheet()
+    typeToken(TOKEN)
+    await press("Tester")
+    expect(said(sheet)).toContain("Shopper : ne gardera aucun outil")
+    expect(said(sheet)).toContain("Coordinateur : gardera browse")
+    fireEvent.click(box("Remplacer le serveur « camofox »"))
+    await press("Enregistrer")
+    expect(said(sheet)).toContain("Les droits sur l’ancien serveur ont été retirés, sauf les outils cochés.")
   })
 })

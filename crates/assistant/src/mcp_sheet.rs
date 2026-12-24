@@ -9,6 +9,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Weak;
 
+use assistant_api::web::Diagnostic;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
@@ -55,21 +56,38 @@ pub(crate) fn reference(header: &str, name: &str) -> String {
     }
 }
 
-/// A name no stored secret has, made from the server's id: `mcp_<id>`, then `mcp_<id>_2`…
-pub(crate) fn free_secret_name(config_dir: &Path, id: &str) -> Result<String, String> {
+/// A name for a new secret, made from the server's id: `mcp_<id>`, then `mcp_<id>_2`…, skipping
+/// every name stored or that `users` says something reads. When who reads a name cannot be told
+/// (`unreadable`), a name nobody can have written in advance.
+pub(crate) fn free_secret_name(
+    config_dir: &Path,
+    id: &str,
+    users: impl Fn(&str) -> Vec<Diagnostic>,
+) -> Result<String, String> {
     let taken: Vec<String> = crate::secrets::list(config_dir)
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(|secret| secret.name)
         .collect();
     let stem = format!("mcp_{}", id.replace('-', "_"));
-    (1..100)
-        .map(|n| match n {
+    for n in 1..100 {
+        let name = match n {
             1 => stem.clone(),
             n => format!("{stem}_{n}"),
-        })
-        .find(|name| crate::secrets::valid_name(name) && !taken.contains(name))
-        .ok_or_else(|| format!("no free secret name for {id}"))
+        };
+        if !crate::secrets::valid_name(&name) || taken.contains(&name) {
+            continue;
+        }
+        let users = users(&name);
+        if users.is_empty() {
+            return Ok(name);
+        }
+        if users.iter().any(|user| user.code == "unreadable") {
+            break;
+        }
+    }
+    let random = ulid::Ulid::generate().to_string().to_ascii_lowercase();
+    Ok(format!("mcp_{random}"))
 }
 
 /// The one secret a header value of a sheet names: `{secret:NAME}`, alone or after a scheme.
@@ -121,7 +139,7 @@ fn looks_like_token(text: &str) -> bool {
 type Refused = (&'static str, String);
 
 const TYPE_IT: &str = "Refusé : un jeton ne passe jamais par la conversation. Le propriétaire le \
-    saisit lui-même dans la feuille, champ « Jeton » : préparez-la sans lui, avec `token_header`, \
+    saisit lui-même dans la fiche, champ « Jeton » : préparez-la sans lui, avec `token_header`, \
     et dites-lui de renouveler ce jeton s’il l’a collé dans la conversation.";
 const LOCAL: &str = "Seul un serveur HTTP se prépare ici. Un programme lancé sur la machine qui \
     héberge Bosco se déclare dans Administration › Serveurs MCP, par le propriétaire.";
@@ -249,7 +267,7 @@ fn draft(host: &HostCore, args: &Value) -> Result<Value, Refused> {
             "base_revision": crate::settings::revision_of(file.as_deref(), None),
         },
         "saved": false,
-        "next": "Nothing is connected. Say the sheet is prepared, never that the server is added: the owner types any token in the sheet, tests and presses « Enregistrer » in this conversation on Bosco's page (from Telegram: à ouvrir dans la page). Never ask him for the token here.",
+        "next": "Nothing is connected. Call it « la fiche », say it is prepared, never that the server is added: the owner types any token in it, tests and presses « Enregistrer » in this conversation on Bosco's page (from Telegram: à ouvrir dans la page). Never ask him for the token here.",
     }))
 }
 
@@ -347,5 +365,34 @@ mod tests {
         for bad in ["", "a\nb", "{env:HOME}", "x{secret:y}", "é"] {
             assert_eq!(clean_token(bad), None, "{bad}");
         }
+    }
+
+    // Given a name an extension reads, and a moment where who reads it cannot be told
+    // When a secret is named
+    // Then neither takes a name that could be theirs
+    #[test]
+    fn a_name_in_use_or_unknown_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let used = |code: &str| {
+            vec![assistant_api::web::Diagnostic {
+                code: code.to_owned(),
+                path: String::new(),
+                step_id: None,
+                message: String::new(),
+            }]
+        };
+        let name = free_secret_name(dir.path(), "a-b", |name| match name {
+            "mcp_a_b" => used("extension"),
+            _ => Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(name, "mcp_a_b_2");
+        let id = "a".repeat(24);
+        let name = free_secret_name(dir.path(), &id, |_| used("unreadable")).unwrap();
+        assert!(crate::secrets::valid_name(&name), "{name}");
+        assert_ne!(
+            name,
+            free_secret_name(dir.path(), &id, |_| used("unreadable")).unwrap()
+        );
     }
 }

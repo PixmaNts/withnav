@@ -834,6 +834,24 @@ impl PersonaEditor {
         Ok((prepared.file, before, prepared.rendered))
     }
 
+    /// Puts `persona`'s file, as it is now, in effect: after a save was taken back.
+    pub(crate) async fn reread(&self, persona: &Persona) {
+        let saved = self.core.edits.lock().await;
+        match self.on_disk(persona) {
+            Ok(definition) => {
+                let mut roster = (*self.core.live.current()).clone();
+                roster.replace(persona, definition);
+                self.core.live.set(Arc::new(roster));
+            }
+            Err(error) => {
+                tracing::warn!(persona = persona.id(), %error, "not read again");
+            }
+        }
+        self.core
+            .put_in_service(saved, std::slice::from_ref(persona))
+            .await;
+    }
+
     /// Writes a new persona `id` from `edit` (revision [`NEW`]), checked as an edit is, once:
     /// never over a file that exists, even one that appeared meanwhile. It runs at once, with its
     /// own service, conversations and memory; a persona that cannot be started is not kept.

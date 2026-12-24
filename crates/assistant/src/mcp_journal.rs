@@ -17,10 +17,17 @@ pub(crate) struct Change {
     pub after: String,
 }
 
+/// A secret a save creates, known by the time it writes it: one stored by anyone else under the
+/// name is left alone.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Created {
+    pub name: String,
+    pub set_at: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Journal {
-    /// A secret the save creates; no earlier one had this name.
-    pub secret: Option<String>,
+    pub secret: Option<Created>,
     pub changes: Vec<Change>,
 }
 
@@ -31,14 +38,65 @@ impl Journal {
         crate::persona_editor::write_atomically(&config_dir.join(FILE), &bytes)
     }
 
-    /// The save is whole: nothing is to be taken back.
-    pub(crate) fn commit(config_dir: &Path) -> std::io::Result<()> {
-        std::fs::remove_file(config_dir.join(FILE))
+    /// Records, then creates the secret `name`: `false`, with nothing stored, when the name is
+    /// taken.
+    pub(crate) fn store_secret(
+        &mut self,
+        config_dir: &Path,
+        name: &str,
+        value: &str,
+    ) -> std::io::Result<bool> {
+        // To the nanosecond: what tells this write from any other of the name.
+        let set_at = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(std::io::Error::other)?;
+        self.secret = Some(Created {
+            name: name.to_owned(),
+            set_at: set_at.clone(),
+        });
+        self.record(config_dir)?;
+        let created = crate::secrets::create(config_dir, name, value, &set_at)
+            .map_err(std::io::Error::other)?;
+        if !created {
+            self.secret = None;
+            self.record(config_dir)?;
+        }
+        Ok(created)
+    }
+
+    /// The save is whole: nothing is to be taken back. When that cannot be written down, the
+    /// save is taken back now, as the next start would.
+    pub(crate) fn finish(&self, config_dir: &Path) -> std::io::Result<()> {
+        if let Err(error) = std::fs::remove_file(config_dir.join(FILE)) {
+            self.take_back(config_dir)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Undoes what was written of this save. A file the owner changed since is left as it is.
+    fn take_back(&self, config_dir: &Path) -> std::io::Result<()> {
+        for change in self.changes.iter().rev() {
+            if !std::fs::read_to_string(&change.file).is_ok_and(|now| now == change.after) {
+                continue;
+            }
+            match &change.before {
+                Some(before) => {
+                    crate::persona_editor::write_atomically(&change.file, before.as_bytes())?;
+                }
+                None => std::fs::remove_file(&change.file)?,
+            }
+        }
+        // Kept for the next try when the vault cannot be written now.
+        if let Some(secret) = &self.secret {
+            crate::secrets::remove_set_at(config_dir, &secret.name, &secret.set_at)
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(())
     }
 }
 
-/// Takes back the save a journal describes, when there is one. A file the owner changed since is
-/// left as it is.
+/// Takes back the save a journal on disk describes, when there is one.
 pub(crate) fn undo(config_dir: &Path) -> std::io::Result<()> {
     let bytes = match std::fs::read(config_dir.join(FILE)) {
         Ok(bytes) => bytes,
@@ -46,30 +104,8 @@ pub(crate) fn undo(config_dir: &Path) -> std::io::Result<()> {
         Err(error) => return Err(error),
     };
     let journal: Journal = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-    for change in journal.changes.iter().rev() {
-        if !std::fs::read_to_string(&change.file).is_ok_and(|now| now == change.after) {
-            continue;
-        }
-        match &change.before {
-            Some(before) => {
-                crate::persona_editor::write_atomically(&change.file, before.as_bytes())?;
-            }
-            None => std::fs::remove_file(&change.file)?,
-        }
-    }
-    // Names are readable while the vault is locked: a secret never stored is not waited for.
-    let stored = |name: &str| {
-        crate::secrets::list(config_dir)
-            .map(|secrets| secrets.iter().any(|secret| secret.name == name))
-            .map_err(std::io::Error::other)
-    };
-    if let Some(name) = &journal.secret
-        && stored(name)?
-    {
-        // Kept for the next try when the vault cannot be written now.
-        crate::secrets::remove(config_dir, name).map_err(std::io::Error::other)?;
-    }
-    Journal::commit(config_dir)
+    journal.take_back(config_dir)?;
+    std::fs::remove_file(config_dir.join(FILE))
 }
 
 #[cfg(test)]
@@ -94,16 +130,15 @@ mod tests {
             before: before.map(str::to_owned),
             after: "after".to_owned(),
         };
-        let journal = Journal {
-            secret: Some("mcp_x".to_owned()),
+        let mut journal = Journal {
+            secret: None,
             changes: vec![
                 change(&new, None),
                 change(&old, Some("before")),
                 change(&edited, Some("before")),
             ],
         };
-        journal.record(dir.path()).unwrap();
-        crate::secrets::set(dir.path(), "mcp_x", "value").unwrap();
+        assert!(journal.store_secret(dir.path(), "mcp_x", "value").unwrap());
         for (file, text) in [(&new, "after"), (&old, "after"), (&edited, "by hand")] {
             std::fs::write(file, text).unwrap();
         }
@@ -114,5 +149,76 @@ mod tests {
         assert!(crate::secrets::list(dir.path()).unwrap().is_empty());
         assert!(!dir.path().join(FILE).exists());
         undo(dir.path()).unwrap();
+    }
+
+    fn saving(dir: &Path) -> (Journal, PathBuf) {
+        let file = dir.join("persona-mcp.json");
+        let journal = Journal {
+            secret: None,
+            changes: vec![Change {
+                file: file.clone(),
+                before: None,
+                after: "after".to_owned(),
+            }],
+        };
+        (journal, file)
+    }
+
+    // Given a form's save cut between its secret and its declaration, or after both
+    // When it is taken back
+    // Then neither is left
+    #[test]
+    fn a_secret_and_its_declaration_go_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let _key = crate::vault::install_test_key(dir.path());
+        for written in [false, true] {
+            let (mut journal, file) = saving(dir.path());
+            assert!(journal.store_secret(dir.path(), "mcp_x", "value").unwrap());
+            if written {
+                std::fs::write(&file, "after").unwrap();
+            }
+            undo(dir.path()).unwrap();
+            assert!(!file.exists());
+            assert!(crate::secrets::list(dir.path()).unwrap().is_empty());
+        }
+    }
+
+    // Given a secret of the name stored by someone else, before or after the save's own
+    // When the save creates its secret, or is taken back
+    // Then that secret is neither overwritten nor removed
+    #[test]
+    fn a_save_touches_only_the_secret_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let _key = crate::vault::install_test_key(dir.path());
+        let value = || crate::secrets::get(dir.path(), "mcp_x").unwrap();
+        crate::secrets::set(dir.path(), "mcp_x", "theirs").unwrap();
+        let (mut journal, _) = saving(dir.path());
+        assert!(!journal.store_secret(dir.path(), "mcp_x", "ours").unwrap());
+        undo(dir.path()).unwrap();
+        assert_eq!(value().as_deref(), Some("theirs"));
+
+        crate::secrets::remove(dir.path(), "mcp_x").unwrap();
+        let (mut journal, _) = saving(dir.path());
+        assert!(journal.store_secret(dir.path(), "mcp_x", "ours").unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        crate::secrets::set(dir.path(), "mcp_x", "theirs").unwrap();
+        undo(dir.path()).unwrap();
+        assert_eq!(value().as_deref(), Some("theirs"));
+    }
+
+    // Given a save whose journal cannot be closed
+    // When it finishes
+    // Then it says so and everything it wrote is taken back
+    #[test]
+    fn a_save_that_cannot_be_closed_is_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let _key = crate::vault::install_test_key(dir.path());
+        let (mut journal, file) = saving(dir.path());
+        assert!(journal.store_secret(dir.path(), "mcp_x", "value").unwrap());
+        std::fs::write(&file, "after").unwrap();
+        std::fs::remove_file(dir.path().join(FILE)).unwrap();
+        assert!(journal.finish(dir.path()).is_err());
+        assert!(!file.exists());
+        assert!(crate::secrets::list(dir.path()).unwrap().is_empty());
     }
 }

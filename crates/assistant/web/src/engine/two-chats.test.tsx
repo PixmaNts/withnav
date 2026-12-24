@@ -12,6 +12,8 @@ let asking = new Set<string>()
 let deleted = new Set<string>()
 let running = new Set<string>()
 let held: Promise<void> | null = null
+let refused = false
+let made = 0
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-12T08:00:00Z", payload })}\n\n`
 const events = (id: string) => [
@@ -41,6 +43,7 @@ function host() {
     if (rest === "conversations" && c.method === "GET") return json(200, { sessions: ["c1", "c2"].filter((id) => !deleted.has(id)).map((id) => ({ id, title: `Fil ${id}`, live: true, agent: persona, created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, model: "mock/mock-model", variant: null, read_only: false, resume_disabled_reason: null })) })
     if (/^conversations\/\w+\/stop$/.test(rest)) return json(202, {})
     if (held && rest.endsWith("/messages")) await held
+    if (rest === "conversations" && c.method === "POST") return refused ? json(503, { code: "inbox_full" }) : json(201, { session_id: `n${++made}`, actor_state: "idle" })
     const sent = rest.match(/^conversations\/(\w+)\/messages$/)
     if (sent) return json(202, { command_id: "m", actor_state: "running" })
     const stream = rest.match(/^conversations\/(\w+)\/events$/)
@@ -111,6 +114,8 @@ beforeEach(() => {
   deleted = new Set()
   running = new Set()
   held = null
+  refused = false
+  made = 0
   Element.prototype.getAnimations ??= () => []
   Element.prototype.scrollIntoView ??= () => {}
   media()
@@ -402,5 +407,51 @@ describe("a conversation's draft", () => {
     await settle()
     expect(posted()).toEqual([["c1", "one"]])
     expect(area(left()).value).toBe("")
+  })
+})
+
+describe("two new conversations at once", () => {
+  const both = async () => {
+    host()
+    await open("conversation/coordinator")
+  }
+  const posted = () => calls.filter((c) => c.method === "POST" && c.path.endsWith("/messages")).map((c) => [c.path.split("/")[6], JSON.parse(c.body!).content[0].text])
+  const enter = (pane: HTMLElement) => fireEvent.keyDown(area(pane), { key: "Enter" })
+
+  it("separates new drafts", async () => {
+    await both()
+    await type(left(), "private")
+    expect(area(right()).value).toBe("")
+  })
+
+  it("sends each its own text when both are sent at the same moment", async () => {
+    await both()
+    await type(left(), "gauche")
+    await type(right(), "droite")
+    await act(async () => { enter(left()); enter(right()) })
+    await settle()
+    expect(posted().sort()).toEqual([["n1", "gauche"], ["n2", "droite"]])
+    expect([area(left()).value, area(right()).value]).toEqual(["", ""])
+  })
+
+  it("keeps the text where it was typed when the creation is refused", async () => {
+    refused = true
+    await both()
+    await type(left(), "gauche")
+    await act(async () => { enter(left()) })
+    await settle()
+    expect([posted(), area(left()).value, area(right()).value]).toEqual([[], "gauche", ""])
+  })
+
+  it("follows an explicit side link", async () => {
+    width = 1024
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "left", dock: true }))
+    beside("c2")
+    host()
+    await open("conversation/coordinator/c1")
+    fireEvent.click(left().querySelector("[data-action=chat-other]")!)
+    await settle()
+    await go("conversation/coordinator/c2")
+    expect(text(shown()[0])).toContain("marker-c2")
   })
 })

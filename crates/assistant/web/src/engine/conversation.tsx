@@ -174,14 +174,14 @@ const OFFER_KINDS = new Set(["session.start", "session.end", "model.changed", "s
 
 function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, slot, docked, plain, focused, workflow, query, onQuery, folderQuestion, toSize, composer, stored, onWaitingChange }: ChatProps) {
   const qc = useQueryClient()
-  const { id, message } = useThread(slot)
+  const { id, message, fresh } = useThread(slot)
   const go = useCallback((p: string, to: string | null, replace = false) => goThread({ persona: p, id: to }, { docked, replace }), [docked])
   const host = useRef<HTMLDivElement>(null)
   const [overlay, setOverlay] = useState<Overlay>(null)
   // What the message being written carries besides text, and the image shown full size.
   const [files, setFiles] = useState<File[]>([])
   const images = usePreparedImages()
-  const draft = useDraftKey(persona, id)
+  const draft = useDraftKey(persona, id, fresh)
   const [image, setImage] = useState<ShownImage | null>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [sheet, setSheet] = useState<SheetSide>(null)
@@ -197,16 +197,17 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const inDock = useRef(docked)
   inDock.current = docked
   const onCreated = useCallback((created: string) => {
-    adoptDraft(persona, created)
+    // `draft` is the one the message was sent from: this callback was taken when it left.
+    adoptDraft(persona, created, draft)
     listChanged(qc, `assistant:${persona}`)
     if (!current.current) return
     const thread = threadNow(slot)
-    if (thread.persona === persona && thread.id === null) {
+    if (thread.persona === persona && thread.id === null && (thread.fresh ?? 0) === (fresh ?? 0)) {
       const about = aboutNow()
       if (about && about.slot === slot && persona === DEFAULT_PERSONA && about.thread === null) setAbout({ ...about, thread: created })
       goThread({ persona, id: created }, { docked: inDock.current, replace: true })
     }
-  }, [persona, slot, qc])
+  }, [persona, slot, qc, draft, fresh])
   // What the open conversation offers its model changes with an applied MCP refresh, an agent or model switch, a start
   // or a stop: each bumps the revision the context panel reads the tools again on.
   const [toolsRevision, setToolsRevision] = useState(0)

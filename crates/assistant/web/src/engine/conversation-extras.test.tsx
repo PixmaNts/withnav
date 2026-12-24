@@ -335,6 +335,49 @@ describe("a draft's attachments", () => {
   })
 })
 
+describe("a file that arrives late", () => {
+  it("stays in the draft when the message that was on its way has gone without it", async () => {
+    let arrive = () => {}
+    host({ images: () => new Promise((done) => { arrive = () => done(reply(200, { attachment_id: "up1", media_type: "image/png", name: "photo é.png" })) }) })
+    await open("conversation/coordinator/c1")
+    await drop([PNG()])
+    await send()
+    await drop([PDF()])
+    await act(async () => { arrive() })
+    await settle()
+    expect(posts("/messages")).toHaveLength(1)
+    expect(attached()).toEqual([expect.stringContaining("bail.pdf")])
+  })
+
+  it("shows in no other draft once its conversation is deleted", async () => {
+    let arrive = () => {}
+    host({ images: () => new Promise((done) => { arrive = () => done(reply(200, { attachment_id: "up1", media_type: "image/png", name: "photo é.png" })) }) })
+    await open("conversation/coordinator/c1")
+    await drop([PNG()])
+    await send()
+    fireEvent.click(screen.getAllByRole("button", { name: "Supprimer la conversation Photo" })[0])
+    await settle()
+    await act(async () => { chat().getByRole("button", { name: "Supprimer la conversation" }).click() })
+    await settle()
+    await act(async () => { arrive() })
+    await settle()
+    expect(attached()).toEqual([])
+    expect(chat().getByRole<HTMLTextAreaElement>("textbox").value).toBe("")
+  })
+
+  it("keeps the note « déjà enregistré » with its draft, through another persona and another screen", async () => {
+    host({ refuseMessages: 1 })
+    await open("conversation/coordinator/c1")
+    await drop([PDF()])
+    await send()
+    await follow("#conversation/shopper")
+    expect(chat().queryByRole("group", { name: "bail.pdf, déjà enregistré" })).toBeNull()
+    await follow("#aujourdhui")
+    await follow("#conversation/coordinator/c1")
+    expect(chat().getByRole("group", { name: "bail.pdf, déjà enregistré" })).toBeTruthy()
+  })
+})
+
 describe("a file stored for a message that did not go", () => {
   const failed = async (options: Options = {}) => {
     host({ refuseMessages: 1, ...options })

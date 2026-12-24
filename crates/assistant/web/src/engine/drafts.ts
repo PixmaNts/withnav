@@ -6,9 +6,9 @@ import { EMPTY_DRAFT, type ComposerDraft, type ComposerDrafts } from "@withnav/c
  * chat shows it and whether any does. Kept in the page's memory only, never stored.
  */
 const drafts = new Map<string, ComposerDraft>()
-/** A conversation created from a persona's « Nouvelle conversation » keeps that draft's key. */
+/** A conversation created from an unsaved one keeps that one's key. */
 const taken = new Map<string, string>()
-/** How many of each persona's new conversations were created: the next one starts under another key. */
+/** How many times each unsaved identity was created: the next conversation under it starts with another key. */
 const made = new Map<string, number>()
 const listeners = new Set<() => void>()
 const changed = () => listeners.forEach((l) => l())
@@ -24,13 +24,18 @@ export const composerDrafts: ComposerDrafts = {
   },
 }
 
-const draftKey = (persona: string, id: string | null) => (id ? taken.get(`${persona}/${id}`) ?? `${persona}/${id}` : `${persona}/new:${made.get(persona) ?? 0}`)
-export const useDraftKey = (persona: string, id: string | null) => useSyncExternalStore(subscribe, () => draftKey(persona, id))
+function draftKey(persona: string, id: string | null, fresh = 0) {
+  if (id) return taken.get(`${persona}/${id}`) ?? `${persona}/${id}`
+  const unsaved = `${persona}/new:${fresh}`
+  return `${unsaved}:${made.get(unsaved) ?? 0}`
+}
+export const useDraftKey = (persona: string, id: string | null, fresh?: number) => useSyncExternalStore(subscribe, () => draftKey(persona, id, fresh))
 
-/** The new conversation's draft becomes that of the conversation just created. */
-export function adoptDraft(persona: string, id: string) {
-  taken.set(`${persona}/${id}`, draftKey(persona, null))
-  made.set(persona, (made.get(persona) ?? 0) + 1)
+/** The draft `key` of an unsaved conversation becomes that of the conversation `id`, created from it. */
+export function adoptDraft(persona: string, id: string, key: string) {
+  taken.set(`${persona}/${id}`, key)
+  const unsaved = key.slice(0, key.lastIndexOf(":"))
+  made.set(unsaved, (made.get(unsaved) ?? 0) + 1)
   changed()
 }
 

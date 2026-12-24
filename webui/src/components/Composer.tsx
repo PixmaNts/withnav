@@ -259,7 +259,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
         if (await props.onSend(content, files)) {
           setText("");
-          change(scope, () => []);
+          // Kept drafts outlive the send: a file added while it was on its way stays. Nav web empties the list.
+          change(scope, (now) => (store ? now.filter((f) => !files.includes(f)) : []));
           setDelegate(false);
         }
       }

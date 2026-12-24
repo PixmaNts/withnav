@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { ConfirmDialog, HttpError, ImageView, MAX_IMAGE_BYTES, isRasterImage, type AttachmentLabels, type ComposerHandle, type ModelEntry, type ShownImage } from "@withnav/chat"
 import { folderUse, getDefinition, removeStoredFile, type DefinitionView, type FolderUse, type PersonaTools, type StoredFile } from "./conversation-client"
 import { otherReaders, readsAsGiven, readsAsIs } from "./file-reading"
@@ -114,7 +114,18 @@ export function usePreparedImages() {
   return { ...now, prepare, settle }
 }
 
-type Stored = StoredFile & { problem?: string }
+type Stored = StoredFile & { persona: string; problem?: string }
+
+/** The files stored for messages that did not go, kept with the drafts: of the page, whichever chat shows them. */
+let left: Stored[] = []
+let reached: StoredFile[] = []
+const waiting = new Set<() => void>()
+function listed(next: (now: Stored[]) => Stored[]) {
+  left = next(left)
+  waiting.forEach((l) => l())
+}
+const watchStored = (l: () => void) => { waiting.add(l); return () => { waiting.delete(l) } }
+const onStored = (file: StoredFile) => { reached.push(file) }
 
 /**
  * The files stored for messages that did not go. `onStored` hears of each file as it reaches the folder; `sent` says
@@ -122,15 +133,14 @@ type Stored = StoredFile & { problem?: string }
  * deletes or keeps them.
  */
 export function useStoredFiles(persona: string, composer: RefObject<ComposerHandle | null>, onUnauthorized: () => void) {
-  const reached = useRef<StoredFile[]>([])
-  const [stored, setStored] = useState<Stored[]>([])
-  const onStored = useCallback((file: StoredFile) => { reached.current.push(file) }, [])
+  const all = useSyncExternalStore(watchStored, () => left)
+  const stored = useMemo(() => all.filter((s) => s.persona === persona), [all, persona])
   const sent = useCallback((files: File[], ok: boolean) => {
-    const mine = reached.current.filter((s) => files.includes(s.file))
-    reached.current = reached.current.filter((s) => !files.includes(s.file))
-    setStored((all) => (ok ? all.filter((s) => !files.includes(s.file)) : [...all, ...mine]))
-  }, [])
-  const forget = useCallback((gone: (s: StoredFile) => boolean) => setStored((all) => all.filter((s) => !gone(s))), [])
+    const mine = reached.filter((s) => files.includes(s.file)).map((s) => ({ ...s, persona }))
+    reached = reached.filter((s) => !files.includes(s.file))
+    listed((now) => (ok ? now.filter((s) => !files.includes(s.file)) : [...now, ...mine]))
+  }, [persona])
+  const forget = useCallback((gone: (s: StoredFile) => boolean) => listed((now) => now.filter((s) => s.persona !== persona || !gone(s))), [persona])
   const remove = useCallback(async (of: Stored) => {
     try {
       await removeStoredFile(persona, of, onUnauthorized)
@@ -142,7 +152,7 @@ export function useStoredFiles(persona: string, composer: RefObject<ComposerHand
         : code === "file_changed" ? "Il reste dans le dossier : il a été modifié depuis."
         : code === "not_found" ? "Bosco ne peut plus le supprimer lui-même, sans doute parce qu’il a redémarré : supprimez-le dans le dossier si vous n’en voulez pas."
         : `Il n’a pas été supprimé : ${e instanceof Error ? e.message : String(e)}`
-      setStored((all) => all.map((s) => (s.path === of.path ? { ...s, problem } : s)))
+      listed((now) => now.map((s) => (s.persona === persona && s.path === of.path ? { ...s, problem } : s)))
     }
   }, [persona, composer, forget, onUnauthorized])
   return { stored, onStored, sent, forget, remove }

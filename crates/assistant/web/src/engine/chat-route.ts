@@ -12,7 +12,8 @@ import { DEFAULT_PERSONA } from "./persona"
  * `message`: the item of the transcript to open at, by its key (`m:<seq>` for the owner's message, `turn:<id>` for the
  * persona's turn), as a search result names it.
  */
-export type Thread = { persona: string; id: string | null; message?: string }
+/** `fresh`: while `id` is null, which of the persona's unsaved conversations this is: two open at once are two. */
+export type Thread = { persona: string; id: string | null; message?: string; fresh?: number }
 /** The Conversation screen's route, with the workflow a « Change it » link names, if any. */
 export type ConversationRoute = Thread & { workflow: string | null }
 
@@ -69,7 +70,7 @@ const listeners = new Set<() => void>()
 function current(): State {
   if (state) return state
   const r = typeof location !== "undefined" ? parseConversation(location.hash) : null
-  state = { page: r ? { persona: r.persona, id: r.id } : stored(KEY) ?? { persona: DEFAULT_PERSONA, id: null }, side: stored(SIDE_KEY), pageSlot: 0, auto: false, visits: 0 }
+  state = named({ page: r ? { persona: r.persona, id: r.id } : stored(KEY) ?? { persona: DEFAULT_PERSONA, id: null }, side: stored(SIDE_KEY), pageSlot: 0, auto: false, visits: 0 })
   note(state.page)
   return state
 }
@@ -88,12 +89,27 @@ function note(t: Thread) {
 /** What the chat that must leave `t` shows: the last other conversation used, else a new one. */
 const elsewhere = (t: Thread): Thread => used.find((u) => !held(u, t)) ?? { persona: t.persona, id: null }
 const swapped = (slot: Slot): Slot => (slot === 0 ? 1 : 0)
+/**
+ * Each unsaved conversation in one of the two chats gets its identity: the one it came with, else the one its place
+ * held, else the first the other chat does not hold.
+ */
+function named(next: State, before?: State): State {
+  const identify = (t: Thread, was: Thread | null | undefined, other: Thread | null): Thread => {
+    if (t.id !== null) return t
+    const taken = other?.id === null && other.persona === t.persona ? other.fresh : undefined
+    const kept = t.fresh ?? (was?.id === null && was.persona === t.persona ? was.fresh : undefined)
+    const fresh = kept !== undefined && kept !== taken ? kept : taken === 0 ? 1 : 0
+    return fresh === t.fresh ? t : { ...t, fresh }
+  }
+  const page = identify(next.page, before?.page, next.side)
+  return { ...next, page, side: next.side && identify(next.side, before?.side, page) }
+}
 /** The slot of the chat beside: the page's own until it has a conversation of its own. */
 export const besideSlot = (s: { side: Thread | null; pageSlot: Slot }): Slot => (s.side ? swapped(s.pageSlot) : s.pageSlot)
 function set(next: Partial<State>) {
   const now = current()
-  const after = { ...now, auto: false, ...next }
-  if (now.pageSlot === after.pageSlot && now.page === after.page && now.side === after.side && now.auto === after.auto) return
+  const after = named({ ...now, auto: false, ...next }, now)
+  if (now.pageSlot === after.pageSlot && now.page === after.page && now.side === after.side && now.auto === after.auto && now.visits === after.visits) return
   note(now.page)
   if (now.side) note(now.side)
   if (after.side) note(after.side)

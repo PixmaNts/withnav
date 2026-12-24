@@ -996,6 +996,32 @@ describe("declining after « Choisir »", () => {
     expect(box(group("Shell"), "bash").getAttribute("aria-checked")).toBe("true")
   })
 
+  it("unticks them too when he pressed « Choisir » twice", async () => {
+    serve()
+    await open("personas/shopper")
+    await press(await screen.findByText("Choisir"))
+    await press(screen.getByText("Choisir"))
+    await press(screen.getByText("Non merci"))
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+  })
+
+  it("does not save rights declined in another page since", async () => {
+    let elsewhere = false
+    host({ override: (c) => (c.path === "/api/v1/persona-updates" ? { status: 200, body: { updates: elsewhere ? [] : [offer] } } : undefined) })
+    await open("personas/shopper")
+    await press(await screen.findByText("Choisir"))
+    await press(box(group("Shell"), "bash"))
+    elsewhere = true
+    await press(screen.getByRole("button", { name: /^Enregistrer/ }))
+    expect(puts()).toHaveLength(0)
+    expect(document.body.textContent).toContain("refusés dans une autre page")
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+    expect(box(group("Shell"), "bash").getAttribute("aria-checked")).toBe("true")
+    await press(screen.getByRole("button", { name: /^Enregistrer/ }))
+    expect(puts()).toHaveLength(1)
+    expect(puts()[0].body).not.toContain("fetch\"")
+  })
+
   it("ticks once: what he unticked stays so when he comes back", async () => {
     serve()
     await open("personas/shopper")

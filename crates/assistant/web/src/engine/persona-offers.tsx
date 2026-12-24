@@ -26,6 +26,21 @@ export const useChosenRights = (persona: string) => {
   useSyncExternalStore((r) => { readers.add(r); return () => { readers.delete(r) } }, () => version, () => 0)
   return chosen.get(persona)
 }
+/** A second press only leads back to the editor: what the first one ticked is still known as the offer's. */
+const choose = (persona: string, tools: string[]) => { if (!chosen.has(persona)) { chosen.set(persona, { tools, ticked: null }); touched() } }
+/** Unticks in the editor what the offer had ticked and he left as it was. */
+const untick = (persona: string, ticked: string[]) => { if (ticked.length > 0) window.dispatchEvent(new CustomEvent(OFFER_DECLINED, { detail: { persona, ticked } })) }
+/** Before a save: whether some of what the offer ticked was declined in another page since, in which case it is unticked. */
+export async function declinedElsewhere(persona: string, onUnauthorized: () => void): Promise<boolean> {
+  const ticked = chosen.get(persona)?.ticked ?? []
+  if (ticked.length === 0) return false
+  const open = (await personaUpdates(onUnauthorized)).find((u) => u.persona === persona)?.rights.map((r) => r.tool) ?? []
+  const gone = ticked.filter((tool) => !open.includes(tool))
+  if (gone.length === 0) return false
+  forgetChosen(persona)
+  untick(persona, gone)
+  return true
+}
 export const forgetChosen = (persona: string) => { if (chosen.delete(persona)) touched() }
 
 const toThe = (persona: string) => (persona === "coordinator" ? "au Coordinateur" : `à ${nameOf(persona)}`)
@@ -53,7 +68,7 @@ export function PersonaOffers({ persona, onUnauthorized }: { persona?: string; o
       if (body.tools) {
         const ticked = chosen.get(update.persona)?.ticked ?? []
         forgetChosen(update.persona)
-        if (!body.take) window.dispatchEvent(new CustomEvent(OFFER_DECLINED, { detail: { persona: update.persona, ticked } }))
+        if (!body.take) untick(update.persona, ticked)
       }
       if (body.take) window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: update.persona }))
     } catch (e) {
@@ -82,7 +97,7 @@ export function PersonaOffers({ persona, onUnauthorized }: { persona?: string; o
               {u.maybe_removed && <p className="m-0 text-meta text-warn">Certains ont peut-être été retirés par vous.</p>}
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button disabled={busy} data-action="offer-give" onClick={() => void answer(u, { take: true, tools: u.rights.map((r) => r.tool) })}>Donner ces droits</Button>
-                <Button variant="outline" disabled={busy} data-action="offer-choose" onClick={() => { chosen.set(u.persona, { tools: u.rights.map((r) => r.tool), ticked: null }); touched(); location.hash = `#personas/${u.persona}/outils` }}>Choisir</Button>
+                <Button variant="outline" disabled={busy} data-action="offer-choose" onClick={() => { choose(u.persona, u.rights.map((r) => r.tool)); location.hash = `#personas/${u.persona}/outils` }}>Choisir</Button>
                 <Button variant="ghost" disabled={busy} data-action="offer-decline" onClick={() => void answer(u, { take: false, tools: u.rights.map((r) => r.tool) })}>Non merci</Button>
               </div>
             </Callout>

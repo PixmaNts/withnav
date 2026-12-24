@@ -284,7 +284,8 @@ pub(crate) fn answered(
     seen.tools.extend(tools.iter().cloned());
     if let Some(role) = role {
         seen.role = Some(role.to_owned());
-    } else {
+    }
+    if !tools.is_empty() {
         seen.sure = true;
     }
     store(config_dir, &record)

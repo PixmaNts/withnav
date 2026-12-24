@@ -26,7 +26,7 @@ import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
 import { nameOf, setName, setNames } from "./persona-names"
 import { CREATE, CreatePersona } from "./persona-create"
 import { DeleteSection, PauseSection, PersonaChanges } from "./persona-lifecycle"
-import { OFFER_DECLINED, PersonaOffers, forgetChosen, useChosenRights } from "./persona-offers"
+import { OFFER_DECLINED, PersonaOffers, declinedElsewhere, forgetChosen, useChosenRights } from "./persona-offers"
 import { answerPersonaUpdate } from "./conversation-client"
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { WorkflowTools } from "./persona-workflow-tools"
@@ -394,6 +394,11 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   const saveDefinition = async () => {
     if (invalidLimit) return
     try {
+      if (await declinedElsewhere(persona, onUnauthorized)) {
+        const said = "ces nouveaux droits ont été refusés dans une autre page : ils sont décochés. Vérifiez, puis enregistrez à nouveau"
+        store.update(persona, (x) => ({ ...x, saving: true, notice: { kind: "failed", message: said } }))
+        return
+      }
       const saved: Awaited<ReturnType<typeof putDefinition>> & Named = await putDefinition(persona, editOf(view, draft), onUnauthorized)
       const next = draftOf(saved)
       setName(persona, saved.name)

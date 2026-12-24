@@ -706,13 +706,8 @@ impl PersonaEditor {
         // Recorded first and taken back if the save fails: rights are never given by an answer
         // that is then reported as refused.
         let before = crate::persona_update::load(config).map_err(io)?;
-        if !answer.tools.is_empty() {
-            crate::persona_update::answered(config, persona, &answer.tools, None).map_err(io)?;
-        }
-        if let Some(role) = role {
-            crate::persona_update::answered(config, persona, &[], Some(&role.digest))
-                .map_err(io)?;
-        }
+        let digest = role.map(|role| role.digest.as_str());
+        crate::persona_update::answered(config, persona, &answer.tools, digest).map_err(io)?;
         if !answer.take {
             return Ok(());
         }

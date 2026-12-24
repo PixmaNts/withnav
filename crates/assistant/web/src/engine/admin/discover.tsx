@@ -57,6 +57,7 @@ export function announcedLine(model: AdminDiscoveredModel | undefined) {
   if (!model) return null
   const known = [
     model.context_window !== undefined ? `contexte ${thousands(model.context_window)}` : "",
+    model.proxy_context_window !== undefined ? `contexte ${thousands(model.proxy_context_window)} selon le proxy` : "",
     model.max_output_tokens !== undefined ? `sortie ${thousands(model.max_output_tokens)}` : "",
     model.supports_tools ? "outils" : "",
   ].filter(Boolean)

@@ -141,6 +141,28 @@ describe("the first-run flow", () => {
     expect(saved).toEqual([{ provider: "omniroute", model: "gpt-6.2-sol", api: "chat", enabled: true, context_window: 128000, capability_sources: { context_window: "owner" } }])
   })
 
+  it("offers the size a proxy states, for the owner to confirm or lower", async () => {
+    const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }] },
+      announced: [{ id: "combo/un", prefix: "combo", proxy_context_window: 1000000, supports_tools: false, declared: false }, { id: "combo/deux", prefix: "combo", supports_tools: false, declared: false }] })
+    fireEvent.click(await screen.findByRole("radio", { name: /combo\/un.*contexte 1\s000\s000 selon le proxy/ }))
+    const field = () => screen.getByLabelText(/^Taille du contexte de/) as HTMLInputElement
+    expect(field().value).toMatch(/^1\s000\s000$/)
+    expect(screen.getByText(/^Votre proxy annonce 1\s000\s000 jetons\./)).toBeTruthy()
+    // Lowered by the owner, the size is his: the sentence still says what the proxy stated.
+    fireEvent.change(field(), { target: { value: "128000" } })
+    expect(screen.getByText(/^Votre proxy annonce 1\s000\s000 jetons\./)).toBeTruthy()
+    expect(screen.queryByText(/Ce fournisseur ne la donne pas/)).toBeNull()
+    expect(button("Continuer").disabled).toBe(false)
+    fireEvent.click(screen.getByRole("radio", { name: /combo\/deux/ }))
+    expect(field().value).toBe("")
+    expect(screen.getByText(/^Ce fournisseur ne la donne pas/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("radio", { name: /combo\/un/ }))
+    fireEvent.click(button("Continuer"))
+    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    const saved = (post(calls, "/catalogue")[0].body as { catalogue: { models: unknown[] } }).catalogue.models
+    expect(saved).toEqual([{ provider: "omniroute", model: "combo/un", api: "chat", enabled: true, context_window: 1000000, capability_sources: { context_window: "owner" } }])
+  })
+
   it("asks for the size of a model already declared without one, and keeps what the declaration held", async () => {
     const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "gpt-6.2-sol", { label: "Le mien" }), chatModel("omniroute", "other")] } })
     fireEvent.click(await screen.findByRole("button", { name: /^gpt/ }))

@@ -23,7 +23,7 @@ La clé est écrite en clair dans `~/bosco-home/config/auth.json`, un fichier qu
 3. Si le champ « Taille du contexte » s’affiche, remplissez-le, par exemple `128000`.
 4. Cliquez sur « Continuer ».
 
-La **taille du contexte** est tout ce que le modèle peut lire en une fois, comptée en jetons. Votre fournisseur ne la donne pas toujours : avec OpenAI, Google Gemini, Ollama, LM Studio et parfois LiteLLM, Bosco vous la demande.
+La **taille du contexte** est tout ce que le modèle peut lire en une fois, comptée en jetons. Votre fournisseur ne la donne pas toujours : avec OpenAI, Google Gemini, Ollama, LM Studio et parfois LiteLLM, Bosco vous la demande. Quand un proxy comme OmniRoute l’annonce, le champ est déjà rempli. Si votre proxy peut envoyer vos demandes à plusieurs modèles, mettez la taille du plus petit.
 
 - Pour un service en ligne, cherchez-la sur la page du modèle.
 - Pour un serveur à vous, c’est celle avec laquelle vous l’avez lancé : `OLLAMA_CONTEXT_LENGTH` pour Ollama, `--ctx-size` pour llama.cpp.

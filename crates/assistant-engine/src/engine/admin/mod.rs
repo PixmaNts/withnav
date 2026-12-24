@@ -550,6 +550,7 @@ impl Engine {
                     .map_or_else(|| model.id.clone(), |(prefix, _)| prefix.to_owned()),
                 id: model.id,
                 context_window: if proxy { None } else { model.context_window },
+                proxy_context_window: if proxy { model.context_window } else { None },
                 max_output_tokens: if proxy { None } else { model.max_output_tokens },
                 supports_tools: !proxy && model.supports_tools,
                 effort_tiers: if proxy { vec![] } else { model.effort_tiers },

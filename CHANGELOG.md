@@ -60,6 +60,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- Bosco, first run: the size of the context a proxy such as OmniRoute states fills the field, for you to
+  confirm. The page said that the provider did not give it.
 - Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
   mention that only the model read. Bosco now sends it, with the pictures sent before, within the
   limits of one request.
@@ -152,6 +154,46 @@ requests land in `develop`.
   or picture of its own. Telegram draws it as a quotation, without link previews. The exact data is one
   click away on the page. The deadline reads « le 16 décembre 2026 à 11:00 ». A step card carries
   `display`.
+- Bosco: the four built-in personas read their memory unless their definition says `memory: false`,
+  and every persona whose memory is on also reads what is shared by all. Your own entries come first.
+- Bosco: deleting a conversation keeps what was learned from it and erases your words and the link. A
+  deletion cut short by a stop is finished at the next start.
+- Bosco: removing a fact from a persona's memory erases it, where it used to stay in the history.
+- Bosco: the environment and HTTP headers of an MCP server are now part of what a kept answer, and an
+  extension, hold as approved, as written and never a secret's value. An answer kept from a server that
+  declares some says once that the tool changed: ask your question again.
+- `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
+  `models.json` or in Administration reach a conversation already open on it at its next turn, and a
+  stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts
+  the conversation first, or refuses the turn. What the provider's model list reported when the
+  conversation opened still stays.
+
+### Fixed
+
+- Bosco: « Actualiser » could leave the old answer on the page, although the new one was stored, when the
+  reading ended while the page asked. « Lancer maintenant » of an extension had the same fault.
+- Bosco, first run: the size of the context a proxy such as OmniRoute states fills the field, for you to
+  confirm. The page said that the provider did not give it.
+- Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
+  mention that only the model read. Bosco now sends it, with the pictures sent before, within the
+  limits of one request.
+- Bosco: when a picture cannot be shown to the model, the conversation says which one and why, under the
+  answer.
+- Bosco: a persona no longer ends an answer with a raw line `NEEDS_DECISION: …`, which nothing had read
+  since the first prototype was removed. It says what it cannot do and what you can do yourself.
+
+## [0.12.1] - 2026-12-23
+
+### Added
+
+- Bosco, Aujourd'hui: « En panne » lists the workflows whose last run met an outside service that does not
+  answer, with the step and since when, and the HTTP sources that failed three checks in a row, with
+  the reason. `GET /api/v1/outages` serves the same.
+- Bosco, Telegram: an HTTP source that fails three checks in a row is told once, with its reason in
+  words and since when. Its return is not announced.
+
+### Changed
+
 - Bosco: a service that does not answer a workflow's `fetch` (address not found, connection refused or
   cut, no answer in time, HTTP 429, 502, 503 or 504) no longer counts towards the three failures that
   stop a workflow, as an MCP server that is not connected already did not. Telegram names it

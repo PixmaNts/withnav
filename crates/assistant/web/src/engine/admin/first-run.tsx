@@ -500,7 +500,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
           </Field>
           <div id="first-run-size-help" className="flex flex-col gap-1 text-meta text-muted-foreground">
             {announced.proxy_context_window !== undefined ? (
-              <p className="m-0">Votre proxy annonce cette taille. S’il peut envoyer vos demandes à plusieurs modèles, mettez celle du plus petit. {CONTEXT_HELP.what}</p>
+              <p className="m-0">Votre proxy annonce {thousands(announced.proxy_context_window)} jetons. S’il peut envoyer vos demandes à plusieurs modèles, mettez celle du plus petit. {CONTEXT_HELP.what}</p>
             ) : (
               <>
                 <p className="m-0">Ce fournisseur ne la donne pas, et Bosco en a besoin. {CONTEXT_HELP.what}</p>

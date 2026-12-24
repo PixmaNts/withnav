@@ -147,7 +147,10 @@ describe("the first-run flow", () => {
     fireEvent.click(await screen.findByRole("radio", { name: /combo\/un.*contexte 1\s000\s000 selon le proxy/ }))
     const field = () => screen.getByLabelText(/^Taille du contexte de/) as HTMLInputElement
     expect(field().value).toMatch(/^1\s000\s000$/)
-    expect(screen.getByText(/^Votre proxy annonce cette taille\./)).toBeTruthy()
+    expect(screen.getByText(/^Votre proxy annonce 1\s000\s000 jetons\./)).toBeTruthy()
+    // Lowered by the owner, the size is his: the sentence still says what the proxy stated.
+    fireEvent.change(field(), { target: { value: "128000" } })
+    expect(screen.getByText(/^Votre proxy annonce 1\s000\s000 jetons\./)).toBeTruthy()
     expect(screen.queryByText(/Ce fournisseur ne la donne pas/)).toBeNull()
     expect(button("Continuer").disabled).toBe(false)
     fireEvent.click(screen.getByRole("radio", { name: /combo\/deux/ }))

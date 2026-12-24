@@ -262,19 +262,28 @@ pub(super) async fn put_secret(
 pub(super) async fn secrets_in_service(
     state: &HostState,
 ) -> serde_json::Map<String, serde_json::Value> {
+    // Together, the servers first: the change is counted before anything is waited for, so that
+    // one still being prepared with the former secret is not installed meanwhile.
+    let (refused, telegram_problem) = tokio::join!(
+        async {
+            let Some(conversations) = &state.conversations else {
+                return Vec::new();
+            };
+            let saved = conversations.host.edits.lock().await;
+            conversations.host.put_all_in_service(saved).await
+        },
+        async {
+            let telegram = state.telegram.as_ref()?;
+            telegram.apply().await;
+            telegram.start_problem()
+        }
+    );
     let mut told = serde_json::Map::new();
-    if let Some(telegram) = &state.telegram {
-        telegram.apply().await;
-        if let Some(why) = telegram.start_problem() {
-            told.insert("telegram_problem".to_owned(), why.into());
-        }
+    if let Some(why) = telegram_problem {
+        told.insert("telegram_problem".to_owned(), why.into());
     }
-    if let Some(conversations) = &state.conversations {
-        let saved = conversations.host.edits.lock().await;
-        let refused = conversations.host.put_all_in_service(saved).await;
-        if !refused.is_empty() {
-            told.insert("not_in_service".to_owned(), serde_json::json!(refused));
-        }
+    if !refused.is_empty() {
+        told.insert("not_in_service".to_owned(), serde_json::json!(refused));
     }
     told
 }

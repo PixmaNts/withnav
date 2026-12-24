@@ -528,7 +528,13 @@ impl StepTool {
             )),
             DirectOutcome::Unknown(_) => {
                 self.unknown.store(true, Ordering::SeqCst);
-                if admitted.read_only {
+                // The owner may have replaced the server since the look above: the tool that was
+                // called is the one of that name now, which may act.
+                let reads_now = matches!(
+                    lookup(&core, self.persona.id(), &self.server, &self.tool),
+                    Lookup::Granted(_, now) if now.read_only
+                );
+                if admitted.read_only && reads_now {
                     return Err("no answer came: ask again or go on without it".into());
                 }
                 let mut calls = self.in_doubt.lock().unwrap_or_else(|e| e.into_inner());

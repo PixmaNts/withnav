@@ -1,5 +1,5 @@
-//! « Redémarrer Bosco »: what only a start reads (the public address, the trusted proxies, the
-//! Telegram channel) is taken up by this process replacing itself with the same command once the
+//! « Redémarrer Bosco »: what only a start reads (the public address, the trusted proxies) is
+//! taken up by this process replacing itself with the same command once the
 //! server has stopped as for a signal. The process keeps its id, so a terminal, a systemd unit
 //! and the NixOS service all go on following it, whatever their `Restart=` setting.
 

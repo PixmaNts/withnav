@@ -373,8 +373,6 @@ pub struct AdminTelegramState {
     pub token: AdminTelegramToken,
     /// Whether this process started the channel.
     pub channel_running: bool,
-    /// Whether the file or the token changed since this process started.
-    pub restart_needed: bool,
     /// Why the channel did not start, when it should have; never holding a secret.
     pub start_problem: Option<String>,
     /// The personas a forum topic can talk to.

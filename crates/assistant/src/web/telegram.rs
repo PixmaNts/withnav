@@ -85,8 +85,7 @@ fn answer<T: serde::Serialize>(result: Result<T, SetupError>) -> Response {
             StatusCode::CONFLICT,
             "channel_running",
             "",
-            "the channel is reading the bot's messages; turn it off and restart to detect"
-                .to_owned(),
+            "the channel is reading the bot's messages; turn it off to detect".to_owned(),
         ),
         Err(SetupError::NoStoredToken) => problem::not_found(),
         Err(SetupError::Internal(error)) => {
@@ -130,7 +129,20 @@ pub(super) async fn put(
     };
     // The settings save writes the same file.
     let _guard = state.settings_lock.lock().await;
-    answer(runtime.write(config_dir, &request, &personas(&state)))
+    match runtime.write(config_dir, &request, &personas(&state)) {
+        Ok(_) => in_service(runtime, config_dir, &state).await,
+        Err(error) => answer::<()>(Err(error)),
+    }
+}
+
+/// The channel as saved is put in service, then read back.
+async fn in_service(
+    runtime: &TelegramRuntime,
+    config_dir: &std::path::Path,
+    state: &HostState,
+) -> Response {
+    runtime.apply().await;
+    answer(runtime.state(config_dir, &personas(state)))
 }
 
 /// `PUT /api/v1/admin/telegram/token`: store the bot token once.
@@ -146,21 +158,19 @@ pub(super) async fn put_token(
         Ok(request) => request,
         Err(refused) => return *refused,
     };
-    answer(
-        runtime
-            .store_token(config_dir, &request.token)
-            .and_then(|()| runtime.state(config_dir, &personas(&state))),
-    )
+    match runtime.store_token(config_dir, &request.token) {
+        Ok(()) => in_service(runtime, config_dir, &state).await,
+        Err(error) => answer::<()>(Err(error)),
+    }
 }
 
 /// `DELETE /api/v1/admin/telegram/token`: forget the stored token.
 pub(super) async fn delete_token(State(state): State<HostState>) -> Response {
     match setup(&state) {
-        Ok((runtime, config_dir)) => answer(
-            runtime
-                .remove_token(config_dir)
-                .and_then(|()| runtime.state(config_dir, &personas(&state))),
-        ),
+        Ok((runtime, config_dir)) => match runtime.remove_token(config_dir) {
+            Ok(()) => in_service(runtime, config_dir, &state).await,
+            Err(error) => answer::<()>(Err(error)),
+        },
         Err(refused) => *refused,
     }
 }

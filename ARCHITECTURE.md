@@ -941,8 +941,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   root session takes the composition up when its next message arrives while nothing is pending
   (`bus/runtime/recompose.rs`, `session/recompose.rs`), keeping its history and a model it chose. A
   moved root carries its conversations with it (`Service::move_workspace`). The map of served
-  personas (`HostCore::running`) is a leaf lock. What only a start reads (public address, trusted
-  proxies, Telegram channel) is applied by `restart.rs` (`/api/v1/admin/restart`): the server stops
+  personas (`HostCore::running`) is a leaf lock. What only a start reads (public address, trusted proxies) is applied by `restart.rs` (`/api/v1/admin/restart`): the server stops
   and the process runs its own command again, under the same process id.
   An MCP server granted whole (`mcp_servers`) is admitted with `ToolScope::add_configured`, bounded
   by `ToolCeiling::OnlyWithServers` and checked by the gate through `PersonaGrants::whole_servers`;

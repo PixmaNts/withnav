@@ -58,7 +58,7 @@ Ouvrez la tâche. La ligne « Lancement automatique » dit pourquoi elle ne pa
 
 ## Redémarrer
 
-Seuls l’adresse publique, les mandataires de confiance et le canal Telegram demandent un redémarrage. La page propose alors « Redémarrer Bosco » : elle dit quelles réponses sont en cours, propose d’attendre ou de redémarrer quand même, puis revient d’elle-même. Sous Windows, arrêtez Bosco puis relancez-le. À la main, avec le service systemd :
+Seuls l’adresse publique et les mandataires de confiance demandent un redémarrage. La page propose alors « Redémarrer Bosco » : elle dit quelles réponses sont en cours, propose d’attendre ou de redémarrer quand même, puis revient d’elle-même. Sous Windows, arrêtez Bosco puis relancez-le. À la main, avec le service systemd :
 
 ```sh
 systemctl --user restart bosco

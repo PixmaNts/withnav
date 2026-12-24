@@ -643,8 +643,11 @@ impl HostState {
     }
 
     /// Serve the Telegram channel's setup from what `runtime` knows.
-    pub fn with_telegram(mut self, runtime: crate::telegram::TelegramRuntime) -> Self {
-        self.telegram = Some(Arc::new(runtime));
+    pub fn with_telegram(
+        mut self,
+        runtime: impl Into<Arc<crate::telegram::TelegramRuntime>>,
+    ) -> Self {
+        self.telegram = Some(runtime.into());
         self
     }
 

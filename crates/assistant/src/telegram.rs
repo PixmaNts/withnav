@@ -765,9 +765,11 @@ struct Inner {
     backups: OnceLock<Arc<crate::auto_backup::AutoBackups>>,
     /// Held while the state is read, changed and written, so concurrent turns never lose each
     /// other's change.
-    io: Mutex<()>,
+    /// Shared with the channel that replaces this one: they write the same state file.
+    io: Arc<Mutex<()>>,
     /// The keys of the places whose turn is running.
-    busy: Mutex<HashSet<String>>,
+    /// Shared too: a turn the former channel still runs keeps its conversation.
+    busy: Arc<Mutex<HashSet<String>>>,
     /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
@@ -932,8 +934,8 @@ impl PersonaHost {
                 host: Arc::downgrade(core),
                 engine: OnceLock::new(),
                 backups: OnceLock::new(),
-                io: Mutex::new(()),
-                busy: Mutex::default(),
+                io: Arc::default(),
+                busy: Arc::default(),
                 now: Arc::new(SystemTime::now),
             }),
         }))
@@ -990,21 +992,58 @@ impl TelegramChannel {
         format!("answering {}; {notify}", parts.join(" and "))
     }
 
+    /// Why Telegram refuses the token, when it does: nothing is sent to anyone to know it. A
+    /// Bot API that does not answer refuses nothing; the channel then tries again as it reads.
+    async fn refused(&self) -> Option<String> {
+        let inner = &self.inner;
+        match bot_call(&inner.client, &inner.api, &inner.token, "getMe", &json!({})).await {
+            Err(BotError::Refused { description, .. }) => {
+                Some(format!("Telegram refuses the bot token: {description}"))
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes over what `former`, which reads no more, shares with this channel.
+    fn succeed(&mut self, former: &TelegramChannel) {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.io = Arc::clone(&former.inner.io);
+            inner.busy = Arc::clone(&former.inner.busy);
+        }
+    }
+
     /// Polls and answers until the host stops. A turn runs beside the polling, so a long one
     /// never leaves the owner's other messages unread.
     pub async fn run(self) {
+        let (_keep, stop) = tokio::sync::watch::channel(false);
+        self.run_until(stop).await;
+    }
+
+    /// [`TelegramChannel::run`] until `stop` says true. The read under way is given up, which
+    /// takes no update from the queue; the turns started go on and answer.
+    async fn run_until(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut jobs = JoinSet::new();
         loop {
             while jobs.try_join_next().is_some() {}
-            match self.inner.read_batch(&mut jobs).await {
-                Ok(_) => {}
-                Err(ChannelError::Stopped) => return,
-                Err(ChannelError::RateLimited(wait)) => {
-                    tokio::time::sleep(wait.clamp(RETRY, MAX_RETRY_WAIT)).await;
-                }
+            let read = tokio::select! {
+                biased;
+                _ = stop.wait_for(|stop| *stop) => break,
+                read = self.inner.read_batch(&mut jobs) => read,
+            };
+            let wait = match read {
+                Ok(_) => None,
+                Err(ChannelError::Stopped) => break,
+                Err(ChannelError::RateLimited(wait)) => Some(wait.clamp(RETRY, MAX_RETRY_WAIT)),
                 Err(error) => {
                     tracing::warn!(%error, "Telegram channel");
-                    tokio::time::sleep(RETRY).await;
+                    Some(RETRY)
+                }
+            };
+            if let Some(wait) = wait {
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|stop| *stop) => break,
+                    () = tokio::time::sleep(wait) => {}
                 }
             }
             self.inner.notify().await;
@@ -1012,6 +1051,7 @@ impl TelegramChannel {
             self.inner.announce_asks().await;
             self.inner.send_messages().await;
         }
+        jobs.detach_all();
     }
 
     /// Reads one batch of updates, handles each, waits for their turns and then announces any
@@ -3615,8 +3655,8 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
         };
         let state = inner.load().unwrap();
@@ -3793,8 +3833,8 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
         };
         assert!(inner.engine.set(engine.clone()).is_ok());
@@ -4114,8 +4154,8 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
         };
         let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
@@ -4239,9 +4279,39 @@ mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             backups: OnceLock::new(),
-            io: Mutex::new(()),
-            busy: Mutex::default(),
+            io: Arc::default(),
+            busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+        }
+    }
+
+    // Given the summary of the day sent at 08:00
+    // When the channel is replaced with an earlier, then a later summary hour, the same day
+    // Then no second summary of that day is sent, and the next day's is at the new hour
+    #[tokio::test]
+    async fn a_changed_summary_hour_never_sends_two_summaries_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        engine.set_owner_zone("Europe/Paris").await.unwrap();
+        for (hour, instant, served) in [
+            ("08:00", "2026-12-09T07:00:00Z", "2026-12-09"),
+            ("07:00", "2026-12-09T09:00:00Z", "2026-12-09"),
+            ("18:00", "2026-12-09T17:30:00Z", "2026-12-09"),
+            ("18:00", "2026-12-10T16:59:00Z", "2026-12-09"),
+            ("18:00", "2026-12-10T17:00:00Z", "2026-12-10"),
+        ] {
+            // As a saved setting does: another channel over the same state file.
+            let mut inner = test_inner(dir.path().join(STATE_FILE));
+            inner.config.digest_at = Some(hour.into());
+            let at = SystemTime::from(OffsetDateTime::parse(instant, &Rfc3339).unwrap());
+            inner.now = Arc::new(move || at);
+            assert!(inner.engine.set(engine.clone()).is_ok());
+            let _ = inner.digest_once().await;
+            assert_eq!(
+                inner.load().unwrap().last_digest_day.as_deref(),
+                Some(served),
+                "{hour} {instant}"
+            );
         }
     }
 

@@ -387,3 +387,84 @@ async fn a_conversation_keeps_the_model_it_chose() {
     assert!(!tools.contains(&"write".to_owned()), "{tools:?}");
     host.personas.close().await;
 }
+
+/// A reviewer that counts what it was asked and finds nothing to say.
+struct Counting(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl withnav_harness::session::permission_review::PermissionReviewer for Counting {
+    fn model(&self) -> String {
+        "counting".into()
+    }
+
+    fn review<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<
+            withnav_harness::session::permission_review::ReviewReply,
+            withnav_harness::session::permission_review::ReviewFailure,
+        >,
+    > {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {
+            Ok(withnav_harness::session::permission_review::ReviewReply {
+                text: String::new(),
+                input_tokens: None,
+                output_tokens: None,
+            })
+        })
+    }
+}
+
+// Given an open conversation while the second opinion is off
+// When the owner sets it to watch in « Conversations »
+// Then the conversation's next question is reviewed, without a new conversation
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_setting_reaches_the_open_conversation() {
+    let judge = support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    };
+    let host = Host::judged(support::scripted_model_judging(Some(judge)).await).await;
+    let path = host.dirs.config_dir.join("config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["permissions"] = json!({"review": "off"});
+    std::fs::write(&path, config.to_string()).unwrap();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    host.personas
+        .service(Persona::Budget)
+        .unwrap()
+        .install_permission_reviewer(
+            std::sync::Arc::new(Counting(asked.clone())),
+            Duration::from_secs(5),
+        );
+    let id = host.create("budget").await;
+    let note = host.personas.workspace(Persona::Budget).join("note.md");
+    let write = format!("call write {}", json!({"path": note, "content": "one"}));
+    host.turn_all("budget", &id, &write).await;
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let read = json_body(host.read("/api/v1/admin/conversations").await).await;
+    let response = host
+        .owner(
+            "PUT",
+            "/api/v1/admin/conversations",
+            &json!({"revision": read["revision"], "review": "shadow",
+                    "compaction_writer": null, "chunk_tokens": null}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["applies"], "next_message");
+    host.turn_all("budget", &id, &write).await;
+    for _ in 0..100 {
+        if asked.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    host.personas.close().await;
+}

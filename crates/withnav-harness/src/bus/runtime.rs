@@ -937,6 +937,14 @@ impl RuntimeStatus {
     }
 
     /// Supplies how this session starts the parallel review of its requests.
+    /// No parallel review from now on.
+    pub fn clear_review_starter(&self) {
+        *self
+            .review_starter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub fn install_review_starter(&self, starter: ReviewStarter) {
         *self
             .review_starter

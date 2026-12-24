@@ -19,9 +19,10 @@ use crate::dirs::{AutoTaskSettings, SETTINGS_FILE, parse_auto_tasks};
 use crate::public_access::{Network, PublicAccess, parse_origin};
 use crate::telegram::{self, CONFIG_FILE};
 
-/// The settings are read by the Telegram channel and the automatic-task loop at start: a save
-/// applies at the next start.
+/// The public address and the trusted proxies are bound at start: a save applies at the next.
 pub const APPLIES_RESTART: &str = "restart";
+/// A save is in effect once written.
+const APPLIES_NOW: &str = "now";
 
 /// The `bosco.json` key that turns authentication off. Written by hand only: no route of the
 /// page reads or changes it.
@@ -503,7 +504,7 @@ pub fn read(config_dir: &Path) -> Result<AdminSettingsState, String> {
         revision,
         telegram,
         auto_tasks: wire_auto(auto_tasks),
-        applies: APPLIES_RESTART.to_owned(),
+        applies: APPLIES_NOW.to_owned(),
     })
 }
 
@@ -570,13 +571,12 @@ pub fn write(
         revision,
         telegram,
         auto_tasks: wire_auto(auto_tasks),
-        applies: APPLIES_RESTART.to_owned(),
+        applies: APPLIES_NOW.to_owned(),
     }))
 }
 
-/// Each session reads these keys of `config.json` when it starts: a save applies to the
-/// conversations opened or resumed afterwards, without a restart.
-const APPLIES_NEW_CONVERSATIONS: &str = "new_conversations";
+/// A save applies to new conversations and, from their next message, to the open ones.
+const APPLIES_NEXT_MESSAGE: &str = "next_message";
 
 /// The lowest summary chunk the page writes, in tokens (bytes / 4). A chunk must hold at least
 /// one call with its whole result, and one tool result is bounded at 64 KiB, so 16 384 tokens,
@@ -656,7 +656,7 @@ fn conversation_state(settings: &Settings, revision: String) -> AdminConversatio
             .collect(),
         problems,
         metacognition_assigned: settings.get_dotted("layers.metacognition").is_some(),
-        applies: APPLIES_NEW_CONVERSATIONS.to_owned(),
+        applies: APPLIES_NEXT_MESSAGE.to_owned(),
     }
 }
 

@@ -10,7 +10,6 @@ import {
   type AdminTelegramCandidate, type AdminTelegramState, type TelegramProbeFailure,
 } from "../admin-api"
 import { Banner, FieldError, FoldSummary, Group, ReadError, SELECT } from "./parts"
-import { RestartNote } from "../restart"
 import { describe } from "./shared"
 
 type Draft = {
@@ -100,7 +99,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
     getAdminTelegram().then((next) => setState((old) => {
       if (!old) return old
       const same = old.problem === next.problem && JSON.stringify(draftOf(old)) === JSON.stringify(draftOf(next))
-      return same ? next : { ...old, restart_needed: next.restart_needed }
+      return same ? next : old
     })).catch(() => {}) // Unread, the old revision stays: the save says to reload.
   }, [settingsSaves])
 
@@ -136,7 +135,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
   // A token stored or removed leaves the channel's draft as typed.
   const adoptToken = (next: AdminTelegramState) => {
     // Only what the token decides: another revision here would let the next save overwrite an unseen change.
-    setState({ ...state, token: next.token, restart_needed: next.restart_needed })
+    setState({ ...state, token: next.token, channel_running: next.channel_running, start_problem: next.start_problem })
     setToken("")
     setConfirmRemoval(false)
   }
@@ -246,19 +245,11 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
       <div className="flex flex-col gap-3 px-4 py-3">
         <p className="m-0" data-telegram-running={state.channel_running}>
           {state.channel_running ? "Le canal tourne." : "Le canal ne tourne pas."}
-          {" "}Il lit sa configuration au démarrage : un changement prend effet au prochain redémarrage.
+          {" "}Un changement enregistré prend effet aussitôt.
         </p>
         {state.start_problem && (
           <Callout tone="bad" title="Le canal n’a pas démarré">
             <p className="m-0 [overflow-wrap:anywhere]">{state.start_problem}</p>
-          </Callout>
-        )}
-        {state.restart_needed && (
-          <Callout tone="warn" title="Redémarrage nécessaire">
-            <p className="m-0">
-              La configuration a changé depuis le démarrage.{state.channel_running && " Jusque-là, le canal continue comme avant."}
-              {" "}<RestartNote />
-            </p>
           </Callout>
         )}
         {state.configured ? <details><FoldSummary>Étapes de mise en route</FoldSummary><div className="mt-2">{steps}</div></details> : steps}
@@ -268,7 +259,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
         <p className="m-0">{sourceSaid}</p>
         {state.token.problem && <p className="m-0 text-destructive">{state.token.problem}</p>}
         {!state.token.editable && (
-          <p className="m-0 text-muted-foreground">Il passe avant le coffre : un jeton saisi ici ne serait pas utilisé. Changez-le là où le service le reçoit, puis redémarrez.</p>
+          <p className="m-0 text-muted-foreground">Il passe avant le coffre : un jeton saisi ici ne serait pas utilisé. Changez-le là où le service le reçoit, puis redémarrez Bosco.</p>
         )}
         {state.token.editable && locked && (
           <p className="m-0 text-muted-foreground">Le coffre est verrouillé : le jeton ne peut être ni enregistré ni supprimé. Voyez Administration, écran Secrets.</p>
@@ -316,7 +307,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           <Button size="sm" variant="outline" disabled={busy || state.channel_running || state.token.source === "none"} onClick={() => void detect()}>Détecter</Button>
           <p className="m-0 mt-1 text-meta text-muted-foreground">
             {state.channel_running
-              ? "Le canal lit déjà les messages du bot : pour détecter, désactivez le canal, enregistrez, puis redémarrez."
+              ? "Le canal lit déjà les messages du bot : pour détecter, désactivez le canal et enregistrez."
               : "Liste qui a écrit au bot (100 messages en attente au plus), sans afficher leur texte ni rien envoyer."}
           </p>
           {!state.channel_running && (

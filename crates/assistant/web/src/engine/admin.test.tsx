@@ -1030,7 +1030,7 @@ describe("Réglages", () => {
     revision: "sha256:settings-one",
     telegram: { quiet_start: "22:00", quiet_end: "08:00", notify_enabled: false, max_per_hour: 6, web_url: null, digest_at: "08:00" },
     auto_tasks: { per_persona: 1, total: 4, per_hour: 6 },
-    applies: "restart",
+    applies: "now",
   }
   const settingsWrites = () => calls.filter((call) => call.method === "PUT" && call.path === "/api/v1/admin/settings")
   const setting = (key: string) => document.querySelector(`[data-setting="${key}"]`) as HTMLInputElement
@@ -1042,11 +1042,11 @@ describe("Réglages", () => {
     await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
   }
 
-  it("saves the settings with their revision and says a restart applies them", async () => {
+  it("saves the settings with their revision and says they apply at once", async () => {
     await open((call) => {
       if (call.path !== "/api/v1/admin/settings" || call.method !== "PUT") return undefined
       const body = call.body as { telegram: unknown; auto_tasks: unknown }
-      return { status: 200, body: { ...SETTINGS, revision: "sha256:settings-two", telegram: body.telegram, auto_tasks: body.auto_tasks, applies: "restart" } }
+      return { status: 200, body: { ...SETTINGS, revision: "sha256:settings-two", telegram: body.telegram, auto_tasks: body.auto_tasks, applies: "now" } }
     })
     expect(setting("quiet_start").value).toBe("22:00")
     expect(screen.queryByRole("button", { name: /Enregistrer les réglages/ })).toBeNull()
@@ -1066,7 +1066,7 @@ describe("Réglages", () => {
       telegram: { quiet_start: "21:30", quiet_end: "07:15", notify_enabled: true, max_per_hour: 12, web_url: "https://bosco.example/", digest_at: null },
       auto_tasks: { per_persona: 1, total: 8, per_hour: 6 },
     })
-    await waitFor(() => expect(document.querySelector("[data-applies=restart]")?.textContent).toMatch(/Redémarrez Bosco pour appliquer ce changement\./))
+    await waitFor(() => expect(document.querySelector("[data-applies=now]")?.textContent).toBe("Appliqué immédiatement."))
     await waitFor(() => expect(toast().textContent).toMatch(/Réglages enregistrés/))
   })
 

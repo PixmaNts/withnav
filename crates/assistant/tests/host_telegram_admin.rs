@@ -45,6 +45,8 @@ struct Host {
     app: Router,
     cookie: String,
     _personas: PersonaHost,
+    engine: Engine,
+    runtime: std::sync::Arc<TelegramRuntime>,
 }
 
 struct Start {
@@ -83,18 +85,14 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let runtime = TelegramRuntime::new(
-            &dirs.config_dir,
-            start.outer,
-            start.api.map(Into::into),
-            start.running,
-        )
-        .with_start_problem(start.failure);
-        let state = HostState::new(engine, browser_db.clone(), BEARER.into(), &config)
+        let runtime = TelegramRuntime::new(start.outer, start.api.map(Into::into), start.running)
+            .with_start_problem(start.failure);
+        let runtime = std::sync::Arc::new(runtime);
+        let state = HostState::new(engine.clone(), browser_db.clone(), BEARER.into(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas))
             .with_assistant_dirs(&dirs)
-            .with_telegram(runtime);
+            .with_telegram(runtime.clone());
         let app = router(state);
         let now = i64::try_from(
             std::time::SystemTime::now()
@@ -132,6 +130,8 @@ impl Host {
             app,
             cookie,
             _personas: personas,
+            engine,
+            runtime,
         }
     }
 
@@ -287,7 +287,6 @@ async fn the_channel_is_created_from_the_page_as_a_private_file() {
     let host = Host::new(Start::default()).await;
     let empty = host.state().await;
     assert_eq!(empty["configured"], false);
-    assert_eq!(empty["restart_needed"], false);
     assert!(
         empty["personas"]
             .as_array()
@@ -297,7 +296,6 @@ async fn the_channel_is_created_from_the_page_as_a_private_file() {
     let (status, body) = host.save(channel()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["configured"], true);
-    assert_eq!(body["restart_needed"], true);
     assert_eq!(
         body["forum"]["topics"][0],
         json!({"topic": 3, "persona": "budget"})
@@ -740,25 +738,6 @@ async fn the_saved_offset_belongs_to_one_bot() {
 }
 
 #[tokio::test]
-async fn a_token_without_a_channel_file_or_a_rewrite_that_changes_nothing_needs_no_restart() {
-    let host = Host::new(Start::default()).await;
-    let (_, body) = host
-        .send("PUT", TOKEN_PATH, Some(json!({"token": BOT_TOKEN})))
-        .await;
-    assert_eq!(body["restart_needed"], false);
-    let host = Host::new(Start {
-        file: Some(json!({"owner_user_id": 4242, "chat_id": 4242}).to_string()),
-        ..Start::default()
-    })
-    .await;
-    let mut same = channel();
-    same["forum"] = Value::Null;
-    let (status, body) = host.save(same).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["restart_needed"], false);
-}
-
-#[tokio::test]
 async fn the_reason_of_a_failed_start_is_shown() {
     let host = Host::new(Start {
         failure: Some("the secret telegram_bot_token cannot be read".to_owned()),
@@ -769,4 +748,221 @@ async fn the_reason_of_a_failed_start_is_shown() {
         host.state().await["start_problem"],
         "the secret telegram_bot_token cannot be read"
     );
+}
+
+/// A Bot API that refuses the token `refused` and answers every other call with nothing.
+async fn live_bot() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            if request.url.path().contains("/bot999:") {
+                return ResponseTemplate::new(401).set_body_json(
+                    json!({"ok": false, "error_code": 401, "description": "Unauthorized"}),
+                );
+            }
+            let result = if request.url.path().ends_with("/getUpdates") {
+                json!([])
+            } else {
+                json!({"id": 9, "username": "my_bot"})
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true, "result": result}))
+                .set_delay(std::time::Duration::from_millis(30))
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The `getUpdates` calls made with `token` so far.
+async fn polls(bot: &MockServer, token: &str) -> usize {
+    let path = format!("/bot{token}/getUpdates");
+    let requests = bot.received_requests().await.unwrap();
+    requests.iter().filter(|r| r.url.path() == path).count()
+}
+
+async fn until_polled(bot: &MockServer, token: &str, more_than: usize) {
+    for _ in 0..200 {
+        if polls(bot, token).await > more_than {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the channel does not read with {token}");
+}
+
+// Given a running host with no channel
+// When the owner sets Telegram up, changes the token, gives a refused one, then turns it off
+// Then the channel starts, is replaced and stops on each save without a restart; the former
+//   token is read no more; a refused token leaves the settings saved with the reason shown
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_channel_follows_what_the_owner_saves() {
+    let bot = live_bot().await;
+    let host = Host::new(Start {
+        api: Some(bot.uri()),
+        ..Start::default()
+    })
+    .await;
+    let supervisor = tokio::spawn(host.runtime.clone().supervise(
+        &host._personas,
+        host.engine.clone(),
+        None,
+    ));
+    let token = |value: &str| Some(json!({ "token": value }));
+    let (status, body) = host
+        .send("PUT", TOKEN_PATH, token("111:first-never-shown"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, saved) = host.save(channel()).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["channel_running"], true, "{saved} {body}");
+    until_polled(&bot, "111:first-never-shown", 0).await;
+
+    let (_, changed) = host
+        .send("PUT", TOKEN_PATH, token("222:second-never-shown"))
+        .await;
+    assert_eq!(changed["channel_running"], true, "{changed}");
+    let former = polls(&bot, "111:first-never-shown").await;
+    until_polled(&bot, "222:second-never-shown", 1).await;
+    assert_eq!(polls(&bot, "111:first-never-shown").await, former);
+
+    let (status, refused) = host
+        .send("PUT", TOKEN_PATH, token("999:refused-never-shown"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{refused}");
+    assert_eq!(refused["channel_running"], false, "{refused}");
+    assert!(
+        refused["start_problem"]
+            .as_str()
+            .is_some_and(|why| why.contains("Unauthorized")),
+        "{refused}"
+    );
+    assert_eq!(refused["enabled"], true, "{refused}");
+
+    // The same token stored from Administration › Secrets reaches the channel too.
+    let stored = json!({"value": "333:third-never-shown"});
+    let secret = "/api/v1/admin/secrets/telegram_bot_token";
+    let (status, _) = host.send("PUT", secret, Some(stored)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    until_polled(&bot, "333:third-never-shown", 1).await;
+
+    host.send("PUT", TOKEN_PATH, token("222:second-never-shown"))
+        .await;
+    let mut off = channel();
+    off["enabled"] = json!(false);
+    let (_, off) = host.save(off).await;
+    assert_eq!(off["channel_running"], false, "{off}");
+    let last = polls(&bot, "222:second-never-shown").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(polls(&bot, "222:second-never-shown").await, last);
+    supervisor.abort();
+}
+
+// Given a running host
+// When the owner saves other quiet hours in Réglages
+// Then new cards follow them at once
+#[tokio::test]
+async fn the_quiet_hours_saved_in_settings_are_in_effect_at_once() {
+    let host = Host::new(Start::default()).await;
+    host.save(channel()).await;
+    let (status, read) = host.send("GET", "/api/v1/admin/settings", None).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let mut telegram = read["telegram"].clone();
+    telegram["quiet_start"] = json!("13:00");
+    telegram["quiet_end"] = json!("14:00");
+    let (status, saved) = host
+        .send(
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({"revision": read["revision"], "telegram": telegram,
+                        "auto_tasks": read["auto_tasks"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["applies"], "now");
+    let wanted = assistant_core::time::quiet::QuietHours::parse("13:00", "14:00").unwrap();
+    assert_eq!(host.engine.quiet_hours(), wanted);
+}
+
+// Given a channel that answered a message
+// When it is replaced, then another message arrives
+// Then the first is not answered again and the second is answered once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_channel_neither_repeats_nor_loses_a_message() {
+    let bot = MockServer::start().await;
+    let queue: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+    let listed = queue.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let result = if request.url.path().ends_with("/getUpdates") {
+                let from = body["offset"].as_i64().unwrap_or(0);
+                let waiting = listed.lock().unwrap();
+                Value::Array(
+                    waiting
+                        .iter()
+                        .filter(|u| u["update_id"].as_i64().unwrap() >= from)
+                        .cloned()
+                        .collect(),
+                )
+            } else {
+                json!({})
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true, "result": result}))
+                .set_delay(std::time::Duration::from_millis(30))
+        })
+        .mount(&bot)
+        .await;
+    let host = Host::new(Start {
+        api: Some(bot.uri()),
+        ..Start::default()
+    })
+    .await;
+    let supervisor = tokio::spawn(host.runtime.clone().supervise(
+        &host._personas,
+        host.engine.clone(),
+        None,
+    ));
+    let token = |value: &str| Some(json!({ "token": value }));
+    host.send("PUT", TOKEN_PATH, token("111:a-never-shown"))
+        .await;
+    host.save(channel()).await;
+    until_polled(&bot, "111:a-never-shown", 1).await;
+    let message = |id: i64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        json!({"update_id": id, "message": {"message_id": id, "date": now, "text": "/new",
+            "chat": {"id": 4242, "type": "private"}, "from": {"id": 4242, "is_bot": false}}})
+    };
+    let answers = async || {
+        let requests = bot.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/sendMessage"))
+            .filter(|r| String::from_utf8_lossy(&r.body).contains("Conversation closed."))
+            .count()
+    };
+    let until = async |count: usize| {
+        for _ in 0..200 {
+            if answers().await >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("no answer {count}");
+    };
+    queue.lock().unwrap().push(message(10));
+    until(1).await;
+    host.send("PUT", TOKEN_PATH, token("111:b-never-shown"))
+        .await;
+    until_polled(&bot, "111:b-never-shown", 2).await;
+    assert_eq!(answers().await, 1);
+    queue.lock().unwrap().push(message(11));
+    until(2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(answers().await, 2);
+    supervisor.abort();
 }

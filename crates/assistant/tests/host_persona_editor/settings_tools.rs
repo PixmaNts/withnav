@@ -79,8 +79,8 @@ async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
     assert_eq!(start["bounds"], "HH:MM");
     assert_eq!(setting(&read, "backups", "keep")["value"], 7);
     assert_eq!(setting(&read, "memory", "learn")["shown"], "Activé");
-    assert_eq!(read["documents"][0]["restart"], true);
-    assert_eq!(read["documents"][1]["restart"], false);
+    assert_eq!(read["documents"][0]["applies"], "tout de suite");
+    assert!(read["documents"][0]["restart"].is_null());
     let page = json_body(
         host.owner("GET", "/api/v1/admin/settings", &json!({}))
             .await,
@@ -168,7 +168,7 @@ async fn a_draft_shows_before_and_after_and_saves_nothing() {
         out["draft"]["lines"],
         json!([{"name": "Heures calmes", "before": "22:00 à 08:00", "after": "22:00 à 07:00"}])
     );
-    assert_eq!(out["draft"]["applies"], "au prochain démarrage de Bosco");
+    assert_eq!(out["draft"]["applies"], "tout de suite");
     let next = out["next"].as_str().unwrap();
     assert!(
         next.contains("Nothing is changed") && next.contains("Telegram"),
@@ -187,7 +187,7 @@ async fn a_draft_shows_before_and_after_and_saves_nothing() {
     .await;
     assert_eq!(
         tool_json(requests.last().unwrap())["draft"]["applies"],
-        "aux conversations ouvertes ou reprises après l’enregistrement"
+        "dès le prochain message de chaque conversation"
     );
     assert_eq!(settings_files(&host), before);
 

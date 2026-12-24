@@ -107,6 +107,19 @@ impl Service {
         );
         fresh.registry.retain(|name| host.permits(name));
 
+        let review = self
+            .capture_preparation(&workspace)
+            .map(|captured| super::service::review_mode(&captured.settings));
+        if let Ok(review) = review {
+            actor.review = review;
+            status.clear_review_starter();
+            self.install_permission_review(
+                status, sequencer, cancel, session.id, &workspace, review,
+            );
+        }
+        if let Err(error) = self.apply_compaction_settings(actor, &workspace).await {
+            tracing::warn!(session = %session.id, %error, "the compaction settings are not taken up");
+        }
         actor.registry = fresh.registry;
         actor.tool_context = fresh.tool_context;
         actor.scratch_roots = fresh.scratch_roots;

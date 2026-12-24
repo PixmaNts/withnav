@@ -259,9 +259,12 @@ pub(super) async fn put_secret(
     }
 }
 
-/// An MCP server naming a stored or changed secret is connected again with it; one that cannot
-/// be keeps its connection.
+/// The Telegram channel and an MCP server naming a stored or changed secret are connected again
+/// with it; a server that cannot be keeps its connection.
 async fn apply_secret(state: &HostState) {
+    if let Some(telegram) = &state.telegram {
+        telegram.apply().await;
+    }
     let Some(conversations) = &state.conversations else {
         return;
     };
@@ -289,7 +292,10 @@ pub(super) async fn delete_secret(
         return invalid_secret_field("name", why);
     }
     match crate::secrets::remove(config_dir, &name) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            apply_secret(&state).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => problem::not_found(),
         Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
         Err(crate::secrets::SecretError::InvalidName) => {

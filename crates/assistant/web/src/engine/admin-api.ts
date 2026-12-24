@@ -410,7 +410,7 @@ export function adminSettingsState(v: unknown): AdminSettingsState | null {
   if (telegram === undefined) return null
   const auto_tasks = autoTaskSettings(o.auto_tasks)
   if (!auto_tasks) return null
-  return { revision: o.revision, telegram, auto_tasks, applies: str(o.applies) ?? "restart" }
+  return { revision: o.revision, telegram, auto_tasks, applies: str(o.applies) ?? "now" }
 }
 
 /** A success whose body cannot be read: what was asked may have been done. */
@@ -1035,7 +1035,6 @@ export type AdminTelegramState = {
   forum: AdminTelegramForum | null
   token: { source: TelegramTokenSource; editable: boolean; stored: boolean; vault: string; problem: string | null }
   channel_running: boolean
-  restart_needed: boolean
   /** Why the channel did not start, when it should have. */
   start_problem?: string | null
   personas: string[]

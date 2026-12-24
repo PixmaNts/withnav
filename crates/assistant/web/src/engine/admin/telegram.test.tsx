@@ -11,7 +11,7 @@ const TOKEN = "123456:secret-never-shown"
 const EMPTY = {
   revision: "absent", configured: false, problem: null, enabled: false, owner_user_id: null, chat_id: null, forum: null,
   token: { source: "none", editable: true, stored: false, vault: "unlocked", problem: null },
-  channel_running: false, restart_needed: false, personas: ["budget", "coordinator"],
+  channel_running: false, personas: ["budget", "coordinator"],
 }
 const CONFIGURED = {
   ...EMPTY, revision: "sha256:one", configured: true, enabled: true, owner_user_id: 4242, chat_id: 4242,
@@ -57,13 +57,14 @@ afterEach(() => {
 describe("Telegram setup", () => {
   it("stores the typed token once and never shows it", async () => {
     serve(EMPTY, (call) => (call.method === "PUT" && call.path === "/api/v1/admin/telegram/token"
-      ? { status: 200, body: { ...EMPTY, token: CONFIGURED.token, restart_needed: true } } : undefined))
+      ? { status: 200, body: { ...EMPTY, token: CONFIGURED.token } } : undefined))
     await open()
     fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
     expect(input(/Jeton du bot/).type).toBe("password")
     click(/Enregistrer le jeton/)
-    expect(await screen.findByText(/Redémarrez Bosco/)).toBeTruthy()
+    expect(await screen.findByText("Jeton enregistré dans le coffre.")).toBeTruthy()
     expect(writes()[0].body).toEqual({ token: TOKEN })
+    expect(screen.queryByText(/Redémarrez Bosco/)).toBeNull()
     expect(writes()[0].headers["x-assistant-request"]).toBe("1")
     expect(input(/Jeton du bot/).value).toBe("")
     expect(document.body.textContent).not.toContain("never-shown")
@@ -91,7 +92,7 @@ describe("Telegram setup", () => {
   })
 
   it("creates the channel with its forum topics", async () => {
-    serve(EMPTY, (call) => (call.method === "PUT" ? { status: 200, body: { ...CONFIGURED, restart_needed: true } } : undefined))
+    serve(EMPTY, (call) => (call.method === "PUT" ? { status: 200, body: { ...CONFIGURED } } : undefined))
     await open()
     fireEvent.click(input(/Canal activé/))
     fireEvent.click(input(/Canal activé/))
@@ -200,14 +201,14 @@ describe("Telegram setup", () => {
     ["stores", /Enregistrer le jeton/],
     ["removes", /Confirmer la suppression/],
   ])("%s a token without adopting another revision of the channel", async (verb, button) => {
-    const moved = { ...CONFIGURED, revision: "sha256:two", owner_user_id: 9, chat_id: 9, restart_needed: true }
+    const moved = { ...CONFIGURED, revision: "sha256:two", owner_user_id: 9, chat_id: 9 }
     serve(CONFIGURED, (call) => (call.path.endsWith("/token") ? { status: 200, body: moved }
       : call.method === "PUT" ? { status: 409, body: { code: "settings_changed", errors: [] } } : undefined))
     await open()
     if (verb === "stores") fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
     else click(/Supprimer le jeton/)
     click(button)
-    expect(await screen.findByText(/Redémarrez Bosco/)).toBeTruthy()
+    await waitFor(() => expect((screen.getByRole("button", { name: /Enregistrer le canal/ }) as HTMLButtonElement).disabled).toBe(false))
     expect(input(/Votre identifiant Telegram/).value).toBe("4242")
     click(/Enregistrer le canal/)
     expect(await screen.findByRole("button", { name: /Recharger/ })).toBeTruthy()
@@ -225,7 +226,7 @@ describe("Telegram setup", () => {
     const { rerender } = render(view(0))
     await screen.findByText(/BotFather/)
     fireEvent.change(input(/Identifiant du forum/), { target: { value: "-100999" } })
-    state = { ...CONFIGURED, revision: "sha256:two", restart_needed: true, ...change }
+    state = { ...CONFIGURED, revision: "sha256:two", ...change }
     rerender(view(1))
     await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2))
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -255,11 +256,10 @@ describe("Telegram setup", () => {
     expect(screen.getByText(/les sujets de l’ancien ont été retirés/)).toBeTruthy()
   })
 
-  it("shows why the channel did not start and does not say it goes on as before", async () => {
-    serve({ ...CONFIGURED, restart_needed: true, start_problem: "the vault is locked" })
+  it("shows why the channel did not start", async () => {
+    serve({ ...CONFIGURED, start_problem: "the vault is locked" })
     await open()
     expect(screen.getByText(/the vault is locked/)).toBeTruthy()
-    expect(screen.queryByText(/continue comme avant/)).toBeNull()
   })
 
   it("says why detection is not offered while the channel runs", async () => {

@@ -58,7 +58,7 @@ Open the task. The **« Lancement automatique »** (automatic launch) line says 
 
 ## Restart
 
-Only the public address, the trusted proxies and the Telegram channel need a restart. The page then offers **« Redémarrer Bosco »** (restart Bosco): it says which answers are under way, offers to wait or to restart anyway, then comes back by itself. On Windows, stop Bosco and start it again. By hand, with the systemd service:
+Only the public address and the trusted proxies need a restart. The page then offers **« Redémarrer Bosco »** (restart Bosco): it says which answers are under way, offers to wait or to restart anyway, then comes back by itself. On Windows, stop Bosco and start it again. By hand, with the systemd service:
 
 ```sh
 systemctl --user restart bosco

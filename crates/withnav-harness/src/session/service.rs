@@ -3036,15 +3036,7 @@ impl Service {
         }
         actor.compaction_catalog = Some(self.catalog.clone());
         actor.yolo = execution.yolo;
-        // The review reads the file once per session. A word it does not know turns the review
-        // off, never on: a review nobody asked for would spend the Captain's Instinct calls.
-        actor.review = match settings.permissions_review() {
-            Ok(mode) => mode,
-            Err(error) => {
-                tracing::warn!("permissions.review ignored, review off: {error}");
-                crate::settings::ReviewMode::Off
-            }
-        };
+        actor.review = review_mode(settings);
         // An unavailable database is an explicit degraded mode: no rules can
         // be read or saved, but the floor and permission flows still apply.
         // Opened on the blocking pool: the database may wait on another
@@ -3084,66 +3076,8 @@ impl Service {
         if let Some((_, _, captain_task, _, _, _)) = &child_policy {
             actor.captain_task = captain_task.clone();
         }
-        if self.preparation_snapshot.is_none()
-            && let Ok((models, _)) = crate::provider::config::load_models(
-                self.config.models_path.as_deref(),
-                &workspace,
-                &self.config.config_dir,
-            )
-        {
-            let settings = crate::settings::load(&self.config.config_dir)
-                .map_err(|e| ServerError::History(e.to_string()))?;
-            actor.compaction_chunk_tokens = settings
-                .compaction_chunk_tokens()
-                .map_err(ServerError::History)?;
-            if settings.compaction_writer().map_err(ServerError::History)? == "metacognition" {
-                actor.compaction_writer = async {
-                    let assigned = crate::provider::layers::assigned(
-                        &models,
-                        &self.config.config_dir,
-                        crate::provider::assignments::Layer::Metacognition,
-                    )
-                    .ok()?;
-                    let resolved = &assigned.resolved;
-                    let api_key = crate::provider::auth::resolve_key(
-                        &self.config.config_dir,
-                        &resolved.provider_name,
-                        resolved.provider.api_key_env.as_deref(),
-                    )
-                    .ok()?;
-                    let chat = crate::provider::catalog::resolve_chat(
-                        &self.catalog,
-                        resolved,
-                        &api_key,
-                        &self.client_cache,
-                    )
-                    .await
-                    .ok()?;
-                    let variant = crate::provider::layers::chat_variant(&assigned, &chat).ok()?;
-                    let max_tokens = resolved
-                        .model
-                        .max_output_tokens
-                        .map(|n| n.min(crate::agent::compaction::SUMMARY_MAX_BYTES as u64));
-                    let budget = crate::agent::context::Budget::compute(
-                        chat.window,
-                        chat.max_input_tokens,
-                        max_tokens,
-                        chat.reported_output,
-                    )
-                    .ok()?;
-                    Some(crate::agent::compaction::SummaryWriter {
-                        provider: resolved.provider.clone(),
-                        api_key,
-                        model: resolved.model.model.clone(),
-                        variant,
-                        max_tokens,
-                        input_budget: budget.input_budget,
-                        max_message_tokens: resolved.model.max_message_tokens,
-                    })
-                }
-                .await;
-            }
-        }
+        self.apply_compaction_settings(&mut actor, &workspace)
+            .await?;
         let incarnation = Ulid::generate();
         let actor_cx = super::hooks::StartedSession {
             id: session_id,
@@ -3210,6 +3144,76 @@ impl Service {
             incarnation,
             built_with,
         })
+    }
+
+    /// Gives `actor` what `config.json` says now of how a conversation is compacted.
+    pub(super) async fn apply_compaction_settings(
+        &self,
+        actor: &mut AgentActor,
+        workspace: &Path,
+    ) -> Result<(), ServerError> {
+        actor.compaction_writer = None;
+        if self.preparation_snapshot.is_none()
+            && let Ok((models, _)) = crate::provider::config::load_models(
+                self.config.models_path.as_deref(),
+                workspace,
+                &self.config.config_dir,
+            )
+        {
+            let settings = crate::settings::load(&self.config.config_dir)
+                .map_err(|e| ServerError::History(e.to_string()))?;
+            actor.compaction_chunk_tokens = settings
+                .compaction_chunk_tokens()
+                .map_err(ServerError::History)?;
+            if settings.compaction_writer().map_err(ServerError::History)? == "metacognition" {
+                actor.compaction_writer = async {
+                    let assigned = crate::provider::layers::assigned(
+                        &models,
+                        &self.config.config_dir,
+                        crate::provider::assignments::Layer::Metacognition,
+                    )
+                    .ok()?;
+                    let resolved = &assigned.resolved;
+                    let api_key = crate::provider::auth::resolve_key(
+                        &self.config.config_dir,
+                        &resolved.provider_name,
+                        resolved.provider.api_key_env.as_deref(),
+                    )
+                    .ok()?;
+                    let chat = crate::provider::catalog::resolve_chat(
+                        &self.catalog,
+                        resolved,
+                        &api_key,
+                        &self.client_cache,
+                    )
+                    .await
+                    .ok()?;
+                    let variant = crate::provider::layers::chat_variant(&assigned, &chat).ok()?;
+                    let max_tokens = resolved
+                        .model
+                        .max_output_tokens
+                        .map(|n| n.min(crate::agent::compaction::SUMMARY_MAX_BYTES as u64));
+                    let budget = crate::agent::context::Budget::compute(
+                        chat.window,
+                        chat.max_input_tokens,
+                        max_tokens,
+                        chat.reported_output,
+                    )
+                    .ok()?;
+                    Some(crate::agent::compaction::SummaryWriter {
+                        provider: resolved.provider.clone(),
+                        api_key,
+                        model: resolved.model.model.clone(),
+                        variant,
+                        max_tokens,
+                        input_budget: budget.input_budget,
+                        max_message_tokens: resolved.model.max_message_tokens,
+                    })
+                }
+                .await;
+            }
+        }
+        Ok(())
     }
 
     /// The tools only a root session holds: the memory register's and a primary agent's
@@ -3862,6 +3866,15 @@ impl Service {
         }
         Ok(session_id)
     }
+}
+
+/// The second opinion the settings ask for. A word the harness does not know turns the review
+/// off, never on: a review nobody asked for would spend the Captain's Instinct calls.
+pub(super) fn review_mode(settings: &crate::settings::Settings) -> crate::settings::ReviewMode {
+    settings.permissions_review().unwrap_or_else(|error| {
+        tracing::warn!("permissions.review ignored, review off: {error}");
+        crate::settings::ReviewMode::Off
+    })
 }
 
 fn child_tool_allowed(tool: &str, child: &AgentDefinition, parent: &AgentDefinition) -> bool {

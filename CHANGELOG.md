@@ -10,11 +10,11 @@ requests land in `develop`.
 
 - Bosco: what you change in the page is in effect without a restart, in the conversations already
   open too, from their next message: an MCP server added, changed, switched off or removed, a secret
-  it names, a persona's rights, folder, role and model, a persona created, brought back or deleted. A
+  it names, a persona's rights, folder, role and model, a persona created, brought back or deleted,
+  Réglages, « Conversations » and the Telegram channel. A
   turn under way ends with what it had; a permission you remove is refused at once. The conversation
   says in one line which tools changed. A server that does not answer keeps its former connection.
-- Bosco: « Redémarrer Bosco » for what still needs it (public address, trusted proxies, Telegram,
-  Réglages): it says which turns are under way, waits or restarts anyway, and the page comes back.
+- Bosco: « Redémarrer Bosco » for what still needs it (public address, trusted proxies): it says which turns are under way, waits or restarts anyway, and the page comes back.
 - Bosco: reading its own personas, models, MCP servers and missions no longer asks for a
   permission. A written `deny` still refuses it.
 

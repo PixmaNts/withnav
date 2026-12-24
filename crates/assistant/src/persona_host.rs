@@ -1177,7 +1177,13 @@ impl HostCore {
     /// The automatic-task bounds from the shared settings and the per-persona limits in
     /// `roster`: a persona without an override inherits the shared defaults.
     pub(crate) fn auto_task_limits(&self, roster: &Roster) -> AutoTaskLimits {
-        let settings = self.dirs.auto_tasks;
+        // Read now: the owner's save is in effect at the next look at the board. A file that
+        // cannot be read keeps what the start read.
+        let settings = self
+            .dirs
+            .clone()
+            .configured()
+            .map_or(self.dirs.auto_tasks, |dirs| dirs.auto_tasks);
         let personas = roster
             .personas()
             .filter_map(|persona| {
@@ -1893,6 +1899,33 @@ mod tests {
             .unwrap();
         assert!(!saved.auto_tasks);
         assert!(host.core.auto_task_personas().is_empty());
+        host.close().await;
+    }
+
+    // Given a running host
+    // When the owner's limits of automatic tasks are saved
+    // Then the next look at the board counts with them
+    #[tokio::test]
+    async fn the_saved_limits_of_automatic_tasks_are_in_effect_at_once() {
+        let (_root, dirs, engine) = home();
+        let host = PersonaHost::start_only(
+            &dirs,
+            None,
+            &[Persona::Coordinator],
+            &engine,
+            Presence::Owner,
+        )
+        .unwrap();
+        std::fs::write(
+            dirs.config_dir.join(crate::dirs::SETTINGS_FILE),
+            r#"{"auto_tasks":{"per_persona":3,"total":7,"per_hour":9}}"#,
+        )
+        .unwrap();
+        let limits = host.core.auto_task_limits(&host.roster());
+        assert_eq!(
+            (limits.per_persona, limits.total, limits.per_hour),
+            (3, 7, 9)
+        );
         host.close().await;
     }
 

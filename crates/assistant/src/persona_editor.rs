@@ -822,6 +822,18 @@ impl PersonaEditor {
         }
     }
 
+    /// What [`Self::save`] would write for `edit`: the file, its text now and its text after.
+    pub(crate) async fn preview(
+        &self,
+        persona: &Persona,
+        edit: &DefinitionEdit,
+    ) -> Result<(PathBuf, String, String), EditError> {
+        let offers = self.offers().await;
+        let prepared = self.prepare(persona, edit, &offers)?;
+        let (before, _) = self.read(persona)?;
+        Ok((prepared.file, before, prepared.rendered))
+    }
+
     /// Writes a new persona `id` from `edit` (revision [`NEW`]), checked as an edit is, once:
     /// never over a file that exists, even one that appeared meanwhile. It runs at once, with its
     /// own service, conversations and memory; a persona that cannot be started is not kept.

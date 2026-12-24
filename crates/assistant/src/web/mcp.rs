@@ -102,12 +102,22 @@ struct Edit {
     #[serde(default, deserialize_with = "present_option")]
     call_timeout_ms: Option<Option<u64>>,
     enabled: Option<bool>,
+    /// A token typed in the form: stored as a new secret named from the server's id, and the
+    /// header written to name it.
+    token: Option<Token>,
     #[serde(default)]
     confirm_origin: bool,
     #[serde(default)]
     confirm_in_use: bool,
     #[serde(default)]
     confirm_command: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Token {
+    header: String,
+    value: String,
 }
 
 impl Edit {
@@ -119,6 +129,7 @@ impl Edit {
             || self.remove_env.is_some()
             || self.url.is_some()
             || self.headers.is_some()
+            || self.token.is_some()
             || self.remove_headers.is_some()
             || self.startup_timeout_ms.is_some()
             || self.call_timeout_ms.is_some()
@@ -549,6 +560,12 @@ fn declare(previous: Option<&Value>, kind: &str, edit: Edit) -> Result<Value, Di
     Ok(declaration)
 }
 
+fn take_back(dir: &Path) {
+    if let Err(error) = crate::mcp_journal::undo(dir) {
+        tracing::error!(%error, "taking back an MCP save failed");
+    }
+}
+
 async fn write(state: HostState, target: Option<Target>, action: Action, body: Body) -> Response {
     let Some(dir) = state.config_dir.as_deref() else {
         return problem::internal();
@@ -560,6 +577,10 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         Some(conversations) => Some(conversations.host.edits.lock().await),
         None => None,
     };
+    if let Err(error) = crate::mcp_journal::undo(dir) {
+        tracing::error!(%error, "taking back an interrupted MCP save failed");
+        return problem::internal();
+    }
     let current = match read(dir) {
         Ok(found) => found,
         Err(response) => return *response,
@@ -614,7 +635,10 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         .or(edit.transport.as_deref())
         .unwrap_or("http")
         .to_owned();
-    let http_fields = edit.url.is_some() || edit.headers.is_some() || edit.remove_headers.is_some();
+    let http_fields = edit.url.is_some()
+        || edit.headers.is_some()
+        || edit.remove_headers.is_some()
+        || edit.token.is_some();
     let stdio_fields = edit.command.is_some() || edit.env.is_some() || edit.remove_env.is_some();
     let misplaced = match kind.as_str() {
         "http" => stdio_fields,
@@ -643,6 +667,33 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     let withdraws =
         action == Action::Remove || (action == Action::Toggle && edit.enabled == Some(false));
     let withdraws_stuck = withdraws && current.unresolved.contains_key(&id);
+    // The token's header is added as a reference to a secret that is stored only once the whole
+    // save is accepted.
+    let mut token = None;
+    if let Some(typed) = edit.token.take() {
+        let Some(value) = crate::mcp_sheet::clean_token(&typed.value) else {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "mcp_invalid",
+                "invalid value for header (value omitted)".to_owned(),
+            );
+        };
+        let Ok(name) = crate::mcp_sheet::free_secret_name(dir, &id) else {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "mcp_invalid",
+                "names a secret which cannot be read".to_owned(),
+            );
+        };
+        edit.headers
+            .get_or_insert_default()
+            .retain(|header, _| !header.eq_ignore_ascii_case(&typed.header));
+        edit.headers.get_or_insert_default().insert(
+            typed.header.clone(),
+            crate::mcp_sheet::reference(&typed.header, &name),
+        );
+        token = Some((name, value.to_owned()));
+    }
     if action == Action::Remove {
         entries.remove(&id);
     } else {
@@ -657,12 +708,15 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     let Ok(text) = serde_json::to_string_pretty(&entries) else {
         return problem::internal();
     };
-    let next = match parsed(dir, text) {
+    let mut next = match parsed(dir, text) {
         Ok(next) => next,
         Err(why) => return refused(StatusCode::BAD_REQUEST, "mcp_invalid", why),
     };
     // Only the edited server is judged: another one out of service stops nothing.
-    if !withdraws_stuck && let Some((server, why)) = next.unresolved.get_key_value(&id) {
+    if token.is_none()
+        && !withdraws_stuck
+        && let Some((server, why)) = next.unresolved.get_key_value(&id)
+    {
         let mut unresolved = diagnostic(unresolved_code(why), why.as_str());
         unresolved.path = format!("/{server}");
         return problem::problem(StatusCode::BAD_REQUEST, "mcp_invalid", vec![unresolved]);
@@ -711,6 +765,37 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             Err(response) => return *response,
         }
     }
+    if let Some((name, value)) = &token {
+        let journal = crate::mcp_journal::Journal {
+            secret: Some(name.clone()),
+            changes: Vec::new(),
+        };
+        if let Err(error) = journal.record(dir) {
+            tracing::error!(%error, "recording an MCP save failed");
+            return problem::internal();
+        }
+        if let Err(error) = crate::secrets::set(dir, name, value) {
+            tracing::warn!(%error, "storing an MCP token failed");
+            take_back(dir);
+            return issue(
+                StatusCode::CONFLICT,
+                "vault_locked",
+                "the secrets vault is locked",
+            );
+        }
+        // Checked again now that the secret it names is stored.
+        next = match parsed(dir, next.text.take().unwrap_or_default()) {
+            Ok(next) if !next.unresolved.contains_key(&id) => next,
+            _ => {
+                take_back(dir);
+                return refused(
+                    StatusCode::BAD_REQUEST,
+                    "mcp_invalid",
+                    "a secret reference cannot be resolved".to_owned(),
+                );
+            }
+        };
+    }
     let text = next.text.as_deref().unwrap_or_default();
     match crate::persona_editor::replace_unchanged(
         &file,
@@ -719,6 +804,7 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     ) {
         Ok(true) => {}
         Ok(false) => {
+            take_back(dir);
             return issue(
                 StatusCode::CONFLICT,
                 "mcp_changed",
@@ -727,8 +813,14 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         }
         Err(error) => {
             tracing::error!(%error, "writing persona-mcp.json failed");
+            take_back(dir);
             return problem::internal();
         }
+    }
+    if token.is_some()
+        && let Err(error) = crate::mcp_journal::Journal::commit(dir)
+    {
+        tracing::error!(%error, "closing an MCP save failed");
     }
     let status = if action == Action::Create {
         StatusCode::CREATED

@@ -374,6 +374,10 @@ impl PersonaHost {
         presence: Presence,
     ) -> Result<Self, HostError> {
         dirs.create()?;
+        // A server's save cut in the middle is taken back before anything reads what it wrote.
+        if let Err(error) = crate::mcp_journal::undo(&dirs.config_dir) {
+            tracing::warn!(%error, "an interrupted MCP save could not be taken back yet");
+        }
         let roster = Arc::new(Roster::load(&dirs.personas_dir)?);
         let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
         let withnav = crate::dirs::withnav_dirs();
@@ -1402,6 +1406,7 @@ impl SessionHooks for PersonaHooks {
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             crate::settings_tools::install(host, actor);
+            crate::mcp_sheet::install(host, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::mission_tools::install(engine, actor);
@@ -1598,6 +1603,7 @@ fn allow_own_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
         .into_iter()
         .filter(|tool| !crate::extensions::OWNER_ASKED.contains(tool))
         .chain(crate::settings_tools::TOOLS)
+        .chain(crate::mcp_sheet::TOOLS)
         .map(|tool| (tool, coordinator.clone()))
         // The reads are global, the weakest scope, so a `deny` written at any scope wins; who
         // holds each is still decided by the grants.

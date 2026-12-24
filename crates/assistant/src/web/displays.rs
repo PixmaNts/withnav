@@ -50,12 +50,17 @@ fn parsed<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T,
     serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
 }
 
-/// `kept` with whether it is being read again now.
-fn live(state: &HostState, mut kept: KeptDisplay) -> KeptDisplay {
-    kept.refreshing = state
-        .conversations
-        .as_ref()
-        .is_some_and(|conversations| conversations.host.refreshing.has(&kept.id));
+/// What `read` gives, after the displays being read again ([`crate::displays::refresh::Running::beside`]).
+fn beside<T>(state: &HostState, read: impl FnOnce() -> T) -> (Vec<String>, T) {
+    match &state.conversations {
+        Some(conversations) => conversations.host.refreshing.beside(read),
+        None => (vec![], read()),
+    }
+}
+
+/// `kept` with whether it is being read again.
+fn live(running: &[String], mut kept: KeptDisplay) -> KeptDisplay {
+    kept.refreshing = running.contains(&kept.id);
     kept
 }
 
@@ -70,9 +75,10 @@ macro_rules! or_respond {
 
 /// `GET /api/v1/displays`: every kept display, in the order they were kept.
 pub(super) async fn list(State(state): State<HostState>) -> Response {
-    match state.engine.kept_displays() {
+    let (running, kept) = beside(&state, || state.engine.kept_displays());
+    match kept {
         Ok(kept) => {
-            let kept: Vec<_> = kept.into_iter().map(|kept| live(&state, kept)).collect();
+            let kept: Vec<_> = kept.into_iter().map(|kept| live(&running, kept)).collect();
             Json(serde_json::json!({ "displays": kept })).into_response()
         }
         Err(error) => failure(error),
@@ -120,12 +126,13 @@ pub(super) async fn change(
         return problem::not_found();
     };
     let KeptChange { name, place } = or_respond!(parsed(body));
-    match state
-        .engine
-        .change_kept_display(&id, ChangeKept { name, place })
-        .await
-    {
-        Ok(Some(kept)) => Json(live(&state, kept)).into_response(),
+    let (running, changing) = beside(&state, || {
+        state
+            .engine
+            .change_kept_display(&id, ChangeKept { name, place })
+    });
+    match changing.await {
+        Ok(Some(kept)) => Json(live(&running, kept)).into_response(),
         Ok(None) => problem::not_found(),
         Err(error) => failure(error),
     }

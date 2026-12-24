@@ -30,12 +30,15 @@ const GOAL: &str = "The owner keeps a drawn answer and wants his question answer
 pub(crate) struct Running(Mutex<Vec<String>>);
 
 impl Running {
-    pub(crate) fn has(&self, id: &str) -> bool {
-        self.0
+    /// The displays being read again, then what `read` gives of the stored answers. In this order
+    /// only: asked after, a reading that ended in between would pass an old answer for the last.
+    pub(crate) fn beside<T>(&self, read: impl FnOnce() -> T) -> (Vec<String>, T) {
+        let running = self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|running| running == id)
+            .clone();
+        (running, read())
     }
 
     fn start(&self, id: &str) -> bool {
@@ -239,5 +242,29 @@ pub(crate) async fn fire(
         Some(Ok(())) => done("La réponse gardée est à jour."),
         Some(Err(reason)) => DelegationEnd::Failed { reason, evidence },
         None => done("Cette réponse n’est plus gardée."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a display being read again, whose new answer is stored just after the list was read
+    // When the list says which ones are being read again
+    // Then it still names it, so that the page asks once more: it kept the old answer for good,
+    //   called finished (one acceptance run in seventeen, 24 December 2026)
+    #[test]
+    fn a_refresh_that_ends_during_the_reading_is_still_told() {
+        let running = Running::default();
+        assert!(running.start("display-1"));
+        let (told, answer) = running.beside(|| {
+            running.0.lock().unwrap().clear();
+            "the old answer"
+        });
+        assert_eq!(
+            (told, answer),
+            (vec!["display-1".to_owned()], "the old answer")
+        );
+        assert_eq!(running.beside(|| ()).0, Vec::<String>::new());
     }
 }

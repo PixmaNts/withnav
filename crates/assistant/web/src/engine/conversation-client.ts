@@ -245,7 +245,7 @@ export type NotInService = { persona: string; server: string | null; why: string
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
 export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour" | "only_model"
 /** Who reads what a persona reads, computed by the host with today's settings. */
-export type Readers = { lines: { model: string; provider: string | null; jobs: string[] }[]; not_run: string[]; note: string }
+export type Readers = { lines: { model: string; provider: string | null; jobs: string[] }[]; not_run: string[]; note: string; coordinator_note?: string | null }
 /**
  * `GET /api/v1/personas/{persona}/definition` (crates/assistant/src/persona_editor.rs): the definition file as it holds
  * it now, its revision (an edit must name it), the model layers and the grants. `applied` only answers a save.

@@ -494,6 +494,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
               <label htmlFor={onlySwitch} className="font-medium">N’utiliser que ce modèle</label>
             </div>
             <p className="m-0 text-meta text-muted-foreground">Tout ce qui lit ses conversations passe par son modèle, ou n’est pas fait.</p>
+            {view.readers.coordinator_note && <p className="m-0 text-meta text-warn">{view.readers.coordinator_note}</p>}
             <ReadersList persona={persona} readers={view.readers} unsaved={draft.onlyModel !== base.onlyModel || draft.model !== base.model} />
           </>
         )}

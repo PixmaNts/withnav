@@ -23,6 +23,11 @@ pub enum Pressed {
     Ask(Box<SendAsk>),
     /// Something left, and Bosco's own words are the only true ones.
     Warned(String),
+    /// Something left and was answered: Bosco's sentence, and apart from it the extension's answer.
+    Sent {
+        note: String,
+        answer: Box<Pressed>,
+    },
 }
 
 /// The owner's answer to the question of a press.
@@ -120,11 +125,7 @@ impl Extensions {
                 return told(self, value, &version.manifest, made.as_ref());
             }
             if let Some(made) = made {
-                return Ok(Pressed::Warned(acting::warning(
-                    &made.target,
-                    made.state,
-                    false,
-                )));
+                return Ok(Pressed::Warned(acting::unkept(&made.target)));
             }
             let at = std::time::Instant::now();
             let waiting = self
@@ -176,10 +177,11 @@ impl Extensions {
                 named: (version.manifest.title.clone(), tool.label.clone()),
                 call: writes.id.clone(),
                 what: writes.what.clone(),
+                answering: agree.is_some(),
                 agreed,
                 never,
                 asked: None,
-                sent: false,
+                sent: None,
             });
             let done = self
                 .run_real(
@@ -239,19 +241,27 @@ impl Extensions {
     }
 }
 
-/// [`said`], and after a request that left, never an answer that reads as if nothing was done.
+/// [`said`]; after a request that left, Bosco says so beside the answer, which is the program's and
+/// may say the contrary.
 fn told(
     extensions: &Extensions,
     value: Value,
     manifest: &Manifest,
     made: Option<&ActionMade>,
 ) -> Result<Pressed, String> {
-    said(extensions, value, manifest).or_else(|why| {
-        let made = made.ok_or(why)?;
-        Ok(Pressed::Warned(format!(
-            "C’est fait : {} a reçu la demande et répondu. La réponse du bouton ne peut pas être affichée.",
-            real::tool_words(&made.target)
-        )))
+    let answer = said(extensions, value, manifest);
+    let Some(made) = made else {
+        return answer;
+    };
+    let target = real::tool_words(&made.target);
+    Ok(match answer {
+        Ok(answer) => Pressed::Sent {
+            note: format!("Bosco : la demande a été reçue par {target}, qui a répondu."),
+            answer: Box::new(answer),
+        },
+        Err(_) => Pressed::Warned(format!(
+            "C’est fait : {target} a reçu la demande et répondu. La réponse du bouton ne peut pas être affichée."
+        )),
     })
 }
 

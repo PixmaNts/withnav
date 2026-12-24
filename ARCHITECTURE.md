@@ -1016,7 +1016,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   and the standing words are the engine's (`store/extension_actions.rs`, migration 36), outside the
   extension's data, which is in one transaction during the call and can be brought back to an earlier
   day. Questions are held in memory. An approval of a version and a restored home forget the standing
-  words. A new way of acting outside passes through `Act::leave`.
+  words. A new way of acting outside passes through `Act::leave`. The record of a press that left is never pruned; its content is.
 
 - Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
   functions, the model step and its closed form). The clock is the missions': the transaction that records

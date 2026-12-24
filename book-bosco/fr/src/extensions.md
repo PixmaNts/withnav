@@ -122,7 +122,7 @@ Un bouton qui se sert d’un outil capable d’agir ne part pas tout de suite. B
 
 - **Envoyer** envoie ce que vous lisez. Si ce qui partirait a changé entre-temps, ou si vous répondez après quinze minutes ou un redémarrage, rien ne part et Bosco vous redemande.
 - **Ne pas envoyer** laisse tout comme avant.
-- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
+- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil, et n’est retenu que si l’outil répond. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
 
 Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se perd ou tarde trop, il affiche « Résultat inconnu » : la demande a peut-être été faite. Il ne la renvoie jamais de lui-même : vérifiez à l’arrivée avant d’appuyer de nouveau. Si la demande a abouti mais que la suite a échoué, il affiche « C’est fait », et dit que les données n’ont pas été mises à jour.
 

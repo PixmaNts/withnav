@@ -51,12 +51,13 @@ impl Record {
             .into_iter()
             .map(|(name, value)| {
                 let (value, data) = match value {
-                    Value::String(text) => (text, false),
-                    other => (format!("{other:#}"), true),
+                    Value::String(text) => (exact(&text), false),
+                    // Its texts and names are written the same way; the layout is Bosco's.
+                    other => (format!("{:#}", exactly(other)), true),
                 };
                 SendField {
                     name: exact(&name),
-                    value: exact(&value),
+                    value,
                     data,
                 }
             })
@@ -72,6 +73,21 @@ impl Record {
     }
 }
 
+/// `value` with each of its texts and names as [`exact`] writes it.
+fn exactly(value: Value) -> Value {
+    match value {
+        Value::String(text) => exact(&text).into(),
+        Value::Array(items) => items.into_iter().map(exactly).collect(),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (exact(&name), exactly(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// The press under way, for the requests of its program.
 pub(super) struct Act {
     pub engine: Engine,
@@ -83,12 +99,16 @@ pub(super) struct Act {
     /// The name of the press, and the digest of what was pressed.
     pub call: String,
     pub what: String,
+    /// The press answers a question. Only the very content of that question may then leave: an
+    /// answer to a question that is gone never leans on a standing word (review of 2026-12-24).
+    pub answering: bool,
     /// What the owner read and agreed to send, and whether he asked not to be asked again.
     pub agreed: Option<Record>,
     pub never: bool,
     /// What he is asked about: the program stops there and keeps nothing.
     pub asked: Option<Record>,
-    pub sent: bool,
+    /// The request that left, as it was written down.
+    pub sent: Option<NewAction>,
 }
 
 impl Act {
@@ -99,10 +119,10 @@ impl Act {
         record: Record,
     ) -> Result<(), (Raise, String)> {
         let no = |why: &str| Err((Raise::Permission, format!("nothing was sent: {why}")));
-        if self.sent {
+        if self.sent.is_some() {
             return no("one press sends one request outside");
         }
-        if self.agreed.as_ref().is_some_and(|had| *had != record) {
+        if self.answering && self.agreed.as_ref() != Some(&record) {
             self.asked = Some(record);
             return no("the owner is asked first");
         }
@@ -118,9 +138,9 @@ impl Act {
             agreed: self.agreed.is_some(),
             never: self.never.then(|| self.named.clone()),
         };
-        match runtime.block_on(self.engine.start_extension_action(action)) {
+        match runtime.block_on(self.engine.start_extension_action(action.clone())) {
             Ok(Start::Send) => {
-                self.sent = true;
+                self.sent = Some(action);
                 Ok(())
             }
             Ok(Start::Ask) => {
@@ -148,9 +168,10 @@ impl Act {
             }
             DirectOutcome::Answered { .. } => Some(ActionState::Done),
         };
-        let done = self
-            .engine
-            .end_extension_action(&self.extension, &self.call, state);
+        let Some(action) = self.sent.clone() else {
+            return;
+        };
+        let done = self.engine.end_extension_action(action, state);
         // Left as it was written, it reads as unknown, which sends nothing again.
         if let Err(error) = runtime.block_on(done) {
             tracing::error!(%error, "the outcome of an extension's request was not recorded");
@@ -179,6 +200,15 @@ pub(super) fn warning(target: &str, state: ActionState, kept: bool) -> String {
             "C’est fait : {target} a reçu la demande et répondu. Mais la suite a échoué : les données de l’extension n’ont pas été mises à jour. Ne recommencez pas sans vérifier."
         ),
     }
+}
+
+/// A request that was answered, when the button's own answer is not there to be given again: it
+/// failed after it, or thousands of presses have passed since.
+pub(super) fn unkept(target: &str) -> String {
+    format!(
+        "C’est fait : {} a reçu la demande et répondu. Bosco n’a pas gardé la réponse du bouton, et les données de l’extension n’ont peut-être pas été mises à jour. Ne recommencez pas sans vérifier.",
+        tool_words(target)
+    )
 }
 
 /// A question that waits for the owner, with what its press runs again with.
@@ -286,6 +316,7 @@ mod tests {
             content: serde_json::from_value(serde_json::json!({
                 "text": format!("a\u{202e}b\u{200b}c\u{200d}d\u{e0041}e\nf{long}"),
                 "list": ["g\u{2066}h"],
+                " two  spaces\u{a0}": "",
             }))
             .unwrap(),
         };
@@ -296,6 +327,8 @@ mod tests {
             *text,
             format!("a⟨U+202E⟩b⟨U+200B⟩c⟨U+200D⟩d⟨U+E0041⟩e\nf{long}")
         );
+        let named = "⟨U+0020⟩two⟨U+0020⟩⟨U+0020⟩spaces⟨U+00A0⟩";
+        assert!(ask.fields.iter().any(|f| f.name == named), "{ask:?}");
         let list = ask.fields.iter().find(|f| f.name == "list").unwrap();
         assert!(list.data && list.value.contains("g⟨U+2066⟩h"), "{list:?}");
     }

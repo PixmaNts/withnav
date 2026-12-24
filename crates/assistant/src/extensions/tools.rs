@@ -991,7 +991,9 @@ impl ExtensionTool {
             }),
             Pressed::Shown(display) => Ok(as_text(&display)),
             // Neither happens: a conversation sends nothing outside.
-            Pressed::Ask(_) => Err("only the owner's press sends it".to_owned()),
+            Pressed::Ask(_) | Pressed::Sent { .. } => {
+                Err("only the owner's press sends it".to_owned())
+            }
             Pressed::Warned(text) => Ok(text),
         }
     }

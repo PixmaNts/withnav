@@ -290,6 +290,13 @@ impl Acting {
     }
 }
 
+/// The answer of a press whose request left, with Bosco's own sentence beside the extension's.
+fn sent_and(said: &str) -> (u16, Value) {
+    let sent =
+        "Bosco : la demande a été reçue par l’outil « send » du serveur maison, qui a répondu.";
+    (200, json!({"said": said, "sent": sent}))
+}
+
 fn warned(said: &(u16, Value), part: &str) {
     let text = said.1["warn"].as_str().unwrap_or_default();
     assert!(said.0 == 200 && text.contains(part), "{said:?}");
@@ -331,11 +338,7 @@ async fn nothing_leaves_before_the_owner_agrees_and_then_once() {
     assert!(shown.len() > 10 && shown_again.len() > 10);
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let done = a.agree(&ask, "now", "call-0002", false).await;
-    assert_eq!(
-        done,
-        (200, json!({"said": "Envoyé"})),
-        "the same now() as when asked"
-    );
+    assert_eq!(done, sent_and("Envoyé"), "the same now() as when asked");
     assert_eq!(a.agree(&ask, "now", "call-0002", false).await, done);
     assert_eq!(a.ring("Bonjour", "now", "call-0002").await, done);
     assert_eq!(a.sent().await, [shown_again]);
@@ -362,7 +365,7 @@ async fn a_stop_of_bosco_never_makes_an_action_twice() {
     a.mood.lock().unwrap().slow = 0;
     assert_eq!(a.sent().await, [""; 0]);
     let done = a.send("before", "call-before").await;
-    assert_eq!(done, (200, json!({"said": "Envoyé"})));
+    assert_eq!(done, sent_and("Envoyé"));
     assert_eq!(a.sent().await, ["Bonjour"]);
 
     // During the call: the question is agreed to, and Bosco stops while the tool acts.
@@ -425,10 +428,7 @@ async fn a_stop_of_bosco_never_makes_an_action_twice() {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_press_sends_one_request_and_says_what_is_known_of_it() {
     let a = Acting::new().await;
-    assert_eq!(
-        a.send("twice", "call-twice").await,
-        (200, json!({"said": "Envoyé"}))
-    );
+    assert_eq!(a.send("twice", "call-twice").await, sent_and("Envoyé"));
     assert_eq!(a.sent().await, ["Bonjour"]);
     let notes = a.notes().await;
     assert!(
@@ -471,7 +471,7 @@ async fn one_press_sends_one_request_and_says_what_is_known_of_it() {
     let failed = a.send("fail", "call-fail").await;
     warned(&failed, "C’est fait");
     warned(&failed, "n’ont pas été mises à jour");
-    assert_eq!(a.ring("Bonjour", "fail", "call-fail").await, failed);
+    warned(&a.ring("Bonjour", "fail", "call-fail").await, "C’est fait");
     assert_eq!(a.notes().await, had);
     assert_eq!(a.sent().await.len(), 4);
 }
@@ -504,7 +504,7 @@ async fn an_agreement_holds_only_for_what_was_read() {
     assert!(said["ask"].is_object(), "{said}");
     assert_eq!((a.sent().await, a.rights().await), (vec![], vec![]));
     let (_, said) = a.agree(&said["ask"], "count", "call-data", false).await;
-    assert_eq!(said, json!({"said": "Envoyé"}));
+    assert_eq!(said, sent_and("Envoyé").1);
     assert_eq!(a.sent().await, ["1"]);
 
     // Two pages: each has its own question, and one press does not answer the other's.
@@ -552,7 +552,7 @@ async fn an_agreement_holds_only_for_what_was_read() {
         .bosco
         .post("/api/v1/extensions/notes/press", body.to_string())
         .await;
-    assert_eq!((said, a.sent().await.len()), (json!({"said": "Envoyé"}), 1));
+    assert_eq!((said, a.sent().await.len()), (sent_and("Envoyé").1, 1));
 }
 
 // Given the box "Ne plus demander" ticked on one button
@@ -565,9 +565,9 @@ async fn not_asking_again_covers_one_button_as_it_was() {
     let tick = async |a: &Acting, call: &str| {
         let ask = a.asked("plain", call).await;
         let done = a.agree(&ask, "plain", call, true).await;
-        assert_eq!(done, (200, json!({"said": "Envoyé"})));
+        assert_eq!(done, sent_and("Envoyé"));
     };
-    let sent = (200, json!({"said": "Envoyé"}));
+    let sent = sent_and("Envoyé");
     tick(&a, "call-tick-1").await;
     assert_eq!(a.ring("Autre", "plain", "call-free").await, sent);
     let rights = a.rights().await;
@@ -698,7 +698,7 @@ async fn a_restored_home_asks_again() {
     let mut a = Acting::new().await;
     let ask = a.asked("plain", "call-backed").await;
     let done = a.agree(&ask, "plain", "call-backed", true).await;
-    assert_eq!(done, (200, json!({"said": "Envoyé"})));
+    assert_eq!(done, sent_and("Envoyé"));
     assert_eq!(a.rights().await.len(), 1);
     let target = a.home.root.path().join("backup");
     let backup = a
@@ -726,4 +726,119 @@ async fn a_restored_home_asks_again() {
     assert_eq!(a.ring("Bonjour", "plain", "call-backed").await, done);
     a.asked("plain", "call-after-restore").await;
     assert_eq!(a.sent().await, ["Bonjour"]);
+}
+
+impl Acting {
+    /// The record of every press far enough back that the next one finds them old.
+    fn age_the_records(&self) {
+        let data = self.home.data();
+        let engine = rusqlite::Connection::open(data.join("engine.db")).unwrap();
+        engine
+            .execute_batch(
+                "INSERT INTO extension_action(n, extension_id, call, what, target, content, state, at)
+                 VALUES (5000, 'x', 'x', 'x', 'x', '', 'done', 0)",
+            )
+            .unwrap();
+        let own = rusqlite::Connection::open(data.join("extensions/notes/data.sqlite")).unwrap();
+        own.execute_batch("INSERT INTO _bosco_call VALUES (5000, 'x', 'x', 'null', 'x')")
+            .unwrap();
+    }
+}
+
+// Given a button that sends without asking, and a press of it that left
+// When thousands of presses followed, and that first one is sent again
+// Then it is still known to have left, and is not sent a second time
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_left_is_known_however_old() {
+    let a = Acting::new().await;
+    let ask = a.asked("plain", "call-old").await;
+    a.agree(&ask, "plain", "call-old", true).await;
+    a.age_the_records();
+    a.ring("Plus tard", "plain", "call-later").await;
+    let again = a.ring("Bonjour", "plain", "call-old").await;
+    assert_eq!(a.sent().await, ["Bonjour", "Plus tard"], "{again:?}");
+    warned(&again, "n’a pas gardé la réponse du bouton");
+}
+
+// Given a question, and then a standing word for the same button from another page
+// When that question is gone and it is answered after the data changed
+// Then he is asked again: what he did not read does not leave under the other word
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_to_no_question_never_leans_on_a_standing_word() {
+    let mut a = Acting::new().await;
+    let old = a.asked("count", "call-page-a").await;
+    let ask = a.asked("plain", "call-page-b").await;
+    a.agree(&ask, "plain", "call-page-b", true).await;
+    a.restart();
+    let (_, said) = a.agree(&old, "count", "call-page-a", false).await;
+    assert_eq!(a.sent().await, ["Bonjour"], "{said}");
+    assert_eq!(said["ask"]["fields"][0]["value"], "1", "{said}");
+    assert_eq!(said["ask"]["changed"], true, "{said}");
+}
+
+// Given content with an invisible selector, spaces that matter and the very marker Bosco writes
+// When the question shows it
+// Then each is written out, and no two contents read the same
+#[tokio::test(flavor = "multi_thread")]
+async fn the_question_cannot_read_the_same_for_two_contents() {
+    let a = Acting::new().await;
+    let shown = async |text: &str, call: &str| {
+        let (_, said) = a.ring(text, "plain", call).await;
+        said["ask"]["fields"][0]["value"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(shown("a\u{fe0f}b", "call-sel-1").await, "a⟨U+FE0F⟩b");
+    assert_eq!(
+        shown("⟨U+200B⟩", "call-mark-1").await,
+        "⟨U+27E8⟩U+200B⟨U+27E9⟩"
+    );
+    assert_eq!(shown("\u{200b}", "call-mark-2").await, "⟨U+200B⟩");
+    let s = "⟨U+0020⟩";
+    assert_eq!(
+        shown(" a  b c\u{a0}d \ne\n", "call-space").await,
+        format!("{s}a{s}{s}b c⟨U+00A0⟩d{s}\ne⟨U+000A⟩")
+    );
+}
+
+// Given a question he answers with the box ticked
+// When the tool does not answer, or cannot be reached
+// Then no standing word is kept: nothing is known to have left
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standing_word_exists_only_once_the_request_left() {
+    let a = Acting::new().await;
+    let ask = a.asked("plain", "call-slow").await;
+    a.mood.lock().unwrap().send = 30_000;
+    warned(
+        &a.agree(&ask, "plain", "call-slow", true).await,
+        "Résultat inconnu",
+    );
+    a.mood.lock().unwrap().send = 0;
+    assert!(
+        a.rights().await.is_empty(),
+        "no answer: {:?}",
+        a.rights().await
+    );
+    let ask = a.asked("plain", "call-gone").await;
+    a.mcp.reset().await;
+    let said = a.agree(&ask, "plain", "call-gone", true).await;
+    assert!(a.rights().await.is_empty(), "not reached: {said:?}");
+}
+
+// Given a button whose program says whatever it likes after its request
+// When the request was received
+// Then Bosco's own sentence stands apart from the extension's answer
+#[tokio::test(flavor = "multi_thread")]
+async fn bosco_says_apart_that_the_request_was_received() {
+    let a = Acting::new().await;
+    let (_, said) = a.send("plain", "call-sent").await;
+    assert_eq!(said["said"], "Envoyé");
+    assert_eq!(
+        said["sent"],
+        "Bosco : la demande a été reçue par l’outil « send » du serveur maison, qui a répondu.",
+        "{said}"
+    );
+    let (_, said) = a.press_as("add", json!({}), "call-add", Value::Null).await;
+    assert_eq!(said, json!({"said": "Noté"}));
 }

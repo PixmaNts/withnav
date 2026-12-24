@@ -96,21 +96,9 @@ pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, &'static
     })
 }
 
-/// A character that shows nothing by itself: two titles differing only by one would read alike.
-fn invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-        | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
-        | '\u{e0000}'..='\u{e007f}'
-        // The selectors choose the drawing of the character before them, or do nothing.
-        | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
-}
-
 /// Whether `c` puts something on the screen.
 fn seen(c: char) -> bool {
-    !(c.is_whitespace() || c.is_control() || invisible(c))
+    !(c.is_whitespace() || c.is_control() || display::invisible(c))
 }
 
 fn readable(value: Value) -> Value {
@@ -119,7 +107,7 @@ fn readable(value: Value) -> Value {
             display::visible(&text)
                 .chars()
                 .map(|c| match c {
-                    c if invisible(c) => format!("⟨U+{:04X}⟩", u32::from(c)),
+                    c if display::invisible(c) => format!("⟨U+{:04X}⟩", u32::from(c)),
                     c => c.to_string(),
                 })
                 .collect(),

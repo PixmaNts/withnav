@@ -7,9 +7,8 @@ use rusqlite::{OptionalExtension, Transaction};
 use super::{Store, StoreError};
 use crate::extensions::{ActionMade, ActionState, NewAction, Start};
 
-/// The records kept: far more presses than anything sends twice.
-const KEPT: i64 = 2_000;
-/// Those that still hold what left: a content may weigh megabytes.
+/// The records that still hold what left: a content may weigh megabytes. The record itself is never
+/// dropped: without it the same press, sent again, acted a second time (review of 2026-12-24).
 const WITH_CONTENT: i64 = 100;
 
 /// Forgets every standing word about `extension`, or about all of them.
@@ -95,13 +94,41 @@ impl Store {
                 return Ok(Start::Already);
             }
             tx.execute(
-                "DELETE FROM extension_action WHERE n <= (SELECT max(n) FROM extension_action) - ?1",
-                [KEPT],
-            )?;
-            tx.execute(
                 "UPDATE extension_action SET content=''
                  WHERE n <= (SELECT max(n) FROM extension_action) - ?1 AND content<>''",
                 [WITH_CONTENT],
+            )?;
+            Ok(Start::Send)
+        })
+        .await
+    }
+
+    /// What came of it; `None` when it never left, and nothing is remembered of it. The owner's
+    /// standing word is kept only once the other side answered: ticked on a request that never
+    /// reached it, it let the next one leave unread (review of 2026-12-24).
+    pub(crate) async fn end_extension_action(
+        &self,
+        action: NewAction,
+        state: Option<ActionState>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            let key = [action.extension.as_str(), action.call.as_str()];
+            let state = match state {
+                Some(ActionState::Done) => "done",
+                Some(ActionState::Error) => "error",
+                Some(ActionState::Unknown) => return Ok(()),
+                None => {
+                    tx.execute(
+                        "DELETE FROM extension_action WHERE extension_id=?1 AND call=?2",
+                        key,
+                    )?;
+                    return Ok(());
+                }
+            };
+            tx.execute(
+                "UPDATE extension_action SET state=?3 WHERE extension_id=?1 AND call=?2",
+                [key[0], key[1], state],
             )?;
             if let Some((title, label)) = &action.never {
                 tx.execute(
@@ -116,39 +143,10 @@ impl Store {
                         &action.declaration,
                         title,
                         label,
-                        now_ms
+                        now_ms,
                     ),
                 )?;
             }
-            Ok(Start::Send)
-        })
-        .await
-    }
-
-    /// What came of it; `None` when it never left, and nothing is remembered of it.
-    pub(crate) async fn end_extension_action(
-        &self,
-        extension: String,
-        call: String,
-        state: Option<ActionState>,
-    ) -> Result<(), StoreError> {
-        self.write(move |tx| {
-            let state = match state {
-                Some(ActionState::Done) => "done",
-                Some(ActionState::Error) => "error",
-                Some(ActionState::Unknown) => return Ok(()),
-                None => {
-                    tx.execute(
-                        "DELETE FROM extension_action WHERE extension_id=?1 AND call=?2",
-                        [&extension, &call],
-                    )?;
-                    return Ok(());
-                }
-            };
-            tx.execute(
-                "UPDATE extension_action SET state=?3 WHERE extension_id=?1 AND call=?2",
-                [extension.as_str(), call.as_str(), state],
-            )?;
             Ok(())
         })
         .await

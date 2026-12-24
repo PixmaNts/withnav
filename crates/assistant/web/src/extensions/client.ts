@@ -25,7 +25,7 @@ export type ExtensionCard = {
 }
 /** What a button wants to send outside, in Bosco's words: nothing has left. */
 export type SendAsk = { id: string; extension: string; button: string; target: string; fields: { name: string; value: string; data: boolean }[]; changed: boolean }
-export type Pressed = { said?: string; display?: DisplayData; warn?: string; ask?: SendAsk; call: string }
+export type Pressed = { sent?: string; said?: string; display?: DisplayData; warn?: string; ask?: SendAsk; call: string }
 export type Agree = { question: string; send: boolean; never: boolean }
 
 type Json = Record<string, unknown>
@@ -66,6 +66,9 @@ export async function openView(id: string, view: string, given: With, again = fa
 /** A name for one press. `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */
 const callName = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
 
+/** Nobody knows what Bosco did with a press: its reply never came, or cannot be read. */
+export class Unknown extends Error {}
+
 /** Calls a tool once: when the reply is lost the same press is sent again under its name, and Bosco does it once.
  * `version` is that of the page it was pressed on: Bosco refuses it when another one is in service. The answer to a
  * question goes under the name of its press, `again`. */
@@ -77,11 +80,14 @@ export async function pressTool(id: string, tool: string, given: With, version: 
   try {
     o = await send().catch(() => { lost = true; return send() }).then(read)
   } catch (e) {
-    // The first sending may have been done: nothing said of the second may claim the contrary.
-    if (lost && !(e instanceof Error && e.constructor === Error)) throw new Error("La réponse de Bosco s’est perdue : on ne sait pas si c’est fait. Regardez avant de recommencer.")
+    // A refusal in Bosco's own words is given after he looked at what this press had sent. Anything else leaves open
+    // that a sending was done: a first one that was lost, or a reply that says nothing readable.
+    const refused = e instanceof Error && e.constructor === Error
+    const answered = e instanceof EngineError && (e.code === "disk_full" || (e.status !== null && e.status >= 400 && e.status < 500))
+    if (!refused && (lost || !answered)) throw new Unknown("La réponse de Bosco s’est perdue : on ne sait pas si c’est fait. Regardez avant de recommencer.")
     throw e
   }
-  return { said: str(o.said), display: displayOf(o.display), warn: str(o.warn), ask: isObject(o.ask) ? sendAsk(o.ask) : undefined, call }
+  return { sent: str(o.sent), said: str(o.said), display: displayOf(o.display), warn: str(o.warn), ask: isObject(o.ask) ? sendAsk(o.ask) : undefined, call }
 }
 
 const sendAsk = (o: Json): SendAsk => ({

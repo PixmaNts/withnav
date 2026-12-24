@@ -534,3 +534,50 @@ describe("a button that acts outside", () => {
     expect(said).not.toContain("Rien n’a été fait")
   })
 })
+
+describe("after a button that acts outside", () => {
+  const ASK = { id: "q1", extension: "Budget", button: "Envoyer le total", target: "l’outil « send » du serveur maison", fields: [{ name: "text", value: "12", data: false }] }
+  const BUTTONS = { ...PAGE, do: [{ tool: "ring", label: "Envoyer le total", with: {}, asks: [] }] }
+  const presses = () => sent.filter((s) => s.path.endsWith("/press")).map((s) => s.body as Record<string, unknown>)
+  const press = async () => { fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" })) }
+
+  beforeEach(() => { answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: BUTTONS } }) })
+
+  it("is an unknown outcome once both replies are lost, and only asks about the same press", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => (++times === 1 ? { body: { ask: ASK } } : times < 4 ? new TypeError("network") : { body: { said: "Envoyé." } })
+    await open()
+    await press()
+    const dialog = await popup("[data-section=extension-send]")
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
+    expect(dialog.getByText("Résultat inconnu")).toBeTruthy()
+    expect(dialog.queryByText("Rien n’est encore parti.")).toBeNull()
+    expect(dialog.queryByRole("button", { name: "Ne pas envoyer", hidden })).toBeNull()
+    expect(dialog.queryByRole("button", { name: "Envoyer", hidden })).toBeNull()
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Demander à Bosco ce qu’il en est", hidden })) })
+    const last = presses().at(-1)!
+    expect(last.call).toBe(presses()[0].call)
+    // An answer to no question: it can show what was done, and can send nothing.
+    expect(last.agree).toEqual({ question: "", send: true, never: false })
+    expect(await screen.findByText("Envoyé.")).toBeTruthy()
+  })
+
+  it("keeps a card of Aujourd’hui that has nothing left to show while Bosco has a warning on it", async () => {
+    let pressed = false
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: pressed ? { version: 1 } : { version: 1, display: BUTTONS } })
+    answers["/api/v1/extensions/budget/press"] = () => { pressed = true; return { body: { warn: "Résultat inconnu : la demande est partie." } } }
+    await act(async () => { render(<TodayViews />) })
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" })) })
+    expect(screen.getByRole("alert").textContent).toContain("Résultat inconnu")
+  })
+
+  it("shows Bosco’s sentence apart, and the extension’s answer as the extension’s", async () => {
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { said: "Rien n’a été fait.", sent: "Bosco : la demande a été reçue." } })
+    await open()
+    await press()
+    const own = await screen.findByRole("group", { name: "Réponse de l’extension Budget" })
+    expect(own.textContent).toContain("Rien n’a été fait")
+    expect(own.textContent).not.toContain("la demande a été reçue")
+    expect(screen.getByText("Bosco : la demande a été reçue.")).toBeTruthy()
+  })
+})

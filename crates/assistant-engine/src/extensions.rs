@@ -97,7 +97,7 @@ pub struct NewAction {
     pub content: String,
     /// The owner read this very content and agreed to it.
     pub agreed: bool,
-    /// He asked not to be asked again, with the extension's title and the button's label.
+    /// He asked not to be asked again, once this one is answered; with the extension's title and the button's label.
     pub never: Option<(String, String)>,
 }
 

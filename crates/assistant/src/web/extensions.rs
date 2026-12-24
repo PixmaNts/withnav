@@ -161,11 +161,22 @@ pub(super) async fn press(
         }
     };
     match done {
-        Ok(Pressed::Said(text)) => Json(json!({"said": text})).into_response(),
-        Ok(Pressed::Shown(display)) => Json(json!({"display": display})).into_response(),
-        Ok(Pressed::Ask(ask)) => Json(json!({"ask": ask})).into_response(),
-        Ok(Pressed::Warned(text)) => Json(json!({"warn": text})).into_response(),
+        Ok(pressed) => Json(answered(pressed)).into_response(),
         Err(why) => refused(why),
+    }
+}
+
+fn answered(pressed: Pressed) -> Value {
+    match pressed {
+        Pressed::Said(text) => json!({"said": text}),
+        Pressed::Shown(display) => json!({"display": display}),
+        Pressed::Ask(ask) => json!({"ask": ask}),
+        Pressed::Warned(text) => json!({"warn": text}),
+        Pressed::Sent { note, answer } => {
+            let mut body = answered(*answer);
+            body["sent"] = note.into();
+            body
+        }
     }
 }
 

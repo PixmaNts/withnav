@@ -25,13 +25,12 @@ impl Engine {
 
     pub async fn end_extension_action(
         &self,
-        extension: &str,
-        call: &str,
+        action: NewAction,
         state: Option<ActionState>,
     ) -> Result<(), EngineError> {
         Ok(self
             .store
-            .end_extension_action(extension.to_owned(), call.to_owned(), state)
+            .end_extension_action(action, state, self.now_ms())
             .await?)
     }
 

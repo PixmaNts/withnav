@@ -864,7 +864,7 @@ async fn a_tool_that_acts_runs_only_on_the_owners_press() {
         .bosco
         .post("/api/v1/extensions/notes/press", agree.to_string())
         .await;
-    assert_eq!((status, said), (200, json!({"said": "Envoyé"})));
+    assert_eq!((status, &said["said"]), (200, &json!("Envoyé")));
     assert_eq!(calls().await, 1);
 }
 

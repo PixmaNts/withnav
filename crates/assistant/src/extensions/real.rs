@@ -296,7 +296,7 @@ impl World for Real {
     fn missed(&self) -> bool {
         self.act
             .as_ref()
-            .is_some_and(|act| act.agreed.is_some() && !act.sent)
+            .is_some_and(|act| act.answering && act.sent.is_none())
     }
 
     fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {

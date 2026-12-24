@@ -122,7 +122,7 @@ A button that uses a tool able to act does not send at once. Bosco shows « Envo
 
 - **Envoyer** (send) sends what you read. If what would leave changed meanwhile, or you answer after fifteen minutes or a restart, nothing leaves and Bosco asks again.
 - **Ne pas envoyer** (do not send) leaves everything as it was.
-- **Ne plus demander** (do not ask again), unticked at first: with « Envoyer », this button then sends without showing anything, whatever the content. It covers this button and this tool. A new version of the extension, or a tool its server declares otherwise, asks again. To take it back: « Administration », « Droits ».
+- **Ne plus demander** (do not ask again), unticked at first: with « Envoyer », this button then sends without showing anything, whatever the content. It covers this button and this tool, and is kept only if the tool answers. A new version of the extension, or a tool its server declares otherwise, asks again. To take it back: « Administration », « Droits ».
 
 One press sends at most one request. If Bosco stops, or the reply is lost or too slow, it shows « Résultat inconnu » (unknown outcome): the request may have been made. Bosco never sends it again by itself: check at the other end before you press again. If the request succeeded and what followed failed, it shows « C’est fait » (done), and says the data was not updated.
 

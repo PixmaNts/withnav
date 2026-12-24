@@ -6,6 +6,12 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Bosco, Telegram: a photo or an image sent as a file, with its caption, reaches the persona as on the
+  page; an album is one message. Voice, video, other files, stickers, locations and forwarded content
+  are answered with one line instead of being ignored.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added

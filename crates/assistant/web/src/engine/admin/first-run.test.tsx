@@ -262,6 +262,7 @@ describe("the first-run flow", () => {
     [{ reason: "status", status: 401 }, "Ce serveur demande une clé (401). Choisissez « Compatible OpenAI (personnalisé) » pour en donner une."],
     [{ reason: "status", status: 404 }, "Aucune liste de modèles à cette adresse (404). Vérifiez-la : elle finit souvent par /v1."],
     [{ reason: "status", status: 500 }, "Le serveur a répondu par une erreur (500). Réessayez plus tard."],
+    [{ reason: "too_large" }, "La liste de modèles de ce serveur est trop grande pour Bosco (plus de 16 Mo). L’adresse est bonne : réduisez cette liste sur le serveur, puis retestez."],
     [{ reason: "not_a_list" }, "La réponse n’est pas une liste de modèles. Vérifiez l’adresse : elle finit souvent par /v1."],
     [{ reason: "unusable" }, "Cette connexion n’est pas utilisable. Vérifiez l’adresse."],
   ])("says in French why a server without a key failed its test: %o", async (testFailure, words) => {

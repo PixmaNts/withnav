@@ -63,6 +63,13 @@ requests land in `develop`.
 - Bosco: a Nix build says its real version with `bosco --version` and on the Updates page, which says that
   NixOS updates it. It still never updates itself.
 - Bosco: a kept answer recomputed from Bosco's own reads names their fields in French.
+## [0.13.1] - 2026-12-24
+
+### Fixed
+
+- `nav` and Bosco: the model list of a server is read up to 16 MB instead of 2. A router with 2,678 models
+  answered 981 bytes too many, and the first run of Bosco then said that its address was wrong. A list
+  that is still too large is now said as such.
 
 ## [0.13.0] - 2026-12-24
 

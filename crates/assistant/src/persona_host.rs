@@ -33,6 +33,7 @@ use std::time::Duration;
 use assistant_core::definitions::validator::AGENT_MCP_TOOL_PREFIX;
 use assistant_engine::ports::agents::{AgentCallObserver, AgentCallOutcome, BoundedAgentRequest};
 use assistant_engine::{AutoTaskLimits, Engine, PersonaAutoTaskLimits};
+use withnav_client_api::command::ContentBlock;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition, AgentId, Agents};
 use withnav_harness::agent::host::{BoundedCallObserver, CallRecord, HostComposition};
@@ -48,7 +49,7 @@ use withnav_harness::tools::ToolStatus;
 
 use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, PersonaGrants, Presence};
-use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
+use crate::host::{HostError, PermissionAsk, answer_and_wait, send_content_and_wait};
 use crate::persona_mcp::PersonaService;
 use crate::personas::{Persona, Roster};
 
@@ -579,6 +580,20 @@ impl PersonaHost {
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
         let persona = persona.borrow();
+        let id = self.open_conversation(persona, session).await?;
+        let content = vec![ContentBlock::Text {
+            text: text.as_str().to_owned(),
+        }];
+        self.say_in(&self.service_of(persona)?, id, content, timeout)
+            .await
+    }
+
+    /// The conversation `session` of `persona`, continued, or a new one.
+    pub(crate) async fn open_conversation(
+        &self,
+        persona: &Persona,
+        session: Option<SessionId>,
+    ) -> Result<SessionId, HostError> {
         let service = self.service_of(persona)?;
         let model = self.core.model.clone();
         let workspace = &self.workspace(persona);
@@ -606,7 +621,18 @@ impl PersonaHost {
                 .await
                 .map_err(|e| HostError::NotStarted(Box::new(e.into())))?,
         };
-        let end = send_and_wait(service, id, OWNER_SOURCE, text.as_str(), timeout).await?;
+        Ok(id)
+    }
+
+    /// Sends the owner's `content` to conversation `id` and waits for the turn to end.
+    pub(crate) async fn say_in(
+        &self,
+        service: &Service,
+        id: SessionId,
+        content: Vec<ContentBlock>,
+        timeout: Duration,
+    ) -> Result<PersonaReply, HostError> {
+        let end = send_content_and_wait(service, id, OWNER_SOURCE, content, timeout).await?;
         Ok(PersonaReply {
             session_id: id,
             outcome: end.outcome,

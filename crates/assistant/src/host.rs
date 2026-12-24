@@ -132,7 +132,24 @@ pub(crate) async fn send_and_wait(
     prompt: &str,
     timeout: Duration,
 ) -> Result<TurnEnd, HostError> {
-    send_and_wait_inner(service, id, source, prompt, timeout, false).await
+    send_content_and_wait(service, id, source, text_content(prompt), timeout).await
+}
+
+/// [`send_and_wait`] with a message that is not text alone.
+pub(crate) async fn send_content_and_wait(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    content: Vec<ContentBlock>,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
+    send_and_wait_inner(service, id, source, content, timeout, false).await
+}
+
+fn text_content(prompt: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text {
+        text: prompt.to_owned(),
+    }]
 }
 
 /// An owner-started task may close the session while the turn's evidence is being read.
@@ -143,14 +160,14 @@ pub(crate) async fn send_and_wait_owner_task(
     prompt: &str,
     timeout: Duration,
 ) -> Result<TurnEnd, HostError> {
-    send_and_wait_inner(service, id, source, prompt, timeout, true).await
+    send_and_wait_inner(service, id, source, text_content(prompt), timeout, true).await
 }
 
 async fn send_and_wait_inner(
     service: &Service,
     id: SessionId,
     source: &str,
-    prompt: &str,
+    content: Vec<ContentBlock>,
     timeout: Duration,
     observe_close: bool,
 ) -> Result<TurnEnd, HostError> {
@@ -163,9 +180,7 @@ async fn send_and_wait_inner(
             source_actor_id: source.into(),
             target_actor_id: ROOT_ACTOR_ID.into(),
             mode: DeliveryMode::NextTurn,
-            content: vec![ContentBlock::Text {
-                text: prompt.to_owned(),
-            }],
+            content,
             created_at: std::time::SystemTime::now(),
         })
         .await

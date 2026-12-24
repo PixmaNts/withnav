@@ -66,7 +66,7 @@ describe("a list to choose from", () => {
     expect([link.getAttribute("target"), link.getAttribute("rel")]).toEqual(["_blank", "noopener noreferrer nofollow"])
     // Two offers of one site are told apart by the rest of the address.
     const said = [...document.querySelectorAll("[data-choose-item] a")].map((a) => a.textContent)
-    expect(said[0]).toContain("example.org/1")
+    expect(said[0]).toContain("https://example.org/1")
     expect(said[1]).toContain("example.org/2")
   })
 

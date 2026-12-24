@@ -269,11 +269,11 @@ function Row({ item, rank, images, bare, exact }: { item: Item; rank?: number; i
 
 /**
  * A link that shows where it leads, by its site alone: the author's words never stand for the address. `whole` writes the
- * rest of the address too, where two items of one site must be told apart.
+ * address as it is, where two items of one site must be told apart.
  */
 export const SiteLink = ({ url, title, whole }: { url: string; title: string; whole?: boolean }) => (
   <a href={url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-6 max-w-full items-center gap-1 self-start text-accent-text underline underline-offset-4 pointer-coarse:min-h-11">
-    <span className="min-w-0 [overflow-wrap:anywhere]">{whole ? url.replace(/^https?:\/\//, "") : new URL(url).host.replace(/^www\./, "")}<span className="sr-only"> : {title}</span></span>
+    <span className="min-w-0 [overflow-wrap:anywhere]">{whole ? url : new URL(url).host.replace(/^www\./, "")}<span className="sr-only"> : {title}</span></span>
     <ArrowSquareOutIcon aria-hidden className="size-3.5 shrink-0" />
   </a>
 )

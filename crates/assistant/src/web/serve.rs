@@ -23,7 +23,7 @@ pub async fn serve(
     home: Option<std::path::PathBuf>,
     listen: SocketAddr,
     flags: PublicAccess,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let token = crate::credentials::credential_or_env(
         crate::credentials::HOST_TOKEN_CREDENTIAL,
         crate::service::BEARER_ENV,
@@ -180,11 +180,14 @@ pub async fn serve(
     if updates.channel() == &crate::update::check::Channel::Enabled {
         updates.recover_interrupted();
     }
+    let restarter = crate::restart::Restarter::of_this_process();
+    let restart = restarter.clone();
     let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
         .with_assistant_dirs(&dirs)
         .with_telegram(telegram_runtime)
+        .with_restarter(restarter.clone())
         .with_updates(updates.clone())
         .with_trusted_proxies(access.trusted_proxies.clone(), flags.clone());
     if dirs.authentication_off {
@@ -301,7 +304,10 @@ pub async fn serve(
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown().await;
+        tokio::select! {
+            () = shutdown() => {}
+            () = restart.requested() => eprintln!("restarting, as asked from the page"),
+        }
         // Before the personas close: a drain still running would otherwise find their tools
         // gone. A call it leaves recorded as dispatching is recovered at the next start.
         stop_retention.abort();
@@ -330,7 +336,7 @@ pub async fn serve(
     if let Some(telegram) = telegram {
         telegram.abort();
     }
-    Ok(())
+    Ok(restarter.was_requested())
 }
 
 /// The public address and the trusted proxies in use, and where each comes from; nothing for a

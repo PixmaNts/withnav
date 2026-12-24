@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -239,6 +240,10 @@ fn print_not_included(left_out: &[assistant_api::admin::NotIncluded]) {
     }
 }
 
+/// Set when `serve` ended because the page asked for a restart: [`main`] replaces the process
+/// once the runtime is gone, its databases, locks and listener with it.
+static RESTART: AtomicBool = AtomicBool::new(false);
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::Serve {
@@ -250,9 +255,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let mut dirs = dirs(cli.home)?;
             dirs.authentication_off |= dangerously_disable_authentication;
             let data_dir = dirs.data_dir.clone();
-            assistant::web::serve(dirs, home, listen, access.into())
+            let restart = assistant::web::serve(dirs, home, listen, access.into())
                 .await
                 .map_err(|error| assistant::disk::name_in(&data_dir, error))?;
+            RESTART.store(restart, Ordering::Release);
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -649,7 +655,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(cli)) {
+    let result = runtime.block_on(run(cli));
+    if result.is_ok() && RESTART.load(Ordering::Acquire) {
+        // Blocking work still running is given this long to leave the databases.
+        runtime.shutdown_timeout(std::time::Duration::from_secs(10));
+        let error = assistant::restart::replace_this_process();
+        eprintln!("error: Bosco stopped and could not start again: {error}");
+        return ExitCode::FAILURE;
+    }
+    match result {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");

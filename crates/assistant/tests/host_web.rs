@@ -326,7 +326,7 @@ async fn mcp_admin_owner_and_revision() {
     let response = host.get(MCP_ADMIN, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
     let first = json_body(response).await;
-    assert_eq!(first["applies"], "restart");
+    assert_eq!(first["applies"], "next_message");
     assert_eq!(first["servers"], json!([]));
     let create =
         json!({"revision": first["revision"], "id": "example", "url": "https://example.test/mcp"});
@@ -1120,6 +1120,9 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/admin/providers/{id}/key/clear",
             Class::Owner,
         ),
+        ("GET", "/api/v1/admin/restart", Class::Owner),
+        ("POST", "/api/v1/admin/restart", Class::Owner),
+        ("DELETE", "/api/v1/admin/restart", Class::Owner),
         ("GET", "/api/v1/admin/secrets", Class::Owner),
         ("PUT", "/api/v1/admin/secrets/{name}", Class::Owner),
         ("DELETE", "/api/v1/admin/secrets/{name}", Class::Owner),

@@ -189,6 +189,7 @@ async fn a_stale_or_foreign_answer_changes_nothing() {
 async fn taking_the_role_gives_no_right() {
     let host = host(SHIPPED_0_13).await;
     let update = update_of(&host, "coordinator").await.expect("an update");
+    let before = host.definition_of("coordinator").await;
     let response = host
         .owner(
             "POST",
@@ -197,6 +198,19 @@ async fn taking_the_role_gives_no_right() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
+    let after = host.definition_of("coordinator").await;
+    assert_eq!(after["role"], update["role"]["proposed"]);
+    assert!(file(&host).ends_with(&format!("---\n{}\n", after["role"].as_str().unwrap())));
+    for kept in [
+        "description",
+        "model",
+        "access",
+        "tools",
+        "memory",
+        "auto_tasks",
+    ] {
+        assert_eq!(after[kept], before[kept], "{kept}");
+    }
     let left = update_of(&host, "coordinator").await.expect("the rights");
     assert_eq!(left["role"], Value::Null);
     assert_eq!(tools(&left), tools(&update));
@@ -237,4 +251,116 @@ async fn the_guide_example_with_memory_is_drafted_as_written() {
 async fn todays_role_without_a_record_proposes_nothing() {
     let host = host(&without(SHIPPED, &["workflow_start"])).await;
     assert_eq!(update_of(&host, "coordinator").await, None);
+}
+
+const MINE: &str = "---\ndescription: \"Mien\"\ntools:\n  \"read\": true\n---\nMon rôle.\n";
+
+async fn answer(host: &Host, body: Value) -> StatusCode {
+    host.owner("POST", COORDINATOR_UPDATE, &body).await.status()
+}
+
+// Given the same offer read in two tabs
+// When it is declined in one and then accepted in the other
+// Then the acceptance is refused and the file is unchanged
+#[tokio::test]
+async fn an_offer_declined_elsewhere_cannot_be_accepted() {
+    let host = host(SHIPPED_0_13).await;
+    let update = update_of(&host, "coordinator").await.expect("an update");
+    let rights = json!({"revision": update["revision"], "take": false, "tools": tools(&update)});
+    let role =
+        json!({"revision": update["revision"], "take": false, "role": update["role"]["digest"]});
+    assert_eq!(answer(&host, rights.clone()).await, StatusCode::OK);
+    assert_eq!(answer(&host, role.clone()).await, StatusCode::OK);
+    for mut stale in [rights, role] {
+        stale["take"] = json!(true);
+        assert_eq!(answer(&host, stale).await, StatusCode::CONFLICT);
+    }
+    assert_eq!(file(&host), SHIPPED_0_13);
+}
+
+// Given a role the owner edited
+// When an answer asks to replace it
+// Then it is refused and his role stays
+#[tokio::test]
+async fn an_edited_role_is_never_replaced() {
+    let host = host(MINE).await;
+    let update = update_of(&host, "coordinator").await.expect("an update");
+    let take =
+        json!({"revision": update["revision"], "take": true, "role": update["role"]["digest"]});
+    assert_eq!(answer(&host, take).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(file(&host), MINE);
+}
+
+// Given an answer that cannot be recorded
+// When the owner gives the rights
+// Then nothing is given: the file and the running grants are unchanged
+#[cfg(unix)]
+#[tokio::test]
+async fn rights_are_not_given_when_the_answer_cannot_be_recorded() {
+    use std::os::unix::fs::PermissionsExt;
+    let host = host(SHIPPED_0_13).await;
+    let update = update_of(&host, "coordinator").await.expect("an update");
+    let mode = |mode| {
+        std::fs::set_permissions(&host.dirs.config_dir, std::fs::Permissions::from_mode(mode))
+            .unwrap()
+    };
+    mode(0o500);
+    let status = answer(
+        &host,
+        json!({"revision": update["revision"], "take": true, "tools": tools(&update)}),
+    )
+    .await;
+    mode(0o700);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(file(&host), SHIPPED_0_13);
+    assert!(
+        !host
+            .personas
+            .roster()
+            .granted(&Persona::Coordinator)
+            .contains("workflow_start")
+    );
+    assert_eq!(
+        tools(&update_of(&host, "coordinator").await.expect("still")),
+        tools(&update)
+    );
+}
+
+// Given a tool written `false` in his file
+// When the updates are read, or an answer names it
+// Then it is not offered and cannot be turned on that way
+#[tokio::test]
+async fn a_tool_written_false_is_a_refusal() {
+    let mine = SHIPPED_0_13.replace(
+        "\n  skill: true",
+        "\n  skill: true\n  workflow_start: false",
+    );
+    let host = host(&mine).await;
+    let update = update_of(&host, "coordinator").await.expect("an update");
+    assert!(!tools(&update).contains(&"workflow_start".to_owned()));
+    let take = json!({"revision": update["revision"], "take": true, "tools": ["workflow_start"]});
+    assert_eq!(answer(&host, take).await, StatusCode::CONFLICT);
+    assert_eq!(file(&host), mine);
+}
+
+// Given a damaged record
+// When the updates are read
+// Then they are offered once, said possibly removed, and the damaged file is kept aside
+#[tokio::test]
+async fn a_damaged_record_is_kept_aside_and_offers_again() {
+    let host = host(SHIPPED_0_13).await;
+    let record = host.dirs.config_dir.join("persona-defaults.json");
+    std::fs::write(&record, "{broken").unwrap();
+    let update = update_of(&host, "coordinator").await.expect("an update");
+    assert_eq!(update["maybe_removed"], true);
+    assert_eq!(
+        std::fs::read_to_string(host.dirs.config_dir.join("persona-defaults.json.damaged"))
+            .unwrap(),
+        "{broken"
+    );
+    let decline = json!({"revision": update["revision"], "take": false, "tools": tools(&update)});
+    assert_eq!(answer(&host, decline).await, StatusCode::OK);
+    let host = host.restart().await;
+    let left = update_of(&host, "coordinator").await.expect("the role");
+    assert_eq!(tools(&left), Vec::<String>::new());
 }

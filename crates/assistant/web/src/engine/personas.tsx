@@ -26,7 +26,7 @@ import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
 import { nameOf, setName, setNames } from "./persona-names"
 import { CREATE, CreatePersona } from "./persona-create"
 import { DeleteSection, PauseSection, PersonaChanges } from "./persona-lifecycle"
-import { PersonaOffers, forgetChosen, useChosenRights } from "./persona-offers"
+import { OFFER_DECLINED, PersonaOffers, forgetChosen, useChosenRights } from "./persona-offers"
 import { answerPersonaUpdate } from "./conversation-client"
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { WorkflowTools } from "./persona-workflow-tools"
@@ -64,6 +64,7 @@ const store = {
   subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l) } },
 }
 const useStoreVersion = () => useSyncExternalStore(store.subscribe, () => version, () => 0)
+const has = (d: Draft, tool: string) => Object.values(d.groups).some((g) => g.granted.includes(tool))
 const dirtyOf = (e: Entry | undefined) => (e?.status === "ready" ? changed(e.base, e.draft) : [])
 /** Every unsaved change of a persona: its definition's fields, and « memory » for staged facts too. */
 const unsavedOf = (id: string): DraftField[] => {
@@ -99,6 +100,16 @@ async function load(id: string, onUnauthorized: () => void) {
 if (typeof window !== "undefined") window.addEventListener(DEFINITION_SAVED, (e) => {
   const id = (e as CustomEvent<string>).detail
   if (typeof id === "string" && entries.has(id)) void load(id, () => {})
+})
+
+// Rights he declines after « Choisir »: what the offer had ticked is unticked, his own boxes stay.
+if (typeof window !== "undefined") window.addEventListener(OFFER_DECLINED, (e) => {
+  const { persona, ticked } = (e as CustomEvent<{ persona: string; ticked: string[] }>).detail
+  store.update(persona, (x) => {
+    const groups = Object.fromEntries(Object.entries(x.draft.groups).map(([id, g]) =>
+      [id, g.whole ? g : { whole: false, granted: g.granted.filter((n) => !ticked.includes(n)) }]))
+    return { ...x, draft: { ...x.draft, groups } }
+  })
 })
 
 type Listed = { id: string; name?: string; paused?: boolean }
@@ -306,27 +317,29 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
     setAutoStatus(null)
     void refreshAutoStatus()
   }, [persona, refreshAutoStatus])
-  const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => ({
-    ...x, draft: f(x.draft), notice: x.notice?.kind === "saved" || x.notice?.kind === "invalid" ? null : x.notice,
-  })), [persona])
-
-  // « Choisir » on an offer of new rights: ticked here, saved only by him.
-  const wantedRights = useChosenRights(persona)
-  const ticked = useRef<string[] | null>(null)
+  // « Choisir » on an offer of new rights: ticked here once, saved only by him.
+  const chosen = useChosenRights(persona)
+  const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => {
+    const draft = f(x.draft)
+    // A box he changes himself is his from then on, not the offer's.
+    if (chosen?.ticked) chosen.ticked = chosen.ticked.filter((n) => has(x.draft, n) === has(draft, n))
+    return { ...x, draft, notice: x.notice?.kind === "saved" || x.notice?.kind === "invalid" ? null : x.notice }
+  }), [persona, chosen])
   useEffect(() => {
     const entry = store.get(persona)
-    if (!wantedRights || entry?.status !== "ready" || ticked.current === wantedRights) return
-    ticked.current = wantedRights
-    edit((d) => {
-      const groups = { ...d.groups }
-      for (const g of entry.view.tools) {
-        const add = g.tools.map((t) => t.name).filter((n) => wantedRights.includes(n))
-        const gd = groups[g.id] ?? { whole: false, granted: [] }
-        if (add.length > 0 && !gd.whole) groups[g.id] = { whole: false, granted: [...new Set([...gd.granted, ...add])] }
-      }
-      return { ...d, groups }
-    })
-  }, [wantedRights, ready, persona, edit])
+    if (!chosen || chosen.ticked || entry?.status !== "ready") return
+    const added: string[] = []
+    const groups = { ...entry.draft.groups }
+    for (const g of entry.view.tools) {
+      const gd = groups[g.id] ?? { whole: false, granted: [] }
+      const add = g.tools.map((t) => t.name).filter((n) => chosen.tools.includes(n) && !gd.whole && !gd.granted.includes(n))
+      if (add.length === 0) continue
+      groups[g.id] = { whole: false, granted: [...gd.granted, ...add] }
+      added.push(...add)
+    }
+    chosen.ticked = added
+    store.update(persona, (x) => ({ ...x, draft: { ...x.draft, groups } }))
+  }, [chosen, ready, persona])
 
   if (!e || e.status === "loading") return <div className="min-w-0 flex-1 p-6"><Loading rows={4} label={`Lecture de ${nameOf(persona)}`} /></div>
   if (e.status === "error") return (
@@ -386,9 +399,10 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       setName(persona, saved.name)
       onRenamed()
       // Saved after « Choisir »: what he left unticked is declined, not asked again.
-      if (wantedRights) {
+      if (chosen) {
         forgetChosen(persona)
-        await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: wantedRights }, onUnauthorized).catch(() => {})
+        const left = chosen.tools.filter((n) => !saved.tools.some((g) => g.tools.some((t) => t.name === n && t.granted)))
+        if (left.length > 0) await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: left }, onUnauthorized).catch(() => {})
         window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: persona }))
       }
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,

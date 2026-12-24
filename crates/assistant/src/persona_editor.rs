@@ -568,7 +568,18 @@ impl PersonaEditor {
         edit: DefinitionEdit,
     ) -> Result<DefinitionView, EditError> {
         let offers = self.offers().await;
-        let _edits = self.core.edits.lock().await;
+        let edits = self.core.edits.lock().await;
+        self.save_held(edits, persona, edit, offers).await
+    }
+
+    /// [`Self::save`] for a caller that already holds [`HostCore::edits`].
+    async fn save_held(
+        &self,
+        _edits: tokio::sync::MutexGuard<'_, ()>,
+        persona: &Persona,
+        edit: DefinitionEdit,
+        offers: BTreeMap<String, Vec<String>>,
+    ) -> Result<DefinitionView, EditError> {
         let Prepared {
             file,
             rendered,
@@ -654,44 +665,81 @@ impl PersonaEditor {
                 "not a tool of this persona's default definition",
             ));
         }
+        let offers = self.offers().await;
+        let edits = self.core.edits.lock().await;
+        let (text, revision) = self.read(persona)?;
+        if revision != answer.revision {
+            return Err(EditError::Changed);
+        }
+        // Only what is still offered now: another page may have answered meanwhile.
+        let config = &self.core.dirs.config_dir;
+        let io = |e: std::io::Error| EditError::Io(e.to_string());
+        let open = crate::persona_update::updates(
+            config,
+            &self.core.dirs.personas_dir,
+            std::slice::from_ref(persona),
+        )
+        .map_err(io)?
+        .pop();
+        let offered = |tool: &String| {
+            open.as_ref()
+                .is_some_and(|u| u.rights.iter().any(|right| &right.tool == tool))
+        };
+        if !answer.tools.iter().all(offered) {
+            return Err(EditError::Changed);
+        }
         let role = match &answer.role {
             None => None,
             Some(named) => Some(
-                crate::persona_update::shipped_role(persona)
-                    .filter(|(digest, _)| digest == named)
+                open.as_ref()
+                    .and_then(|u| u.role.as_ref())
+                    .filter(|role| &role.digest == named)
                     .ok_or(EditError::Changed)?,
             ),
         };
-        if answer.take {
-            let mut edit = self.view(persona).await?.as_edit();
-            edit.revision = answer.revision.clone();
-            for group in &mut edit.tools {
-                if group.whole {
-                    continue;
-                }
-                let of_group = |tool: &&String| ToolGroup::of(tool).id == group.group;
-                for tool in answer.tools.iter().filter(of_group) {
-                    if !group.granted.contains(tool) {
-                        group.granted.push(tool.clone());
-                    }
-                }
-            }
-            if let Some((_, text)) = &role {
-                edit.role = text.clone();
-            }
-            self.save(persona, edit).await?;
+        if answer.take && role.is_some_and(|role| role.edited) {
+            return Err(EditError::invalid(
+                "role",
+                "the role was edited by the owner: it is never replaced",
+            ));
         }
-        let _edits = self.core.edits.lock().await;
-        if !answer.take && self.read(persona)?.1 != answer.revision {
-            return Err(EditError::Changed);
-        }
-        let config = &self.core.dirs.config_dir;
-        let io = |e: std::io::Error| EditError::Io(e.to_string());
+        // Recorded first and taken back if the save fails: rights are never given by an answer
+        // that is then reported as refused.
+        let before = crate::persona_update::load(config).map_err(io)?;
         if !answer.tools.is_empty() {
             crate::persona_update::answered(config, persona, &answer.tools, None).map_err(io)?;
         }
-        if let Some((digest, _)) = &role {
-            crate::persona_update::answered(config, persona, &[], Some(digest)).map_err(io)?;
+        if let Some(role) = role {
+            crate::persona_update::answered(config, persona, &[], Some(&role.digest))
+                .map_err(io)?;
+        }
+        if !answer.take {
+            return Ok(());
+        }
+        let file = self.file(persona);
+        let definition = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+        let mut edit = self
+            .render_view(persona, file, revision, &definition, &offers, None)
+            .as_edit();
+        for group in &mut edit.tools {
+            if group.whole {
+                continue;
+            }
+            let of_group = |tool: &&String| ToolGroup::of(tool).id == group.group;
+            for tool in answer.tools.iter().filter(of_group) {
+                if !group.granted.contains(tool) {
+                    group.granted.push(tool.clone());
+                }
+            }
+        }
+        if let Some(role) = role {
+            edit.role = role.proposed.clone();
+        }
+        if let Err(error) = self.save_held(edits, persona, edit, offers).await {
+            if let Err(undo) = crate::persona_update::store(config, &before) {
+                tracing::warn!(persona = persona.id(), %undo, "the answer stays recorded");
+            }
+            return Err(error);
         }
         Ok(())
     }

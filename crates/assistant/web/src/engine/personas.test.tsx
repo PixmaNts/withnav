@@ -971,6 +971,38 @@ describe("what an update brings", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Enregistrer/ })) })
     await settle()
     expect(puts()).toHaveLength(1)
-    expect(answered).toEqual({ revision: "sha256:shopper-2", take: false, tools: ["memory_remember", "fetch"] })
+    expect(answered).toEqual({ revision: "sha256:shopper-2", take: false, tools: ["fetch"] })
+  })
+})
+
+describe("declining after « Choisir »", () => {
+  const offer = { persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "memory_remember", words: "retenir un fait" }, { tool: "fetch", words: "lire une page" }] }
+  const serve = () => {
+    let declined = false
+    host({ override: (c) => {
+      if (c.path === "/api/v1/persona-updates") return { status: 200, body: { updates: declined ? [] : [offer] } }
+      if (c.path === "/api/v1/personas/shopper/update") { declined = true; return { status: 200, body: { updates: [] } } }
+    } })
+  }
+  const press = async (element: HTMLElement) => { await act(async () => { fireEvent.click(element) }); await settle() }
+
+  it("unticks what the offer ticked and nothing he ticked himself", async () => {
+    serve()
+    await open("personas/shopper")
+    await press(box(group("Shell"), "bash"))
+    await press(await screen.findByText("Choisir"))
+    await press(screen.getByText("Non merci"))
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+    expect(box(group("Shell"), "bash").getAttribute("aria-checked")).toBe("true")
+  })
+
+  it("ticks once: what he unticked stays so when he comes back", async () => {
+    serve()
+    await open("personas/shopper")
+    await press(await screen.findByText("Choisir"))
+    await press(box(group("Web"), "fetch"))
+    await goTo("personas/coordinator")
+    await goTo("personas/shopper")
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
   })
 })

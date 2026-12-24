@@ -130,14 +130,10 @@ fn settle(record: &mut Record, persona: &Persona, text: &str, definition: &Defin
     };
     let shipped_text = BUILTIN.iter().any(|(of, t)| of == persona && *t == text);
     if shipped_text {
-        record.insert(
-            persona.id().to_owned(),
-            Seen {
-                tools: default.tools.iter().cloned().collect(),
-                role: Some(role_digest(&default.contract)),
-                sure: true,
-            },
-        );
+        let seen = record.entry(persona.id().to_owned()).or_default();
+        seen.tools.extend(default.tools.iter().cloned());
+        seen.role = Some(role_digest(&default.contract));
+        seen.sure = true;
         return;
     }
     let seen = record.entry(persona.id().to_owned()).or_insert_with(|| {
@@ -156,12 +152,32 @@ fn settle(record: &mut Record, persona: &Persona, text: &str, definition: &Defin
         }
     });
     seen.tools.extend(of_default(&default, &definition.tools));
+    // A tool written `false` is his refusal, kept even if he removes the line.
+    seen.tools.extend(
+        definition
+            .agent
+            .tools
+            .iter()
+            .filter(|(_, granted)| !**granted)
+            .map(|(tool, _)| tool.clone()),
+    );
 }
 
-/// The record as kept; empty when there is none.
+/// The record as kept; empty when there is none. A damaged one is kept aside, and nothing is
+/// then known of what any definition had.
 pub(crate) fn load(config_dir: &Path) -> std::io::Result<Record> {
-    match std::fs::read(config_dir.join(FILE)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+    let file = config_dir.join(FILE);
+    match std::fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).or_else(|error| {
+            tracing::warn!(%error, "the record of shipped tools is damaged; kept aside");
+            std::fs::rename(&file, config_dir.join(format!("{FILE}.damaged")))?;
+            let unknown = BUILTIN
+                .iter()
+                .map(|(persona, _)| (persona.id().to_owned(), Seen::default()))
+                .collect();
+            store(config_dir, &unknown)?;
+            Ok(unknown)
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Record::new()),
         Err(error) => Err(error),
     }
@@ -274,11 +290,6 @@ pub(crate) fn answered(
     store(config_dir, &record)
 }
 
-/// Today's shipped role of `persona` and its digest.
-pub(crate) fn shipped_role(persona: &Persona) -> Option<(String, String)> {
-    shipped(persona).map(|d| (role_digest(&d.contract), d.contract))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +304,22 @@ mod tests {
                 assert!(words(&tool).is_some(), "{tool}");
             }
         }
+    }
+
+    // Given a record holding a tool an earlier default shipped
+    // When his file is today's default again
+    // Then what was seen is added to, never replaced
+    #[test]
+    fn what_was_seen_is_never_forgotten() {
+        let (persona, text) = BUILTIN[0].clone();
+        let definition = shipped(&persona).unwrap();
+        let mut record = Record::new();
+        record
+            .entry(persona.id().to_owned())
+            .or_default()
+            .tools
+            .insert("retired".into());
+        settle(&mut record, &persona, text, &definition);
+        assert!(record[persona.id()].tools.contains("retired"));
     }
 }

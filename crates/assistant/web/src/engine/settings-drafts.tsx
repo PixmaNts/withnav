@@ -127,9 +127,10 @@ function noteChecked(call: string, state: Checked) {
   listeners.forEach((l) => l())
 }
 
-/** Whether the host answered that it saved nothing. */
+/** Whether the host answered that it saved nothing. A 5xx says nothing of it: the retention is written before its state
+ * is read again for the answer. */
 const refused = (e: unknown) =>
-  (e instanceof EngineError && !e.unknown && (e.status ?? 0) >= 400) || (e instanceof HttpError && e.status >= 400 && e.status < 500)
+  (e instanceof EngineError && !e.unknown && (e.status ?? 0) >= 400 && (e.status ?? 0) < 500) || (e instanceof HttpError && e.status >= 400 && e.status < 500)
 
 const signedOut = (e: unknown) => (e instanceof EngineError || e instanceof HttpError) && e.status === 401
 
@@ -220,7 +221,7 @@ export function SettingsDraftSheet({ draft, conversation, onClose, onUnauthorize
 /** A draft in the conversation's context, opening its sheet; done ones say what became of them. */
 export function SettingsDraftItem({ draft, conversation, outcome, onOpen }: { draft: SettingsDraft; conversation: string; outcome: DraftOutcome | undefined; onOpen: () => void }) {
   const seen = useChecked()[`${conversation}:${draft.call}`]
-  const state = (outcome && STATE[outcome]) ?? (seen === "open" ? "À relire, rien n’est changé" : seen === "stale" ? "Plus à jour" : "À vérifier")
+  const state = (outcome && STATE[outcome]) ?? (seen === "open" ? "À relire" : seen === "stale" ? "Plus à jour" : "À vérifier")
   return (
     <button type="button" data-action="settings-draft-open" data-settings-draft-call={draft.call} onClick={onOpen}
       className="flex w-full items-start gap-2 rounded-lg border bg-card p-2.5 text-left text-foreground hover:border-foreground/30">

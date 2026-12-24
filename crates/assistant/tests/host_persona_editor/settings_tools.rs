@@ -281,22 +281,17 @@ async fn a_draft_says_what_the_press_would_lose() {
 
 // Given no finished run, then the same home once its date is no longer believed
 // When the Coordinator drafts a shorter retention
-// Then the sheet gives the rule without a count that could move, and promises no erasure at
-//   once while the purge waits for the date
+// Then the sheet gives one rule, without a count that could move nor a moment: the date may stop
+//   being believed while the sheet is open
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shorter_retention_is_said_as_a_rule_and_waits_with_the_clock() {
     let (host, id) = coordinator().await;
     let change = json!({"document": "retention", "changes": {"days": 7}});
-    let rule =
-        "Le détail des exécutions terminées depuis plus de 7 jours sera effacé définitivement";
+    let rule = "Le détail des exécutions terminées depuis plus de 7 jours sera effacé définitivement, dès que Bosco est sûr de la date de la machine.";
     let (requests, _) = call(&host, &id, "settings_draft", change.clone()).await;
     let out = tool_json(requests.last().unwrap());
     assert_eq!(out["draft"]["runs"], 0, "{out}");
-    assert_eq!(
-        out["draft"]["warnings"],
-        json!([format!("{rule} dès l’enregistrement.")]),
-        "{out}"
-    );
+    assert_eq!(out["draft"]["warnings"], json!([rule]), "{out}");
     host.engine.purge_finished_runs().await.unwrap();
     host.clock
         .set(std::time::SystemTime::now() + Duration::from_secs(400 * 86_400));
@@ -304,13 +299,7 @@ async fn a_shorter_retention_is_said_as_a_rule_and_waits_with_the_clock() {
     assert!(host.engine.retention().unwrap().suspended.is_some());
     let (requests, _) = call(&host, &id, "settings_draft", change).await;
     let out = tool_json(requests.last().unwrap());
-    assert_eq!(
-        out["draft"]["warnings"],
-        json!([format!(
-            "{rule}, mais l’effacement est suspendu tant que la date de la machine n’est pas sûre."
-        )]),
-        "{out}"
-    );
+    assert_eq!(out["draft"]["warnings"], json!([rule]), "{out}");
 }
 
 // Given learning on

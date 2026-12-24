@@ -211,7 +211,7 @@ describe("settings drafts in the Coordinator's conversation", () => {
       fireEvent.click(document.querySelector('[data-action="settings-draft-close"]')!)
     }
     expect(said(await item("backups"))).toBe("Réglages proposés : SauvegardePlus à jour")
-    expect(said(await item("memory"))).toBe("Réglages proposés : MémoireÀ relire, rien n’est changé")
+    expect(said(await item("memory"))).toBe("Réglages proposés : MémoireÀ relire")
   })
 
   it("never leaves a French punctuation mark free to begin a line", async () => {
@@ -224,6 +224,15 @@ describe("settings drafts in the Coordinator's conversation", () => {
     await press(sheet)
     expect(panel().textContent).not.toMatch(/ [;:!?»]|« /)
   })
+
+  it.each(["settings", "timezone", "conversations", "retention", "backups", "memory"])(
+    "calls unknown a save of %s that failed after it may have been written", async (id) => {
+      host(() => new Response(JSON.stringify({ code: "internal" }), { status: 500, headers: { "content-type": "application/problem+json" } }))
+      await open()
+      const sheet = await sheetOf(id)
+      await press(sheet)
+      expect(said(sheet.querySelector('[role="status"]'))).toContain("Résultat inconnu")
+    })
 
   it.each(["settings", "timezone", "conversations", "retention", "backups", "memory"])(
     "calls unknown a save of %s answered with a success that cannot be read", async (id) => {

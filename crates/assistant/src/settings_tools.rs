@@ -481,18 +481,10 @@ fn warnings(
                     .retention_would_erase(days)
                     .map_err(|error| error.to_string())?,
             );
-            let suspended = engine
-                .retention()
-                .map_err(|error| error.to_string())?
-                .suspended
-                .is_some();
-            let when = if suspended {
-                ", mais l’effacement est suspendu tant que la date de la machine n’est pas sûre"
-            } else {
-                " dès l’enregistrement"
-            };
+            // No moment: the date may stop being believed while the sheet is open, at the same
+            // revision, and the purge then waits.
             out.push(format!(
-                "Le détail des exécutions terminées depuis plus de {} sera effacé définitivement{when}.",
+                "Le détail des exécutions terminées depuis plus de {} sera effacé définitivement, dès que Bosco est sûr de la date de la machine.",
                 if days > 1 {
                     format!("{days} jours")
                 } else {

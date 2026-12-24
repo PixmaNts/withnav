@@ -67,8 +67,8 @@ pub struct Confinement {
     /// The sessions of an owner's service that run unattended all the same: a turn another
     /// persona delegated ([`crate::delegation`]). Kept for the process's life, so a delegated
     /// conversation never gains the owner's presence later.
-    unattended: std::sync::RwLock<BTreeSet<String>>,
-    attempts: std::sync::RwLock<BTreeMap<String, Attempt>>,
+    unattended: Arc<std::sync::RwLock<BTreeSet<String>>>,
+    attempts: Arc<std::sync::RwLock<BTreeMap<String, Attempt>>>,
 }
 
 #[derive(Clone)]
@@ -169,8 +169,8 @@ impl Confinement {
             canonical_root,
             protected: spellings,
             presence,
-            unattended: std::sync::RwLock::default(),
-            attempts: std::sync::RwLock::default(),
+            unattended: Default::default(),
+            attempts: Default::default(),
         })
     }
 
@@ -200,6 +200,13 @@ impl Confinement {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session.to_owned());
+    }
+
+    /// Shares what `former` knows of its sessions: the persona's folder moved, and a delegated
+    /// conversation stays unattended, a task turn bound to its lock.
+    pub(crate) fn keep_sessions_of(&mut self, former: &Confinement) {
+        self.unattended = Arc::clone(&former.unattended);
+        self.attempts = Arc::clone(&former.attempts);
     }
 
     /// The root the persona works in, resolved.
@@ -1278,5 +1285,28 @@ mod tests {
             );
             assert_eq!(check("own"), GateVerdict::Run, "{tool}");
         }
+    }
+}
+
+#[cfg(test)]
+mod moved_tests {
+    use super::*;
+
+    // Given a delegated conversation of a persona
+    // When its folder moves
+    // Then the conversation is still unattended under the new folder, marks made later included
+    #[test]
+    fn a_moved_folder_keeps_which_conversations_nobody_attends() {
+        let dir = tempfile::tempdir().unwrap();
+        let former = Confinement::new(dir.path(), &[], Presence::Owner).unwrap();
+        former.mark_unattended("delegated");
+        let other = tempfile::tempdir().unwrap();
+        let mut moved = Confinement::new(other.path(), &[], Presence::Owner).unwrap();
+        moved.keep_sessions_of(&former);
+        former.mark_unattended("later");
+        for session in ["delegated", "later"] {
+            assert_eq!(moved.presence_in(session), Presence::Unattended);
+        }
+        assert_eq!(moved.presence_in("the owner's"), Presence::Owner);
     }
 }

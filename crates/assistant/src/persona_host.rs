@@ -190,6 +190,34 @@ pub struct OneShotLimits {
     pub deadline: Duration,
 }
 
+/// A persona's folder as it is now: read by its session hooks when a session is built.
+pub(crate) type LiveRoot = Arc<std::sync::RwLock<PathBuf>>;
+
+/// The folder a [`LiveRoot`] holds now.
+pub(crate) fn folder_of(root: &LiveRoot) -> PathBuf {
+    root.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// A persona being served.
+#[derive(Clone)]
+pub(crate) struct Running {
+    pub(crate) service: Service,
+    root: LiveRoot,
+    /// Where its file tools may act.
+    pub(crate) files: Arc<Confinement>,
+}
+
+/// A change that could not be put in service for a persona.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct NotInService {
+    pub persona: String,
+    /// The MCP server, or `None` when the whole declaration file cannot be used.
+    pub server: Option<String>,
+    pub why: String,
+    /// The former connection stays in service.
+    pub kept_former: bool,
+}
+
 /// The four conversational personas, each with its own running session service.
 pub struct PersonaHost {
     core: Arc<HostCore>,
@@ -203,17 +231,19 @@ pub(crate) struct HostCore {
     pub(crate) engine: Engine,
     /// The definitions in effect for new sessions and for every grant check.
     pub(crate) live: Arc<LiveRoster>,
-    /// The definitions the host started with: the roots, the MCP servers and the Coordinator's
-    /// engine access are theirs until the next start.
-    pub(crate) started: Arc<Roster>,
-    /// Each conversational persona's working folder, whether or not it was started.
-    pub(crate) roots: BTreeMap<Persona, PathBuf>,
-    pub(crate) services: BTreeMap<Persona, Service>,
+    /// The personas served now, each with its service, folder and confinement. A leaf lock:
+    /// nothing is awaited and no other lock of this host is taken under it.
+    running: std::sync::RwLock<BTreeMap<Persona, Running>>,
+    /// Whether a persona created from now on is served: not by a host started for some alone.
+    pub(crate) serves_new: bool,
+    presence: Presence,
+    cache: Arc<ClientCache>,
+    /// Filled once the host exists: the Coordinator's introspection tools read it through a
+    /// weak reference, so its services (which hold the hooks) never keep the host alive.
+    introspected: crate::introspection::HostCell,
     pub(crate) model: Option<String>,
     /// Where every persona service's gate reads the persona's grants.
     pub(crate) grants: Arc<dyn PersonaGrants>,
-    /// Where each conversational persona's file tools may act.
-    pub(crate) files: BTreeMap<Persona, Arc<Confinement>>,
     /// WithNav's folders and the `.git` search bound the roots were checked against.
     pub(crate) withnav: Vec<PathBuf>,
     pub(crate) boundary: Option<PathBuf>,
@@ -328,17 +358,7 @@ impl PersonaHost {
         let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
         let withnav = crate::dirs::withnav_dirs();
         let roots = roster.roots_below(dirs, &withnav, boundary)?;
-        let protected = protected_from_personas(dirs, &withnav);
-        let mut files = BTreeMap::new();
-        for (persona, root) in &roots {
-            let confinement = Confinement::new(root, &protected, presence).map_err(|source| {
-                crate::dirs::DirsError::Create {
-                    path: root.clone(),
-                    source,
-                }
-            })?;
-            files.insert(persona.clone(), Arc::new(confinement));
-        }
+        let serves_new = personas.is_none();
         let grants = match grants {
             Some(grants) => grants(Arc::clone(&roster)),
             None => Arc::clone(&live) as Arc<dyn PersonaGrants>,
@@ -349,80 +369,12 @@ impl PersonaHost {
         // Every persona of the roster, built-in or added by the owner, unless the caller chose.
         let all: Vec<Persona> = roster.personas().cloned().collect();
         let personas = personas.unwrap_or(&all);
-        let history = dirs.data_dir.join("personas");
-        crate::dirs::create_private(&history)?;
+        crate::dirs::create_private(&dirs.data_dir.join("personas"))?;
         install_skills(dirs, &roster, &roots)?;
-        allow_extension_tools(dirs)?;
+        allow_own_tools(dirs)?;
         // A home that cannot keep the rule still starts: each drawing then asks the owner.
         if let Err(error) = crate::displays::tool::allow(&dirs.data_dir) {
             tracing::warn!(%error, "drawing an answer will ask for permission");
-        }
-        let cache = Arc::new(ClientCache::new());
-        let mut services = BTreeMap::new();
-        // Filled once the host exists: the Coordinator's introspection tools read it through a
-        // weak reference, so its services (which hold the hooks) never keep the host alive.
-        let introspected: crate::introspection::HostCell = Arc::default();
-        for persona in personas {
-            let Some(root) = roots.get(persona) else {
-                return Err(crate::personas::DefinitionError {
-                    file: crate::personas::definition_file(&dirs.personas_dir, persona),
-                    field: None,
-                    reason: format!(
-                        "{} has no definition: it is not a conversational persona",
-                        persona.id()
-                    ),
-                }
-                .into());
-            };
-            // Every persona's hook installs its engine tools (the Coordinator's six, the task
-            // board's two for another); its grants, read live, decide what a session is offered,
-            // and its access is read when each session starts.
-            let engine_tools = {
-                let live = Arc::clone(&live);
-                let reading = persona.clone();
-                Some(crate::engine_tools::EngineHooks::for_persona(
-                    engine.clone(),
-                    persona.clone(),
-                    root,
-                    Arc::new(move || {
-                        live.current()
-                            .definition(&reading)
-                            .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access)
-                    }),
-                    presence,
-                ))
-            };
-            let hooks: Arc<dyn SessionHooks> = Arc::new(PersonaHooks {
-                root: files[persona].canonical_root().to_path_buf(),
-                engine: engine_tools,
-                introspection: (persona.is_coordinator()).then(|| Arc::clone(&introspected)),
-                delegation: persona.is_coordinator().then(|| engine.clone()),
-                persona: persona.clone(),
-                memory: Arc::clone(&introspected),
-                workflows: engine.clone(),
-            });
-            let config = SessionConfig {
-                history_db: history.join(format!("{}.db", persona.id())),
-                ..persona_config(dirs, persona)
-            };
-            let service = crate::persona_mcp::start_service(
-                config,
-                Some(PersonaService {
-                    roster: &roster,
-                    persona: persona.clone(),
-                    grants: Arc::clone(&grants),
-                    files: Arc::clone(&files[persona]),
-                }),
-                Arc::clone(&cache),
-                hooks,
-            )?;
-            // engine.db's lock makes this process the only server of the personas' databases: what
-            // a killed one left open is closed here, before any session starts.
-            service
-                .history()
-                .keep_cut_replies()
-                .map_err(ServerError::History)?;
-            services.insert(persona.clone(), service);
         }
         let memory = match withnav_harness::memory::MemoryStore::open(&dirs.data_dir) {
             Ok(store) => Some(Arc::new(store)),
@@ -452,12 +404,13 @@ impl PersonaHost {
             dirs: dirs.clone(),
             engine: engine.clone(),
             live,
-            started: roster,
-            roots,
-            services,
+            running: Default::default(),
+            serves_new,
+            presence,
+            cache: Arc::new(ClientCache::new()),
+            introspected: Default::default(),
             model,
             grants,
-            files,
             withnav,
             boundary: boundary.map(std::path::Path::to_path_buf),
             edits: Default::default(),
@@ -477,11 +430,25 @@ impl PersonaHost {
             learning_stops: tokio::sync::watch::Sender::new(0),
             refreshing: Default::default(),
         });
+        for persona in personas {
+            let Some(root) = roots.get(persona) else {
+                return Err(crate::personas::DefinitionError {
+                    file: crate::personas::definition_file(&dirs.personas_dir, persona),
+                    field: None,
+                    reason: format!(
+                        "{} has no definition: it is not a conversational persona",
+                        persona.id()
+                    ),
+                }
+                .into());
+            };
+            core.start_persona(&roster, persona, root)?;
+        }
         core.extensions.attach(&core);
         engine.set_extensions(Arc::new(crate::extensions::Port(Arc::downgrade(
             &core.extensions,
         ))));
-        let _ = introspected.set(Arc::downgrade(&core));
+        let _ = core.introspected.set(Arc::downgrade(&core));
         // The engine's tool and agent steps run through these services from now on; the ports
         // hold the host weakly, so the engine never keeps it alive.
         engine.set_tools(crate::persona_tools::HostTools::new(&core));
@@ -494,8 +461,8 @@ impl PersonaHost {
         engine.set_transform_runner(std::sync::Arc::new(crate::n1::HostTransform::next_to_exe()));
         // No session runs yet: each service starts with its persona's remembered facts.
         let live = core.live.current();
-        for (persona, service) in &core.services {
-            service.replace_composition(core.composition(&live, persona));
+        for (persona, service) in core.services() {
+            service.replace_composition(core.composition(&live, &persona));
         }
         Ok(Self { core })
     }
@@ -510,8 +477,8 @@ impl PersonaHost {
         Self { core }
     }
 
-    pub fn service(&self, persona: impl std::borrow::Borrow<Persona>) -> Option<&Service> {
-        self.core.services.get(persona.borrow())
+    pub fn service(&self, persona: impl std::borrow::Borrow<Persona>) -> Option<Service> {
+        self.core.service(persona.borrow())
     }
 
     /// The definitions in effect: the host's start, then every edit saved since.
@@ -577,7 +544,8 @@ impl PersonaHost {
         let persona = persona.borrow();
         let service = self.service_of(persona)?;
         let model = self.core.model.clone();
-        let workspace = self.workspace(persona);
+        let workspace = &self.workspace(persona);
+        let service = &service;
         let agent = Some(persona.id());
         // A conversation is continued only in the folder it worked in: one stored under another
         // root (the persona's root was moved since) is refused before anything is resumed.
@@ -633,7 +601,7 @@ impl PersonaHost {
                 message: Some("The owner declined this.".into()),
             }
         };
-        let end = answer_and_wait(service, session, ask, decision, timeout).await?;
+        let end = answer_and_wait(&service, session, ask, decision, timeout).await?;
         Ok(PersonaReply {
             session_id: session,
             outcome: end.outcome,
@@ -674,8 +642,7 @@ impl PersonaHost {
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
         use withnav_harness::session::{UnattendedCall, UnattendedRefusal};
-        let (Some(service), Some(root)) = (self.service(persona), self.core.roots.get(persona))
-        else {
+        let (Some(service), Some(root)) = (self.service(persona), self.core.root(persona)) else {
             return Err(UnattendedRefusal::NotAdmitted);
         };
         // The service's gate reads grants by wire name, which two (server, tool) pairs can
@@ -695,7 +662,7 @@ impl PersonaHost {
             )));
         }
         let call = UnattendedCall {
-            workspace: root,
+            workspace: &root,
             agent: persona.id(),
             requester,
             server: tool.server,
@@ -724,8 +691,7 @@ impl PersonaHost {
         limits: OneShotLimits,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<String, OneShotError> {
-        let (Some(service), Some(root)) = (self.service(persona), self.core.roots.get(persona))
-        else {
+        let (Some(service), Some(root)) = (self.service(persona), self.core.root(persona)) else {
             return Err(OneShotError::Unprepared);
         };
         // The persona's own composition, without the remembered facts its conversations read.
@@ -733,10 +699,10 @@ impl PersonaHost {
             &self.core.live.current(),
             persona,
             Arc::clone(&self.core.grants),
-            self.core.files.get(persona).cloned(),
+            self.core.files(persona),
         );
         let turn = OneShotTurn {
-            workspace: root,
+            workspace: &root,
             agent: persona.id(),
             model: self.core.model.as_deref(),
             host,
@@ -762,8 +728,8 @@ impl PersonaHost {
     ) -> Result<String, OneShotError> {
         let (Some(service), Some(root), Some(files)) = (
             self.service(persona),
-            self.core.roots.get(persona),
-            self.core.files.get(persona).cloned(),
+            self.core.root(persona),
+            self.core.files(persona),
         ) else {
             return Err(OneShotError::Unprepared);
         };
@@ -772,7 +738,7 @@ impl PersonaHost {
         Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
         let turn = BoundedTurn {
             turn: OneShotTurn {
-                workspace: root,
+                workspace: &root,
                 agent: persona.id(),
                 model: self.core.model.as_deref(),
                 host,
@@ -790,7 +756,7 @@ impl PersonaHost {
         service.bounded_turn(turn, cancel).await
     }
 
-    fn service_of(&self, persona: &Persona) -> Result<&Service, HostError> {
+    fn service_of(&self, persona: &Persona) -> Result<Service, HostError> {
         self.service(persona)
             .ok_or_else(|| HostError::NotStarted(Box::new(HostError::StreamEnded)))
     }
@@ -806,17 +772,8 @@ impl PersonaHost {
             .persona(&request.turn.persona)
             .ok_or(OneShotError::Unprepared)?;
         let service = self.service(persona).ok_or(OneShotError::Unprepared)?;
-        let root = self
-            .core
-            .roots
-            .get(persona)
-            .ok_or(OneShotError::Unprepared)?;
-        let files = self
-            .core
-            .files
-            .get(persona)
-            .cloned()
-            .ok_or(OneShotError::Unprepared)?;
+        let root = self.core.root(persona).ok_or(OneShotError::Unprepared)?;
+        let files = self.core.files(persona).ok_or(OneShotError::Unprepared)?;
         let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
         Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
         let run = async {
@@ -847,7 +804,7 @@ impl PersonaHost {
                 .bounded_turn(
                     BoundedTurn {
                         turn: OneShotTurn {
-                            workspace: root,
+                            workspace: &root,
                             agent: persona.id(),
                             model: self.core.model.as_deref(),
                             host,
@@ -877,17 +834,15 @@ impl PersonaHost {
     ///
     /// # Panics
     /// For mail extraction, which is never a conversation partner.
-    pub fn workspace(&self, persona: impl std::borrow::Borrow<Persona>) -> &std::path::Path {
-        let persona = persona.borrow();
+    pub fn workspace(&self, persona: impl std::borrow::Borrow<Persona>) -> PathBuf {
         self.core
-            .roots
-            .get(persona)
-            .expect("every conversational persona has a root")
+            .root(persona.borrow())
+            .expect("every served persona has a root")
     }
 
     /// Stops every persona's sessions.
     pub async fn close(&self) {
-        for service in self.core.services.values() {
+        for (_, service) in self.core.services() {
             service.close_all().await;
         }
         if let Some(catalog) = self.core.catalog.lock().await.take() {
@@ -905,6 +860,269 @@ pub(crate) struct OwnFolder {
 }
 
 impl HostCore {
+    fn running(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<Persona, Running>> {
+        self.running.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn service(&self, persona: &Persona) -> Option<Service> {
+        self.running().get(persona).map(|r| r.service.clone())
+    }
+
+    pub(crate) fn is_running(&self, persona: &Persona) -> bool {
+        self.running().contains_key(persona)
+    }
+
+    pub(crate) fn services(&self) -> Vec<(Persona, Service)> {
+        self.running()
+            .iter()
+            .map(|(persona, r)| (persona.clone(), r.service.clone()))
+            .collect()
+    }
+
+    /// The folder `persona`'s sessions work in, while it is served.
+    pub(crate) fn root(&self, persona: &Persona) -> Option<PathBuf> {
+        self.running().get(persona).map(|r| folder_of(&r.root))
+    }
+
+    pub(crate) fn roots(&self) -> Vec<(Persona, PathBuf)> {
+        self.running()
+            .iter()
+            .map(|(persona, r)| (persona.clone(), folder_of(&r.root)))
+            .collect()
+    }
+
+    pub(crate) fn files(&self, persona: &Persona) -> Option<Arc<Confinement>> {
+        self.running().get(persona).map(|r| Arc::clone(&r.files))
+    }
+
+    /// Starts `persona`'s service of `roster`, its sessions working in `root`, and serves it.
+    fn start_persona(
+        &self,
+        roster: &Roster,
+        persona: &Persona,
+        root: &std::path::Path,
+    ) -> Result<(), HostError> {
+        let files = self.confinement(root)?;
+        let live_root: LiveRoot =
+            Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf()));
+        // Every persona's hook installs its engine tools (the Coordinator's six, the task
+        // board's two for another); its grants, read live, decide what a session is offered,
+        // and its access is read when each session starts.
+        let engine_tools = {
+            let live = Arc::clone(&self.live);
+            let reading = persona.clone();
+            Some(crate::engine_tools::EngineHooks::for_persona(
+                self.engine.clone(),
+                persona.clone(),
+                Arc::clone(&live_root),
+                Arc::new(move || {
+                    live.current()
+                        .definition(&reading)
+                        .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access)
+                }),
+                self.presence,
+            ))
+        };
+        let hooks: Arc<dyn SessionHooks> = Arc::new(PersonaHooks {
+            root: Arc::clone(&live_root),
+            engine: engine_tools,
+            introspection: (persona.is_coordinator()).then(|| Arc::clone(&self.introspected)),
+            delegation: persona.is_coordinator().then(|| self.engine.clone()),
+            persona: persona.clone(),
+            memory: Arc::clone(&self.introspected),
+            workflows: self.engine.clone(),
+        });
+        let config = SessionConfig {
+            history_db: self
+                .dirs
+                .data_dir
+                .join("personas")
+                .join(format!("{}.db", persona.id())),
+            ..persona_config(&self.dirs, persona)
+        };
+        let service = crate::persona_mcp::start_service(
+            config,
+            Some(PersonaService {
+                roster,
+                persona: persona.clone(),
+                grants: Arc::clone(&self.grants),
+                files: Arc::clone(&files),
+            }),
+            Arc::clone(&self.cache),
+            hooks,
+        )?;
+        // engine.db's lock makes this process the only server of the personas' databases: what
+        // a killed one left open is closed here, before any session starts.
+        service
+            .history()
+            .keep_cut_replies()
+            .map_err(ServerError::History)?;
+        self.running
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                persona.clone(),
+                Running {
+                    service,
+                    root: live_root,
+                    files,
+                },
+            );
+        Ok(())
+    }
+
+    fn confinement(&self, root: &std::path::Path) -> Result<Arc<Confinement>, HostError> {
+        let protected = protected_from_personas(&self.dirs, &self.withnav);
+        Ok(Arc::new(
+            Confinement::new(root, &protected, self.presence).map_err(|source| {
+                crate::dirs::DirsError::Create {
+                    path: root.to_path_buf(),
+                    source,
+                }
+            })?,
+        ))
+    }
+
+    /// Serves `persona`, which `roster` adds, from now on. Its definition file is written.
+    /// On failure nothing changes.
+    pub(crate) fn add_persona(
+        &self,
+        roster: Arc<Roster>,
+        persona: &Persona,
+    ) -> Result<(), HostError> {
+        if self.serves_new {
+            let roots = roster.roots_below(&self.dirs, &self.withnav, self.boundary.as_deref())?;
+            let own: BTreeMap<Persona, PathBuf> = roots
+                .into_iter()
+                .filter(|(other, _)| other == persona)
+                .collect();
+            install_skills(&self.dirs, &roster, &own)?;
+            if let Some(root) = own.get(persona) {
+                self.start_persona(&roster, persona, root)?;
+            }
+        }
+        let facts = self
+            .memory
+            .as_deref()
+            .map(|store| crate::persona_memory::active_facts(store, persona))
+            .unwrap_or_default();
+        self.facts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(persona.clone(), facts);
+        self.live.set(Arc::clone(&roster));
+        self.engine.set_personas(roster.personas().map(Persona::id));
+        if let Some(service) = self.service(persona) {
+            service.replace_composition(self.composition(&roster, persona));
+        }
+        self.engine.notify_board_changed();
+        Ok(())
+    }
+
+    /// Stops serving `persona`: its sessions are closed and its databases let go.
+    pub(crate) async fn retire(&self, persona: &Persona) {
+        let running = self
+            .running
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(persona);
+        if let Some(running) = running {
+            running.service.close_all().await;
+        }
+        self.facts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(persona);
+    }
+
+    /// Makes `persona` work in the folder `roster` gives it, when that moved: its
+    /// conversations follow, from their next message.
+    pub(crate) async fn move_root(
+        &self,
+        roster: &Roster,
+        persona: &Persona,
+    ) -> Result<(), HostError> {
+        let (Some(service), Some(from)) = (self.service(persona), self.root(persona)) else {
+            return Ok(());
+        };
+        let roots = roster.roots_below(&self.dirs, &self.withnav, self.boundary.as_deref())?;
+        let Some(root) = roots.get(persona) else {
+            return Ok(());
+        };
+        let mut files = self.confinement(root)?;
+        let to = files.canonical_root().to_path_buf();
+        if to == from {
+            return Ok(());
+        }
+        if let (Some(former), Some(files)) = (self.files(persona), Arc::get_mut(&mut files)) {
+            files.keep_sessions_of(&former);
+        }
+        service.move_workspace(&from, &to).await?;
+        let mut running = self.running.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(running) = running.get_mut(persona) {
+            *running.root.write().unwrap_or_else(|e| e.into_inner()) = to;
+            running.files = files;
+        }
+        Ok(())
+    }
+
+    /// Puts the definitions in effect and the declared MCP servers into the services of
+    /// `personas`: what a conversation takes up at its next message. Returns what could not be;
+    /// the former connection stays for it. Call under [`Self::edits`].
+    pub(crate) async fn put_in_service(&self, personas: &[Persona]) -> Vec<NotInService> {
+        let roster = self.live.current();
+        let applied = personas.iter().map(|persona| {
+            let roster = &roster;
+            async move {
+                let Some(service) = self.service(persona) else {
+                    return Vec::new();
+                };
+                let Some(definition) = roster.definition(persona) else {
+                    return Vec::new();
+                };
+                let report = |server: Option<String>, why: String, kept_former| NotInService {
+                    persona: persona.id().to_owned(),
+                    server,
+                    why,
+                    kept_former,
+                };
+                let scope = crate::persona_mcp::scope(
+                    &self.dirs.config_dir,
+                    &definition.mcp,
+                    &definition.mcp_servers,
+                );
+                match scope {
+                    Ok(scope) => {
+                        let staged = service.stage_tool_scope(scope).await;
+                        service
+                            .replace_composition_and_tools(
+                                self.composition(roster, persona),
+                                staged,
+                            )
+                            .into_iter()
+                            .map(|r| report(Some(r.server_id), r.why, r.kept_former))
+                            .collect()
+                    }
+                    Err(error) => {
+                        service.replace_composition(self.composition(roster, persona));
+                        vec![report(None, error.to_string(), true)]
+                    }
+                }
+            }
+        });
+        futures_util::future::join_all(applied)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// [`Self::put_in_service`] for every persona served.
+    pub(crate) async fn put_all_in_service(&self) -> Vec<NotInService> {
+        let personas: Vec<Persona> = self.running().keys().cloned().collect();
+        self.put_in_service(&personas).await
+    }
+
     /// Whether `persona` may read files now, by the grants its gate reads; not when they cannot
     /// be read.
     pub(crate) fn reads_files(&self, persona: &Persona) -> bool {
@@ -915,7 +1133,7 @@ impl HostCore {
 
     /// The folder `persona`'s sessions work in.
     pub(crate) fn own_folder(&self, persona: &Persona) -> Option<OwnFolder> {
-        let path = self.files.get(persona)?.canonical_root().to_path_buf();
+        let path = self.files(persona)?.canonical_root().to_path_buf();
         // Compared resolved, so a link in place of a default folder counts as outside.
         let outside = std::fs::canonicalize(&self.dirs.persona_roots)
             .map_or(true, |ours| path == ours || !path.starts_with(ours));
@@ -927,7 +1145,7 @@ impl HostCore {
     pub(crate) fn serves_in(&self, roster: &Roster, persona: &str) -> bool {
         roster
             .persona(persona)
-            .is_some_and(|persona| self.services.contains_key(persona))
+            .is_some_and(|persona| self.is_running(persona))
     }
 
     /// Whether `persona` is served now: its definition is in effect and its service runs.
@@ -938,7 +1156,7 @@ impl HostCore {
 
     /// The ids of the personas served in `roster` whose definition has automatic tasks on.
     pub(crate) fn auto_task_personas_in(&self, roster: &Roster) -> Vec<String> {
-        self.services
+        self.running()
             .keys()
             .filter(|persona| {
                 roster
@@ -992,7 +1210,7 @@ impl HostCore {
             roster,
             persona,
             Arc::clone(&self.grants),
-            self.files.get(persona).cloned(),
+            self.files(persona),
         );
         if !self.memory_read.load(std::sync::atomic::Ordering::Acquire)
             || !roster.definition(persona).is_some_and(|d| d.memory)
@@ -1041,7 +1259,7 @@ fn check_continuation(
 /// engine tools.
 struct PersonaHooks {
     /// The persona's root, resolved.
-    root: PathBuf,
+    root: LiveRoot,
     engine: Option<crate::engine_tools::EngineHooks>,
     /// The Coordinator's: where its introspection tools read the host.
     introspection: Option<crate::introspection::HostCell>,
@@ -1085,7 +1303,7 @@ impl SessionHooks for PersonaHooks {
     }
 
     fn configure_session_actor(&self, session: &StartedSession, actor: &mut AgentActor) {
-        actor.tool_context.writable_roots = vec![self.root.clone()];
+        actor.tool_context.writable_roots = vec![folder_of(&self.root)];
         actor.scratch_roots.clear();
         actor.permission_dirs.temp.clear();
         if let Some(engine) = &self.engine {
@@ -1267,18 +1485,19 @@ pub(crate) fn resync_skills(
     validate_skills(dirs, &found, &shipped_skills(persona, Some(definition)))
 }
 
-/// Lets the Coordinator look, write drafts and try without a question at each call, and read and
-/// prepare Bosco's settings, which write nothing (a card showing their raw arguments stood before
-/// the owner's sheet, trial of 2026-12-24): ten questions
-/// hid the one card that decides (trial of 2026-12-23). Each is an ordinary permission rule, seen
-/// and withdrawn in Administration › Droits; one the owner withdrew is not written again. The tool
-/// that lets a trial reach his home network or carry a secret has none: he answers it each time.
-fn allow_extension_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
+/// Lets Bosco's own tools run without a question at each call: the Coordinator's to look, write
+/// drafts and try extensions, to read and prepare the settings, which write nothing (a card
+/// showing their raw arguments stood before the owner's sheet, trial of 2026-12-24; ten
+/// questions hid the one card that decides, trial of 2026-12-23), and to read the configuration
+/// the owner already sees in the page. None that writes or reaches outside. The board's reads
+/// still ask: an unattended turn and a kept answer count on the owner's own rule for them. Each is an ordinary
+/// permission rule, seen and withdrawn in Administration › Droits, under a written `deny`; one
+/// the owner withdrew is not written again. The tool that lets a trial reach his home network or
+/// carry a secret has none: he answers it each time.
+fn allow_own_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
     use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
     let failed = |e: withnav_harness::permission::store::Error| {
-        HostError::Skills(format!(
-            "the rules of the extension and settings tools: {e}"
-        ))
+        HostError::Skills(format!("the rules of Bosco's own tools: {e}"))
     };
     let store = withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir)
         .map_err(failed)?;
@@ -1287,22 +1506,29 @@ fn allow_extension_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
         scope: None,
     };
     let known = store.list(&filter).map_err(failed)?;
-    for tool in crate::extensions::TOOLS
+    let coordinator = RuleScope::Agent(Persona::Coordinator.id().to_owned());
+    let tools = crate::extensions::TOOLS
         .into_iter()
+        .filter(|tool| !crate::extensions::OWNER_ASKED.contains(tool))
         .chain(crate::settings_tools::TOOLS)
-    {
-        let asked = crate::extensions::OWNER_ASKED.contains(&tool);
-        if asked || known.iter().any(|rule| rule.action == tool) {
+        .map(|tool| (tool, coordinator.clone()))
+        // The reads are global, the weakest scope, so a `deny` written at any scope wins; who
+        // holds each is still decided by the grants.
+        .chain(
+            [
+                crate::introspection::PERSONAS_LIST,
+                crate::introspection::MODELS_LIST,
+                crate::introspection::MCP_SERVERS,
+                crate::mission_tools::MISSIONS_READ,
+            ]
+            .map(|tool| (tool, RuleScope::Global)),
+        );
+    for (tool, scope) in tools {
+        if known.iter().any(|rule| rule.action == tool) {
             continue;
         }
         store
-            .add(
-                tool,
-                "*",
-                Effect::Allow,
-                RuleScope::Agent(Persona::Coordinator.id().to_owned()),
-                RuleOrigin::Manual,
-            )
+            .add(tool, "*", Effect::Allow, scope, RuleOrigin::Manual)
             .map_err(failed)?;
     }
     Ok(())
@@ -1525,7 +1751,7 @@ mod tests {
             );
             let found = withnav_harness::agent::skills::Skills::load(
                 &persona_config(&dirs, &persona).rules_roots,
-                host.workspace(&persona),
+                &host.workspace(&persona),
                 &settings,
             );
             assert_eq!(found.is_empty(), !persona.is_coordinator(), "{persona:?}");
@@ -1607,7 +1833,7 @@ mod tests {
         let service = host.service(Persona::Coordinator).unwrap().clone();
         let id = service
             .create_session_as(
-                host.workspace(Persona::Coordinator),
+                &host.workspace(Persona::Coordinator),
                 None,
                 false,
                 Some(Persona::Coordinator.id()),

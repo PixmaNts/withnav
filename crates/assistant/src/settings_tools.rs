@@ -212,7 +212,7 @@ const DOCUMENTS: [Document; 6] = [
             ),
             field(
                 "read",
-                "S’en servir dans les nouvelles conversations",
+                "S’en servir dans les conversations",
                 Kind::Flag,
                 "true or false",
             ),

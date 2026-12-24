@@ -1133,7 +1133,7 @@ pub struct EngineHooks {
     /// The persona whose service this is: the creator of the tasks its sessions create.
     persona: Persona,
     /// The persona's workspace, where the owner's conversations run.
-    owner_workspace: PathBuf,
+    owner_workspace: crate::persona_host::LiveRoot,
     /// The persona's definition's `access` now: read-only removes the engine's writes too, as it
     /// removes the harness's own write tools.
     access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
@@ -1160,7 +1160,7 @@ impl EngineHooks {
         Self::for_persona(
             engine,
             Persona::Coordinator,
-            owner_workspace,
+            std::sync::Arc::new(std::sync::RwLock::new(owner_workspace.to_path_buf())),
             std::sync::Arc::new(move || access),
             presence,
         )
@@ -1170,14 +1170,14 @@ impl EngineHooks {
     pub fn for_persona(
         engine: Engine,
         persona: Persona,
-        owner_workspace: &Path,
+        owner_workspace: crate::persona_host::LiveRoot,
         access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
         presence: Presence,
     ) -> Self {
         Self {
             engine,
             persona,
-            owner_workspace: same_place(owner_workspace),
+            owner_workspace,
             access,
             presence,
         }
@@ -1191,7 +1191,8 @@ impl EngineHooks {
         let owner = self.presence == Presence::Owner
             && (self.access)() == AgentAccess::Full
             && !session.editor
-            && same_place(&session.workspace) == self.owner_workspace;
+            && same_place(&session.workspace)
+                == same_place(&crate::persona_host::folder_of(&self.owner_workspace));
         let coordinator = self.persona.is_coordinator();
         READS
             .into_iter()

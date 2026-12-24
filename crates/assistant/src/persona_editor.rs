@@ -5,19 +5,13 @@
 //! ([`crate::personas::parse_definition`]) and the same root and MCP checks, then installs it.
 //! An edit refused anywhere leaves the file and the running services as they were.
 //!
-//! When a saved edit takes effect:
-//!
-//! - `name`: at once; it is only what the owner reads.
-//! - `description`, `role`, `model`, `access`, the native `tools`, `memory` and `auto_tasks`:
-//!   at the persona's next session (a new conversation, a resumed one, a new child), through
-//!   [`withnav_harness::session::Service::replace_composition`], and for `auto_tasks`,
-//!   `auto_tasks_concurrent` and `auto_tasks_per_hour` read from the live definitions at once.
-//!   A session already running keeps the contract, model and tools it was built with, so a
-//!   running turn never changes under it. A revoked grant still reaches every session's next
-//!   action: the gates read the definitions in effect ([`crate::persona_host::LiveRoster`]).
-//! - `mcp` and `root`: at the next start of the assistant. The persona service's MCP servers
-//!   and its working folder are built once; the view lists such a field in `pending_restart`
-//!   until then. The engine tools read `access` when each session starts.
+//! A saved edit is in effect at once: `name` is only what the owner reads; every other field
+//! reaches the gates, new conversations and, from their next message, the open ones
+//! ([`withnav_harness::session::Service::replace_composition`]), a changed `mcp` with its
+//! servers connected beside those in service and a changed `root` with the persona's
+//! conversations following it. A turn under way ends with what it had; a revoked grant is
+//! refused at its next action ([`crate::persona_host::LiveRoster`]). A file edited by hand is
+//! reported in `pending_restart` until the next save or start reads it.
 //!
 //! An MCP server is granted by exact tool names (`mcp`) or whole (`mcp_servers`): whole admits
 //! every tool it offers, including tools it adds later, through the harness's own admission
@@ -136,7 +130,7 @@ pub struct DefinitionView {
     /// The native tools, by group, in the order the owner sees them.
     pub tools: Vec<GroupView>,
     pub mcp: McpView,
-    /// Fields the file holds but the running host does not apply yet: they need a restart.
+    /// Fields a hand edit of the file holds that the running host does not apply yet.
     pub pending_restart: Vec<&'static str>,
     /// Whether new conversations read the persona's remembered facts
     /// (`/api/v1/personas/{persona}/memory`); off keeps them.
@@ -153,6 +147,9 @@ pub struct DefinitionView {
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
+    /// What a save could not put in service, and why; the former connection stays.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) not_in_service: Vec<crate::persona_host::NotInService>,
 }
 
 #[derive(Debug, Serialize)]
@@ -236,8 +233,8 @@ pub struct Applied {
     /// In effect already.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub now: Vec<&'static str>,
-    pub new_conversations: Vec<&'static str>,
-    pub restart: Vec<&'static str>,
+    /// In effect in every conversation, the open ones from their next message.
+    pub next_message: Vec<&'static str>,
 }
 
 /// `PUT /api/v1/personas/{persona}/definition`: the whole editable definition, every field
@@ -390,15 +387,13 @@ impl assistant_engine::ports::admin::PersonaEditBatch for ModelBatch {
     }
 }
 
-/// The answer to a created persona: it is served from the next start.
+/// The answer to a created persona: it is served at once.
 #[derive(Debug, Serialize)]
 pub struct Created {
     pub persona: String,
     pub file: PathBuf,
     pub revision: String,
     pub created: bool,
-    /// Always `["persona"]`: the host serves a new persona from its next start.
-    pub pending_restart: Vec<&'static str>,
 }
 
 impl DefinitionView {
@@ -539,9 +534,8 @@ impl PersonaEditor {
             .unwrap_or_default()
     }
 
-    /// Checks `edit` as `persona`'s definition, writes it in place of the file, and installs
-    /// it for the persona's next sessions; see the module documentation for what waits for a
-    /// restart.
+    /// Checks `edit` as `persona`'s definition, writes it in place of the file, and puts it
+    /// in service; see the module documentation.
     ///
     /// # Errors
     /// An invalid edit, a file changed since `edit.revision`, or a failed write; the file and
@@ -561,22 +555,35 @@ impl PersonaEditor {
             roster,
         } = self.prepare(persona, &edit, &offers)?;
         write_atomically(&file, rendered.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
-        self.publish_roster(roster, std::iter::once(persona));
-        if let Some(root) = self.core.roots.get(persona)
+        let roster = Arc::new(roster);
+        self.core.live.set(Arc::clone(&roster));
+        let mut not_in_service = Vec::new();
+        if let Err(error) = self.core.move_root(&roster, persona).await {
+            not_in_service.push(crate::persona_host::NotInService {
+                persona: persona.id().to_owned(),
+                server: None,
+                why: error.to_string(),
+                kept_former: true,
+            });
+        }
+        if let Some(root) = self.core.root(persona)
             && let Err(error) =
-                crate::persona_host::resync_skills(&self.core.dirs, persona, &after, root)
+                crate::persona_host::resync_skills(&self.core.dirs, persona, &after, &root)
         {
             tracing::warn!(persona = persona.id(), %error, "shipped skills not updated");
         }
+        not_in_service.extend(
+            self.core
+                .put_in_service(std::slice::from_ref(persona))
+                .await,
+        );
         let mut applied = Applied::default();
         for field in FIELDS {
             if differs(field, &before, &after) {
                 if field == "name" {
                     applied.now.push(field);
-                } else if self.restart_bound(persona, field) {
-                    applied.restart.push(field);
                 } else {
-                    applied.new_conversations.push(field);
+                    applied.next_message.push(field);
                 }
             }
         }
@@ -586,14 +593,16 @@ impl PersonaEditor {
         {
             self.core.engine.notify_board_changed();
         }
-        Ok(self.render_view(
+        let mut view = self.render_view(
             persona,
             file,
             digest(rendered.as_bytes()),
             &after,
             &offers,
             Some(applied),
-        ))
+        );
+        view.not_in_service = not_in_service;
+        Ok(view)
     }
 
     fn publish_roster<'a>(
@@ -604,7 +613,7 @@ impl PersonaEditor {
         let roster = Arc::new(roster);
         self.core.live.set(Arc::clone(&roster));
         for persona in personas {
-            if let Some(service) = self.core.services.get(persona) {
+            if let Some(service) = self.core.service(persona) {
                 service.replace_composition(self.core.composition(&roster, persona));
             }
         }
@@ -814,8 +823,8 @@ impl PersonaEditor {
     }
 
     /// Writes a new persona `id` from `edit` (revision [`NEW`]), checked as an edit is, once:
-    /// never over a file that exists, even one that appeared meanwhile. It runs, with its own
-    /// service, conversations and memory, from the host's next start.
+    /// never over a file that exists, even one that appeared meanwhile. It runs at once, with its
+    /// own service, conversations and memory; a persona that cannot be started is not kept.
     ///
     /// # Errors
     /// An invalid edit, an id that is taken ([`EditError::Exists`]), or a failed write.
@@ -829,12 +838,18 @@ impl PersonaEditor {
                 _ => EditError::Io(e.to_string()),
             }
         })?;
+        if let Err(error) = self.core.add_persona(Arc::new(prepared.roster), &persona) {
+            if let Err(error) = std::fs::remove_file(&prepared.file) {
+                tracing::warn!(persona = id, %error, "the definition that does not start stays");
+            }
+            return Err(EditError::Io(error.to_string()));
+        }
+        // Its granted servers are connected by its service's start.
         Ok(Created {
             persona: persona.id().to_owned(),
             file: prepared.file,
             revision: digest(prepared.rendered.as_bytes()),
             created: true,
-            pending_restart: vec!["persona"],
         })
     }
 
@@ -857,11 +872,6 @@ impl PersonaEditor {
         let text = String::from_utf8(bytes)
             .map_err(|e| EditError::OnDisk(definition_error(&file, format!("not UTF-8: {e}"))))?;
         Ok((text, revision))
-    }
-
-    /// Whether a change of `field` waits for the next start.
-    fn restart_bound(&self, _persona: &Persona, field: &str) -> bool {
-        matches!(field, "mcp" | "root")
     }
 
     /// The file's new text: `before`'s header with the edit applied, every setting the editor
@@ -900,7 +910,7 @@ impl PersonaEditor {
             Some(model) => {
                 // A persona drafted or created here has no running root yet: its prospective one
                 // (the edit's, else the default) is only read, never created.
-                let workspace = self.core.roots.get(persona).cloned().unwrap_or_else(|| {
+                let workspace = self.core.root(persona).unwrap_or_else(|| {
                     edit.root
                         .clone()
                         .unwrap_or_else(|| self.core.dirs.persona_roots.join(persona.id()))
@@ -1063,7 +1073,10 @@ impl PersonaEditor {
             root: RootView {
                 configured: definition.root.clone(),
                 default: self.core.dirs.persona_roots.join(persona.id()),
-                running: self.core.roots[persona].clone(),
+                running: self
+                    .core
+                    .root(persona)
+                    .unwrap_or_else(|| self.core.dirs.persona_roots.join(persona.id())),
             },
             tools: group_views(persona, definition),
             mcp: self.mcp_view(persona, definition, offers),
@@ -1074,11 +1087,12 @@ impl PersonaEditor {
             auto_tasks_per_hour: definition.auto_tasks_per_hour,
             auto_tasks_note: AUTO_TASKS_NOTE,
             applied,
+            not_in_service: Vec::new(),
         }
     }
 
-    /// The fields of `definition` (the file) the running host does not apply yet: a field a
-    /// saved edit could not apply before a restart, or a hand edit of the file.
+    /// The fields of `definition` (the file) the running host does not apply: a hand edit of
+    /// the file, read at the next save or start.
     pub(crate) fn pending_restart(
         &self,
         persona: &Persona,
@@ -1088,11 +1102,8 @@ impl PersonaEditor {
         FIELDS
             .into_iter()
             .filter(|field| {
-                let started = self.core.started.definition(persona);
-                let in_effect = live.definition(persona);
-                (self.restart_bound(persona, field)
-                    && started.is_some_and(|s| differs(field, s, definition)))
-                    || in_effect.is_some_and(|l| differs(field, l, definition))
+                live.definition(persona)
+                    .is_some_and(|l| differs(field, l, definition))
             })
             .collect()
     }
@@ -1151,8 +1162,7 @@ impl PersonaEditor {
             };
         let status = self
             .core
-            .services
-            .get(persona)
+            .service(persona)
             .map(|service| service.mcp_status());
         let mut servers: BTreeMap<String, ServerView> = BTreeMap::new();
         let ids = definition

@@ -1,23 +1,22 @@
 ---
-title: "A deleted persona disappears at once and is erased at the next start"
+title: "A deleted persona disappears and is erased at once"
 date: 2026-12-22
 status: accepted
 scope: "WithNav Assistant: pausing, naming and deleting personas"
 ---
 
-# A deleted persona disappears at once and is erased at the next start
+# A deleted persona disappears and is erased at once
 
 The owner decided that deleting a persona erases its conversations, memory and files after an
-explicit confirmation. A persona's session service keeps its conversation database open until the
-process ends: closing its sessions does not close the connections. Erasing the file live would
-remove a database still in use.
+explicit confirmation, and that nothing he changes waits for a restart (2026-12-24).
 
 ## Decision
 
-- **Two halves.** The confirmation writes `<personas_dir>/<id>.deleted`, takes the persona out of
+- **Marker first.** The confirmation writes `<personas_dir>/<id>.deleted`, takes the persona out of
   the definitions in effect, gives its open tasks to the owner, revokes its rights, moves its
-  definition aside and closes its sessions. The next start erases its data before any persona is
-  served, the definition last.
+  definition aside, closes its service (sessions, MCP servers, databases) and erases its data, the
+  definition last. A deletion cut short is finished by the next start, before any persona is
+  served.
 - **The marker withholds, the engine confirms.** A persona with a marker is never served, so an
   interruption cannot leave half a persona. But a file can be forged, or come with a backup: data is
   erased only when `engine.db` holds the record of that very deletion, written in the transaction
@@ -41,9 +40,8 @@ remove a database still in use.
 
 ## Consequences
 
-Data stays on disk between the confirmation and the restart, what the persona adds to its folder
-meanwhile is erased too, and the page says both. Remembered facts are append-only in the register;
+Remembered facts are append-only in the register;
 the erasure lifts that guard for the persona's rows alone, in one transaction. A home moved to
-another path between the two halves does not match its own record: the deletion must be confirmed
+another path before an unfinished deletion ends does not match its own record: the deletion must be confirmed
 again. A release older than this decision ignores the marker; the definition moved aside keeps it
 from serving a persona of the owner's, but it writes a built-in one again.

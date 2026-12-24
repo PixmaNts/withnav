@@ -965,11 +965,10 @@ async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
 
 // Given a running Bosco whose Coordinator is granted one tool, and the owner who then ticks
 //   another for him in Personas
-// When the Coordinator looks at it before the restart the page announces
-// Then nothing is called and the refusal says that the tool serves after the next start; a tool
-//   that was never granted is refused as before
+// When the Coordinator looks at it in the same conversation
+// Then it is called; a tool that was never granted is refused as before
 #[tokio::test(flavor = "multi_thread")]
-async fn a_tool_granted_while_bosco_runs_is_refused_until_the_next_start() {
+async fn a_tool_granted_while_bosco_runs_is_usable_at_once() {
     let mcp = support::mcp_server_changing(&["mine|a", "theirs|b", "other|c"], None).await;
     let (_home, mut talk) = talking(&mcp, &["mine"]).await;
     let definition = "/api/v1/personas/coordinator/definition";
@@ -1007,13 +1006,10 @@ async fn a_tool_granted_while_bosco_runs_is_refused_until_the_next_start() {
 
     let look = |name: &str| json!({"tool": format!("searxng__{name}"), "args": {"text": "lamp"}});
     let said = talk.call("extension_look", look("theirs")).await;
-    assert!(
-        said.contains("L’outil « theirs » du serveur searxng a été accordé au Coordinateur depuis le dernier démarrage de Bosco : il servira après le prochain."),
-        "{said}"
-    );
+    assert!(said.contains("lamp"), "{said}");
     let said = talk.call("extension_look", look("other")).await;
     assert!(said.contains(&refusal("other")), "{said}");
-    assert_eq!(support::calls(&mcp).await, [""; 0]);
+    assert_eq!(support::calls(&mcp).await, ["theirs"]);
 }
 
 const PRIVATE_THEN_PUBLIC: &str = r#"

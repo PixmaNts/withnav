@@ -116,7 +116,7 @@ pub(super) async fn search(
     };
     // In a task of its own: a page that gives up on its request does not stop the databases being
     // read, so the place is held until they are.
-    let chats = std::sync::Arc::clone(&served.chats);
+    let chats = served.chats();
     let pages = tokio::spawn(async move {
         let _place = place;
         let deadline = Instant::now() + BUDGET;

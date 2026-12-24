@@ -86,8 +86,7 @@ fn lookup(core: &HostCore, id: &str, server: &str, name: &str) -> Lookup {
         return Lookup::NotGranted;
     }
     let Some(admitted) = core
-        .services
-        .get(&persona)
+        .service(&persona)
         .and_then(|service| service.admitted_mcp_tool(server, name))
     else {
         return Lookup::NotAdmitted(persona);
@@ -186,7 +185,7 @@ fn native_holder(core: &HostCore, id: &str, name: &str) -> Option<Persona> {
         .grants
         .granted(&persona)
         .is_ok_and(|names| names.contains(name));
-    (defined && granted && core.services.contains_key(&persona)).then_some(persona)
+    (defined && granted && core.is_running(&persona)).then_some(persona)
 }
 
 /// One native call being decided: who makes it, where its files are and what it names.
@@ -253,7 +252,7 @@ async fn decide_unattended(
     requester: &str,
     (name, args, target): (&str, &Value, Option<&Path>),
 ) -> Result<Option<Rule>, Withheld> {
-    let root = core.roots.get(persona).ok_or(Withheld::Unreadable)?;
+    let root = core.root(persona).ok_or(Withheld::Unreadable)?;
     let call = ToolCall {
         id: format!("unattended:{requester}"),
         name: name.to_owned(),
@@ -434,8 +433,7 @@ pub(crate) async fn call_native(
     let (tool, call) = prepare_native(core, request, false).await?;
     // Read again right before the call: a grant withdrawn during the decision stops it.
     let root = core
-        .roots
-        .get(&call.gate(GatePoint::Dispatch)?)
+        .root(&call.gate(GatePoint::Dispatch)?)
         .ok_or_else(|| refused("the persona has no working folder"))?;
     let mut args = call.args.clone();
     // The tool opens the path that was judged, not the spelling, and checks again that it lies in
@@ -490,8 +488,7 @@ async fn prepare_native<'a>(
         .ok_or_else(|| refused("a workflow step calls no such native tool"))?;
     let persona = native_holder(core, &request.persona, &request.name)
         .ok_or_else(|| refused("the persona does not hold this native tool now"))?;
-    let (Some(root), Some(files)) = (core.roots.get(&persona), core.files.get(&persona).cloned())
-    else {
+    let (Some(root), Some(files)) = (core.root(&persona), core.files(&persona)) else {
         return Err(refused("the persona has no working folder"));
     };
     let args = Value::Object(request.arguments.clone());
@@ -630,7 +627,7 @@ impl HostTools {
         // A server still starting (just after the host started) is waited for, within the
         // call's own time, before the tool is taken as unreachable.
         if let Lookup::NotAdmitted(persona) = &found
-            && let Some(service) = core.services.get(persona)
+            && let Some(service) = core.service(persona)
         {
             let _ = tokio::time::timeout(request.timeout, service.wait_for_mcp()).await;
             found = lookup(&core, &request.persona, &request.server, &request.name);

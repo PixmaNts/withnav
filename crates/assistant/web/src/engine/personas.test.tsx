@@ -151,7 +151,7 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
       pending_restart: ["mcp", "root"].filter((f) => f === "root" ? edit.root !== null : false) }
     saved[persona] = view
     const mcpChanged = grants(previous) !== grants(view as ReturnType<typeof viewOf>)
-    return json(200, { ...view, applied: { new_conversations: edit.auto_tasks !== undefined ? ["auto_tasks"] : edit.memory !== undefined ? ["memory"] : ["role"], restart: mcpChanged ? ["mcp"] : [] } })
+    return json(200, { ...view, applied: { next_message: edit.auto_tasks !== undefined ? ["auto_tasks"] : edit.memory !== undefined ? ["memory"] : mcpChanged ? ["role", "mcp"] : ["role"] } })
   }))
   return { revs, facts }
 }
@@ -386,7 +386,7 @@ describe("Personas", () => {
       // An unrelated edit sends every grant back as read: exact names (one no longer offered), a whole offline server.
       mcp: [{ server: "searxng", whole: false, tools: ["searxng_web_search", "old_search"] }, { server: "docs", whole: true, tools: [] }, { server: "thunderbird", whole: false, tools: ["list_mail"] }],
     })
-    expect(await screen.findByText(/Enregistré à .* dans shopper\.md\. S’applique aux nouvelles conversations : rôle ; celles en cours gardent la version d’avant\./)).toBeTruthy()
+    expect(await screen.findByText(/Enregistré à .* dans shopper\.md\. En vigueur dès le prochain message, dans les conversations en cours aussi : rôle/)).toBeTruthy()
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
     // Read again later, the file holds the saved role.
     cleanup()
@@ -435,14 +435,14 @@ describe("Personas", () => {
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
     expect(lastEdit().mcp[0]).toEqual({ server: "searxng", whole: true, tools: [] })
-    expect(screen.getByText(/Au prochain démarrage de Bosco : outils MCP\. Un outil MCP retiré, lui, est refusé dès sa prochaine utilisation\./)).toBeTruthy()
+    expect(screen.getByText(/En vigueur dès le prochain message, dans les conversations en cours aussi : .*outils MCP\./)).toBeTruthy()
     // Unticking one tool of the whole server leaves the exact names of the others.
     fireEvent.click(box(searx(), "searxng_news"))
     expect(within(searx()).getByText("Sélection · 2 sur 3")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
     expect(lastEdit().mcp[0]).toEqual({ server: "searxng", whole: false, tools: ["searxng_web_search", "web_url_read"] })
-    expect(screen.getByText(/Outils MCP : un outil retiré est refusé dès sa prochaine utilisation\./)).toBeTruthy()
+    expect(screen.getByText(/dans les conversations en cours aussi : .*outils MCP\./)).toBeTruthy()
     // The server's box: from a selection to nothing, then to the whole server.
     fireEvent.click(serverBox())
     expect(serverBox().getAttribute("aria-checked")).toBe("false")
@@ -670,7 +670,7 @@ describe("Personas", () => {
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
   })
 
-  it("says when config.json's assignment wins, and when saved fields wait for a restart", async () => {
+  it("says when config.json's assignment wins, and when the file was edited outside the page", async () => {
     host({ view: (persona, rev) => viewOf(persona, rev, {
       model: { configured: "mock/other-model", assignment: "mock/mock-model", default_agent: "mock/mock-model", host_override: null, effective: "mock/mock-model", source: "assignment", options: "" },
       root: { configured: "/home/o/notes", default: `/home/o/.assistant/${persona}`, running: `/home/o/.assistant/${persona}` },
@@ -679,8 +679,8 @@ describe("Personas", () => {
     await open("personas/shopper")
     expect(await screen.findByText(/Imposé par la configuration globale/)).toBeTruthy()
     expect(screen.getByText("agents.shopper.model")).toBeTruthy()
-    expect(screen.getByText(/En attente d’un redémarrage/).parentElement!.textContent).toMatch(/dossier de travail/)
-    expect(screen.getByText(/En service jusque-là/).textContent).toBe("En service jusque-là : /home/o/.assistant/shopper.")
+    expect(screen.getByText(/Le fichier a été modifié hors de cette page/).parentElement!.textContent).toMatch(/dossier de travail/)
+    expect(screen.getByText(/^En service :/).textContent).toBe("En service : /home/o/.assistant/shopper.")
     fireEvent.click(screen.getByRole("button", { name: "Revenir au défaut" }))
     expect((screen.getByLabelText("Chemin") as HTMLInputElement).value).toBe("")
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
@@ -918,7 +918,7 @@ describe("Personas memory", () => {
     expect(writes()[2].body).toBeNull()
     expect(facts.shopper.map((f) => f.text)).toEqual(["Livraison au bureau.", "Préférer les magasins de Lyon."])
     expect(within(memory()).getByText("Mémoire : 1 fait ajouté, 1 supprimé.")).toBeTruthy()
-    expect(screen.getByText(/S’applique aux nouvelles conversations : mémoire/)).toBeTruthy()
+    expect(screen.getByText(/En vigueur dès le prochain message, dans les conversations en cours aussi : mémoire/)).toBeTruthy()
     expect(bar()).toBeNull()
   })
 

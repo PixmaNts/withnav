@@ -1,0 +1,389 @@
+//! What the owner changes in the page is in effect without a restart, in the conversations
+//! already open too, from their next message.
+
+use super::*;
+
+const MCP: &str = "/api/v1/admin/mcp";
+
+impl Host {
+    async fn wait_ready(&self, persona: &str) {
+        let found = self.personas.roster().persona(persona).cloned().unwrap();
+        self.personas.service(&found).unwrap().wait_for_mcp().await;
+    }
+
+    async fn mcp_state(&self) -> Value {
+        json_body(self.read(MCP).await).await
+    }
+
+    /// Declares `server` as the plain HTTP server `id`, at the revision read.
+    async fn declare(&self, id: &str, url: &str) -> Value {
+        let revision = self.mcp_state().await["revision"].clone();
+        let response = self
+            .owner(
+                "POST",
+                MCP,
+                &json!({"revision": revision, "id": id, "type": "http", "url": url}),
+            )
+            .await;
+        let status = response.status();
+        let body = json_body(response).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body
+    }
+
+    /// Grants Budget `tools` of `searxng`, or nothing.
+    async fn grant_budget(&self, tools: &[&str]) -> Value {
+        let view = self.definition().await;
+        let grants = if tools.is_empty() {
+            json!([])
+        } else {
+            json!([{"server": "searxng", "tools": tools}])
+        };
+        self.save("budget", &with_mcp(&view, grants)).await
+    }
+
+    /// The `command.result` events of Budget's conversation `id` named `tools_changed`.
+    async fn tool_notes(&self, id: &str) -> Vec<Value> {
+        let found = self.personas.roster().persona("budget").cloned().unwrap();
+        let service = self.personas.service(&found).unwrap();
+        service
+            .history()
+            .replay(id.parse().unwrap(), None, u64::MAX >> 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "command.result" && e.payload["name"] == "tools_changed")
+            .map(|e| e.payload["data"].clone())
+            .collect()
+    }
+}
+
+// Given a conversation with Budget already open
+// When the owner adds an MCP server in Administration and grants one of its tools
+// Then the conversation's next message is offered the tool and can call it, with its history,
+//   one line says it was added, and the model is told; removing the grant takes it away the
+//   same way, and no restart is asked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_added_server_reaches_the_open_conversation_at_its_next_message() {
+    let mcp = fixture(&[support::SEARCH]).await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let open = host.create("budget").await;
+    host.turn("budget", &open, "Bonjour").await;
+
+    host.declare("searxng", &format!("{}/mcp", mcp.uri())).await;
+    let saved = host.grant_budget(&[support::SEARCH]).await;
+    assert_eq!(saved["pending_restart"], json!([]), "{saved}");
+
+    let requests = host
+        .turn_all(
+            "budget",
+            &open,
+            &format!("call {} q", wire(support::SEARCH)),
+        )
+        .await;
+    let offered = support::offered(&requests[0]);
+    assert!(offered.contains(&wire(support::SEARCH)), "{offered:?}");
+    assert_eq!(support::calls(&mcp).await, [support::SEARCH]);
+    let sent = requests[0]["messages"].to_string();
+    assert!(sent.contains("Bonjour"), "{sent}");
+    assert!(sent.contains("tools_changed"), "{sent}");
+    assert_eq!(
+        host.tool_notes(&open).await,
+        [json!({"added": [wire(support::SEARCH)]})]
+    );
+
+    host.grant_budget(&[]).await;
+    let requests = host.turn_all("budget", &open, "Encore").await;
+    assert!(!support::offered(&requests[0]).contains(&wire(support::SEARCH)));
+    assert_eq!(
+        host.tool_notes(&open).await[1],
+        json!({"removed": [wire(support::SEARCH)]})
+    );
+    host.personas.close().await;
+}
+
+// Given Budget granted a tool of a server it reaches
+// When the owner points the server at an address that does not answer
+// Then the save says which persona kept its former connection and why, and the next call still
+//   reaches the former server
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_that_cannot_be_put_in_service_keeps_the_former_server() {
+    let mcp = fixture(&[support::SEARCH]).await;
+    let host = Host::with_provider(
+        support::scripted_model().await,
+        Some(support::declaration(&mcp)),
+    )
+    .await;
+    host.grant_budget(&[support::SEARCH]).await;
+    host.wait_ready("budget").await;
+
+    let revision = host.mcp_state().await["revision"].clone();
+    let response = host
+        .owner(
+            "PUT",
+            &format!("{MCP}/searxng"),
+            &json!({"revision": revision, "type": "http", "url": "http://127.0.0.1:9/mcp"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["not_in_service"][0]["persona"], "budget", "{body}");
+    assert_eq!(body["not_in_service"][0]["server"], "searxng", "{body}");
+
+    let (offered, calls) = host.mcp_turn("budget", &wire(support::SEARCH), &mcp).await;
+    assert_eq!(offered, [wire(support::SEARCH)]);
+    assert_eq!(calls, [support::SEARCH]);
+    host.personas.close().await;
+}
+
+// Given a running host
+// When the owner creates a persona, then deletes it
+// Then it answers at once, and once deleted its service, conversations and definition are gone,
+//   the others' conversations going on untouched
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_created_persona_runs_at_once_and_a_deleted_one_is_erased_at_once() {
+    let host = Host::new().await;
+    let other = host.create("budget").await;
+    host.turn("budget", &other, "Bonjour").await;
+
+    let mut edit = edit_of(&host.definition().await);
+    edit["revision"] = json!("new");
+    edit["role"] = json!("Tiens la liste des courses.");
+    let response = host
+        .owner("PUT", "/api/v1/personas/courses/definition", &edit)
+        .await;
+    let status = response.status();
+    let created = json_body(response).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = host.create("courses").await;
+    let request = host.turn("courses", &id, "Du lait").await;
+    assert!(request_parts(&request).0.contains("liste des courses"));
+
+    let path = "/api/v1/personas/courses/deletion";
+    let shown = json_body(host.read(path).await).await;
+    let response = host
+        .owner(
+            "POST",
+            path,
+            &json!({"confirm": "courses", "folder": shown["folder"]["path"]}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert!(!host.dirs.data_dir.join("personas/courses.db").exists());
+    assert!(
+        !definition_file(&host.dirs.personas_dir, Persona::custom("courses").unwrap()).exists()
+    );
+    let gone = host.read("/api/v1/personas/courses/conversations").await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    let changes = json_body(host.read("/api/v1/persona-changes").await).await;
+    assert_eq!(changes["changes"], json!([]), "{changes}");
+    let request = host.turn("budget", &other, "Et ensuite ?").await;
+    assert!(request["messages"].to_string().contains("Bonjour"));
+    host.personas.close().await;
+}
+
+// Given a conversation with Budget already open
+// When the owner moves Budget's folder
+// Then it is in effect at once: the open conversation follows and writes in the new folder at
+//   its next message, and nothing waits for a restart
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_folder_is_in_effect_at_once() {
+    let host = Host::new().await;
+    let earlier = host.create("budget").await;
+    let elsewhere = host
+        .dirs
+        .persona_roots
+        .parent()
+        .unwrap()
+        .join("budget-notes");
+    let mut edit = edit_of(&host.definition().await);
+    edit["root"] = json!(elsewhere);
+    let saved = host.save("budget", &edit).await;
+    assert_eq!(saved["pending_restart"], json!([]), "{saved}");
+    assert_eq!(saved["root"]["running"], json!(elsewhere));
+    assert!(elsewhere.is_dir());
+    host.turn("budget", &earlier, "Bonjour").await;
+    let listed = json_body(host.read("/api/v1/personas/budget/conversations").await).await;
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["sessions"][0]["id"], json!(earlier));
+    let found = host.personas.service(Persona::Budget).unwrap();
+    let summary = found
+        .session_summary(earlier.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::path::Path::new(&summary.workspace),
+        std::fs::canonicalize(&elsewhere).unwrap()
+    );
+    host.personas.close().await;
+}
+
+impl Host {
+    /// Sends `text` and returns without waiting for the turn: the cursor to read it from.
+    async fn post_message(&self, persona: &str, id: &str, text: &str) -> u64 {
+        let found = self.personas.roster().persona(persona).cloned().unwrap();
+        let cursor = self
+            .personas
+            .service(&found)
+            .unwrap()
+            .session_summary(id.parse().unwrap())
+            .await
+            .unwrap()
+            .current_seq;
+        let sent = self
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/{persona}/conversations/{id}/messages"),
+                &json!({"content": [{"type": "text", "text": text}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        cursor
+    }
+
+    async fn last_request(&self) -> Value {
+        let requests = self.provider.received_requests().await.unwrap();
+        serde_json::from_slice(&requests.last().unwrap().body).unwrap()
+    }
+}
+
+/// A model that takes a moment to answer, so that a change can land inside a turn.
+async fn slow() -> MockServer {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply().set_delay(Duration::from_millis(800)))
+        .mount(&provider)
+        .await;
+    provider
+}
+
+// Given a turn under way
+// When the owner changes the persona's tools
+// Then the turn ends with what it had, and the next message has the new tools
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_under_way_ends_with_the_tools_it_had() {
+    let mcp = fixture(&[support::SEARCH]).await;
+    let host = Host::with_provider(slow().await, Some(support::declaration(&mcp))).await;
+    let id = host.create("budget").await;
+    let cursor = host.post_message("budget", &id, "Longue question").await;
+    host.grant_budget(&[support::SEARCH]).await;
+    host.until_turn_end("budget", &id, cursor).await;
+    let during = support::offered(&host.last_request().await);
+    assert!(!during.contains(&wire(support::SEARCH)), "{during:?}");
+    let next = host.turn("budget", &id, "Et maintenant ?").await;
+    assert!(support::offered(&next).contains(&wire(support::SEARCH)));
+    host.personas.close().await;
+}
+
+// Given an open conversation
+// When a message is sent at the instant the owner saves a change, and two saves are made on one
+//   revision
+// Then the message is answered, one save wins and the other is refused, and the message after has
+//   the winning tools
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changes_at_the_same_instant_leave_one_consistent_set_of_tools() {
+    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let host = Host::with_provider(slow().await, Some(support::declaration(&mcp))).await;
+    let id = host.create("budget").await;
+    host.turn("budget", &id, "Bonjour").await;
+    let view = host.definition().await;
+    let edit = |tool: &str| with_mcp(&view, json!([{"server": "searxng", "tools": [tool]}]));
+    let (first, second) = (edit(support::SEARCH), edit(support::SIBLING));
+    let (one, two, cursor) = tokio::join!(
+        host.owner("PUT", BUDGET, &first),
+        host.owner("PUT", BUDGET, &second),
+        host.post_message("budget", &id, "En même temps"),
+    );
+    let statuses = [one.status(), two.status()];
+    assert!(statuses.contains(&StatusCode::OK), "{statuses:?}");
+    assert!(statuses.contains(&StatusCode::CONFLICT), "{statuses:?}");
+    host.until_turn_end("budget", &id, cursor).await;
+    let granted = if statuses[0] == StatusCode::OK {
+        support::SEARCH
+    } else {
+        support::SIBLING
+    };
+    let next = host.turn("budget", &id, "Après").await;
+    let offered: Vec<_> = support::offered(&next)
+        .into_iter()
+        .filter(|name| name.starts_with("mcp__"))
+        .collect();
+    assert_eq!(offered, [wire(granted)]);
+    host.personas.close().await;
+}
+
+// Given the Coordinator granted introspection
+// When it calls `mcp_servers`, then again once the owner wrote a `deny` rule for it
+// Then it runs without a permission question, and the written rule still refuses it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_of_what_the_owner_sees_asks_nothing_and_a_deny_still_wins() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut edit, "introspection", true, &[]);
+    host.save("coordinator", &edit).await;
+    let id = host.create("coordinator").await;
+    let call = |name: &str| format!("call {name} {{}}");
+    for name in ["mcp_servers", "personas_list", "models_list"] {
+        let cursor = host.post_message("coordinator", &id, &call(name)).await;
+        let events = host.until_turn_end("coordinator", &id, cursor).await;
+        assert!(
+            events.iter().all(|e| e["kind"] != "permission.requested"),
+            "{name}: {events:?}"
+        );
+    }
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            "mcp_servers",
+            "*",
+            Effect::Deny,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let cursor = host
+        .post_message("coordinator", &id, &call("mcp_servers"))
+        .await;
+    host.until_turn_end("coordinator", &id, cursor).await;
+    let last = host.last_request().await;
+    let result = last["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .unwrap()
+        .to_string();
+    assert!(
+        result.contains("denied") || result.contains("deny"),
+        "{result}"
+    );
+    host.personas.close().await;
+}
+
+// Given a conversation whose model the owner chose
+// When the owner changes the persona's model and tools
+// Then the conversation takes the tools and keeps its model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_keeps_the_model_it_chose() {
+    let host = Host::new().await;
+    let id = host.create("budget").await;
+    let response = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/budget/conversations/{id}/model"),
+            &json!({"model": "mock/other-model"}),
+        )
+        .await;
+    assert!(response.status().is_success(), "{}", response.status());
+    host.turn("budget", &id, "Bonjour").await;
+    let mut edit = edit_of(&host.definition().await);
+    edit["model"] = json!("mock/mock-model");
+    set_group(&mut edit, "files", false, &["read"]);
+    host.save("budget", &edit).await;
+    let (_, tools, model) = request_parts(&host.turn("budget", &id, "Encore").await);
+    assert_eq!(model, "other-model");
+    assert!(!tools.contains(&"write".to_owned()), "{tools:?}");
+    host.personas.close().await;
+}

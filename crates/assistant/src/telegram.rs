@@ -891,11 +891,12 @@ impl PersonaHost {
         };
         let mut topics = BTreeMap::new();
         for (topic, id) in config.forum.iter().flat_map(|forum| &forum.topics) {
-            let Some(persona) = core.services.keys().find(|p| p.id() == id) else {
+            let served = core.services();
+            let Some((persona, _)) = served.iter().find(|(p, _)| p.id() == id) else {
                 return Err(unknown_persona(
                     *topic,
                     id,
-                    core.services.keys().map(Persona::id),
+                    served.iter().map(|(p, _)| p.id()),
                 ));
             };
             topics.insert(*topic, persona.clone());

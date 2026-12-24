@@ -46,7 +46,8 @@ Ce départ demande un droit que le Coordinateur n’a pas au début :
 1. Ouvrez « Personas », puis Coordinateur.
 2. Dans « Droits (outils) », trouvez « Notes vers un workflow » et cochez `workflow_run_note`.
 3. Cliquez sur « Enregistrer ».
-4. Ouvrez une nouvelle conversation : une conversation déjà commencée garde ses anciens droits.
+
+Le droit vaut dès votre prochain message, dans une conversation déjà commencée aussi.
 
 Écrivez ensuite votre note et dites à quel workflow l’envoyer.
 

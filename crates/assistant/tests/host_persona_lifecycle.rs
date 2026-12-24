@@ -301,6 +301,17 @@ impl Host {
         .await
     }
 
+    /// Confirms the deletion of `persona` while a definition no one can read stops the erasing,
+    /// as a host stopped halfway leaves it: the next start finishes it.
+    async fn delete_unfinished(&self, persona: &str) {
+        let broken = self.dirs.personas_dir.join("broken.md");
+        write(&broken, "---\n");
+        let (status, body) = self.delete(persona).await;
+        std::fs::remove_file(broken).unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["state"], "failed", "{body}");
+    }
+
     async fn change(&self, persona: &str) -> Option<Value> {
         let (status, body) = self.read("/api/v1/persona-changes").await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -490,7 +501,7 @@ async fn a_persona_is_renamed_without_changing_its_id() {
     assert_eq!(saved["name"], "Carnet d'été");
     assert_eq!(
         saved["applied"],
-        json!({"now": ["name"], "new_conversations": [], "restart": []})
+        json!({"now": ["name"], "next_message": []})
     );
     assert_eq!(saved["pending_restart"], json!([]));
     assert_eq!(
@@ -533,9 +544,9 @@ async fn a_persona_is_renamed_without_changing_its_id() {
 
 // Given the owner's form
 // When it creates a persona with a displayed name
-// Then it is written once, listed as waiting for the restart, and served after it with its name
+// Then it is written once and served at once with its name, and after a restart too
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_created_persona_waits_for_the_restart_and_says_so() {
+async fn a_created_persona_is_served_at_once() {
     let host = Host::new().await;
     let mut edit = edit_of(&host.read("/api/v1/personas/notes/definition").await.1);
     edit["revision"] = json!("new");
@@ -544,29 +555,22 @@ async fn a_created_persona_waits_for_the_restart_and_says_so() {
         .owner("PUT", "/api/v1/personas/jardin/definition", edit)
         .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert_eq!(created["pending_restart"], json!(["persona"]));
-    assert!(host.entry("jardin").await.is_none());
-    assert_eq!(
-        host.change("jardin").await.unwrap(),
-        json!({"persona": "jardin", "builtin": false, "state": "created"})
-    );
-    let host = host.restart().await;
-    assert_eq!(
-        host.entry("jardin").await.unwrap(),
-        json!({"id": "jardin", "name": "Jardinier"})
-    );
+    let entry = json!({"id": "jardin", "name": "Jardinier"});
+    assert_eq!(host.entry("jardin").await.unwrap(), entry);
     assert!(host.change("jardin").await.is_none());
+    host.converse("jardin").await;
+    let host = host.restart().await;
+    assert_eq!(host.entry("jardin").await.unwrap(), entry);
     host.personas.close().await;
 }
 
 // Given a persona with a conversation, facts (one removed), files, a link out of its folder, a
 //   permission rule of its own, open and finished tasks, beside Budget with the same
-// When the owner reads what deleting it does, confirms wrongly, then rightly, and restarts
+// When the owner reads what deleting it does, confirms wrongly, then rightly
 // Then what is shown is what is there; a wrong confirmation changes nothing; once confirmed the
-//   persona is gone everywhere while its database, still open, is untouched; the restart erases
-//   its conversations, facts, files, rule and definition, never what the link points to nor
-//   anything of Budget; its open tasks are the owner's, the finished one keeps its name; and its
-//   id can be used again, empty and not paused
+//   persona is gone everywhere and its conversations, facts, files, rule and definition are
+//   erased, never what the link points to nor anything of Budget; its open tasks are the owner's,
+//   the finished one keeps its name; and its id can be used again at once, empty and not paused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_persona_leaves_nothing_but_its_history() {
     use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
@@ -678,7 +682,7 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     assert_eq!(status, StatusCode::ACCEPTED, "{deleted}");
     assert_eq!(
         deleted,
-        json!({"persona": "notes", "state": "pending_restart", "tasks": 1, "grants": 0})
+        json!({"persona": "notes", "state": "deleted", "tasks": 1, "grants": 0})
     );
     assert!(host.entry("notes").await.is_none());
     for path in [
@@ -696,25 +700,10 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
         )
         .await;
     assert_eq!(refused.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        host.history("notes").is_file(),
-        "a database still open is not erased"
-    );
-    assert!(host.folder("notes").join("a.txt").is_file());
-    assert_eq!(
-        host.change("notes").await.unwrap()["state"],
-        "pending_restart"
-    );
+    assert!(host.change("notes").await.is_none());
     let mut again = edit_of(&host.read("/api/v1/personas/budget/definition").await.1);
     again["revision"] = json!("new");
-    let refused = host
-        .owner("PUT", "/api/v1/personas/notes/definition", again.clone())
-        .await;
-    assert_eq!(refused.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", refused.1);
 
-    let host = host.restart().await;
-    assert_eq!(host.report.len(), 1, "{:?}", host.report);
-    assert!(host.report[0].contains("notes"));
     for gone in [
         host.history("notes"),
         host.dirs.data_dir.join("personas/notes.db-wal"),
@@ -747,9 +736,11 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
         .list(&RuleFilter::default())
         .unwrap()
         .into_iter()
-        .filter(|rule| !rule.action.starts_with("extension_"))
-        .filter(|rule| !rule.action.starts_with("settings_"))
-        // Bosco's own, for the drawings of any persona.
+        // Bosco's own rules, for its tools, are of every persona or of the Coordinator.
+        .filter(|rule| {
+            !matches!(&rule.scope, RuleScope::Global)
+                && !matches!(&rule.scope, RuleScope::Agent(agent) if agent == "coordinator")
+        })
         .filter(|rule| rule.action != "display*")
         .map(|rule| format!("{:?}", rule.scope))
         .collect();
@@ -766,7 +757,6 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
         .owner("PUT", "/api/v1/personas/notes/definition", again)
         .await;
     assert_eq!(status, StatusCode::CREATED);
-    let host = host.restart().await;
     assert_eq!(host.entry("notes").await.unwrap(), json!({"id": "notes"}));
     let (_, list) = host.read("/api/v1/personas/notes/conversations").await;
     assert_eq!(list["sessions"], json!([]));
@@ -866,7 +856,7 @@ async fn a_folder_swapped_for_a_link_before_the_restart_is_left() {
     write(&host.folder("notes").join("a.txt"), "a");
     let project = host._root.path().join("project");
     write(&project.join("precious.txt"), "precious");
-    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
+    host.delete_unfinished("notes").await;
     let folder = host.folder("notes");
     std::fs::rename(&folder, host._root.path().join("aside")).unwrap();
     std::os::unix::fs::symlink(&project, &folder).unwrap();
@@ -895,7 +885,7 @@ async fn a_deleted_built_in_persona_comes_back_only_when_restored() {
     let mut edit = edit_of(&host.read(path).await.1);
     edit["role"] = json!("Edited by the owner.");
     assert_eq!(host.owner("PUT", path, edit).await.0, StatusCode::OK);
-    assert_eq!(host.delete("shopper").await.0, StatusCode::ACCEPTED);
+    host.delete_unfinished("shopper").await;
     let restore = "/api/v1/personas/shopper/restore";
     let refused = host.post(restore, Value::Null).await;
     assert_eq!(
@@ -917,14 +907,9 @@ async fn a_deleted_built_in_persona_comes_back_only_when_restored() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
     }
     let restored = host.post(restore, Value::Null).await;
-    assert_eq!(
-        restored,
-        (
-            StatusCode::OK,
-            json!({"persona": "shopper", "pending_restart": ["persona"]})
-        )
-    );
-    assert_eq!(host.change("shopper").await.unwrap()["state"], "created");
+    assert_eq!(restored, (StatusCode::OK, json!({"persona": "shopper"})));
+    assert!(host.change("shopper").await.is_none());
+    assert!(host.entry("shopper").await.is_some());
     let host = host.restart().await;
     assert!(host.entry("shopper").await.is_some());
     let builtin = BUILTIN
@@ -962,7 +947,7 @@ fn kept(change: &Value) -> Vec<(String, String)> {
 async fn an_interrupted_deletion_is_completed_at_the_next_start() {
     let host = Host::new().await;
     write(&host.folder("budget").join("a.txt"), "a");
-    assert_eq!(host.delete("budget").await.0, StatusCode::ACCEPTED);
+    host.delete_unfinished("budget").await;
     let (root, dirs, provider, cookie) = host.stop().await;
     std::fs::remove_file(dirs.data_dir.join("personas/budget.db")).unwrap();
     let host = Host::start(root, dirs, provider, cookie).await;
@@ -1019,7 +1004,7 @@ async fn a_marker_the_engine_does_not_know_erases_nothing() {
     }
     let (_, list) = host.read("/api/v1/personas/notes/conversations").await;
     assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
-    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
+    host.delete_unfinished("notes").await;
     for (persona, status) in [
         ("notes", StatusCode::CONFLICT),
         ("budget", StatusCode::NOT_FOUND),
@@ -1045,7 +1030,7 @@ async fn a_restored_pending_deletion_waits_for_a_new_confirmation() {
     let host = Host::new().await;
     write(&host.folder("notes").join("a.txt"), "a");
     host.converse("notes").await;
-    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
+    host.delete_unfinished("notes").await;
     let (root, dirs, provider, cookie) = host.stop().await;
     let copy = root.path().join("backup");
     assistant::backup::backup(dirs.clone(), &copy).unwrap();
@@ -1077,7 +1062,7 @@ async fn a_folder_that_took_the_place_of_the_confirmed_one_is_left() {
     let host = Host::new().await;
     for persona in ["notes", "budget"] {
         write(&host.folder(persona).join("a.txt"), "a");
-        assert_eq!(host.delete(persona).await.0, StatusCode::ACCEPTED);
+        host.delete_unfinished(persona).await;
     }
     write(&host.folder("budget").join("late.txt"), "late");
     let folder = host.folder("notes");
@@ -1114,7 +1099,7 @@ async fn a_folder_that_took_the_place_of_the_confirmed_one_is_left() {
 async fn only_regular_files_are_removed_where_files_are_expected() {
     let host = Host::new().await;
     host.converse("notes").await;
-    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
+    host.delete_unfinished("notes").await;
     let (root, dirs, provider, cookie) = host.stop().await;
     let outside = root.path().join("outside.txt");
     write(&outside, "outside");
@@ -1287,10 +1272,9 @@ async fn a_deleted_persona_leaves_no_model_assignment() {
     host.personas.close().await;
 }
 
-// Given a confirmed deletion with a folder that cannot be emptied
-// When the host starts, then starts again once it can be
-// Then the first start serves everyone else and tells the owner why it is not finished; the
-//   second finishes it
+// Given a persona with a folder that cannot be emptied
+// When the owner deletes it, then the host starts again once it can be
+// Then the deletion says it is not finished and why, everyone else served; the start finishes it
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deletion_that_fails_is_told_and_tried_again() {
@@ -1298,9 +1282,12 @@ async fn a_deletion_that_fails_is_told_and_tried_again() {
     let host = Host::new().await;
     let locked = host.folder("notes").join("locked");
     write(&locked.join("a.txt"), "a");
-    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let host = host.restart().await;
+    let (status, body) = host.delete("notes").await;
+    assert_eq!(
+        (status, body["state"].as_str()),
+        (StatusCode::ACCEPTED, Some("failed"))
+    );
     let change = host.change("notes").await.unwrap();
     assert_eq!(change["state"], "failed", "{change}");
     assert!(change["error"].as_str().unwrap().contains("notes"));

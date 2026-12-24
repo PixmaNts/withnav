@@ -25,7 +25,7 @@ Write to your bot: the Coordinator answers. What you sent it before this first s
 
 1. In **« Réglages »**, open **« Notifications Telegram »** (Telegram notifications).
 2. Tick **« Notifications activées »** (notifications enabled).
-3. Click **« Enregistrer les réglages »** (save the settings), then restart Bosco.
+3. Click **« Enregistrer les réglages »** (save the settings), then **« Redémarrer Bosco »** (restart Bosco).
 
 You are warned when a workflow fails or stops, when an automatic task finishes, or when backups fail. An [HTTP source](triggers.md#a-public-feed) that fails three checks in a row is told once; its return is not announced. At most six alerts leave per hour; **« Notifications par heure (1 à 60) »** (notifications per hour) changes that number. Beyond it, alerts wait for the next message, except that of a source that works again meanwhile. A message lists ten alerts at most; one more line then says how many are missing (`and 3 more: see the web app.`). **« En panne »** (down), in **« Aujourd’hui »** (today), shows every current outage.
 

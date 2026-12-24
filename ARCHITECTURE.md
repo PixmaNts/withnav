@@ -928,15 +928,22 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   their files written from `assets/personas` when absent) and every other `<id>.md` the owner
   added (`Persona::Custom`, id checked by `Persona::custom`). Anything iterating personas reads the
   roster, never `CONVERSATIONAL` (the built-ins alone); the Coordinator's privileges are checked
-  with `Persona::is_coordinator`. An added persona runs from the next start.
+  with `Persona::is_coordinator`. An added persona is served as soon as its file is written.
 
 - A conversational persona's definition is its `.md` file, read by `personas.rs`
   (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
   routes in `web/persona_definition.rs`) writes that file and installs the result through
   `PersonaHost`'s shared state: `LiveRoster` for the gates and
-  `withnav_harness::session::Service::replace_composition` for the persona's next sessions. A
-  running session keeps the composition it was built with. Anything a persona service builds once
-  (MCP servers, root, engine hook) is reported as waiting for a restart, never swapped live.
+  `withnav_harness::session::Service::replace_composition` for its sessions. Nothing the owner
+  changes waits for a restart: `HostCore::put_in_service` stages the persona's MCP servers beside
+  those in service (`McpManager::stage`/`install`: unchanged connections kept, a change that does
+  not start leaves the former one, a replaced one closed once nothing holds its tools), and an open
+  root session takes the composition up when its next message arrives while nothing is pending
+  (`bus/runtime/recompose.rs`, `session/recompose.rs`), keeping its history and a model it chose. A
+  moved root carries its conversations with it (`Service::move_workspace`). The map of served
+  personas (`HostCore::running`) is a leaf lock. What only a start reads (public address, trusted
+  proxies, Telegram channel) is applied by `restart.rs` (`/api/v1/admin/restart`): the server stops
+  and the process runs its own command again, under the same process id.
   An MCP server granted whole (`mcp_servers`) is admitted with `ToolScope::add_configured`, bounded
   by `ToolCeiling::OnlyWithServers` and checked by the gate through `PersonaGrants::whole_servers`;
   a server granted by name keeps exact names. What declared servers offer is read for the owner
@@ -979,8 +986,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - Creating, pausing, renaming and deleting a persona: `persona_lifecycle.rs` over the engine's
   `engine/persona.rs`; `persona_erase.rs` is the only code that removes a persona's files. A pause
-  holds what the persona would start; a deletion is agreed to on an exact list, then finished at
-  the next start, once its conversation database is closed (`docs/adr/0036-persona-lifecycle.md`).
+  holds what the persona would start; a deletion is agreed to on an exact list, the persona's
+  service is closed and its data erased at once; one cut short is finished by the next start
+  (`docs/adr/0036-persona-lifecycle.md`).
 
 - `store/cancel.rs` is the only code that ends a run early: the owner's cancellation of one run, and
   the retirement of its workflow. A run somebody executes is asked to stop, never ended under it.
@@ -1133,7 +1141,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
   `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `PersonaHooks`,
   they read `HostCore` through a weak reference filled once the host is built, and reuse the
-  editor's model precedence, pending-restart rule and MCP catalogue, the services' MCP status and
+  editor's model precedence and MCP catalogue, the services' MCP status and
   `withnav_session_http::catalog::list_models`. A new question about the host is a field there,
   never a second store.
 

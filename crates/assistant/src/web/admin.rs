@@ -241,7 +241,10 @@ pub(super) async fn put_secret(
         return invalid_secret_field("value", "the secret value must be 1 to 4096 bytes");
     }
     match crate::secrets::set(config_dir, &name, &request.value) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            apply_secret(&state).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
         Err(crate::secrets::SecretError::InvalidName) => {
             invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
@@ -253,6 +256,18 @@ pub(super) async fn put_secret(
             tracing::error!(%error, "storing a named secret failed");
             problem::internal()
         }
+    }
+}
+
+/// An MCP server naming a stored or changed secret is connected again with it; one that cannot
+/// be keeps its connection.
+async fn apply_secret(state: &HostState) {
+    let Some(conversations) = &state.conversations else {
+        return;
+    };
+    let _edits = conversations.host.edits.lock().await;
+    for refused in conversations.host.put_all_in_service().await {
+        tracing::warn!(persona = %refused.persona, why = %refused.why, "a secret change is not in service");
     }
 }
 

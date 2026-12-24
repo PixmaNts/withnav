@@ -28,4 +28,4 @@ A refused draft names the field and why: fix it and draft again.
 
 ## After drafting
 
-Tell the owner, in a few lines, what the draft changes and when it applies (the result's `applies`). Say that nothing is saved until the owner approves the draft shown in this conversation. Never say a persona was created or changed, and never take a yes in the chat as the save: only the owner's save of the draft applies it. A new persona is available only after Bosco's next start.
+Tell the owner, in a few lines, what the draft changes and when it applies (the result's `applies`). Say that nothing is saved until the owner approves the draft shown in this conversation. Never say a persona was created or changed, and never take a yes in the chat as the save: only the owner's save of the draft applies it. A saved change is in effect at once, in open conversations from their next message: never tell the owner to restart Bosco or to open a new conversation.

@@ -220,6 +220,9 @@ export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boole
  * offers now, granted or not, or `null` when it cannot be reached (the granted names are kept).
  */
 export type DefinitionServer = { id: string; declared: boolean; state: string | null; granted: string[]; whole: boolean; offered: string[] | null }
+/** A change that could not be put in service for a persona. */
+export type NotInService = { persona: string; server: string | null; why: string; kept_former: boolean }
+
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
 export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour"
 /**
@@ -249,7 +252,9 @@ export type DefinitionView = {
   /** The host's own note for the switch; the page shows its French wording instead. */
   auto_tasks_note?: string
   pending_restart: DefinitionField[]
-  applied?: { new_conversations: DefinitionField[]; restart: DefinitionField[] }
+  applied?: { now?: DefinitionField[]; next_message: DefinitionField[] }
+  /** What a save could not put in service; the former connection stays. */
+  not_in_service?: NotInService[]
 }
 /** `PUT` body: every field, and the revision the edit was made on. */
 export type DefinitionEdit = {

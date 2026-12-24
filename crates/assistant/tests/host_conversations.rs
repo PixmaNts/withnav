@@ -271,7 +271,7 @@ impl Host {
         }
     }
 
-    fn service(&self) -> &withnav_harness::session::Service {
+    fn service(&self) -> withnav_harness::session::Service {
         self.personas.service(Persona::Coordinator).unwrap()
     }
 
@@ -2842,7 +2842,7 @@ async fn turning_automatic_tasks_on_through_the_definition_route_starts_the_olde
     let saved = host.save_auto_tasks("budget", true).await;
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["auto_tasks"], "restart": []}),
+        json!({"next_message": ["auto_tasks"]}),
         "{saved}"
     );
     let requests = wait_requests(&host, Duration::from_secs(5), |requests| {
@@ -3917,7 +3917,8 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
 async fn foreign_and_child_conversations_do_not_exist_here() {
     use withnav_harness::bus::event::{EventEnvelope, EventKind};
     let host = Host::new().await;
-    let history = host.service().history();
+    let binding = host.service();
+    let history = binding.history();
     let elsewhere = host.dirs.data_dir.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     let foreign = host
@@ -4689,7 +4690,7 @@ async fn an_attached_file_is_stored_in_the_personas_folder_as_it_came() {
         "not_found",
     )
     .await;
-    assert_eq!(files_below(root).len(), 3);
+    assert_eq!(files_below(&root).len(), 3);
     assert_eq!(provider_turns(&host.provider).await, 0);
     host.personas.close().await;
 }
@@ -4840,7 +4841,7 @@ async fn uploads_wait_for_a_place_before_their_bytes_are_read() {
     let next = host.upload(&files, b"text".to_vec()).await;
     assert_eq!(next.status(), StatusCode::CREATED);
     let root = host.personas.workspace(Persona::Coordinator);
-    assert_eq!(files_below(root).len(), 2);
+    assert_eq!(files_below(&root).len(), 2);
     host.personas.close().await;
 }
 
@@ -5612,7 +5613,7 @@ async fn assert_refused_with(
     let service = host.personas.service(&persona).unwrap();
     let id: ulid::Ulid = id.parse().unwrap();
     let rows = withnav_session_http::listing::list_sessions(
-        service,
+        &service,
         host.personas.workspace(persona).to_str().unwrap(),
     )
     .await
@@ -6574,8 +6575,17 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         .filter(|rule| !rule.action.starts_with("extension_"))
         .filter(|rule| !rule.action.starts_with("settings_"))
         .filter(|rule| rule.action != "display*")
+        .filter(|rule| !BOSCO_READS.contains(&rule.action.as_str()))
         .collect()
 }
+
+/// The configuration reads Bosco allows itself.
+const BOSCO_READS: [&str; 4] = [
+    "mcp_servers",
+    "missions_read",
+    "models_list",
+    "personas_list",
+];
 
 impl Host {
     /// The owner's answer `decision` to the card `asked` of the Coordinator's conversation `id`.
@@ -7527,7 +7537,7 @@ async fn a_persona_never_starts_or_resumes_under_yolo() {
             }
         }
     };
-    let before = stored(service).await;
+    let before = stored(&service).await;
 
     let mut settings = withnav_harness::settings::load(&host.dirs.config_dir).unwrap();
     settings.set_dotted("yolo", json!(true));
@@ -7545,7 +7555,7 @@ async fn a_persona_never_starts_or_resumes_under_yolo() {
     )
     .await;
     assert_eq!(host.listed("coordinator").await, vec![id.clone()]);
-    assert_eq!(stored(service).await, before);
+    assert_eq!(stored(&service).await, before);
     assert_eq!(provider_turns(&host.provider).await, 0);
     host.personas.close().await;
 }
@@ -9886,6 +9896,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .iter()
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
+        .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();
     // Newest first; the last one is Bosco's own, for its drawings.
     assert_eq!(rules.len(), 2, "{listed}");

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { RESTART, useRestartHow } from "../restart"
 import { ArrowClockwiseIcon, PlugsIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -13,7 +12,7 @@ type Pending = { method: string; id?: string; body: Record<string, unknown> }
 type Editing = McpServer | "http" | "stdio"
 type Confirmation = { title: string; body: ReactNode; action: string; destructive?: boolean; request: Pending }
 
-const HOST_WARNING = "Ce programme s’exécute sur la machine qui héberge Bosco, avec ses droits. Une fois activé, il peut démarrer dès l’ouverture de la définition d’un persona, sans attendre le redémarrage."
+const HOST_WARNING = "Ce programme s’exécute sur la machine qui héberge Bosco, avec ses droits. Une fois activé, il démarre dès l’enregistrement ou à l’ouverture de la définition d’un persona."
 
 /** Why the service refuses a declaration, by the stable code of its reason (`crates/assistant/API.md`). */
 const REASONS: Record<string, string> = {
@@ -73,7 +72,6 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
   const [edit, setEdit] = useState<Editing>()
   const [error, setError] = useState<{ text: string; reload: boolean; secrets?: boolean }>()
   const [busy, setBusy] = useState(false)
-  const restartHow = useRestartHow()
   const [reload, setReload] = useState(0)
   const [confirmation, setConfirmation] = useState<Confirmation>()
 
@@ -126,7 +124,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
         body: <>
           {personas && <p className="m-0">Personas : {personas}.</p>}
           {workflows && <p className="m-0">Workflows : {workflows}.</p>}
-          {(personas || workflows) && <p className="m-0">Ils n’auront plus ses outils après le redémarrage.</p>}
+          {(personas || workflows) && <p className="m-0">Ils n’auront plus ses outils dès leur prochain message.</p>}
           {incomplete && <p className="m-0">La vérification est incomplète : des définitions de personas sont illisibles. D’autres personas utilisent peut-être ce serveur.</p>}
         </>,
       }
@@ -146,9 +144,12 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
       const next = await mcpRequest(request.method, request.id, { revision: state.revision, ...request.body })
       setState(next)
       setEdit(undefined)
+      const refused = next.not_in_service ?? []
       notify(next.servers.some((server) => server.unresolved)
-        ? { tone: "warn", text: "Enregistré. Ne redémarrez pas encore Bosco : une référence de secret reste à corriger." }
-        : { tone: "ok", text: `Enregistré. ${RESTART} ${restartHow}` })
+        ? { tone: "warn", text: "Enregistré, mais une référence de secret reste à corriger." }
+        : refused.length > 0
+          ? { tone: "warn", text: `Enregistré, mais non mis en service : ${[...new Set(refused.map((r) => `${r.server ?? "déclarations"} (${r.why})`))].join(" ; ")}.${refused.every((r) => r.kept_former) ? " L’ancienne connexion reste en service." : ""}` }
+          : { tone: "ok", text: "Enregistré. Les conversations ont ce changement dès leur prochain message." })
     } catch (reason) {
       if (!(reason instanceof McpError)) setError({ text: "Réponse perdue : l’enregistrement a peut-être abouti. Rechargez la liste avant de recommencer.", reload: true })
       else if (reason.status === 401) onSignedOut()
@@ -232,7 +233,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-screen-panel="mcp" data-section="admin-mcp">
-      <PageHead title="Serveurs MCP" sub="Les serveurs d’outils que vous pouvez accorder à vos personas. Vous devez redémarrer Bosco pour leur appliquer vos modifications." />
+      <PageHead title="Serveurs MCP" sub="Les serveurs d’outils que vous pouvez accorder à vos personas. Une modification s’applique dès le prochain message de chaque conversation." />
       {!edit && errorBox}
       {!state && !error && <Loading rows={2} label="Serveurs MCP" />}
       {state && <>

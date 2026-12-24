@@ -4,7 +4,7 @@
 //! The file is the owner's: what the runtime's loader refuses is reported and never rewritten, a
 //! linked file is never replaced, and what a request does not name is kept. A program runs on the
 //! host as soon as something reads its declaration (the persona editor lists the tools of every
-//! enabled server, without waiting for a restart), so whatever changes what runs, or lets it run,
+//! enabled server at once), so whatever changes what runs, or lets it run,
 //! needs the owner's explicit confirmation.
 
 use std::{
@@ -282,7 +282,7 @@ fn view(found: &Found) -> Value {
             "startup_timeout_ms": fields["startup_timeout_ms"], "call_timeout_ms": fields["call_timeout_ms"],
             "unresolved": unresolved})
     }).collect();
-    json!({"revision": found.revision(), "applies": "restart", "servers": servers})
+    json!({"revision": found.revision(), "applies": "next_message", "servers": servers})
 }
 
 pub(super) async fn get(State(state): State<HostState>) -> Response {
@@ -321,8 +321,7 @@ pub(super) async fn remove(State(state): State<HostState>, target: Target, body:
 }
 
 /// The personas and workflows that would lose server `id`. A persona counts by its definition in
-/// effect, by the one its running service started with, and by its file, which a persona created
-/// since then waits in until the next start. Definition files that cannot be read are one more entry,
+/// effect and by its file. Definition files that cannot be read are one more entry,
 /// `incomplete`: an unknown user is asked about like a known one.
 async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Box<Response>> {
     let mut personas = BTreeSet::new();
@@ -331,7 +330,7 @@ async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Box<Respo
         let host = &conversations.host;
         let on_disk = crate::personas::Roster::load(&host.dirs.personas_dir);
         incomplete = on_disk.is_err();
-        for roster in [host.live.current(), host.started.clone()]
+        for roster in [host.live.current()]
             .into_iter()
             .chain(on_disk.ok().map(std::sync::Arc::new))
         {
@@ -740,5 +739,13 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     } else {
         StatusCode::OK
     };
-    (status, Json(view(&next))).into_response()
+    let mut body = view(&next);
+    // In service at once: each persona's conversations take it up at their next message.
+    if let Some(conversations) = &state.conversations {
+        let refused = conversations.host.put_all_in_service().await;
+        if !refused.is_empty() {
+            body["not_in_service"] = json!(refused);
+        }
+    }
+    (status, Json(body)).into_response()
 }

@@ -119,8 +119,8 @@ pub(crate) async fn look(core: &Arc<HostCore>) {
 }
 
 /// The folder `persona`'s conversations are in.
-fn workspace<'a>(core: &'a HostCore, persona: &Persona) -> Option<&'a str> {
-    core.roots.get(persona).and_then(|root| root.to_str())
+fn workspace(core: &HostCore, persona: &Persona) -> Option<String> {
+    core.root(persona)?.to_str().map(str::to_owned)
 }
 
 /// Starts the learning, if it was off, from what is said from now on. A conversation is settled at
@@ -132,11 +132,11 @@ async fn start(core: &HostCore) -> Result<(), String> {
         return Ok(());
     }
     let mut ends = Vec::new();
-    for (persona, service) in &core.services {
+    for (persona, service) in &core.services() {
         let Some(workspace) = workspace(core, persona) else {
             continue;
         };
-        let listed = service.history().list(workspace).await?;
+        let listed = service.history().list(&workspace).await?;
         ends.extend(
             listed
                 .into_iter()
@@ -196,7 +196,7 @@ async fn look_at_all(core: &Arc<HostCore>) -> Result<(), String> {
     let (since, mut rows) =
         ledger(core, move |ledger| Ok((ledger.since(now)?, ledger.rows()?))).await?;
     drop(writes);
-    for (persona, service) in &core.services {
+    for (persona, service) in &core.services() {
         // A persona deleted since the start keeps its service until the next one.
         if core.live.current().definition(persona).is_none() {
             continue;
@@ -204,7 +204,7 @@ async fn look_at_all(core: &Arc<HostCore>) -> Result<(), String> {
         let Some(workspace) = workspace(core, persona) else {
             continue;
         };
-        for listed in service.history().list(workspace).await? {
+        for listed in service.history().list(&workspace).await? {
             if listed.child_link.is_some() {
                 continue;
             }

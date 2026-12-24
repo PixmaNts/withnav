@@ -127,11 +127,11 @@ impl HostState {
         let engine = self.engine.clone();
         let join = tokio::spawn(async move {
             let target = started.task.item.assignee.id.as_deref().and_then(|id| {
-                host.live.current().persona(id).cloned().filter(|target| {
-                    host.services.contains_key(target)
-                        && host.roots.contains_key(target)
-                        && host.files.contains_key(target)
-                })
+                host.live
+                    .current()
+                    .persona(id)
+                    .cloned()
+                    .filter(|target| host.is_running(target))
             });
             match target {
                 Some(target) => {

@@ -13,7 +13,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::{HostState, problem};
-use crate::personas::Persona;
 use crate::telegram::{SetupError, TelegramRuntime};
 
 /// The places and a topic table fit well under this.
@@ -36,9 +35,8 @@ fn personas(state: &HostState) -> Vec<String> {
     let mut personas: Vec<String> = state
         .conversations
         .iter()
-        .flat_map(|conversations| conversations.host.services.keys())
-        .map(Persona::id)
-        .map(str::to_owned)
+        .flat_map(|conversations| conversations.host.services())
+        .map(|(persona, _)| persona.id().to_owned())
         .collect();
     personas.sort();
     personas

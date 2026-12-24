@@ -542,6 +542,16 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
+  it("says in one line which tools a change added and removed", async () => {
+    serve(conversationHost(engineHost({ paired: true }), { hold: true }))
+    await open("conversation/coordinator/c1")
+    expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
+    await act(async () => {
+      pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "tools_changed", ok: true, data: { added: ["mcp__searxng__search"], removed: ["write", "edit"] } }))
+    })
+    expect(await chat().findByText("Les outils de cette conversation ont changé. Ajouté : mcp__searxng__search. Retirés : write, edit.")).toBeTruthy()
+  })
+
   it("follows the count to the persona's rights in Personas, keeping the conversation in the history", async () => {
     // Personas' editor is tested on its own: here its definition read is refused, once the count is shown.
     let left = false

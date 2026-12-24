@@ -36,6 +36,7 @@ import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
 import { unsentIn, withUnsentImages, type UnsentReport } from "./unsent-images"
+import { toolsReports, withToolsChanged, type ToolsReport } from "./tools-changed"
 import { CHAT_WORDS_FR } from "./chat-words"
 import { LearnedLine, LearnedSheet, useLearned } from "./learned"
 
@@ -152,7 +153,7 @@ const CAPABILITIES = { images: true, files: true, previews: true, camera: true, 
 type Overlay = null | "models" | { palette: PalettePage }
 type SheetSide = null | "threads" | "context"
 
-/** The events after which the open conversation's offer may differ (besides an `mcp_tools` command result). */
+/** The events after which the open conversation's offer may differ (besides a command result about its tools). */
 const OFFER_KINDS = new Set(["session.start", "session.end", "model.changed", "session.agent_changed"])
 
 function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, docked, workflow, query, onQuery, folderQuestion, toSize, composer, stored, onWaitingChange }: ChatProps) {
@@ -199,14 +200,18 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   // The pictures the open conversation's model was not shown, told in the thread.
   const [unsent, setUnsent] = useState<UnsentReport[]>([])
   useLayoutEffect(() => setUnsent([]), [id])
+  // The changes of its tools, told in the thread.
+  const [changed, setChanged] = useState<ToolsReport[]>([])
+  useLayoutEffect(() => setChanged([]), [id])
   const onEnvelope = useCallback((envelope: Envelope) => {
     const payload = envelope.payload as { name?: unknown } | null
-    if (OFFER_KINDS.has(envelope.kind) || (envelope.kind === "command.result" && payload?.name === "mcp_tools")) setToolsRevision((n) => n + 1)
+    if (OFFER_KINDS.has(envelope.kind) || (envelope.kind === "command.result" && (payload?.name === "mcp_tools" || payload?.name === "tools_changed"))) setToolsRevision((n) => n + 1)
+    setChanged((all) => toolsReports(all, envelope))
     const report = unsentIn(envelope)
     if (report) setUnsent((all) => (all.some((r) => r.seq === report.seq) ? all : [...all, report]))
   }, [])
   const chat = useSessionChat(client, id, onCreated, { onEnvelope })
-  const thread = useMemo(() => placed(withUnsentImages(chat.view, unsent)), [chat.view, unsent])
+  const thread = useMemo(() => placed(withToolsChanged(withUnsentImages(chat.view, unsent), changed)), [chat.view, unsent, changed])
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)

@@ -259,7 +259,7 @@ fn admitted(
     persona: &Persona,
     tool: &str,
 ) -> Option<(String, String, AdmittedMcpTool)> {
-    let service = core.services.get(persona)?;
+    let service = core.service(persona)?;
     let tools = service.mcp_admitted_tools();
     let (server, name, _) = tools.into_iter().find(|(_, _, wire)| wire == tool)?;
     let admitted = service.admitted_mcp_tool(&server, &name)?;

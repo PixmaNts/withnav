@@ -53,12 +53,12 @@ fn reach(host: &HostCore, scope: &RuleScope) -> (&'static str, Option<String>, V
         canonical_path(path).map_or_else(|_| path_key(path), |path| path_key(&path))
     };
     let personas = host
-        .services
-        .keys()
+        .services()
+        .into_iter()
+        .map(|(persona, _)| persona)
         .filter(|persona| {
             let inside = |folder: &std::path::Path| {
-                host.files
-                    .get(*persona)
+                host.files(persona)
                     .is_some_and(|files| key(files.canonical_root()) == key(folder))
             };
             match scope {
@@ -237,7 +237,7 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
     };
     if let Some(conversations) = &state.conversations {
         // Every persona's service reads the same permission database.
-        if let Some(service) = conversations.host.services.values().next() {
+        if let Some((_, service)) = conversations.host.services().first() {
             view.rules = match rules(&conversations.host, service, &calls).await {
                 Ok(rules) => rules,
                 Err(error) => {
@@ -263,7 +263,8 @@ pub(super) async fn withdraw_rule(
     let Some(service) = state
         .conversations
         .as_ref()
-        .and_then(|conversations| conversations.host.services.values().next())
+        .and_then(|conversations| conversations.host.services().into_iter().next())
+        .map(|(_, service)| service)
     else {
         return no_conversations();
     };

@@ -1,6 +1,6 @@
 # Set up personas and their permissions
 
-Open **« Personas »** (personas) and choose the one to set up. After a change, click **« Enregistrer »** (save). Changes apply to **new conversations**. The page marks those that wait for a restart.
+Open **« Personas »** (personas) and choose the one to set up. After a change, click **« Enregistrer »** (save). What you save applies at once, in conversations already open too, from your next message. An answer under way ends with what it had; a permission you remove is refused at once. The conversation says in one line which tools changed.
 
 ## Change the role or the model
 
@@ -22,7 +22,7 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 | Prepare a persona for you | **« Introspection »** (introspection) | `persona_draft`, Coordinator only |
 | Give work to another persona | **« Délégation »** (delegation) | `persona_delegate`, Coordinator only |
 
-**Change settings by asking.** Write for example « ne me dérange plus après 22 h » (do not disturb me after 10 pm). The Coordinator prepares the change, and a sheet in the conversation shows each setting before and after. Nothing changes until you press **« Enregistrer »** (save). From Telegram, open this conversation on Bosco’s page to press. It cannot change the public address, Telegram, MCP servers, providers, models, the sign-in, secrets or permissions. In an installation made before version 0.14, give it this right first: in **« Personas »**, open **« Coordinator »**, unfold **« Droits (outils) »**, tick **« Réglages de Bosco »**, save, then start a new conversation.
+**Change settings by asking.** Write for example « ne me dérange plus après 22 h » (do not disturb me after 10 pm). The Coordinator prepares the change, and a sheet in the conversation shows each setting before and after. Nothing changes until you press **« Enregistrer »** (save). From Telegram, open this conversation on Bosco’s page to press. It cannot change the public address, Telegram, MCP servers, providers, models, the sign-in, secrets or permissions. In an installation made before version 0.14, give it this right first: in **« Personas »**, open **« Coordinator »**, unfold **« Droits (outils) »**, tick **« Réglages de Bosco »** and save.
 
 **Be careful with `bash`.** It runs commands with your user account. The persona’s folder does not confine it.
 
@@ -38,7 +38,7 @@ This information is for this persona only. What Bosco learns from your conversat
 
 ## Create, pause, delete
 
-- **« Créer un persona »** (create a persona): you need at least an identifier and a role. It appears at Bosco’s next start.
+- **« Créer un persona »** (create a persona): you need at least an identifier and a role. It is available at once.
 - **« Mettre en pause »** (pause): the persona starts nothing more and refuses your messages.
 - **« Supprimer ce persona »** (delete this persona): erases its conversations, memory and folder for good. The page shows the list before you confirm. The Coordinator cannot be deleted.
 
@@ -68,10 +68,7 @@ An **MCP server** is a program that brings tools, such as a web search or a mail
 2. Click **« Ajouter un serveur HTTP »** (add an HTTP server) or **« Ajouter une commande locale »** (add a local command).
 3. Fill in the form, then click **« Enregistrer »**.
 4. In **« Personas »**, tick its tools for a persona and save.
-5. Restart Bosco:
 
-   ```sh
-   systemctl --user restart bosco
-   ```
+There is nothing to restart: the persona has the tools at its next message. If Bosco cannot reach a server's new address, it says so and keeps the former connection.
 
 Next: [what Bosco remembers about you](memory.md).

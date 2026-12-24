@@ -1,6 +1,6 @@
 # Régler les personas et leurs droits
 
-Ouvrez « Personas » et choisissez celui à régler. Après une modification, cliquez sur « Enregistrer ». Les changements valent pour les **nouvelles conversations**. Ceux qui attendent un redémarrage sont signalés par la page.
+Ouvrez « Personas » et choisissez celui à régler. Après une modification, cliquez sur « Enregistrer ». Ce que vous enregistrez vaut aussitôt, y compris dans les conversations déjà ouvertes, à partir de votre prochain message. Une réponse en cours se termine avec ce qu’elle avait ; un droit retiré est refusé tout de suite. La conversation dit en une ligne quels outils ont changé.
 
 ## Changer le rôle ou le modèle
 
@@ -22,7 +22,7 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 | Vous préparer un persona | « Introspection » | `persona_draft`, Coordinateur seulement |
 | Confier un travail à un autre persona | « Délégation » | `persona_delegate`, Coordinateur seulement |
 
-**Changer les réglages en le demandant.** Écrivez par exemple « ne me dérange plus après 22 h ». Le Coordinateur prépare le changement, et une feuille montre dans la conversation chaque réglage avant et après. Rien ne change tant que vous n’appuyez pas sur « Enregistrer ». Depuis Telegram, ouvrez cette conversation sur la page de Bosco pour appuyer. Il ne peut pas changer l’adresse publique, Telegram, les serveurs MCP, les fournisseurs, les modèles, la connexion, les secrets ni les droits. Dans une installation faite avant la version 0.14, donnez-lui d’abord ce droit : dans « Personas », ouvrez « Coordinator », dépliez « Droits (outils) », cochez « Réglages de Bosco », enregistrez, puis commencez une nouvelle conversation.
+**Changer les réglages en le demandant.** Écrivez par exemple « ne me dérange plus après 22 h ». Le Coordinateur prépare le changement, et une feuille montre dans la conversation chaque réglage avant et après. Rien ne change tant que vous n’appuyez pas sur « Enregistrer ». Depuis Telegram, ouvrez cette conversation sur la page de Bosco pour appuyer. Il ne peut pas changer l’adresse publique, Telegram, les serveurs MCP, les fournisseurs, les modèles, la connexion, les secrets ni les droits. Dans une installation faite avant la version 0.14, donnez-lui d’abord ce droit : dans « Personas », ouvrez « Coordinator », dépliez « Droits (outils) », cochez « Réglages de Bosco » et enregistrez.
 
 **Attention à `bash`.** Il exécute des commandes avec votre compte utilisateur. Le dossier du persona ne l’enferme pas.
 
@@ -38,7 +38,7 @@ Cette information ne vaut que pour ce persona. Ce que Bosco apprend de vos conve
 
 ## Créer, suspendre, supprimer
 
-- « Créer un persona » : il faut au moins un identifiant et un rôle. Il apparaît au prochain démarrage de Bosco.
+- « Créer un persona » : il faut au moins un identifiant et un rôle. Il est disponible aussitôt.
 - « Mettre en pause » : le persona ne commence plus rien et refuse vos messages.
 - « Supprimer ce persona » : efface pour de bon ses conversations, sa mémoire et son dossier. La page montre la liste avant de confirmer. Le Coordinateur ne peut pas être supprimé.
 
@@ -68,10 +68,7 @@ Un **serveur MCP** est un programme qui apporte des outils, comme une recherche 
 2. Cliquez sur « Ajouter un serveur HTTP » ou « Ajouter une commande locale ».
 3. Remplissez le formulaire, puis cliquez sur « Enregistrer ».
 4. Dans « Personas », cochez ses outils pour un persona et enregistrez.
-5. Redémarrez Bosco :
 
-   ```sh
-   systemctl --user restart bosco
-   ```
+Il n’y a rien à redémarrer : le persona a les outils à son prochain message. Si Bosco ne joint pas la nouvelle adresse d’un serveur, il le dit et garde l’ancienne connexion.
 
 Suite : [ce que Bosco retient de vous](memory.md).

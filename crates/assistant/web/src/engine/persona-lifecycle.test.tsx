@@ -61,8 +61,8 @@ function host(opts: { personas?: Listed[]; changes?: unknown[]; override?: (c: C
       return json(200, { persona, paused: what === "pause", released_runs: what === "resume" ? 2 : 0 })
     }
     if (what === "restore") {
-      state.changes = [{ persona, builtin: true, state: "created" }]
-      return json(200, { persona, pending_restart: ["persona"] })
+      state.changes = (state.changes as { persona: string }[]).filter((x) => x.persona !== persona) as typeof state.changes
+      return json(200, { persona })
     }
     if (what === "deletion" && c.method === "DELETE") {
       state.changes = []
@@ -71,19 +71,19 @@ function host(opts: { personas?: Listed[]; changes?: unknown[]; override?: (c: C
     if (what === "deletion") {
       if (c.method === "GET") return json(200, deletionOf(persona))
       state.personas = state.personas.filter((p) => p.id !== persona)
-      state.changes = [{ persona, builtin: false, state: "pending_restart" }]
-      return json(202, { persona, state: "pending_restart", tasks: 2, grants: 0 })
+      state.changes = [{ persona, builtin: false, state: "failed" }]
+      return json(202, { persona, state: "failed", tasks: 2, grants: 0 })
     }
     if (what === "definition") {
       const name = state.names[persona] ?? listed?.name ?? null
       if (c.method === "GET") return listed ? json(200, viewOf(persona, { name })) : json(404, { code: "not_found" })
       const edit = c.body as { revision: string; name?: string | null }
       if (edit.revision === "new") {
-        state.changes = [{ persona, builtin: false, state: "created" }]
-        return json(201, { persona, file: "f", revision: "r", created: true, pending_restart: ["persona"] })
+        state.personas = [...state.personas, { id: persona }]
+        return json(201, { persona, file: "f", revision: "r", created: true })
       }
       if (edit.name !== undefined) { state.names[persona] = edit.name; listed!.name = edit.name ?? undefined }
-      return json(200, { ...viewOf(persona, { name: state.names[persona] }), applied: { now: ["name"], new_conversations: [], restart: [] } })
+      return json(200, { ...viewOf(persona, { name: state.names[persona] }), applied: { now: ["name"], next_message: [] } })
     }
     return json(404, { code: "not_found" })
   }))
@@ -106,7 +106,7 @@ beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () =>
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("Créer un persona", () => {
-  it("creates one from the blank template with every group listed and nothing granted, then says it waits for a restart", async () => {
+  it("creates one from the blank template with every group listed and nothing granted, then says it is created", async () => {
     host()
     await open("#personas/shopper")
     await click(screen.getByRole("link", { name: /Créer un persona/ }))
@@ -129,8 +129,8 @@ describe("Créer un persona", () => {
       revision: "new", name: "Jardinier", description: "Le potager", role: "Vous tenez le potager.", model: "mock/b", access: "read-only", root: "/home/o/potager",
       tools: GROUPS.map((g) => ({ group: g.id, whole: false, granted: [] })), mcp: [],
     }])
-    const waiting = screen.getByRole("region", { name: "Changements en attente" })
-    expect(waiting.textContent).toMatch(/jardin.*créé.*prochain démarrage/)
+    expect(within(form).getByRole("status").textContent).toBe("« jardin » est créé.")
+    expect(screen.queryByRole("region", { name: "Changements en attente" })).toBeNull()
   })
 
   it("copies another persona's role and rights, never its name, folder or a right only the Coordinator may hold", async () => {
@@ -218,7 +218,7 @@ describe("Supprimer un persona", () => {
     await settle()
     return section
   }
-  it("reads what is erased, asks for the typed id, then deletes and says the restart erases", async () => {
+  it("reads what is erased, asks for the typed id, then deletes and says what failed to be erased", async () => {
     host()
     await open("#personas/shopper")
     expect(sent("GET", /deletion$/)).toHaveLength(0)
@@ -227,7 +227,7 @@ describe("Supprimer un persona", () => {
     expect(section.textContent).toMatch(/1 fait retenu/)
     expect(section.textContent).toMatch(/\/home\/o\/\.assistant\/shopper/)
     expect(section.textContent).toMatch(/12 fichiers, 2,6 Mo/)
-    expect(section.textContent).toMatch(/fichiers qu’il y ajoute d’ici au redémarrage seront effacés aussi/)
+    expect(section.textContent).toContain("Le persona disparaît aussitôt, et ses données sont effacées.")
     expect(section.textContent).toMatch(/modèle que l’administration lui attribue/)
     expect(section.textContent).toMatch(/\/home\/o\/projet.*laissé en place/)
     expect(section.textContent).toMatch(/2 tâches ouvertes.*vous reviennent/)
@@ -240,7 +240,7 @@ describe("Supprimer un persona", () => {
     await click(button)
     expect(sent("POST", /deletion$/).map((c) => c.body)).toEqual([{ confirm: "shopper", folder: "/home/o/.assistant/shopper" }])
     await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Personas" })).queryByText("Shopper")).toBeNull())
-    expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).toMatch(/shopper.*supprimé.*effacés au prochain démarrage/)
+    expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).toMatch(/shopper.*supprimé, mais sa suppression n’est pas terminée/)
   })
   it("names what prevents it and what to do first, with no field to confirm", async () => {
     host({ override: (c) => c.method === "GET" && /deletion$/.test(c.path) ? { status: 200, body: deletionOf("shopper", { folder: null, kept: [], blockers: [
@@ -299,7 +299,7 @@ describe("Restaurer un persona fourni", () => {
     expect(within(waiting).getAllByRole("button")).toHaveLength(1)
     await click(within(waiting).getByRole("button", { name: /Rétablir Shopper/ }))
     expect(sent("POST", /shopper\/restore$/)).toHaveLength(1)
-    expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).toMatch(/shopper.*prochain démarrage/i)
+    expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).not.toMatch(/shopper/i)
   })
 })
 
@@ -312,7 +312,7 @@ describe("Ce qu’une suppression a laissé", () => {
     await click(within(waiting).getByRole("button", { name: "Garder Ops" }))
     expect(sent("DELETE", /personas\/ops\/deletion$/)).toHaveLength(1)
     expect(screen.queryByRole("region", { name: "Changements en attente" })).toBeNull()
-    expect(screen.getByRole("status").textContent).toMatch(/Ops.*prochain démarrage/)
+    expect(screen.getByRole("status").textContent).toMatch(/Ops est gardé\./)
   })
   it("lists each path left in place with its reason until it is read, a built-in one restorable still", async () => {
     const kept = [{ path: "/home/o/.assistant/shopper", code: "replaced", detail: "x" }, { path: "/home/o/.config/personas/shopper", code: "foreign", detail: "y" }]

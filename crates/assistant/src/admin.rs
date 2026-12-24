@@ -377,6 +377,17 @@ impl HostAdmin {
         }
     }
 
+    /// Every persona served now, with its conversation database.
+    fn served(&self) -> BTreeMap<String, PathBuf> {
+        self.core
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .map_or_else(
+                || self.conversations.clone(),
+                |core| conversation_databases(&core),
+            )
+    }
+
     fn lock_keys(&self) -> std::sync::MutexGuard<'_, ()> {
         self.keys
             .lock()
@@ -701,7 +712,7 @@ impl AdminEnvironment for HostAdmin {
             .map(|persona| (persona.persona, persona.model))
             .collect();
         let personas: Vec<(String, Option<String>)> = self
-            .conversations
+            .served()
             .keys()
             .map(|persona| (persona.clone(), named.get(persona).cloned()))
             .collect();
@@ -879,7 +890,13 @@ impl AdminEnvironment for HostAdmin {
     }
 
     fn persona_models(&self) -> Vec<PersonaModel> {
-        self.roster
+        let live = self
+            .core
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|core| core.live.current());
+        live.as_deref()
+            .unwrap_or(&self.roster)
             .personas()
             .filter_map(|persona: &Persona| {
                 let file = crate::personas::definition_file(&self.personas_dir, persona);
@@ -897,7 +914,7 @@ impl AdminEnvironment for HostAdmin {
         // Each persona's conversation database records the model a conversation is pinned to, so
         // counting is one read per persona, and a database that cannot be read counts as none
         // rather than blocking an administrative edit.
-        self.conversations
+        self.served()
             .values()
             .map(|path| count_pinned(path, alias))
             .sum()
@@ -1228,27 +1245,29 @@ impl crate::persona_host::PersonaHost {
     /// home's credential store, and each persona's conversation database.
     pub fn admin_environment(&self) -> std::sync::Arc<HostAdmin> {
         let core = self.core();
-        let conversations = core
-            .services
-            .keys()
-            .map(|persona| {
-                (
-                    persona.id().to_owned(),
-                    core.dirs
-                        .data_dir
-                        .join("personas")
-                        .join(format!("{}.db", persona.id())),
-                )
-            })
-            .collect();
+        let conversations = conversation_databases(core);
         let mut admin = HostAdmin::new(
             core.dirs.config_dir.clone(),
             core.dirs.models_path(),
             core.dirs.personas_dir.clone(),
-            (*core.started).clone(),
+            (*core.live.current()).clone(),
             conversations,
         );
         admin.core = Some(std::sync::Arc::downgrade(core));
         std::sync::Arc::new(admin)
     }
+}
+
+fn conversation_databases(core: &crate::persona_host::HostCore) -> BTreeMap<String, PathBuf> {
+    core.services()
+        .into_iter()
+        .map(|(persona, _)| {
+            let database = core
+                .dirs
+                .data_dir
+                .join("personas")
+                .join(format!("{}.db", persona.id()));
+            (persona.id().to_owned(), database)
+        })
+        .collect()
 }

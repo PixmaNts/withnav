@@ -11,7 +11,7 @@ use assistant::admin::HostAdmin;
 use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
-use assistant::personas::{CONVERSATIONAL, Persona, Roster, definition_file};
+use assistant::personas::{Persona, Roster, definition_file};
 use assistant::profile;
 use assistant::web::{Conversations, HostConfig, HostState, router};
 use assistant_engine::Engine;
@@ -406,6 +406,9 @@ use std::sync::Arc;
 
 #[path = "support/vault.rs"]
 mod vault_support;
+
+#[path = "host_persona_editor/live_changes.rs"]
+mod live_changes;
 
 #[path = "host_persona_editor/settings_tools.rs"]
 mod settings_tools;
@@ -1081,7 +1084,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
 //   model and tools, the earlier conversation keeps what it started with and its history, the
 //   Coordinator is untouched, and after a restart the edit is still the definition
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_saved_edit_reaches_the_next_conversation_without_a_restart() {
+async fn a_saved_edit_reaches_new_and_open_conversations_without_a_restart() {
     let host = Host::new().await;
     let earlier = host.create("budget").await;
     let coordinator = host.create("coordinator").await;
@@ -1106,7 +1109,7 @@ async fn a_saved_edit_reaches_the_next_conversation_without_a_restart() {
     let saved = json_body(saved).await;
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["description", "role", "model", "tools"], "restart": []})
+        json!({"next_message": ["description", "role", "model", "tools"]})
     );
     assert_eq!(saved["pending_restart"], json!([]));
     assert_eq!(saved["model"]["source"], "definition");
@@ -1131,12 +1134,14 @@ async fn a_saved_edit_reaches_the_next_conversation_without_a_restart() {
     assert_eq!(model, "other-model");
     assert_eq!(tools, ["ask", "grep", "read"]);
 
-    // The earlier conversation keeps its contract, model and tools, and its history.
+    // The earlier conversation has the new contract, model and tools from its next message, and
+    // keeps its history.
     let again = host.turn("budget", &earlier, "Et la suite ?").await;
     let (system, tools, model) = request_parts(&again);
-    assert!(system.contains("raisonner sur les budgets"), "{system}");
-    assert_eq!(model, "mock-model");
-    assert_eq!(tools, old_tools);
+    assert!(system.contains("au centime près"), "{system}");
+    assert!(!system.contains("raisonner sur les budgets"), "{system}");
+    assert_eq!(model, "other-model");
+    assert_eq!(tools, ["ask", "grep", "read"]);
     let history = again["messages"].to_string();
     assert!(history.contains("Bonjour"), "{history}");
 
@@ -1262,11 +1267,10 @@ async fn an_invalid_edit_changes_nothing() {
 
 // Given Budget's definition
 // When the owner grants the files group whole, moves the root and grants an MCP tool
-// Then the file says `groups: [files]` with no per-tool list for it, the tools apply to the
-//   next conversation, while the root and the MCP grant are reported as waiting for a
-//   restart, and do apply after it
+// Then the file says `groups: [files]` with no per-tool list for it, and all three are in effect
+//   at once, the server connected and the new folder made
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_and_mcp_wait_for_a_restart_and_say_so() {
+async fn tools_root_and_mcp_are_in_effect_once_saved() {
     let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
     let host = Host::declaring(Some(support::declaration(&mcp))).await;
     let view = host.definition().await;
@@ -1280,40 +1284,25 @@ async fn root_and_mcp_wait_for_a_restart_and_say_so() {
         .join("budget-notes");
     edit["root"] = json!(elsewhere);
     edit["mcp"] = json!([{"server": "searxng", "tools": ["searxng_web_search"]}]);
-    let saved = host.owner("PUT", BUDGET, &edit).await;
-    assert_eq!(saved.status(), StatusCode::OK);
-    let saved = json_body(saved).await;
+    let saved = host.save("budget", &edit).await;
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["tools"], "restart": ["mcp", "root"]})
+        json!({"next_message": ["tools", "mcp", "root"]})
     );
-    assert_eq!(saved["pending_restart"], json!(["mcp", "root"]));
-    assert!(
-        !elsewhere.exists(),
-        "a pending root is not created before the restart"
-    );
+    assert_eq!(saved["pending_restart"], json!([]));
+    assert!(elsewhere.is_dir());
+    assert_eq!(saved["root"]["running"], json!(elsewhere));
     let text =
         std::fs::read_to_string(definition_file(&host.dirs.personas_dir, Persona::Budget)).unwrap();
     assert!(text.contains("groups:\n  - \"files\"\n"), "{text}");
     assert!(!text.contains("\"read\": true"), "{text}");
-    let group = &saved["tools"][0];
-    assert_eq!(group["whole"], true);
+    assert_eq!(saved["tools"][0]["whole"], true);
     assert_eq!(
         saved["mcp"]["servers"],
-        json!([{"id": "searxng", "declared": true, "state": null,
+        json!([{"id": "searxng", "declared": true, "state": "ready",
                 "granted": ["searxng_web_search"], "whole": false,
                 "offered": ["searxng_images", "searxng_web_search"]}])
     );
-    assert_eq!(saved["root"]["running"], view["root"]["running"]);
-
-    let host = host.restart().await;
-    let reread = host.definition().await;
-    assert_eq!(reread["pending_restart"], json!([]));
-    assert_eq!(reread["root"]["running"], json!(elsewhere));
-    assert!(elsewhere.is_dir());
-    for persona in CONVERSATIONAL {
-        assert!(host.personas.service(persona).is_some());
-    }
     host.personas.close().await;
 }
 
@@ -1392,7 +1381,7 @@ async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
         assert_eq!(json_body(response).await["errors"][0]["path"], path);
     }
 
-    // A second tool by name, applied at the restart.
+    // A second tool by name, in effect once saved.
     let saved = host
         .save(
             "shopper",
@@ -1402,9 +1391,7 @@ async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
             ),
         )
         .await;
-    assert_eq!(saved["applied"]["restart"], json!(["mcp"]));
-    let host = host.restart().await;
-    ready(&host).await;
+    assert_eq!(saved["applied"]["next_message"], json!(["mcp"]));
     let (offered, calls) = host.mcp_turn("shopper", &wire(URL_READ), &mcp).await;
     assert_eq!(offered, [wire(support::SEARCH), wire(URL_READ)]);
     assert_eq!(calls, [URL_READ]);
@@ -1444,12 +1431,7 @@ async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
     unrelated["description"] = json!("Compares shopping choices, carefully");
     let saved = host.save("shopper", &unrelated).await;
     assert_eq!(saved["mcp"]["servers"][0]["whole"], true, "{saved}");
-    assert_eq!(
-        saved["applied"]["new_conversations"],
-        json!(["description"])
-    );
-    let host = host.restart().await;
-    ready(&host).await;
+    assert_eq!(saved["applied"]["next_message"], json!(["description"]));
     let (offered, calls) = host.mcp_turn("shopper", &wire(NEWS), &mcp).await;
     assert_eq!(
         offered,
@@ -1477,10 +1459,10 @@ async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
         assert!(calls.is_empty(), "{persona}: {calls:?}");
     }
 
-    // Removed: the next conversation can no longer call it, before the restart too.
+    // Removed: the next conversation can no longer call it.
     let view = host.definition_of("shopper").await;
     let saved = host.save("shopper", &with_mcp(&view, json!([]))).await;
-    assert_eq!(saved["applied"]["restart"], json!(["mcp"]));
+    assert_eq!(saved["applied"]["next_message"], json!(["mcp"]));
     let (offered, calls) = host.mcp_turn("shopper", &wire(support::SEARCH), &mcp).await;
     assert!(offered.is_empty(), "{offered:?}");
     assert!(calls.is_empty(), "{calls:?}");
@@ -1576,7 +1558,7 @@ async fn a_persona_granted_the_task_board_creates_and_reads_real_tasks() {
     let mut edit = edit_of(&view);
     set_group(&mut edit, "tasks", false, &["tasks_read", "task_create"]);
     let saved = host.save("shopper", &edit).await;
-    assert_eq!(saved["applied"]["new_conversations"], json!(["tools"]));
+    assert_eq!(saved["applied"]["next_message"], json!(["tools"]));
     let file = definition_file(&host.dirs.personas_dir, Persona::Shopper);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
@@ -1869,7 +1851,7 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
         .find(|p| p["id"] == "budget")
         .unwrap()
         .clone();
-    assert_eq!(budget["pending_restart"], json!(["mcp"]));
+    assert_eq!(budget["not_applied"], json!([]));
     let text = personas.to_string();
     assert!(
         !text.contains("raisonner sur les budgets") && !text.contains("role"),
@@ -1926,8 +1908,8 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
         .find(|t| t["name"] == support::SEARCH)
         .unwrap();
     assert_eq!(search["call_as"], support::SEARCH_WIRE);
-    // Budget's grant waits for a restart: granted, not callable yet.
-    assert_eq!(search["usable_by"], json!(["shopper"]));
+    // Budget's grant is in effect since it was saved.
+    assert_eq!(search["usable_by"], json!(["budget", "shopper"]));
     let sibling = searxng["tools"]
         .as_array()
         .unwrap()
@@ -1945,7 +1927,7 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
             .clone()
     };
     assert_eq!(connection("shopper"), "ready");
-    assert_eq!(connection("budget"), "not_connected_until_restart");
+    assert_eq!(connection("budget"), "ready");
     assert!(!servers.to_string().contains("http"), "{servers}");
 
     assert!(
@@ -2054,26 +2036,6 @@ async fn who_can_call_follows_the_running_services() {
     let server = host.searxng(&id).await;
     assert_eq!(
         usable_by(&server, support::SEARCH),
-        json!(["shopper"]),
-        "{server}"
-    );
-    assert_eq!(usable_by(&server, support::SIBLING), json!([]), "{server}");
-    let budget = grant_of(&server, "budget");
-    assert_eq!(budget["connection"], "not_connected_until_restart");
-    assert_eq!(budget["available_now"], json!([]));
-    let shopper = grant_of(&server, "shopper");
-    assert_eq!(
-        (shopper["tools"].as_str(), shopper["connection"].as_str()),
-        (Some("all"), Some("ready"))
-    );
-    assert_eq!(shopper["available_now"], json!([support::SEARCH]));
-
-    let host = host.restart().await;
-    host.ready().await;
-    let id = host.create("coordinator").await;
-    let server = host.searxng(&id).await;
-    assert_eq!(
-        usable_by(&server, support::SEARCH),
         json!(["budget", "shopper"]),
         "{server}"
     );
@@ -2083,6 +2045,11 @@ async fn who_can_call_follows_the_running_services() {
         "{server}"
     );
     assert_eq!(grant_of(&server, "budget")["connection"], "ready");
+    let shopper = grant_of(&server, "shopper");
+    assert_eq!(
+        (shopper["tools"].as_str(), shopper["connection"].as_str()),
+        (Some("all"), Some("ready"))
+    );
 
     let budget = host.definition().await;
     host.save("budget", &with_mcp(&budget, json!([]))).await;
@@ -2180,7 +2147,7 @@ async fn the_owner_tells_a_persona_what_to_remember() {
     );
 
     let saved = host.set_memory("budget", true).await;
-    assert_eq!(saved["applied"]["new_conversations"], json!(["memory"]));
+    assert_eq!(saved["applied"]["next_message"], json!(["memory"]));
     let text =
         std::fs::read_to_string(definition_file(&host.dirs.personas_dir, Persona::Budget)).unwrap();
     assert!(text.contains("memory: true"), "{text}");
@@ -2320,7 +2287,7 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
     assert_eq!(saved["pending_restart"], json!([]));
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["auto_tasks"], "restart": []}),
+        json!({"next_message": ["auto_tasks"]}),
         "{saved}"
     );
     let on = String::from_utf8(baseline.clone())
@@ -2340,7 +2307,7 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
     assert_eq!(saved["pending_restart"], json!([]));
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["auto_tasks"], "restart": []}),
+        json!({"next_message": ["auto_tasks"]}),
         "{saved}"
     );
     assert_eq!(std::fs::read(&file).unwrap(), baseline);
@@ -2385,7 +2352,7 @@ async fn the_owner_sets_and_clears_per_persona_automatic_task_limits() {
     assert_eq!(saved["auto_tasks_per_hour"], Value::Null, "{saved}");
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["auto_tasks_concurrent"], "restart": []}),
+        json!({"next_message": ["auto_tasks_concurrent"]}),
         "{saved}"
     );
     let text = std::fs::read_to_string(&file).unwrap();
@@ -2401,7 +2368,7 @@ async fn the_owner_sets_and_clears_per_persona_automatic_task_limits() {
     assert_eq!(saved["auto_tasks_per_hour"], json!(3), "{saved}");
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["auto_tasks_per_hour"], "restart": []}),
+        json!({"next_message": ["auto_tasks_per_hour"]}),
         "{saved}"
     );
     let text = std::fs::read_to_string(&file).unwrap();
@@ -2418,7 +2385,7 @@ async fn the_owner_sets_and_clears_per_persona_automatic_task_limits() {
     assert_eq!(saved["auto_tasks_per_hour"], Value::Null, "{saved}");
     assert_eq!(
         saved["applied"],
-        json!({"new_conversations": ["auto_tasks_concurrent", "auto_tasks_per_hour"], "restart": []}),
+        json!({"next_message": ["auto_tasks_concurrent", "auto_tasks_per_hour"]}),
         "{saved}"
     );
     assert_eq!(std::fs::read(&file).unwrap(), baseline);
@@ -2759,7 +2726,7 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
         draft["save"]["path"],
         "/api/v1/personas/bibliothecaire/definition"
     );
-    assert!(draft["applies"].as_str().unwrap().contains("next start"));
+    assert_eq!(draft["applies"], "at once");
     let new_body = draft["save"]["body"].clone();
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
 
@@ -2842,13 +2809,7 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
     let created = host.owner("PUT", path, &new_body).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let created = json_body(created).await;
-    assert_eq!(
-        (
-            created["created"].as_bool(),
-            created["pending_restart"].clone()
-        ),
-        (Some(true), json!(["persona"]))
-    );
+    assert_eq!(created["created"], true);
     assert!(host.dirs.personas_dir.join("bibliothecaire.md").is_file());
     let again = host.owner("PUT", path, &new_body).await;
     assert_eq!(again.status(), StatusCode::CONFLICT);
@@ -2992,7 +2953,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
     assert!(outside(&requests[0]).is_empty());
 
     let saved = host.grant_outside().await;
-    assert_eq!(saved["applied"]["new_conversations"], json!(["tools"]));
+    assert_eq!(saved["applied"]["next_message"], json!(["tools"]));
     let root = host.dirs.persona_roots.join("budget");
 
     let id = host.create("budget").await;
@@ -3862,7 +3823,7 @@ async fn a_mission_whose_conversation_does_not_open_in_time_fails_and_closes_the
     barrier.reached.notified().await;
     let sessions = service
         .history()
-        .workspace_session_ids(host.personas.workspace(Persona::Shopper))
+        .workspace_session_ids(&host.personas.workspace(Persona::Shopper))
         .await
         .unwrap();
     assert_eq!(sessions.len(), 1, "{sessions:?}");
@@ -8819,7 +8780,7 @@ impl Host {
 //   granted the whole server, and a persona created since waits for the next start with it
 // When the owner disables or removes the server, by every route that can
 // Then each is refused naming the three personas, with the file unchanged; a persona whose grant
-//   was removed is still named while its running service holds it; confirmed, the change is
+//   was removed is no longer named; confirmed, the change is
 //   written, and disabling a server already disabled asks nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withdrawing_an_mcp_server_names_the_personas_using_it() {
@@ -8856,11 +8817,7 @@ async fn withdrawing_an_mcp_server_names_the_personas_using_it() {
             .collect();
         assert_eq!(
             named,
-            [
-                ("persona", "budget"),
-                ("persona", "nouvelle"),
-                ("persona", "shopper")
-            ],
+            [("persona", "budget"), ("persona", "nouvelle")],
             "{method} {body}"
         );
         assert_eq!(std::fs::read(&file).unwrap(), before, "{method} {body}");

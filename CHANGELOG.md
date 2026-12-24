@@ -8,6 +8,16 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: what you change in the page is in effect without a restart, in the conversations already
+  open too, from their next message: an MCP server added, changed, switched off or removed, a secret
+  it names, a persona's rights, folder, role and model, a persona created, brought back or deleted. A
+  turn under way ends with what it had; a permission you remove is refused at once. The conversation
+  says in one line which tools changed. A server that does not answer keeps its former connection.
+- Bosco: « Redémarrer Bosco » for what still needs it (public address, trusted proxies, Telegram,
+  Réglages): it says which turns are under way, waits or restarts anyway, and the page comes back.
+- Bosco: reading its own personas, models, MCP servers and missions no longer asks for a
+  permission. A written `deny` still refuses it.
+
 - Bosco: an extension may send a request of its own from a button, to an address its card names
   (`[reach] act`). The same question shows the method, the whole address, the content and which secret
   goes; one request per press, never sent again, no redirection followed.

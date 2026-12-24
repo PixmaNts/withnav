@@ -21,6 +21,8 @@ La page se relit toutes les 30 secondes. Le bouton « Actualiser » le fait to
 
 Sur un écran large, cliquez sur « Chat à côté ». La conversation reste ouverte à côté des autres écrans. « Plein écran » l’agrandit. Faites glisser son bord pour changer sa largeur ; double-cliquez dessus pour retrouver la largeur habituelle. Quand le chat est assez large, le bouton à gauche de son titre masque ou affiche les personas et les conversations.
 
+Sur la page « Conversation », le chat à côté reste à droite : vous menez deux conversations à la fois, chacune avec son persona, son modèle, son message en cours et ses pièces jointes. Ce n’est jamais deux fois la même : si vous ouvrez à gauche celle qui est à côté, les deux échangent leur place et rien de ce que vous avez écrit n’est perdu. La liste des conversations et « En attente de vous » suivent la conversation de gauche. Quand l’écran est trop étroit pour les deux, une seule est affichée et un bouton mène à l’autre.
+
 ## Changer l’apparence
 
 Le bouton du thème, en forme de palette, règle les couleurs, le mode clair ou sombre, la place de la barre de navigation et celle de la barre des applications (colonne à gauche, ou en haut). Ces choix restent dans ce navigateur.

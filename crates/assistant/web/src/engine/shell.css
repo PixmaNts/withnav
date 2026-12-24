@@ -123,6 +123,25 @@
     grid-template-areas: "dock main nav";
   }
 }
+/* Two chats on the Conversation screen: neither narrower than 26 rem. Their places change without moving them in the
+   document, so the keyboard follows what is on screen where the browser can. */
+.wn-shell[data-two] {
+  --dock: clamp(416px, var(--dock-w), calc(100vw - 416px - var(--apps-w)));
+  reading-flow: grid-rows;
+}
+.wn-shell[data-two]:is([data-nav="left"], [data-nav="right"]) { --dock: clamp(416px, var(--dock-w), calc(100vw - 416px - var(--side-w) - var(--apps-w))); }
+.wn-shell[data-two][data-nav="right"][data-dock="on"] {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) var(--dock) var(--side-w);
+  grid-template-areas: "main dock nav";
+}
+/* A chat kept out of sight keeps its box, so that its thread stays where it was scrolled. */
+.wn-shell > .wn-away {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  visibility: hidden;
+  pointer-events: none;
+}
 /* The edge between the screen and the docked chat: dragged, or moved with the arrow keys. */
 .wn-dock { position: relative; }
 .wn-dock-edge {
@@ -134,7 +153,7 @@
   cursor: col-resize;
   touch-action: none;
 }
-[data-nav="right"] .wn-dock-edge { inset-inline: auto 0; }
+[data-nav="right"]:not([data-two]) .wn-dock-edge { inset-inline: auto 0; }
 .wn-dock-edge::after {
   content: "";
   position: absolute;
@@ -144,7 +163,7 @@
   background: var(--primary);
   opacity: 0;
 }
-[data-nav="right"] .wn-dock-edge::after { inset-inline: auto 0; }
+[data-nav="right"]:not([data-two]) .wn-dock-edge::after { inset-inline: auto 0; }
 .wn-dock-edge:is(:hover, :focus-visible, [data-dragging])::after { opacity: 1; }
 .wn-dock-edge:focus-visible { outline: none; }
 /* While authentication is off, its notice stays above the frame, or above the page that takes the frame's place. */

@@ -362,6 +362,15 @@ export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthori
 export const personaModels = (persona: string, onUnauthorized: () => void) =>
   request<{ models?: { name: string; gateway?: string; provider_group?: string; disabled_reason?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
 
+// The host receives few uploads at once, for every page and persona together: this page sends one at a time, whichever
+// of its chats asks.
+let lastUpload: Promise<unknown> = Promise.resolve()
+const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
+  const mine = lastUpload.then(work, work)
+  lastUpload = mine.catch(() => {})
+  return mine
+}
+
 /**
  * The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. `confirmFolder`
  * asks the owner before a file of a conversation is written in a folder that is not the assistant's own; without it none
@@ -376,14 +385,6 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     if (model !== null) onModelToSize(model)
     throw e
   })
-
-  // The host receives few uploads at once, for every page and persona together: this page sends one at a time.
-  let last: Promise<unknown> = Promise.resolve()
-  const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
-    const mine = last.then(work, work)
-    last = mine.catch(() => {})
-    return mine
-  }
 
   return {
     scope: `assistant:${persona}`,

@@ -1631,12 +1631,15 @@ async fn a_deletion_cut_short_is_finished_at_the_next_start() {
                 if history_back {
                     // The last connection to close takes the journal away with it.
                     let journal = history.with_file_name("budget.db-wal");
-                    for _ in 0..200 {
-                        if !journal.exists() {
-                            break;
+                    // In place: slept on its worker, the task that closes it could wait behind this one.
+                    tokio::task::block_in_place(|| {
+                        for _ in 0..200 {
+                            if !journal.exists() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
                         }
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
+                    });
                     assert!(!journal.exists(), "the history is still open");
                     std::fs::copy(&copy, &history).unwrap();
                 }

@@ -480,8 +480,20 @@ pub(super) fn render(record: CardRecord) -> CardItem {
     item.change = change.and_then(|change| change_view(&item, change));
     if matches!(item.subject, CardSubject::Step { .. }) {
         item.display = item.request.get("context").map(display::of_data);
+        if let Some(list) = chosen_from(&item.request) {
+            item.display.get_or_insert_default().blocks.push(list);
+        }
     }
     item
+}
+
+/// The list a question has the owner pick from, as frozen with its card.
+fn chosen_from(request: &Value) -> Option<assistant_api::display::Block> {
+    let shown = request.pointer("/choose/shown")?;
+    serde_json::from_value(
+        serde_json::json!({"type": "list", "numbered": true, "exact": true, "items": shown}),
+    )
+    .ok()
 }
 
 fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {

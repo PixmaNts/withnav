@@ -1,6 +1,7 @@
 //! Worker decisions.
 
 pub(crate) mod checkpoint;
+pub(crate) mod choose;
 pub(crate) mod drive;
 pub mod failure_streak;
 pub mod retry;

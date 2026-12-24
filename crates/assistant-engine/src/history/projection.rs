@@ -12,6 +12,8 @@ pub struct NodeHistory {
     pub decision: Option<String>,
     /// The stable code of the failure that ended the run at this node, if it is the failing one.
     pub failure: Option<String>,
+    /// This question had an empty list to choose from, so it was never asked.
+    pub nothing_found: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -53,6 +55,7 @@ mod tests {
             usage: None,
             decision: None,
             failure: None,
+            nothing_found: false,
         }];
         let result = project(RunState::Failed, nodes.clone(), 1);
         assert_eq!(
@@ -74,6 +77,7 @@ mod tests {
             usage: None,
             decision: None,
             failure: None,
+            nothing_found: false,
         });
         let result = project(RunState::Running, nodes, 2);
         assert_eq!(result.nodes.len(), 2);
@@ -89,6 +93,7 @@ mod tests {
                 usage: None,
                 decision: None,
                 failure: None,
+                nothing_found: false,
             }],
             0,
         );

@@ -72,6 +72,8 @@ function abilities(change: CardChange): Ability[] {
     const decision = models.get(id)
     if (decision) add(`decide:${decision.model}`, SparkleIcon, `Pose une question à un modèle (${decision.model}).`)
     if ("transform" in step) add("transform", CalculatorIcon, "Fait un calcul, sans fichier ni réseau.")
+    const choose = objectValue(ask?.choose)
+    if (choose) add(`ask:${id}`, HandPointingIcon, `S’arrête pour vous faire choisir un élément, ou aucun, dans « ${String(choose.from).split(".").pop()} » (20 au plus). « Aucun », une carte expirée ou une liste vide suivent le chemin « aucun »${Array.isArray(ask!.on_refused) && ask!.on_refused.length ? "" : ", qui ne fait rien"}.${ask!.urgent === true ? " Une question urgente n’attend pas la fin des heures calmes." : ""}`)
     if (ask && Array.isArray(ask.options)) add(`ask:${id}`, HandPointingIcon, `S’arrête pour vous demander de choisir : ${list(ask.options.map(String), "ou")}. Refuser ou laisser la carte expirer suit le chemin du refus${Array.isArray(ask.on_refused) && ask.on_refused.length ? "" : ", qui ne fait rien"}.${ask.urgent === true ? " Une question urgente n’attend pas la fin des heures calmes." : ""}`)
     const create = objectValue(task?.create)
     if (create) {

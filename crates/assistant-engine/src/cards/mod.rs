@@ -132,7 +132,13 @@ pub(crate) fn validate(card: &NewCard) -> Result<(), &'static str> {
     if card.id.is_empty() || card.request_id.is_empty() {
         return Err("card and request ids must not be empty");
     }
-    if options.is_empty() || options.len() > MAX_OPTIONS {
+    // A list to choose from offers one option per item.
+    let most = if card.request.get("choose").is_some() {
+        crate::workers::choose::MAX_ITEMS
+    } else {
+        MAX_OPTIONS
+    };
+    if options.is_empty() || options.len() > most {
         return Err("a card has one to four options");
     }
     if options.iter().any(String::is_empty)

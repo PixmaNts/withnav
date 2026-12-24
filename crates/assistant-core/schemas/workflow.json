@@ -327,10 +327,20 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "ask": {
-          "type": "object", "additionalProperties": false, "required": ["context", "options", "on_answer", "on_refused"],
+          "type": "object", "additionalProperties": false, "required": ["context", "on_answer", "on_refused"],
           "properties": {
             "context": { "type": "string" },
             "options": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "choose": {
+              "type": "object", "additionalProperties": false, "required": ["from", "title"],
+              "properties": {
+                "from": { "type": "string", "minLength": 1 },
+                "title": { "type": "string", "minLength": 1 },
+                "text": { "type": "string", "minLength": 1 },
+                "value": { "type": "string", "minLength": 1 },
+                "url": { "type": "string", "minLength": 1 }
+              }
+            },
             "urgent": { "type": "boolean" },
             "on_answer": { "type": "object", "additionalProperties": { "$ref": "#/$defs/block" } },
             "on_refused": { "$ref": "#/$defs/block" }

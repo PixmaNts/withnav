@@ -85,6 +85,30 @@ export function words(text: string): string {
   return text
 }
 
+/** `value` with every digit it holds (`exact_number` in `words.rs`): two offers must never read alike. */
+export function exactNumber(value: number): string {
+  const [mantissa, exponent] = String(Math.abs(value)).split("e")
+  let text = mantissa
+  // A browser writes a very small number with an exponent.
+  if (exponent) text = `0.${"0".repeat(-Number(exponent) - 1)}${mantissa.replace(".", "")}`
+  const [whole, part] = text.split(".")
+  return `${value < 0 ? "-" : ""}${Math.abs(value) >= 10_000 ? whole.replace(/\B(?=(\d{3})+$)/g, THIN) : whole}${part ? `,${part}` : ""}`
+}
+
+/** `words`, an instant keeping its seconds and their fraction, and its offset in the hour a clock goes through twice. */
+export function exactWords(text: string): string {
+  const said = words(text), written = INSTANT.exec(text)
+  if (!written || said === text) return said
+  const at = new Date(text).getTime(), timeZone = ownerZone()
+  const clock = (ms: number) => new Date(ms).toLocaleString("fr-FR", { timeZone, day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+  const seconds = new Date(at).toLocaleString("fr-FR", { timeZone, second: "2-digit" }).padStart(2, "0")
+  const fraction = (written[3] ?? "").slice(1).replace(/0+$/, "")
+  const precise = seconds !== "00" || fraction ? `${said}:${seconds}${fraction ? `,${fraction}` : ""}` : said
+  if (![-3_600_000, 3_600_000].some((hour) => clock(at + hour) === clock(at))) return precise
+  const offset = new Intl.DateTimeFormat("fr-FR", { timeZone, timeZoneName: "longOffset" }).formatToParts(at).find((p) => p.type === "timeZoneName")
+  return `${precise} (${offset?.value ?? ""})`
+}
+
 const TOOLS: Record<string, string> = {
   tasks_read: "vos tâches", workflows_read: "vos workflows", runs_read: "les passages de vos workflows", cards_read: "vos cartes",
   timers_read: "vos rappels", missions_read: "vos missions", read: "vos fichiers", grep: "vos fichiers", glob: "vos fichiers", fetch: "le web",

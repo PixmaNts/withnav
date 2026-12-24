@@ -2460,6 +2460,38 @@ fn test_cases_cover_ask_call_tasks_and_invalid_events() {
     assert_eq!(report.cases[6].mismatches[0].code, "event");
 }
 
+// Given a proposal whose owner picks one item of a computed list
+// When its cases give a number of the list, `null`, a number outside it, or a word
+// Then the first two run their arm and the others fail as fixture_invalid at that step
+#[test]
+fn test_cases_pick_an_item_by_its_number() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&crate::engine::runs::tests::choose::choose_workflow());
+    let cars = json!({"cars": [{"name": "A", "price": 1, "seller": "x"}, {"name": "B", "price": 2, "seller": "y"}]});
+    let case = |answer: Value, expect: Value| {
+        test_case("c", json!({"tri": cars.clone(), "which": answer}), expect)
+    };
+    let report = home.test_cases(
+        &card,
+        &[
+            case(json!(2), json!({"outputs": {"chosen": "y", "price": 2}})),
+            case(Value::Null, json!({"outputs": {"chosen": "aucune"}})),
+            case(json!(3), json!({})),
+            case(json!("1"), json!({})),
+            case(json!(0), json!({})),
+        ],
+    );
+    let verdicts: Vec<_> = report.cases.iter().map(|case| case.verdict).collect();
+    use TestVerdict::{Fail, Pass};
+    assert_eq!(verdicts, [Pass, Pass, Fail, Fail, Fail], "{report:#?}");
+    for case in &report.cases[2..] {
+        assert_eq!(case.mismatches[0].code, "fixture_invalid", "{case:#?}");
+        assert_eq!(case.mismatches[0].path, "fixtures/which");
+    }
+}
+
 // Given a pending modification of an active workflow
 // When its cases run, and when too many, none, an answered card or a missing card is named
 // Then the modification is tested on its proposed version, and the others are refused
@@ -2727,4 +2759,45 @@ fn simulation_passes_over_the_events_the_retention_purge_erased() {
         home.replay(&card, 10),
         ReplayOutcome::NoHistory { .. }
     ));
+}
+
+// Given a modification that offers the tasks a loop over the note's items just made
+// When it is replayed over a note with no item, and over one with an item
+// Then an empty list goes on through « aucun » as the real run would, and only a list asks
+#[test]
+fn simulation_replay_of_a_list_to_choose_from_asks_only_when_it_has_items() {
+    for (items, asked) in [(vec![], false), (vec!["a".to_owned()], true)] {
+        let home = home();
+        home.install_note();
+        home.activate(&note_echo("matin"));
+        home.run_note_items("matin", "R-1", "liste", Some(items));
+        let candidate = note_workflow(
+            "matin",
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "guard", "if": "is_set(event.payload.items)",
+                "then": [
+                    {"id": "each", "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": [
+                        {"id": "made", "task": {"create": {"assignee": "owner", "title": "item", "category": "notes", "data": {}}}}
+                    ]}},
+                    {"id": "which", "ask": {"context": "'?'", "choose": {"from": "made", "title": "task_id"},
+                        "on_answer": {"chosen": [{"id": "taken", "output": {"ok": "True"}}]},
+                        "on_refused": [{"id": "none_taken", "output": {"ok": "False"}}]}}
+                ],
+                "else": [{"id": "no_items", "output": {"ok": "False"}}]}]),
+        );
+        let card = home.proposed(&candidate);
+        let report = preview(home.replay(&card, 10));
+        let expected = if asked {
+            ReplayEventOutcome::WouldAsk {
+                step_id: "which".into(),
+                options: vec!["un élément de la liste".into(), "aucun".into()],
+            }
+        } else {
+            ReplayEventOutcome::Completed
+        };
+        assert_eq!(report.events[0].outcome, expected);
+        if !asked {
+            assert_eq!(report.events[0].outputs.len(), 1, "{report:#?}");
+        }
+    }
 }

@@ -972,7 +972,7 @@ export function stepFailureWords(code: string | undefined) {
   if (code === "agent_output_limit") return "Limite de jetons de sortie atteinte"
   if (code === "agent_result_mismatch") return "Réponse non conforme au schéma déclaré"
   if (code === "effect_unknown") return "Effet de l’appel inconnu ; aucun nouvel essai automatique"
-  const words: Record<string, string> = { tool_text_too_long: "Texte de l’outil plus long que la limite de l’étape", tool_text_missing: "L’outil a répondu sans texte", transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré", task_not_found: "Tâche introuvable", task_ambiguous: "Plusieurs tâches correspondent", task_transition_refused: "Transition refusée par le tableau", task_revision_changed: "La tâche a changé depuis sa lecture" }
+  const words: Record<string, string> = { tool_text_too_long: "Texte de l’outil plus long que la limite de l’étape", tool_text_missing: "L’outil a répondu sans texte", transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré", task_not_found: "Tâche introuvable", task_ambiguous: "Plusieurs tâches correspondent", task_transition_refused: "Transition refusée par le tableau", task_revision_changed: "La tâche a changé depuis sa lecture", choose_too_many: "La liste dépasse 20 éléments : rien n’a été demandé", choose_no_title: "Un élément de la liste n’a pas de titre : rien n’a été demandé", choose_too_large: "La liste est trop volumineuse : rien n’a été demandé", choose_unshowable: "Un élément de la liste ne peut pas être affiché en entier (texte trop long ou lien invalide) : rien n’a été demandé" }
   return code ? words[code] ?? code : "Échec de l’étape"
 }
 /** The historical name kept for the first callers of the failure vocabulary. */
@@ -1045,7 +1045,7 @@ export function seenSteps(definition: string): { steps: SeenStepSpec[] } | null 
   return { steps }
 }
 
-export type AskStepSpec = { step: string; context: string; options: string[]; urgent: boolean }
+export type AskStepSpec = { step: string; context: string; options: string[]; /** The list he picks one item of, in place of options. */ from?: string; urgent: boolean }
 
 /**
  * The workflow's `ask` steps at any depth; null when the text is not a definition or an ask step is not in the
@@ -1059,6 +1059,14 @@ export function askSteps(definition: string): { asks: AskStepSpec[] } | null {
   for (const step of allSteps(parsed.steps)) {
     if (!isObject(step) || !("ask" in step)) continue
     const ask = step.ask
+    if (isObject(ask) && "choose" in ask) {
+      const choose = ask.choose
+      if (typeof step.id !== "string" || !step.id || typeof ask.context !== "string" || "options" in ask
+        || !isObject(choose) || typeof choose.from !== "string" || typeof choose.title !== "string"
+        || !isObject(ask.on_answer) || !Array.isArray(ask.on_answer.chosen) || !Array.isArray(ask.on_refused)) return null
+      asks.push({ step: step.id, context: ask.context, options: [], from: choose.from, urgent: ask.urgent === true })
+      continue
+    }
     if (!isObject(ask) || typeof step.id !== "string" || !step.id || typeof ask.context !== "string"
       || !Array.isArray(ask.options) || ask.options.length < 1 || ask.options.length > 4
       || !ask.options.every((option): option is string => typeof option === "string" && option.trim().length > 0)
@@ -1448,7 +1456,7 @@ export type RunItem = {
 export type RunDetail = RunItem & {
   /** The step this run was refused at because the owner had withdrawn the right it needed. */
   right_withdrawn?: string
-  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string }[]
+  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string; /** The list this question had to choose from was empty: it was never asked. */ nothing_found?: boolean }[]
   truncated: boolean
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
   effects: { node_id: string; iteration: number; attempt: number; class: string; state: string
@@ -1521,7 +1529,7 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
         input_tokens: typeof s.usage.input_tokens === "number" && Number.isFinite(s.usage.input_tokens) ? s.usage.input_tokens : undefined,
         output_tokens: typeof s.usage.output_tokens === "number" && Number.isFinite(s.usage.output_tokens) ? s.usage.output_tokens : undefined,
       } : undefined,
-      decision: str(s.decision), failure: str(s.failure) })),
+      decision: str(s.decision), failure: str(s.failure), nothing_found: s.nothing_found === true || undefined })),
     truncated: v.truncated === true, right_withdrawn: str(v.right_withdrawn),
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
     effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "", text_truncated: e.text_truncated === true || undefined, needed_rule: str(e.needed_rule) })),

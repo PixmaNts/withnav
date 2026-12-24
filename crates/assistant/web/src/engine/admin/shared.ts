@@ -174,6 +174,7 @@ export const MIN_CONTEXT = 8192
 export function testFailureFr({ reason, status }: Pick<AdminConnectionTest, "reason" | "status">, key: "sent" | "field" | "none"): string {
   if (reason === "no_key") return "Aucune clé n’est enregistrée pour ce fournisseur. Ajoutez-la, puis retestez."
   if (reason === "unusable") return "Cette connexion n’est pas utilisable. Vérifiez l’adresse."
+  if (reason === "too_large") return "La liste de modèles de ce serveur est trop grande pour Bosco (plus de 16 Mo). L’adresse est bonne : réduisez cette liste sur le serveur, puis retestez."
   if (reason === "not_a_list") return "La réponse n’est pas une liste de modèles. Vérifiez l’adresse : elle finit souvent par /v1."
   if (status === 401 || status === 403) {
     return key === "sent" ? `Clé refusée (${status}). Vérifiez-la, sans espace autour, puis retestez.`

@@ -536,16 +536,35 @@ async fn a_failure_with_nothing_cached_has_no_values() {
     assert!(d.limits.is_none() && !d.stale && d.error.is_some());
 }
 
+// A router in front of many providers answered 2,678 models in 2,000,981 bytes on 2026-12-24: a
+// bound of 2 MB kept its owner from connecting it at all.
+#[tokio::test]
+async fn the_list_of_a_large_router_is_read_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let filler = "x".repeat(700);
+    let others: String = (0..4_000)
+        .map(|n| format!(r#"{{"id":"maker/a-rather-long-model-name-{n}","context_length":128000,"about":"{filler}"}},"#))
+        .collect();
+    let body = format!(r#"{{"data":[{others}{{"id":"{OPUS}","context_length":5000}}]}}"#);
+    assert!(body.len() > 2_500_000);
+    let server = serve(&body).await;
+    let url = format!("{}/v1", server.uri());
+    let catalog = ModelCatalog::new(Some(dir.path().to_path_buf()));
+    let found = lookup(&catalog, &url, OPUS).await;
+    assert!(found.error.is_none(), "{:?}", found.error);
+    assert_eq!(found.limits.unwrap().context_length, Some(5000));
+}
+
 #[tokio::test]
 async fn an_oversized_body_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let padding = "x".repeat(2_100_000);
+    let padding = "x".repeat(16_100_000);
     let body = format!(r#"{{"data":[{{"id":"{OPUS}","context_length":5,"note":"{padding}"}}]}}"#);
     let server = serve(&body).await;
     let catalog = ModelCatalog::new(Some(dir.path().to_path_buf()));
     let d = lookup(&catalog, &format!("{}/v1", server.uri()), OPUS).await;
     assert!(d.limits.is_none());
-    assert!(d.error.unwrap().contains("exceeds 2 MB"));
+    assert!(d.error.unwrap().contains("exceeds 16 MB"));
 }
 
 #[tokio::test]

@@ -405,34 +405,38 @@ fn validate(
     errors
 }
 
-/// The first step of `definition`, or of a workflow it reaches, that would hand what a persona
-/// restricted to `only` reads to another model: a `decide` step on another one, or a step of a
-/// persona whose model is another one. `of` names the restricted persona.
-pub(crate) fn other_reader(
+/// Every step of `definition`, and of the workflows it reaches, that hands data to a model, as
+/// seen from the persona `of`: a `decide` step's model, and the model of another persona whose
+/// step or task it is. Answers `(workflow, step, model)`.
+pub(crate) fn hands(
     definition: &Value,
     of: &str,
-    only: &str,
     callees: &std::collections::BTreeMap<String, Value>,
     model_of: &dyn Fn(&str) -> Option<String>,
-) -> Option<(String, String)> {
+) -> Vec<(String, String, String)> {
     let mut reached = vec![definition];
     let mut seen = std::collections::BTreeSet::new();
+    let mut found = Vec::new();
     while let Some(workflow) = reached.pop() {
         let persona = workflow["persona"].as_str().unwrap_or_default();
         for step in definitions::blocks::all(&workflow["steps"]) {
-            let at = || step["id"].as_str().unwrap_or_default().to_owned();
+            let mut hand = |model: String| {
+                found.push((
+                    workflow["id"].as_str().unwrap_or_default().to_owned(),
+                    step["id"].as_str().unwrap_or_default().to_owned(),
+                    model,
+                ));
+            };
             if step.get("decide").is_some()
                 && let Some(model) = step["model"].as_str()
-                && model != only
             {
-                return Some((at(), model.to_owned()));
+                hand(model.to_owned());
             }
             if step.get("agent").is_some()
                 && persona != of
                 && let Some(model) = model_of(persona)
-                && model != only
             {
-                return Some((at(), model));
+                hand(model);
             }
             // A task made for another persona is read by that persona's model.
             if let Some(assignee) = step
@@ -441,9 +445,8 @@ pub(crate) fn other_reader(
                 .and_then(|assignee| assignee.strip_prefix("persona:"))
                 && assignee != of
                 && let Some(model) = model_of(assignee)
-                && model != only
             {
-                return Some((at(), model));
+                hand(model);
             }
             let listed = step
                 .pointer("/agent/tools")
@@ -468,7 +471,28 @@ pub(crate) fn other_reader(
             }
         }
     }
-    None
+    found
+}
+
+/// The first step that would hand what `of`, restricted to `only`, reads to another model.
+pub(crate) fn other_reader(
+    definition: &Value,
+    of: &str,
+    only: &str,
+    callees: &std::collections::BTreeMap<String, Value>,
+    model_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    hands(definition, of, callees, model_of)
+        .into_iter()
+        .find(|(_, _, model)| model != only)
+        .map(|(_, step, model)| (step, model))
+}
+
+/// Why a run stops before handing a restricted persona's data to another model, for the owner.
+pub(crate) fn other_reader_words(persona: &str, only: &str, model: &str) -> String {
+    format!(
+        "« {persona} » n’est lu que par son modèle ({only}) : ce pas irait à {model}, qui n’a rien reçu."
+    )
 }
 
 /// The checks the validator cannot make: the linked persona is one the host runs, a task's

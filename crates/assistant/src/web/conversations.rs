@@ -639,7 +639,20 @@ pub(super) async fn create(
             resume: None,
         },
     };
-    json(create_session(&chat.service, start).await)
+    let confirmed = start
+        .model
+        .clone()
+        .filter(|_| request.other_reader_confirmed);
+    let created = create_session(&chat.service, start).await;
+    if let (Some(model), Ok(body)) = (confirmed, &created)
+        && let Some(id) = serde_json::to_value(body)
+            .ok()
+            .and_then(|body| parse_session_id(body["session_id"].as_str()?.to_owned()).ok())
+        && let Err(error) = chat.service.confirm_reader(id, &model)
+    {
+        return session_problem(error);
+    }
+    json(created)
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}`: the conversation's state and
@@ -972,6 +985,9 @@ pub(super) async fn select_model(
     let outcome = async {
         let argument = selection_word(argument)?;
         let id = chat.reachable(raw_id).await?;
+        if name == "model" && choice.other_reader_confirmed {
+            chat.service.confirm_reader(id, argument)?;
+        }
         chat.service.run_command(id, name, argument).await
     }
     .await;

@@ -80,6 +80,9 @@ impl Engine {
         workflow_id: &str,
         arguments: Value,
     ) -> Result<WorkflowCall, EngineError> {
+        if let Some(reason) = self.refused_reader(caller_persona, workflow_id)? {
+            return Ok(WorkflowCall::Refused(format!("other_model: {reason}")));
+        }
         let outcome = self
             .store
             .call_workflow(

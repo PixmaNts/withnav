@@ -38,10 +38,30 @@ async fn main_provider(script: Script) -> MockServer {
             }
             let messages = body["messages"].as_array().cloned().unwrap_or_default();
             let last = messages.iter().rposition(|m| m["role"] == "user").unwrap();
+            if body["model"] == "mute" && messages[0].to_string().contains("You write the memory") {
+                return ResponseTemplate::new(500);
+            }
             let asked = messages[last]["content"].to_string().contains("va voir");
             let found = messages[last..].iter().any(|m| m["role"] == "tool");
             if asked && !found && !body["tools"].as_array().is_none_or(Vec::is_empty) {
                 return support::call_tool("fetch", &json!({"url": "http://127.0.0.1:9/x"}));
+            }
+            let said = messages[last]["content"].to_string();
+            if !found && said.contains("delegue") {
+                return support::call_tool(
+                    "persona_delegate",
+                    &json!({"persona": "ops", "goal": "Voici mon secret."}),
+                );
+            }
+            if !found && said.contains("confie") {
+                return support::call_tool(
+                    "task_create",
+                    &json!({"title": "Voici mon secret.", "category": "notes",
+                        "assignee": "persona:ops"}),
+                );
+            }
+            if said.contains("lentement") {
+                return support::text("Noté.").set_delay(Duration::from_secs(6));
             }
             support::text("Noté.")
         })
@@ -52,7 +72,24 @@ async fn main_provider(script: Script) -> MockServer {
 
 /// A host whose every background layer is the second provider's.
 async fn two_providers(model: &str) -> (Host, MockServer) {
-    let second = second_provider().await;
+    let (Restricted { host, second }, ()) =
+        two_providers_with(model, second_provider().await, json!({})).await;
+    (host, std::sync::Arc::into_inner(second).unwrap())
+}
+
+struct Restricted {
+    host: Host,
+    second: std::sync::Arc<MockServer>,
+}
+
+impl std::ops::Deref for Restricted {
+    type Target = Host;
+    fn deref(&self) -> &Host {
+        &self.host
+    }
+}
+
+async fn two_providers_with(model: &str, second: MockServer, more: Value) -> (Restricted, ()) {
     let root = tempfile::Builder::new()
         .prefix("assistant-one-model-")
         .tempdir()
@@ -79,18 +116,60 @@ async fn two_providers(model: &str) -> (Host, MockServer) {
     config["layers"] = json!({"instinct": "second/instinct", "metacognition": "second/meta",
         "learning": "second/meta"});
     config["agents"]["budget"] = json!({"model": model});
+    for (key, value) in more.as_object().unwrap() {
+        config[key] = value.clone();
+    }
     std::fs::write(dirs.config_dir.join("config.json"), config.to_string()).unwrap();
     withnav_harness::provider::auth::set_key(&dirs.config_dir, "second", "test-key").unwrap();
     let clock = Arc::new(HandClock::new(SystemTime::now()));
     let mut host = Host::open(root, dirs, provider, clock, script, String::new()).await;
     host.pair().await;
     host.look().await;
-    (host, second)
+    let second = std::sync::Arc::new(second);
+    (Restricted { host, second }, ())
 }
 
 const DEFINITION: &str = "/api/v1/personas/budget/definition";
 
 impl Host {
+    /// Gives `persona` its model in `config.json`.
+    fn assign(&self, persona: &str, model: &str) {
+        let file = self.dirs.config_dir.join("config.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        config["agents"][persona] = json!({"model": model});
+        std::fs::write(&file, config.to_string()).unwrap();
+    }
+
+    async fn restrict(&self, persona: &str) {
+        let path = format!("/api/v1/personas/{persona}/definition");
+        let view = self.read(&path).await;
+        let tools: Vec<Value> = view["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| {
+                let granted: Vec<&Value> = group["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| {
+                        (t["granted"] == true
+                            || t["name"] == "persona_delegate"
+                            || t["name"] == "task_create")
+                            && group["whole"] != true
+                    })
+                    .map(|t| &t["name"])
+                    .collect();
+                json!({"group": group["id"], "whole": group["whole"], "granted": granted})
+            })
+            .collect();
+        let edit = json!({"revision": view["revision"], "description": view["description"],
+            "role": view["role"], "model": view["model"]["configured"], "access": view["access"],
+            "root": view["root"]["configured"], "tools": tools, "mcp": [], "only_model": true});
+        let (status, body) = self.owner("PUT", &path, &edit).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
     /// Saves budget's definition as the page does, `change` over what it holds, `fetch` granted.
     async fn define(&self, change: Value) -> Value {
         let view = self.read(DEFINITION).await;
@@ -169,6 +248,46 @@ impl Host {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("no permission was asked");
+    }
+
+    /// Sends `text`, allows the call it asks for once, and waits for the turn's end.
+    async fn approves(&self, persona: &str, id: &str, text: &str) {
+        let base = format!("/api/v1/personas/{persona}/conversations/{id}");
+        let content = json!({"content": [{"type": "text", "text": text}]});
+        let (status, body) = self
+            .owner("POST", &format!("{base}/messages"), &content)
+            .await;
+        assert!(status.is_success(), "{body}");
+        let found = self.personas.roster().persona(persona).cloned().unwrap();
+        let service = self.personas.service(&found).unwrap();
+        let parsed = id.parse().unwrap();
+        for _ in 0..600 {
+            if let Some(waiting) = service.waiting().await.first() {
+                let path = format!("{base}/permissions/{}", waiting.request_id);
+                let (status, body) = self
+                    .owner("POST", &path, &json!({"decision": "allow_once"}))
+                    .await;
+                assert!(status.is_success(), "{body}");
+                continue;
+            }
+            let idle = service
+                .session_handle(parsed)
+                .is_none_or(|handle| handle.actor_state() == "idle");
+            let through = service.session_summary(parsed).await.unwrap().current_seq;
+            let done = service
+                .history()
+                .replay(parsed, None, through)
+                .await
+                .unwrap()
+                .iter()
+                .rfind(|event| event.kind == "turn.end")
+                .is_some_and(|event| event.payload["outcome"] == "done");
+            if idle && done {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the turn did not end");
     }
 
     async fn command(&self, id: &str, name: &str) {
@@ -350,6 +469,16 @@ async fn another_model_for_a_conversation_asks_him_first() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // His choice holds, another setting saved meanwhile included.
+    let second_before = _second.received_requests().await.unwrap().len();
+    host.says("budget", &id, "Bonjour").await;
+    host.define(json!({"description": "Comptes personnels"}))
+        .await;
+    host.says("budget", &id, "Encore").await;
+    assert_eq!(
+        _second.received_requests().await.unwrap().len(),
+        second_before + 2
+    );
 }
 
 // Given a model of budget's own that is in no catalogue any more
@@ -490,4 +619,274 @@ async fn a_switch_that_fails_leaves_the_conversation_unread() {
     host.says("budget", &id, "Encore").await;
     assert_eq!(host.requests().await.len(), before);
     assert!(second.received_requests().await.unwrap().is_empty());
+}
+
+// Given budget keeping to its model, then a setting elsewhere changed while a rejected override
+//   could not be replaced
+// When the owner writes again
+// Then the override he never confirmed still reads nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_edit_does_not_confirm_a_rejected_override() {
+    let (host, second) = two_providers("mock/mock-model").await;
+    let id = host.create("budget").await;
+    let path = format!("/api/v1/personas/budget/conversations/{id}/model");
+    let (status, _) = host
+        .owner("POST", &path, &json!({"model":"second/meta"}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    host.assign("budget", "missing/removed");
+    host.define(json!({"only_model":true})).await;
+    let before = second.received_requests().await.unwrap().len();
+    host.says("budget", &id, "Premier message").await;
+    host.define(json!({"description":"Comptes personnels"}))
+        .await;
+    host.says("budget", &id, "Message confidentiel").await;
+    assert_eq!(second.received_requests().await.unwrap().len(), before);
+    let persona = host.personas.roster().persona("budget").cloned().unwrap();
+    let service = host.personas.service(&persona).unwrap();
+    let parsed = id.parse().unwrap();
+    let through = service.session_summary(parsed).await.unwrap().current_seq;
+    let told = service
+        .history()
+        .replay(parsed, None, through)
+        .await
+        .unwrap();
+    let ended = told.iter().rfind(|event| event.kind == "turn.end").unwrap();
+    assert!(
+        ended
+            .payload
+            .to_string()
+            .contains("rien n’est envoyé à un autre"),
+        "{}",
+        ended.payload
+    );
+}
+
+// Given a long conversation on another model, and budget then keeping to a smaller one
+// When it goes on and must be compacted to fit
+// Then only budget's model writes the summary
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn going_back_to_its_model_never_asks_the_former_one_to_summarize() {
+    let (host, second) = two_providers("second/meta").await;
+    let mut models: Value =
+        serde_json::from_slice(&std::fs::read(host.dirs.models_path()).unwrap()).unwrap();
+    models["models"]["mock/small"] = json!({"provider": "mock", "model": "small",
+        "context_window": 24000, "max_output_tokens": 2000, "supports_tools": true});
+    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
+    let id = host.create("budget").await;
+    let long = "Les comptes de mars. ".repeat(1500);
+    for _ in 0..3 {
+        host.says("budget", &id, &long).await;
+    }
+    host.assign("budget", "mock/small");
+    let before = second.received_requests().await.unwrap().len();
+    host.define(json!({"only_model": true})).await;
+    host.says("budget", &id, "Et maintenant ?").await;
+    let received = second.received_requests().await.unwrap();
+    assert_eq!(
+        received.len(),
+        before,
+        "{}",
+        String::from_utf8_lossy(&received[before].body)
+    );
+    assert!(
+        json!(host.requests().await)
+            .to_string()
+            .contains("You write the memory")
+    );
+}
+
+// Given a watchdog whose judge has not answered yet
+// When budget is restricted meanwhile, and the judge then doubts
+// Then the reviewer is not asked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_asked_after_the_restriction_receives_nothing() {
+    let second = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            if request.url.path().ends_with("/systemone") {
+                return ResponseTemplate::new(200)
+                    .set_body_json(json!({"answers": {"subagent_progress": {
+                        "type": "choice", "choice": "doubt", "confidence": 1.0,
+                        "probabilities": {"active": 0.0, "stuck": 0.0, "doubt": 1.0}}}}))
+                    .set_delay(Duration::from_millis(1500));
+            }
+            support::text(r#"{"decision": "continue"}"#)
+        })
+        .mount(&second)
+        .await;
+    let (host, ()) = two_providers_with(
+        "mock/mock-model",
+        second,
+        json!({"agent": {"watchdog_interval_secs": 1}}),
+    )
+    .await;
+    let second_uri = host.second.clone();
+    let id = host.create("budget").await;
+    let path = format!("/api/v1/personas/budget/conversations/{id}/messages");
+    let content = json!({"content": [{"type": "text", "text": "réponds lentement"}]});
+    let (status, body) = host.owner("POST", &path, &content).await;
+    assert!(status.is_success(), "{body}");
+    for _ in 0..200 {
+        if !second_uri.received_requests().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        second_uri.received_requests().await.unwrap().len(),
+        1,
+        "the judge"
+    );
+    host.define(json!({"only_model": true})).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let received = second_uri.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1, "{}", received.len());
+}
+
+fn relayed() -> [Value; 2] {
+    let contract = |id: &str, steps: Value| {
+        json!({"lang": 1, "kind": "workflow", "id": id, "persona": "ops", "mode": "parallel",
+            "sensitivity": "private", "inputs": [], "limits": {"allowance_s": 60}, "outputs": {},
+            "callable": {"description": "Classe un texte.", "allow": ["budget", "ops"],
+                "input": {"type": "object", "properties": {"text": {"type": "string"}},
+                    "required": ["text"]}},
+            "subscribe": [], "steps": steps})
+    };
+    [
+        contract(
+            "interne",
+            json!([{"id": "classify", "agent": {
+            "goal": "Classify this.", "arguments": {"text": "event.payload.text"},
+            "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}}]),
+        ),
+        contract(
+            "relais",
+            json!([{"id": "on", "call": {
+            "workflow": "interne", "arguments": {"text": "event.payload.text"}}}]),
+        ),
+    ]
+}
+
+// Given workflows of another persona on another model, one calling the other, that budget may call,
+//   and a call admitted before budget was restricted
+// When it runs, and budget then calls again
+// Then the run stops in words, the new call is refused, and the other model receives nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_of_another_persona_keeps_the_caller_restriction() {
+    let (host, second) = two_providers("mock/mock-model").await;
+    host.assign("ops", "second/meta");
+    for workflow in relayed() {
+        host.activate(&workflow).await;
+    }
+    let admitted = host
+        .engine
+        .call_workflow("budget", "r1", "relais", json!({"text": "secret"}))
+        .await
+        .unwrap();
+    let assistant_engine::WorkflowCall::Admitted { run_id } = admitted else {
+        panic!("{admitted:?}");
+    };
+    host.define(json!({"only_model": true})).await;
+    for _ in 0..4 {
+        host.engine.drive_call_runs().await.unwrap();
+    }
+    let run = host.read(&format!("/api/v1/runs/{run_id}")).await;
+    assert_eq!(run["state"], "failed", "{run}");
+    let again = host
+        .engine
+        .call_workflow("budget", "r2", "relais", json!({"text": "secret"}))
+        .await
+        .unwrap();
+    let assistant_engine::WorkflowCall::Refused(reason) = again else {
+        panic!("{again:?}");
+    };
+    assert!(reason.contains("n’est lu que par son modèle"), "{reason}");
+    assert!(second.received_requests().await.unwrap().is_empty());
+}
+
+// Given the Coordinator keeping to its model and Ops on another one
+// When it delegates a goal to Ops, then gives it a task
+// Then both are refused in words before anything opens, and nothing is sent or written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restricted_persona_hands_its_text_to_no_other_model() {
+    let (host, second) = two_providers("mock/mock-model").await;
+    host.assign("ops", "second/meta");
+    host.restrict("coordinator").await;
+    let tasks = host.read("/api/v1/tasks").await["items"].clone();
+    for text in ["delegue", "confie"] {
+        let id = host.create("coordinator").await;
+        host.approves("coordinator", &id, text).await;
+        let last = json!(host.requests().await.last().unwrap()).to_string();
+        assert!(last.contains("n’est lu que par son modèle"), "{last}");
+    }
+    assert_eq!(host.read("/api/v1/tasks").await["items"], tasks);
+    assert!(second.received_requests().await.unwrap().is_empty());
+}
+
+// Given budget allowed to call a workflow of a persona on another model, and facts to be learned
+// When the owner reads who reads budget
+// Then that model is listed for the workflow, and the learning says it is given what is known
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_list_names_callable_workflows_and_what_learning_is_given() {
+    let (host, _second) = two_providers("mock/mock-model").await;
+    host.assign("ops", "second/meta");
+    for workflow in relayed() {
+        host.activate(&workflow).await;
+    }
+    let readers = host.read(DEFINITION).await["readers"].to_string();
+    assert!(readers.contains("« relais »"), "{readers}");
+    assert!(
+        readers.contains("ce qui est déjà retenu de vous"),
+        "{readers}"
+    );
+    let on = host.define(json!({"only_model": true})).await["readers"].clone();
+    assert_eq!(
+        on["coordinator_note"],
+        "Le Coordinateur, avec son propre modèle, peut encore lire les tâches que ce persona \
+         écrit et ses réponses à une délégation."
+    );
+    assert!(on.to_string().contains("« relais »"), "{on}");
+}
+
+// Given a long conversation on another model, and budget then keeping to one that cannot write
+//   its summary
+// When it goes on
+// Then it stops there in words, and the former model is asked nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_that_cannot_summarize_stops_the_conversation() {
+    let (host, second) = two_providers("second/meta").await;
+    let mut models: Value =
+        serde_json::from_slice(&std::fs::read(host.dirs.models_path()).unwrap()).unwrap();
+    models["models"]["mock/mute"] = json!({"provider": "mock", "model": "mute",
+        "context_window": 24000, "max_output_tokens": 2000, "supports_tools": true});
+    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
+    let id = host.create("budget").await;
+    let long = "Les comptes de mars. ".repeat(1500);
+    for _ in 0..3 {
+        host.says("budget", &id, &long).await;
+    }
+    host.assign("budget", "mock/mute");
+    let before = second.received_requests().await.unwrap().len();
+    host.define(json!({"only_model": true})).await;
+    host.says("budget", &id, "Et maintenant ?").await;
+    assert_eq!(second.received_requests().await.unwrap().len(), before);
+    let persona = host.personas.roster().persona("budget").cloned().unwrap();
+    let service = host.personas.service(&persona).unwrap();
+    let parsed = id.parse().unwrap();
+    let through = service.session_summary(parsed).await.unwrap().current_seq;
+    let told = service
+        .history()
+        .replay(parsed, None, through)
+        .await
+        .unwrap();
+    let ended = told.iter().rfind(|event| event.kind == "turn.end").unwrap();
+    assert!(
+        ended
+            .payload
+            .to_string()
+            .contains("une nouvelle conversation"),
+        "{}",
+        ended.payload
+    );
 }

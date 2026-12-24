@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ports::tools::declared_result;
-use crate::store::definitions::other_reader;
+use crate::store::definitions::{other_reader, other_reader_words};
 use assistant_core::definitions::rights::NATIVE_SERVER;
 use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
@@ -1348,32 +1348,32 @@ async fn drive(
             }
         }
         let mut answered = None;
-        // A call, or a task for another persona, hands the run's data on: nothing of a persona restricted to its model leaves
-        // by a workflow approved before.
-        if (located.step.get("call").is_some() || located.step.get("task").is_some())
+        // Whoever's data this run carries, its own persona's or a caller's, no step hands it
+        // to another model than the one that persona keeps to: calls admitted and versions
+        // approved before included.
+        if ["agent", "decide", "call", "task"]
+            .iter()
+            .any(|kind| located.step.get(kind).is_some())
             && let Some(agents) = ports.agents.as_deref()
-            && let Some(only) = agents.only_model(origin.persona)
         {
-            let callees = store
-                .active_workflows()?
-                .into_iter()
-                .filter_map(|found| Some((found["id"].as_str()?.to_owned(), found)))
-                .collect();
+            let mut carried = store.callers_of(token.run_id().to_owned())?;
+            carried.push(origin.persona.to_owned());
             let handed = serde_json::json!({"persona": origin.persona, "steps": [located.step]});
-            if let Some((_, model)) =
-                other_reader(&handed, origin.persona, &only, &callees, &|persona| {
+            let mut callees = std::collections::BTreeMap::new();
+            for found in store.active_workflows()? {
+                if let Some(id) = found["id"].as_str() {
+                    callees.insert(id.to_owned(), found.clone());
+                }
+            }
+            let refused = carried.iter().find_map(|persona| {
+                let only = agents.only_model(persona)?;
+                let (_, model) = other_reader(&handed, persona, &only, &callees, &|persona| {
                     agents.model_name(persona)
-                })
-            {
-                return unfit(
-                    store,
-                    &token,
-                    &at,
-                    started,
-                    clock,
-                    &other_reader_words(origin.persona, &only, &model),
-                )
-                .await;
+                })?;
+                Some(other_reader_words(persona, &only, &model))
+            });
+            if let Some(reason) = refused {
+                return unfit(store, &token, &at, started, clock, &reason).await;
             }
         }
         if let Some(agent) = located.step.get("agent") {
@@ -1846,16 +1846,6 @@ async fn drive(
                 );
                 if budget <= 0 {
                     return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
-                }
-                // Approved before its persona was restricted to its own model.
-                if let Some(only) = ports
-                    .agents
-                    .as_deref()
-                    .and_then(|agents| agents.only_model(origin.persona))
-                    .filter(|only| only != model)
-                {
-                    let reason = other_reader_words(origin.persona, &only, model);
-                    return unfit(store, &token, &at, started, clock, &reason).await;
                 }
                 let answers = &decide["answers"];
                 let Some(branches) = answers.as_object() else {
@@ -2569,13 +2559,6 @@ async fn unfit(
         json!({"reason": reason}),
     )
     .await
-}
-
-/// Why a run stops before handing a restricted persona's data to another model, for the owner.
-fn other_reader_words(persona: &str, only: &str, model: &str) -> String {
-    format!(
-        "« {persona} » n’est lu que par son modèle ({only}) : ce pas irait à {model}, qui n’a rien reçu."
-    )
 }
 
 /// Time kept between a call's deadline and the claim's expiry, so the second commit lands

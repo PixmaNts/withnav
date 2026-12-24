@@ -25,10 +25,12 @@ la demande et vos derniers messages.";
 const GOAL: &str = "La vérification de l’objectif, à la fin d’un tour d’une conversation qui en \
 a un : ce qui a été fait et les derniers mots de la réponse.";
 const WATCH: &str = "La surveillance d’un long travail, de temps en temps : le but et les derniers appels d’outils.";
-const LEARNING: &str = "L’apprentissage, quand une conversation est finie : vos messages et les \
-réponses.";
+const LEARNING: &str = "L’apprentissage, quand une conversation est finie : vos messages, les \
+réponses, et ce qui est déjà retenu de vous.";
 const COORDINATOR: &str = "Ce que le Coordinateur lit de lui quand vous le lui demandez : ses \
 tâches, leurs résultats, et la réponse d’un travail délégué.";
+const STILL_READ: &str = "Le Coordinateur, avec son propre modèle, peut encore lire les tâches \
+que ce persona écrit et ses réponses à une délégation.";
 const CHANGED: &str = "Si vous choisissez un autre modèle dans une conversation, c’est lui qui \
 la lit.";
 
@@ -38,6 +40,8 @@ pub struct Readers {
     /// What does not run because the persona keeps to its own model.
     pub not_run: Vec<String>,
     pub note: &'static str,
+    /// What the Coordinator may still read of a persona restricted to its model.
+    pub coordinator_note: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,18 +153,17 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
     }
     for (workflow, model) in core
         .engine
-        .decision_readers(persona.id())
+        .workflow_readers(persona.id())
         .unwrap_or_default()
     {
         if only && Some(&model) != own.as_ref() {
             not_run.push(format!(
-                "La décision du workflow « {workflow} », confiée à {model} : son exécution \
-                 s’arrête à ce pas."
+                "Le workflow « {workflow} », au pas confié à {model} : son exécution s’arrête là."
             ));
         } else {
             read(
                 &Some(model),
-                format!("La décision du workflow « {workflow} » : les données de ce pas."),
+                format!("Le workflow « {workflow} » : les données qu’il lui confie."),
             );
         }
     }
@@ -172,7 +175,11 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
     };
     let delegates = definition.tools.iter().any(|t| t == "persona_delegate");
     if delegates {
+        // A restricted persona delegates only to those on its own model.
         for other in live.personas().filter(|other| *other != persona) {
+            if only && model_of(other) != own {
+                continue;
+            }
             read(
                 &model_of(other),
                 format!(
@@ -198,5 +205,6 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
         lines,
         not_run,
         note: CHANGED,
+        coordinator_note: (only && !persona.is_coordinator()).then_some(STILL_READ),
     }
 }

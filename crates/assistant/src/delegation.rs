@@ -190,6 +190,9 @@ async fn delegate(
             ),
         );
     }
+    if let Some(refusal) = engine.refused_handover(Persona::Coordinator.id(), target.id()) {
+        return refused("other_model", refusal);
+    }
     let turn = match open_turn(host, &target).await {
         Ok(turn) => turn,
         Err((code, message)) => return refused(code, message),

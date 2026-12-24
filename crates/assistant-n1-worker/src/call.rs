@@ -33,7 +33,7 @@ use crate::engine::sandbox_policy;
 use crate::protocol::Limits;
 
 /// The functions a program is given; there is nothing to import for them.
-const GIVEN: [&str; 4] = ["sql", "fetch", "tool", "now"];
+const GIVEN: [&str; 5] = ["sql", "fetch", "tool", "now", "send"];
 const MODULES: &str = "base64, bisect, collections, copy, csv, dataclasses, datetime, decimal, \
 fnmatch, functools, hashlib, itertools, json, math, re, statistics, tomllib, typing, unicodedata";
 /// The longest line either side reads: a file of 3 MiB as JSON, with room for its escapes.

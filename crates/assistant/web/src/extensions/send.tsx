@@ -34,6 +34,7 @@ export function Send({ ask, answer, close }: { ask: SendAsk; answer: (send: bool
           <div><dt>Extension</dt><dd className="font-medium">{ask.extension}</dd></div>
           <div><dt>Bouton</dt><dd className="font-medium">{ask.button}</dd></div>
           <div><dt>Vers</dt><dd className="font-medium">{ask.target}</dd></div>
+          {ask.request && ask.request.secrets.length > 0 && <div><dt>Avec votre clé</dt>{ask.request.secrets.map((s) => <dd key={s.header} className="font-medium">En-tête {s.header} : {[s.before, `votre secret « ${s.secret} »`, s.after].filter(Boolean).join(" + ")} (sa valeur n’est pas montrée)</dd>)}</div>}
         </dl>
         <section aria-label="Contenu envoyé" className="flex min-w-0 flex-col gap-2">
           <h3 className="m-0 font-medium">{lost ? "Contenu que vous aviez lu" : "Contenu envoyé, en entier"}</h3>
@@ -49,7 +50,9 @@ export function Send({ ask, answer, close }: { ask: SendAsk; answer: (send: bool
         </section>
         {!lost && <label className="flex items-start gap-2">
           <input type="checkbox" className="mt-1 size-4 shrink-0 accent-primary" checked={never} onChange={(e) => setNever(e.target.checked)} />
-          <span>Ne plus demander<span className="block text-meta text-muted-foreground">Ce bouton enverra ensuite sans rien montrer, quel que soit le contenu, tant que l’extension et l’outil ne changent pas. Retenu seulement si l’outil répond. À retirer dans Administration › Droits.</span></span>
+          <span>Ne plus demander<span className="block text-meta text-muted-foreground">{ask.request
+            ? <>Ce bouton enverra ensuite sans rien montrer, à toute adresse couverte par « {ask.request.covers} », avec n’importe quel contenu, tant que l’extension ne change pas. {ask.request.covers.includes("*") ? "Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres." : "Les paramètres après « ? » sont libres."} Retenu seulement si l’adresse répond. À retirer dans Administration › Droits.</>
+            : "Ce bouton enverra ensuite sans rien montrer, quel que soit le contenu, tant que l’extension et l’outil ne changent pas. Retenu seulement si l’outil répond. À retirer dans Administration › Droits."}</span></span>
         </label>}
         {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
         <DialogFooter>

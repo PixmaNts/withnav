@@ -116,19 +116,33 @@ S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. S
 
 Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois par jour au plus ; la carte dit combien d’essais et d’appels ont été faits. La carte et la page nomment le modèle qui lit et son fournisseur, tels qu’ils sont réglés aujourd’hui : changer le modèle d’un persona ne demande pas de nouvelle carte. Si une nouvelle version change le programme qu’un rendez-vous lance, la carte le dit. Une pause vaut aussi pour un passage qu’un arrêt a laissé en route ; seul « Lancer maintenant » passe outre.
 
+## Quand elle vous écrit
+
+Un rendez-vous peut vous envoyer un message court, par exemple « Notez votre humeur » chaque jour à 18 h. La carte le dit avant que vous approuviez : quand, et au plus combien.
+
+- Il arrive sur Aujourd’hui et, si Telegram est configuré avec les notifications, dans votre conversation privée avec le bot. Il nomme l’extension, et son texte est cité.
+- Au plus un message par passage ; un message non lu est remplacé par le suivant.
+- Sur Telegram, son texte part vers les serveurs de Telegram : deux par heure au plus pour une extension, dans votre limite par heure, après ce que Bosco a lui-même à vous dire et jamais sur la dernière place de l’heure, hors des heures calmes. Un message publié quand Telegram n’était pas configuré, ou resté plus d’un jour en attente, reste sur Aujourd’hui.
+- Il ne part plus si, entre-temps, vous l’avez lu, coupé ou mis le rendez-vous en pause, ou si une autre version est en service.
+- « Ne plus recevoir ses messages », sous le message Telegram ou dans « Gérer cette extension », la fait taire. Ses rendez-vous continuent.
+- Sur un rendez-vous en pause, « Lancer maintenant » met la page à jour sans vous écrire.
+- Si Telegram le refuse ou si la confirmation manque, il reste sur Aujourd’hui et la page de l’extension le dit. Bosco ne renvoie pas ce qui a peut-être été reçu.
+
 ## Les boutons qui agissent à l’extérieur
 
-Un bouton qui se sert d’un outil capable d’agir ne part pas tout de suite. Bosco affiche « Envoyer ? » : l’extension, le bouton, l’outil, et tout le contenu, en entier. Les caractères invisibles ou qui inversent le texte y sont écrits par leur code.
+Un bouton peut agir avec un outil capable d’agir, ou envoyer lui-même une demande à une adresse que la carte d’approbation nomme. Il ne part pas tout de suite. Bosco affiche « Envoyer ? » : l’extension, le bouton, l’outil ou la méthode et l’adresse entière, le nom de vos secrets qui partent avec (jamais leur valeur), et tout le contenu, en entier. Les caractères invisibles ou qui inversent le texte y sont écrits par leur code.
 
 - **Envoyer** envoie ce que vous lisez. Si ce qui partirait a changé entre-temps, ou si vous répondez après quinze minutes ou un redémarrage, rien ne part et Bosco vous redemande.
 - **Ne pas envoyer** laisse tout comme avant.
-- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil, et n’est retenu que si l’outil répond. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
+- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil, et n’est retenu que si l’outil répond. Pour une demande à une adresse, cela vaut pour ce bouton, cette méthode et l’adresse telle que la carte la nomme : un `*` y couvre n’importe quel élément, et les paramètres sont libres. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
+
+Bosco ne suit aucune redirection : il dit que l’adresse a répondu par une redirection, sans prétendre que c’est fait. Un fichier que vous donnez ne part jamais par une telle demande. Si un secret change entre la question et votre réponse, Bosco vous redemande. Si une adresse renvoie votre secret, le programme reçoit « [secret] » à sa place. Après un succès, Bosco donne le numéro de la réponse (200, 202…) : il ne prétend pas que c’est fait. Un essai n’envoie rien.
 
 Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se perd ou tarde trop, il affiche « Résultat inconnu » : la demande a peut-être été faite. Il ne la renvoie jamais de lui-même : vérifiez à l’arrivée avant d’appuyer de nouveau. Si la demande a abouti mais que la suite a échoué, il affiche « C’est fait », et dit que les données n’ont pas été mises à jour.
 
 ## Ce qu’elle ne fait pas encore
 
-- Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.
+- Elle n’envoie rien toute seule : ni à l’affichage d’une page, ni à un rendez-vous, ni depuis une conversation. Seul un appui de votre part envoie, à une adresse nommée sur la carte ou avec un outil que vous avez permis.
 - Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessus).

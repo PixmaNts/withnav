@@ -103,6 +103,9 @@ pub struct MeetingItem {
     pub model: Option<String>,
     #[serde(default)]
     pub paused: bool,
+    /// It may write to him.
+    #[serde(default)]
+    pub writes: bool,
     /// A run is under way: the page keeps what it showed.
     #[serde(default)]
     pub running: bool,
@@ -187,6 +190,9 @@ pub struct ExtensionDetail {
     pub versions: Vec<ExtensionVersion>,
     /// Copies of the data kept before a change: name and date.
     pub copies: Vec<String>,
+    /// Whether he silenced its messages; absent when nothing of it writes to him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silenced: Option<bool>,
 }
 
 /// The data one removal, or one return of set-aside data, put aside.
@@ -331,6 +337,9 @@ pub struct SendAsk {
     pub target: String,
     /// Everything that leaves.
     pub fields: Vec<SendField>,
+    /// For a request of the extension's own, what `target` and `fields` do not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<SendRequest>,
     /// His answer to the question before could not serve: nothing left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
@@ -343,6 +352,23 @@ pub struct SendField {
     /// The value is not a text: it is written as JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub data: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendRequest {
+    /// The declared method and address a standing word would cover.
+    pub covers: String,
+    /// The headers that carry a secret of his; never its value.
+    pub secrets: Vec<SendSecret>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendSecret {
+    pub header: String,
+    pub secret: String,
+    /// The fixed text the extension writes around it.
+    pub before: String,
+    pub after: String,
 }
 
 /// A button that sends without asking, by the owner's word.

@@ -30,9 +30,11 @@ mod proposal;
 mod reach;
 mod reads;
 mod real;
+mod sending;
 mod story;
 mod tools;
 mod total;
+mod veil;
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -41,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use assistant_api::extension::SendSecret;
 use assistant_api::extension::{
     ExtensionCard, ExtensionDetail, ExtensionItem, FileChange, ToolItem, ViewItem, ViewShown,
 };
@@ -58,6 +61,7 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::AssistantDirs;
 use crate::persona_host::{HostCore, PersonaHost};
+pub(crate) use acting::target_words;
 use acting::{Act, Questions};
 pub(crate) use approval::Port;
 use call::{Call, Done, Writes, run};
@@ -71,7 +75,6 @@ pub(crate) use handover::COPIES as HANDOVER;
 use handover::Held;
 pub use meetings::Outcome;
 pub use press::{Agree, Pressed};
-pub(crate) use real::tool_words;
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
 
@@ -471,6 +474,8 @@ impl Extensions {
             .as_ref()
             .map(|running| running.manifest.reach.clone())
             .unwrap_or_default();
+        // What leaves in a header, to be taken out of what comes back.
+        let sealed = std::cell::RefCell::new(Vec::new());
         let headers = real::headers(
             &version.manifest,
             |origin, secret| {
@@ -482,8 +487,30 @@ impl Extensions {
                             .any(|h| h.origin == origin && h.secret == secret)
                 })
             },
-            |name| crate::secrets::get(&config, name).map_err(|error| error.to_string()),
+            |name| {
+                let value = crate::secrets::get(&config, name).map_err(|error| error.to_string());
+                sealed.borrow_mut().extend(value.clone().ok().flatten());
+                value
+            },
         );
+        let mut sealed = sealed.into_inner();
+        for headers in headers.values().flatten() {
+            sealed.extend(headers.iter().map(|(_, value)| value.clone()));
+        }
+        let mut secrets: std::collections::BTreeMap<String, Vec<SendSecret>> =
+            std::collections::BTreeMap::new();
+        for header in &version.manifest.reach.headers {
+            let carried = SendSecret {
+                header: header.name.clone(),
+                secret: header.secret.clone(),
+                before: header.before.clone(),
+                after: header.after.clone(),
+            };
+            secrets
+                .entry(header.origin.clone())
+                .or_default()
+                .push(carried);
+        }
         let grants = Grants {
             origins: had.fetch,
             files: had.files,
@@ -514,6 +541,8 @@ impl Extensions {
             runtime: tokio::runtime::Handle::current(),
             tools,
             headers,
+            secrets,
+            veil: veil::Veil::new(sealed),
             reach: version.manifest.reach.fetch.clone(),
             grants,
             withheld: Vec::new(),
@@ -646,6 +675,48 @@ impl Extensions {
 /// Where every extension's data is.
 pub(crate) fn root(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extensions")
+}
+
+/// Beside the data of an extension: what waits in that file may not have been kept from Telegram.
+/// Nothing of it is handed to Bosco while this is there.
+const UNSURE: &str = "messages-held";
+
+/// For a restored home: the source home may have sent since the backup what waits in the files of
+/// the extensions. A file that cannot be reached now stays marked, and is tried again before
+/// anything of it is handed over; a mark that cannot be written fails the settling of the restore.
+pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) -> std::io::Result<()> {
+    let all = match std::fs::read_dir(root(dirs)) {
+        Ok(all) => all,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in all {
+        let entry = entry?;
+        // The lock of the backups is a file beside them.
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let folder = entry.path();
+        // A folder that cannot be looked into is no proof that nothing waits there.
+        if folder.join("data.sqlite").try_exists()? {
+            std::fs::File::create(folder.join(UNSURE))?.sync_all()?;
+            std::fs::File::open(&folder)?.sync_all()?;
+            if let Err(why) = release(&folder) {
+                tracing::warn!(why, "the restored messages of an extension are held");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keeps what waits in the marked file of `folder` from Telegram, then takes the mark away.
+fn release(folder: &Path) -> Result<(), String> {
+    let marked = folder.join(UNSURE).try_exists();
+    if !marked.map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    data::Data::existing(&folder.join("data.sqlite"))?.keep_from_telegram()?;
+    std::fs::remove_file(folder.join(UNSURE)).map_err(|error| error.to_string())
 }
 
 /// Where the data of a removed extension goes when the owner keeps it.

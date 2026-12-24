@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use assistant_api::extension::SendSecret;
 use assistant_core::extension::{Manifest, Tools as Pins};
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value};
@@ -13,11 +14,12 @@ use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::{DirectOutcome, McpTool, UnknownOutcome};
 use withnav_harness::session::UnattendedRefusal;
 
-use super::acting::{Act, Record};
-use super::call::{Outside, World};
+use super::acting::{self, Act, Record};
+use super::call::{Outgoing, Outside, World};
 use super::drafts;
 use super::handover::{self, Held};
 use super::reach::{self, Door, Failed, site};
+use super::veil::Veil;
 use crate::AssistantDirs;
 use crate::persona_host::{GrantedMcpTool, PersonaHost, Sent};
 use crate::personas::Persona;
@@ -145,7 +147,7 @@ pub(super) enum No {
 }
 
 /// « l’outil « add » du serveur demo », as the owner reads it.
-pub(crate) fn tool_words(name: &str) -> String {
+pub(super) fn tool_words(name: &str) -> String {
     let (server, tool) = name.split_once("__").unwrap_or(("?", name));
     format!("l’outil « {tool} » du serveur {server}")
 }
@@ -243,6 +245,10 @@ pub(super) struct Real {
     pub tools: Tools,
     /// The headers of each origin, their secrets inside, or why they cannot be written.
     pub headers: BTreeMap<String, Result<Vec<(String, String)>, String>>,
+    /// The names of the headers of each origin that carry a secret, with the secret's name.
+    pub secrets: BTreeMap<String, Vec<SendSecret>>,
+    /// Takes out of what the program receives the secrets a server says back.
+    pub veil: Veil,
     /// The origins of the manifest that runs.
     pub reach: Vec<String>,
     pub grants: Grants,
@@ -276,30 +282,7 @@ fn private(read: &mut bool, keeps: &Option<Keeps>) -> Result<(), (Raise, String)
 }
 
 impl Real {
-    /// Said on the page the card shows, so in the owner's words.
-    fn withhold(&mut self, what: String) -> Outside {
-        let why = format!(
-            "{what} : pas encore approuvé, donc pas joint pendant un essai qui contient vos données"
-        );
-        if !self.withheld.contains(&what) {
-            self.withheld.push(what);
-        }
-        Err((Raise::Permission, why))
-    }
-}
-
-impl World for Real {
-    fn halted(&self) -> bool {
-        self.act.as_ref().is_some_and(|act| act.asked.is_some())
-    }
-
-    fn missed(&self) -> bool {
-        self.act
-            .as_ref()
-            .is_some_and(|act| act.answering && act.sent.is_none())
-    }
-
-    fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
+    fn read(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
         let from = assistant_core::extension::origin(url).unwrap_or(url);
         let mut trial = self.grants.trial.clone();
         if self.private_read
@@ -365,7 +348,8 @@ impl World for Real {
             Ok(answer) if !assistant_core::extension::within(&self.reach, &answer.url) => {
                 Err((Raise::Permission, elsewhere(url, &answer.url)))
             }
-            Ok(answer) => reach::decode(&reach::letters(&answer.body), form)
+            // Before it is decoded too: a page made readable rewrites some characters.
+            Ok(answer) => reach::decode(&self.veil.text(&reach::letters(&answer.body)), form)
                 .map_err(|why| (Raise::Value, why)),
             Err(Failed::Status(status, _)) => Err((Raise::Os, format!("HTTP {status} de {name}"))),
             Err(Failed::Silent(why)) => {
@@ -374,7 +358,7 @@ impl World for Real {
             Err(Failed::Elsewhere(to))
                 if trial.is_some() && assistant_core::extension::within(&self.reach, &to) =>
             {
-                self.withhold(site(&to).to_owned())
+                self.withhold(self.veil.text(site(&to)))
             }
             Err(Failed::Elsewhere(to)) => Err((Raise::Permission, elsewhere(url, &to))),
             Err(Failed::Home(origin)) => Err((
@@ -384,6 +368,38 @@ impl World for Real {
                 ),
             )),
         }
+    }
+
+    /// Said on the page the card shows, so in the owner's words.
+    fn withhold(&mut self, what: String) -> Outside {
+        let why = format!(
+            "{what} : pas encore approuvé, donc pas joint pendant un essai qui contient vos données"
+        );
+        if !self.withheld.contains(&what) {
+            self.withheld.push(what);
+        }
+        Err((Raise::Permission, why))
+    }
+}
+
+impl World for Real {
+    fn halted(&self) -> bool {
+        self.act.as_ref().is_some_and(|act| act.asked.is_some())
+    }
+
+    fn missed(&self) -> bool {
+        self.act
+            .as_ref()
+            .is_some_and(|act| act.answering && act.sent.is_none())
+    }
+
+    fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
+        let said = self.read(url, form, until);
+        self.veil.outside(said)
+    }
+
+    fn send(&mut self, request: &Outgoing, until: Instant) -> Outside {
+        self.post(request, until)
     }
 
     fn tool(&mut self, name: &str, args: Map<String, Value>, until: Instant) -> Outside {
@@ -418,11 +434,7 @@ impl World for Real {
                 .act
                 .as_mut()
                 .ok_or_else(|| (Raise::Permission, "nothing was sent: no press".to_owned()))?;
-            let record = Record {
-                target: name.to_owned(),
-                declaration: declaration.to_owned(),
-                content: args.clone(),
-            };
+            let record = Record::tool(name, declaration, &args);
             act.leave(&self.runtime, record)?;
         }
         let cancel = CancellationToken::new();
@@ -444,7 +456,7 @@ impl World for Real {
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
         if !read_only && let Some(act) = &self.act {
-            act.came(&self.runtime, &answer);
+            act.came(&self.runtime, acting::of_tool(&answer), None);
         }
         // Its error says what it read as well as its answer does.
         self.private_elsewhere = true;
@@ -575,6 +587,11 @@ pub(super) fn headers(
         let secret = &header.secret;
         let read = if allowed(&header.origin, secret) {
             match value(secret) {
+                // Too short to be hidden if the server says it back, it does not leave at all.
+                Ok(Some(value)) if value.len() < super::veil::SHORTEST => Err(format!(
+                    "le secret « {secret} » est trop court pour partir : il lui faut au moins {} caractères, dans Administration › Secrets",
+                    super::veil::SHORTEST
+                )),
                 Ok(Some(value)) => Ok(format!("{}{value}{}", header.before, header.after)),
                 Ok(None) => Err(format!(
                     "le secret « {secret} » n’est pas encore écrit dans Administration › Secrets"
@@ -603,6 +620,43 @@ pub(super) fn headers(
 mod tests {
     use super::*;
     use assistant_core::extension::ToolPin;
+
+    // Given a header made of a secret too short to be hidden again in an answer
+    // When the headers are made
+    // Then none leaves, and the reason does not tell its value
+    #[test]
+    fn a_secret_too_short_to_hide_does_not_leave() {
+        let manifest = Manifest {
+            reach: assistant_core::extension::Reach {
+                headers: vec![assistant_core::extension::Header {
+                    origin: "https://a.example".to_owned(),
+                    name: "X-Key".to_owned(),
+                    before: String::new(),
+                    secret: "pin".to_owned(),
+                    after: String::new(),
+                }],
+                ..Default::default()
+            },
+            id: String::new(),
+            title: String::new(),
+            views: Vec::new(),
+            tools: Vec::new(),
+            meetings: Vec::new(),
+            keeps: Default::default(),
+            icon: None,
+            color: None,
+        };
+        let made = |value: &str| {
+            let value = value.to_owned();
+            headers(&manifest, |_, _| true, move |_| Ok(Some(value.clone())))
+        };
+        let refused = made("123")["https://a.example"].clone().unwrap_err();
+        assert!(
+            refused.contains("trop court") && !refused.contains("123"),
+            "{refused}"
+        );
+        assert!(made("1234")["https://a.example"].is_ok());
+    }
 
     // Given a tool that its server declares read-only, and one that may act
     // When a page, a button and a trial ask for them, before and after the owner agreed, and once

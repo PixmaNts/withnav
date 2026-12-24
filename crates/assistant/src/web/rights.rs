@@ -221,7 +221,7 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
                 .map(|mut item| {
                     item.title = exact(&item.title);
                     item.button = exact(&item.button);
-                    item.target = exact(&crate::extensions::tool_words(&item.target));
+                    item.target = exact(&crate::extensions::target_words(&item.target));
                     item
                 })
                 .collect(),

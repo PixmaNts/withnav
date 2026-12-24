@@ -248,6 +248,23 @@ describe("the rendez-vous of an extension", () => {
   })
 })
 
+describe("the messages of an extension", () => {
+  it("says on a rendez-vous that it may write, and lets him silence it", async () => {
+    let silenced = false
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, meetings: [{ name: "soir", title: "Humeur", when: "chaque jour à 18:00", paused: false, running: false, waiting: 0, writes: true }] }] } })
+    answers["/api/v1/extensions/budget"] = () => ({ body: { item: BUDGET, abilities: [], tables: [], versions: [], copies: [], silenced } })
+    answers["/api/v1/extensions/budget/messages"] = () => { silenced = true; return { status: 204 } }
+    await open()
+    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    expect(section.textContent).toContain("Peut vous écrire.")
+    const manage = document.querySelector<HTMLDetailsElement>("[data-section=extension-manage]")!
+    await act(async () => { manage.open = true; fireEvent(manage, new Event("toggle")) })
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Ne plus recevoir ses messages" })) })
+    expect(sent.filter((s) => s.path.endsWith("/messages")).map((s) => s.body)).toEqual([{ silenced: true }])
+    expect(await screen.findByRole("button", { name: "Recevoir de nouveau ses messages" })).toBeTruthy()
+  })
+})
+
 describe("Aujourd’hui", () => {
   it("shows the cards of extensions, nothing for one with nothing to say, and names a suspended one", async () => {
     answers["/api/v1/extensions"] = () => ({ body: { items: [BUDGET, { ...BUDGET, id: "vide", title: "Vide" }, { ...BUDGET, id: "casse", title: "Voitures", state: "suspended", reason: "Ses données ne s’ouvrent pas." }] } })
@@ -597,5 +614,23 @@ describe("after a button that acts outside", () => {
     expect(own.textContent).toContain("Rien n’a été fait")
     expect(own.textContent).not.toContain("la demande a été reçue")
     expect(screen.getByText("Bosco : la demande a été reçue.")).toBeTruthy()
+  })
+})
+
+describe("a request of the extension’s own", () => {
+  const ASK = { id: "q1", extension: "Budget", button: "Clore", target: "l’adresse POST https://a.example/items/7/close", request: { covers: "POST https://a.example/items/*/close", secrets: [{ header: "X-Key", secret: "meteo", before: "", after: "" }, { header: "Authorization", secret: "x", before: "Bearer", after: "" }] }, fields: [{ name: "Corps (JSON)", value: '{\n  "n": 1\n}', data: true }] }
+
+  it("shows the address, which secret goes, and what the box would cover", async () => {
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, do: [{ tool: "ring", label: "Clore", with: {}, asks: [] }] } } })
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Clore" }))
+    await popup("[data-section=extension-send]")
+    const said = document.querySelector("[data-section=extension-send]")!.textContent!
+    expect(said).toContain("l’adresse POST https://a.example/items/7/close")
+    expect(said).toContain("En-tête X-Key : votre secret « meteo »")
+    expect(said).toContain("à toute adresse couverte par « POST https://a.example/items/*/close »")
+    expect(said).toContain("En-tête Authorization : Bearer + votre secret « x » (sa valeur n’est pas montrée)")
+    expect(said).toContain("Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres.")
   })
 })

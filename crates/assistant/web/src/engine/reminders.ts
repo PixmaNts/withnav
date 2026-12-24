@@ -30,7 +30,10 @@ let running = 0
 /** One notice per timer: the server already counts further firings in `occurrences`; a second one is not shown twice. */
 export function onePerTimer(notices: EngineNotice[]): EngineNotice[] {
   const seen = new Set<string>()
-  return notices.filter((n) => (seen.has(n.timer_id) ? false : (seen.add(n.timer_id), true)))
+  return notices.filter((n) => {
+    const key = n.timer_id || n.id
+    return seen.has(key) ? false : (seen.add(key), true)
+  })
 }
 
 /** Reads both lists again; concurrent calls share one read. */

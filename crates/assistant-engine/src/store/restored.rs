@@ -264,6 +264,11 @@ impl Store {
             let schedules = skip_schedules(tx, now)?;
             let sources = super::source::skip_missed(tx, now)?;
             let missions = skip_missions(tx, now)?;
+            // The source home may have sent them since the backup.
+            tx.execute(
+                "UPDATE extension_message SET telegram='restored' WHERE telegram='waiting'",
+                [],
+            )?;
             let tasks = super::kanban::block_auto_tasks(tx, &auto_personas, BLOCKED)?;
             let running: i64 = tx.query_row(
                 "SELECT count(*) FROM task WHERE state='running' AND kind='task'",

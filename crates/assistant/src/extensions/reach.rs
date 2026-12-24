@@ -171,6 +171,74 @@ pub(super) async fn get(
     Err(Failed::Silent("trop de redirections".to_owned()))
 }
 
+/// What came of a request that was to leave.
+pub(super) enum Posted {
+    /// Nothing was written on the network.
+    NotSent(String),
+    /// It left, or may have, and nothing readable came back.
+    Unknown(String),
+    Answered {
+        status: u16,
+        /// Where a redirection sends, which is not followed.
+        location: Option<String>,
+        body: Result<Vec<u8>, String>,
+    },
+}
+
+/// Sends one request, once: no redirection is followed, nothing is tried again.
+pub(super) async fn send(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<(&str, Vec<u8>)>,
+) -> Posted {
+    let built = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .timeout(PATIENCE)
+        .user_agent(AGENT)
+        .build();
+    let (Ok(client), Ok(method)) = (built, reqwest::Method::from_bytes(method.as_bytes())) else {
+        return Posted::NotSent("requête impossible".to_owned());
+    };
+    let mut request = client.request(method, url);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    if let Some((kind, body)) = body {
+        request = request.header("content-type", kind).body(body);
+    }
+    let mut answer = match request.send().await {
+        Ok(answer) => answer,
+        // A connection that was never made, TLS included, carried nothing.
+        Err(error) if error.is_connect() || error.is_builder() => {
+            return Posted::NotSent("serveur injoignable".to_owned());
+        }
+        Err(error) if error.is_timeout() => return Posted::Unknown("rien en 25 s".to_owned()),
+        Err(_) => return Posted::Unknown("connexion coupée".to_owned()),
+    };
+    let status = answer.status().as_u16();
+    let location = answer
+        .headers()
+        .get("location")
+        .map(|to| String::from_utf8_lossy(to.as_bytes()).into_owned());
+    let mut read = Vec::new();
+    let body = loop {
+        match answer.chunk().await {
+            Ok(Some(chunk)) if read.len() + chunk.len() <= BODY => read.extend_from_slice(&chunk),
+            Ok(Some(_)) => break Err("réponse de plus de 5 Mio".to_owned()),
+            Ok(None) => break Ok(read),
+            Err(_) => break Err("réponse coupée".to_owned()),
+        }
+    };
+    Posted::Answered {
+        status,
+        location,
+        body,
+    }
+}
+
 /// The text of a file or a page: UTF-8, or Windows-1252 as French banks still write their CSV,
 /// without its byte order mark.
 pub(super) fn letters(body: &[u8]) -> String {

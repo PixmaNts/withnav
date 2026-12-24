@@ -27,10 +27,11 @@ impl Engine {
         &self,
         action: NewAction,
         state: Option<ActionState>,
+        status: Option<u16>,
     ) -> Result<(), EngineError> {
         Ok(self
             .store
-            .end_extension_action(action, state, self.now_ms())
+            .end_extension_action(action, state, status, self.now_ms())
             .await?)
     }
 

@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Pill } from "../ui"
 import { EngineError, ackNotice, cancelTimer, createTimer, reasonOf, type EngineNotice, type EngineTimer, type NewTimer, type Party } from "./api"
+import { visible } from "../display/values"
 import { nameOf } from "./persona"
 import { refreshReminders, useReminders } from "./reminders"
 import { ownerZone } from "./owner-zone"
@@ -76,7 +77,34 @@ async function stop(t: { id: string }): Promise<string | null> {
  * « Lu » marks this notice read; « Arrêter » stops a repeating timer. They are separate: reading one firing never stops
  * the next, stopping the timer never hides what already fired.
  */
-export function NoticeCard({ notice, compact, showOrigin = true }: { notice: EngineNotice; compact?: boolean; showOrigin?: boolean }) {
+export function NoticeCard(props: { notice: EngineNotice; compact?: boolean; showOrigin?: boolean }) {
+  return props.notice.extension ? <MessageCard notice={props.notice} from={props.notice.extension} /> : <TimerNotice {...props} />
+}
+
+/** What an extension tells him: Bosco says from where, the rest is the extension's own text, quoted and drawn as text. */
+function MessageCard({ notice, from }: { notice: EngineNotice; from: { id: string; title: string } }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <article data-notice-id={notice.id} aria-label={`Message de l’extension ${visible(from.title)}`} className="flex flex-col gap-2 rounded-xl border border-warn/40 bg-card p-4">
+      <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+        Message de l’extension « {visible(from.title)} », {atFr(notice.fired_at)}
+        {notice.occurrences > 1 && <span className="font-medium text-warn"> · {notice.occurrences - 1} plus ancien{notice.occurrences > 2 ? "s" : ""} non lu{notice.occurrences > 2 ? "s" : ""}, remplacé{notice.occurrences > 2 ? "s" : ""}</span>}
+      </p>
+      <blockquote className="m-0 flex flex-col gap-1 border-l-2 pl-3 [overflow-wrap:anywhere]">
+        <b className="font-semibold">{visible(notice.label)}</b>
+        <span className="whitespace-pre-wrap">{visible(notice.text ?? "")}</span>
+      </blockquote>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" disabled={busy} data-action="notice-ack" aria-label={`Marquer comme lu : ${visible(notice.label)}`} onClick={() => { setBusy(true); void ack(notice).then((e) => { setError(e); setBusy(false) }) }}><CheckIcon aria-hidden />Lu</Button>
+        <a href={`#page/${encodeURIComponent(from.id)}/`} className="text-meta text-info no-underline hover:underline">ouvrir sa page</a>
+      </div>
+      {error && <p role="alert" className="m-0 text-meta text-destructive">{error}</p>}
+    </article>
+  )
+}
+
+function TimerNotice({ notice, compact, showOrigin = true }: { notice: EngineNotice; compact?: boolean; showOrigin?: boolean }) {
   const { timers } = useReminders()
   const live = timers.find((t) => t.id === notice.timer_id && t.state === "active")
   const [busy, setBusy] = useState(false)

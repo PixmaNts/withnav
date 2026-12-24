@@ -6,15 +6,16 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use assistant_api::extension::{SendAsk, SendField};
+use assistant_api::extension::{SendAsk, SendField, SendRequest, SendSecret};
 use assistant_core::display::exact;
 use assistant_engine::Engine;
-use assistant_engine::extensions::{ActionState, NewAction, Start};
+use assistant_engine::extensions::{ActionMade, ActionState, NewAction, Start};
 use assistant_n1_worker::call::Raise;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
 use withnav_harness::mcp::DirectOutcome;
 
+use super::call::Outgoing;
 use super::handover::Held;
 use super::real::tool_words;
 
@@ -26,19 +27,93 @@ const WAITING: usize = 8;
 /// One request as it leaves: what the owner agrees to holds for these bytes only.
 #[derive(Clone, Debug)]
 pub(super) struct Record {
-    /// The tool, or later the method and address.
+    /// The tool, or `METHOD address`.
     pub target: String,
+    /// What a standing word would cover: the tool, or the declared `METHOD address`.
+    pub covers: String,
     /// How it was declared when the request was made.
     pub declaration: String,
-    pub content: Map<String, Value>,
+    /// Everything that leaves, as it travels.
+    pub wire: String,
+    /// The same, as the owner reads it: a name, a value, and whether that is data.
+    pub shown: Vec<(String, Value, bool)>,
+    /// The headers that carry a secret, by name and by the secret's name.
+    pub secrets: Vec<SendSecret>,
+    /// What those headers really held when he was asked.
+    sealed: Sealed,
+}
+
+/// A digest of the header values of a request, their secrets inside: a secret changed between the
+/// question and the answer is another request. Held in memory only, never written nor shown.
+#[derive(Clone, Default, PartialEq)]
+struct Sealed([u8; 32]);
+
+impl std::fmt::Debug for Sealed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("…")
+    }
 }
 
 impl PartialEq for Record {
     /// Byte for byte: what is written on the wire, not numbers that compare equal.
     fn eq(&self, other: &Self) -> bool {
-        let written = |record: &Self| Value::Object(record.content.clone()).to_string();
-        (&self.target, &self.declaration) == (&other.target, &other.declaration)
-            && written(self) == written(other)
+        (&self.target, &self.covers, &self.declaration, &self.wire)
+            == (
+                &other.target,
+                &other.covers,
+                &other.declaration,
+                &other.wire,
+            )
+            && self.sealed == other.sealed
+    }
+}
+
+impl Record {
+    /// The arguments of a tool.
+    pub(super) fn tool(name: &str, declaration: &str, args: &Map<String, Value>) -> Self {
+        Self {
+            target: name.to_owned(),
+            covers: name.to_owned(),
+            declaration: declaration.to_owned(),
+            wire: Value::Object(args.clone()).to_string(),
+            shown: args
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone(), !value.is_string()))
+                .collect(),
+            secrets: Vec::new(),
+            sealed: Sealed::default(),
+        }
+    }
+
+    /// A request of the extension's own, with the secrets its headers carry.
+    pub(super) fn request(
+        request: &Outgoing,
+        secrets: Vec<SendSecret>,
+        headers: &[(String, String)],
+    ) -> Self {
+        use sha2::Digest;
+        let sent = json!(headers).to_string();
+        let wire = json!({
+            "method": request.method, "url": request.url,
+            "body": request.body, "secrets": secrets,
+        });
+        Self {
+            target: format!("{} {}", request.method, request.url),
+            covers: request.covers.clone(),
+            declaration: "send".to_owned(),
+            wire: wire.to_string(),
+            shown: request.shown.clone(),
+            secrets,
+            sealed: Sealed(sha2::Sha256::digest(sent.as_bytes()).into()),
+        }
+    }
+}
+
+/// « l’adresse POST https://… », or a tool in its own words.
+pub(crate) fn target_words(target: &str) -> String {
+    match target.split_once(' ') {
+        Some((_, url)) if url.starts_with("http") => format!("l’adresse {target}"),
+        _ => tool_words(target),
     }
 }
 
@@ -46,27 +121,40 @@ impl Record {
     /// The question, with everything that leaves.
     pub(super) fn ask(&self, id: String, title: &str, button: &str, changed: bool) -> SendAsk {
         let fields = self
-            .content
-            .clone()
-            .into_iter()
-            .map(|(name, value)| {
-                let (value, data) = match value {
-                    Value::String(text) => (exact(&text), false),
+            .shown
+            .iter()
+            .map(|(name, value, data)| {
+                let value = match value {
+                    Value::String(text) if !data => exact(text),
                     // Its texts and names are written the same way; the layout is Bosco's.
-                    other => (format!("{:#}", exactly(other)), true),
+                    other => format!("{:#}", exactly(other.clone())),
                 };
                 SendField {
-                    name: exact(&name),
+                    name: exact(name),
                     value,
-                    data,
+                    data: *data,
                 }
             })
             .collect();
+        let request = (self.declaration == "send").then(|| SendRequest {
+            covers: exact(&self.covers),
+            secrets: self
+                .secrets
+                .iter()
+                .map(|carried| SendSecret {
+                    header: exact(&carried.header),
+                    secret: exact(&carried.secret),
+                    before: exact(carried.before.trim()),
+                    after: exact(carried.after.trim()),
+                })
+                .collect(),
+        });
         SendAsk {
             id,
             extension: exact(title),
             button: exact(button),
-            target: exact(&tool_words(&self.target)),
+            target: exact(&target_words(&self.target)),
+            request,
             fields,
             changed,
         }
@@ -133,8 +221,9 @@ impl Act {
             call: self.call.clone(),
             what: self.what.clone(),
             target: record.target.clone(),
+            covers: record.covers.clone(),
             declaration: record.declaration.clone(),
-            content: Value::Object(record.content.clone()).to_string(),
+            content: record.wire.clone(),
             agreed: self.agreed.is_some(),
             never: self.never.then(|| self.named.clone()),
         };
@@ -158,20 +247,12 @@ impl Act {
         }
     }
 
-    /// Records what came of the request that left.
-    pub(super) fn came(&self, runtime: &Handle, answer: &DirectOutcome) {
-        let state = match answer {
-            DirectOutcome::NotSent => None,
-            DirectOutcome::Unknown(_) => Some(ActionState::Unknown),
-            DirectOutcome::Rejected(_) | DirectOutcome::Answered { is_error: true, .. } => {
-                Some(ActionState::Error)
-            }
-            DirectOutcome::Answered { .. } => Some(ActionState::Done),
-        };
+    /// Records what came of the request that left; `None` when it never did.
+    pub(super) fn came(&self, runtime: &Handle, state: Option<ActionState>, status: Option<u16>) {
         let Some(action) = self.sent.clone() else {
             return;
         };
-        let done = self.engine.end_extension_action(action, state);
+        let done = self.engine.end_extension_action(action, state, status);
         // Left as it was written, it reads as unknown, which sends nothing again.
         if let Err(error) = runtime.block_on(done) {
             tracing::error!(%error, "the outcome of an extension's request was not recorded");
@@ -179,36 +260,71 @@ impl Act {
     }
 }
 
+/// What a tool's answer says of the request.
+pub(super) fn of_tool(answer: &DirectOutcome) -> Option<ActionState> {
+    match answer {
+        DirectOutcome::NotSent => None,
+        DirectOutcome::Unknown(_) => Some(ActionState::Unknown),
+        DirectOutcome::Rejected(_) | DirectOutcome::Answered { is_error: true, .. } => {
+            Some(ActionState::Error)
+        }
+        DirectOutcome::Answered { .. } => Some(ActionState::Done),
+    }
+}
+
+/// That a request was received and answered. An address says only what its status says: a 202 is
+/// « accepted », not « done ».
+pub(super) fn received(made: &ActionMade) -> String {
+    let target = target_words(&made.target);
+    match made.status {
+        Some(status) => format!(
+            "{} a reçu la demande et répondu par un succès ({status}).",
+            capital(&target)
+        ),
+        None => format!("C’est fait : {target} a reçu la demande et répondu."),
+    }
+}
+
+/// « l’adresse … » at the start of a sentence.
+pub(super) fn capital(words: &str) -> String {
+    words.replacen('l', "L", 1)
+}
+
 /// What the owner reads of a request that left and did not end in data kept. Nothing of it says
 /// that nothing was done. `kept`: whether the button's changes were kept, `None` when its own
 /// record is not there to say it, since it failed or thousands of presses have passed.
-pub(super) fn warning(target: &str, state: ActionState, kept: Option<bool>) -> String {
-    let target = tool_words(target);
+pub(super) fn warning(made: &ActionMade, kept: Option<bool>) -> String {
+    let target = target_words(&made.target);
     let lost = match kept {
         Some(true) => "",
         Some(false) => " Les données de l’extension n’ont pas été mises à jour.",
         None => " Les données de l’extension n’ont peut-être pas été mises à jour.",
     };
-    match state {
+    match made.state {
         ActionState::Unknown => format!(
             "Résultat inconnu : une demande à {target} est partie ou allait partir, et Bosco n’a pas de réponse. Elle a peut-être été faite. Bosco ne la renverra pas : vérifiez là-bas avant d’appuyer de nouveau.{lost}"
         ),
         ActionState::Error => format!(
             "{} a reçu la demande et répondu par une erreur : vérifiez là-bas ce qui a été fait. Bosco ne la renverra pas.{lost}",
-            target.replacen('l', "L", 1)
+            capital(&target)
+        ),
+        ActionState::Moved => format!(
+            "{} a reçu la demande et répondu par une redirection, que Bosco ne suit pas : vérifiez là-bas si elle a été faite. Bosco ne la renverra pas.{lost}",
+            capital(&target)
         ),
         ActionState::Done => format!(
-            "C’est fait : {target} a reçu la demande et répondu. Mais la suite a échoué : les données de l’extension n’ont pas été mises à jour. Ne recommencez pas sans vérifier."
+            "{} Mais la suite a échoué : les données de l’extension n’ont pas été mises à jour. Ne recommencez pas sans vérifier.",
+            received(made)
         ),
     }
 }
 
 /// A request that was answered, when the button's own answer is not there to be given again: it
 /// failed after it, or thousands of presses have passed since.
-pub(super) fn unkept(target: &str) -> String {
+pub(super) fn unkept(made: &ActionMade) -> String {
     format!(
-        "C’est fait : {} a reçu la demande et répondu. Bosco n’a pas gardé la réponse du bouton, et les données de l’extension n’ont peut-être pas été mises à jour. Ne recommencez pas sans vérifier.",
-        tool_words(target)
+        "{} Bosco n’a pas gardé la réponse du bouton, et les données de l’extension n’ont peut-être pas été mises à jour. Ne recommencez pas sans vérifier.",
+        received(made)
     )
 }
 
@@ -277,7 +393,13 @@ mod tests {
     #[test]
     fn a_missing_record_is_no_proof_that_nothing_was_kept() {
         for state in [ActionState::Unknown, ActionState::Error] {
-            let said = |kept| warning("maison__send", state, kept);
+            let made = ActionMade {
+                what: String::new(),
+                target: "maison__send".to_owned(),
+                state,
+                status: None,
+            };
+            let said = |kept| warning(&made, kept);
             assert!(!said(Some(true)).contains("mises à jour"));
             assert!(said(Some(false)).contains("n’ont pas été mises à jour"));
             assert!(said(None).contains("n’ont peut-être pas été mises à jour"));
@@ -289,11 +411,7 @@ mod tests {
     // Then only the first answer finds it
     #[test]
     fn an_agreement_holds_once_and_expires() {
-        let record = Record {
-            target: "maison__send".to_owned(),
-            declaration: "d".to_owned(),
-            content: Map::new(),
-        };
+        let record = Record::tool("maison__send", "d", &Map::new());
         let now = Instant::now();
         let question = Question {
             id: "q".to_owned(),
@@ -324,16 +442,13 @@ mod tests {
     #[test]
     fn the_question_shows_all_that_leaves() {
         let long = "x".repeat(100_000);
-        let record = Record {
-            target: "maison__send".to_owned(),
-            declaration: String::new(),
-            content: serde_json::from_value(serde_json::json!({
-                "text": format!("a\u{202e}b\u{200b}c\u{200d}d\u{e0041}e\nf{long}"),
-                "list": ["g\u{2066}h"],
-                " two  spaces\u{a0}": "",
-            }))
-            .unwrap(),
-        };
+        let args = serde_json::from_value(serde_json::json!({
+            "text": format!("a\u{202e}b\u{200b}c\u{200d}d\u{e0041}e\nf{long}"),
+            "list": ["g\u{2066}h"],
+            " two  spaces\u{a0}": "",
+        }))
+        .unwrap();
+        let record = Record::tool("maison__send", "", &args);
         let ask = record.ask("q".to_owned(), "No\u{202e}tes", "Sonner", false);
         assert_eq!(ask.extension, "No⟨U+202E⟩tes");
         let text = &ask.fields.iter().find(|f| f.name == "text").unwrap().value;

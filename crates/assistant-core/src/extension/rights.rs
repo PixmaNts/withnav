@@ -3,10 +3,12 @@
 
 use assistant_api::extension::Ability;
 
+use super::act::Sends;
 use super::input::Kind;
-use super::manifest::{Manifest, Place};
-use super::meeting::Meeting;
+use super::manifest::{Header, Manifest, Place, origin};
+use super::meeting::{self, Meeting};
 use super::{Files, ModelNow, PROGRAM, Tools};
+use crate::display::exact;
 
 /// The site of `origin` as the owner reads it. The scheme of an address without encryption is part
 /// of it: the same site read over http is another right.
@@ -23,6 +25,26 @@ fn takes_files(manifest: &Manifest) -> bool {
 
 fn tool_words(tool: &str) -> (&str, &str) {
     tool.split_once("__").unwrap_or(("?", tool))
+}
+
+/// « Authorization : Bearer + votre secret « x » », the fixed text around it as written.
+fn carried(header: &Header) -> Option<String> {
+    let fixed = |text: &str| Some(exact(text.trim())).filter(|text| !text.is_empty());
+    let (before, after) = (fixed(&header.before), fixed(&header.after));
+    if before.is_none() && after.is_none() {
+        return None;
+    }
+    let secret = format!("votre secret « {} »", header.secret);
+    let parts: Vec<String> = [before, Some(secret), after]
+        .into_iter()
+        .flatten()
+        .collect();
+    Some(format!("{} : {}", header.name, parts.join(" + ")))
+}
+
+/// « api.example.org/off (POST) ».
+fn address(sends: &Sends) -> String {
+    format!("{} ({})", host(&sends.url), sends.method)
 }
 
 /// A tool nobody looked at is one that may act.
@@ -69,6 +91,12 @@ fn reads_for(meeting: &Meeting) -> Option<String> {
     ))
 }
 
+fn writes_to_him(meeting: &Meeting) -> Option<String> {
+    meeting
+        .writes
+        .then(|| format!("vous écrire quand « {} » passe", meeting.title))
+}
+
 /// The rendez-vous that changed their name and kept their words: each old one with the one new one
 /// of which the card would say the same. What they do may differ ([`changed_meetings`]).
 fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, &'a Meeting)> {
@@ -81,9 +109,11 @@ fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, 
         .iter()
         .filter(|meeting| new.meeting(&meeting.name).is_none())
         .filter_map(|had| {
-            let at = left
-                .iter()
-                .position(|now| runs(now) == runs(had) && reads_for(now) == reads_for(had))?;
+            let at = left.iter().position(|now| {
+                runs(now) == runs(had)
+                    && reads_for(now) == reads_for(had)
+                    && now.writes == had.writes
+            })?;
             Some((had, left.remove(at)))
         })
         .collect()
@@ -109,7 +139,13 @@ pub fn renamed_meetings(old: &Manifest, new: &Manifest) -> Vec<Ability> {
 /// dropped beside theirs. One renamed reads as the old one dropped and the new one added; one that
 /// keeps its words and does something else is said to change.
 pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
-    let said = |meeting: &Meeting| [Some(runs(meeting)), reads_for(meeting)];
+    let said = |meeting: &Meeting| {
+        [
+            Some(runs(meeting)),
+            reads_for(meeting),
+            writes_to_him(meeting),
+        ]
+    };
     let alone: Vec<&str> = renamed_alone(old, new)
         .into_iter()
         .flat_map(|(had, now)| [had.name.as_str(), now.name.as_str()])
@@ -202,6 +238,12 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             format!("interroger l’outil « {tool} » du serveur {server}")
         }
     }));
+    out.extend(
+        reach
+            .act
+            .iter()
+            .map(|sends| format!("envoyer des données à {}", address(sends))),
+    );
     out.extend(reach.files.iter().map(|name| {
         let (server, tool) = tool_words(name);
         format!("confier les fichiers que vous lui donnez à l’outil « {tool} » du serveur {server}")
@@ -217,6 +259,7 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
     for meeting in &manifest.meetings {
         out.push(runs(meeting));
         out.extend(reads_for(meeting));
+        out.extend(writes_to_him(meeting));
     }
     if takes_files(manifest) {
         out.push("lire les fichiers que vous lui donnez".to_owned());
@@ -251,6 +294,12 @@ pub fn abilities(
             outside.push(server);
         }
     }
+    for sends in &reach.act {
+        let site = origin(&sends.url).map(host).unwrap_or_default().to_owned();
+        if !outside.contains(&site) {
+            outside.push(site);
+        }
+    }
     let files = takes_files(manifest);
     let private: Vec<&str> = [
         (files, "reçoit vos fichiers"),
@@ -263,13 +312,18 @@ pub fn abilities(
     .into_iter()
     .filter_map(|(is, words)| is.then_some(words))
     .collect();
-    if !outside.is_empty() && !private.is_empty() {
+    // A message leaves for Telegram's servers, though the program itself reaches nothing.
+    let mut ways = outside.clone();
+    if manifest.meetings.iter().any(|meeting| meeting.writes) {
+        ways.push("Telegram".to_owned());
+    }
+    if !ways.is_empty() && !private.is_empty() {
         say(
             "risk",
             format!(
                 "Elle {} et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers {}.",
                 private.join(", "),
-                outside.join(", ")
+                ways.join(", ")
             ),
             true,
         );
@@ -296,6 +350,18 @@ pub fn abilities(
             ),
             false,
         );
+        if meeting.writes {
+            say(
+                "message",
+                format!(
+                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré et ses notifications activées, le texte part aussi vers ses serveurs : {} par heure au plus, hors des heures calmes.",
+                    meeting.title,
+                    meeting.when.words(),
+                    meeting::MESSAGES_AN_HOUR
+                ),
+                false,
+            );
+        }
         if let Some(model) = &meeting.model {
             let now = models(&model.persona);
             let mut lead = reader(&model.persona, now.as_ref());
@@ -356,6 +422,31 @@ pub fn abilities(
             );
         }
     }
+    for sends in &reach.act {
+        let star = if sends.url.contains('*') {
+            " Chaque * désigne n’importe quel élément à cette place."
+        } else {
+            ""
+        };
+        say(
+            "send",
+            format!(
+                "Peut envoyer des données à {}, quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ».{star} Les paramètres après « ? » sont libres.",
+                address(sends)
+            ),
+            true,
+        );
+        if sends.url.starts_with("http://") {
+            say(
+                "send",
+                format!(
+                    "Envoie à {} sans chiffrement : qui est sur le chemin peut lire ou changer ce qui passe.",
+                    sends.url
+                ),
+                true,
+            );
+        }
+    }
     for name in &reach.files {
         let (server, tool) = tool_words(name);
         say(
@@ -367,20 +458,25 @@ pub fn abilities(
         );
     }
     for header in &reach.headers {
+        let with = match carried(header) {
+            Some(carried) => format!("un en-tête fait de votre secret (en-tête {carried})"),
+            None => format!(
+                "votre secret « {} » (en-tête {})",
+                header.secret, header.name
+            ),
+        };
         say(
             "key",
             format!(
-                "Se présente à {} avec votre secret « {} » (en-tête {}), que ni elle ni le modèle ne voient.",
-                host(&header.origin),
-                header.secret,
-                header.name
+                "Se présente à {} avec {with}, que ni elle ni le modèle ne voient.",
+                host(&header.origin)
             ),
             false,
         );
     }
     if outside.is_empty() {
         say("none", "N’a aucun accès à Internet.".to_owned(), false);
-    } else if !reach.read.iter().any(|name| acts(tools, name)) {
+    } else if reach.act.is_empty() && !reach.read.iter().any(|name| acts(tools, name)) {
         // « Elle y lit » alone would be untrue of one that hands his files over.
         let text = if reach.files.is_empty() {
             "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."

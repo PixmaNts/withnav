@@ -30,6 +30,36 @@ pub struct Meeting {
     /// The function that publishes.
     pub after: String,
     pub model: Option<ModelStep>,
+    /// `message = true`: what `after` returns may hold one message for the owner.
+    pub writes: bool,
+}
+
+/// The most characters of the title and of the text of a message for the owner.
+pub const MESSAGE_TITLE: usize = 80;
+pub const MESSAGE_TEXT: usize = 500;
+/// The messages one extension may send him in an hour, so that one cannot use up the hour of the
+/// others.
+pub const MESSAGES_AN_HOUR: usize = 2;
+
+/// The message of what `after` returned, `{"message": {"title": …, "text": …}}`: none when it
+/// says nothing, what is wrong with it otherwise.
+pub fn message(result: &Value) -> Result<Option<(String, String)>, String> {
+    let Some(message) = result.get("message").filter(|message| !message.is_null()) else {
+        return Ok(None);
+    };
+    let part = |key: &str, most: usize| {
+        message
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| (1..=most).contains(&text.chars().count()))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("message.{key} is 1 to {most} characters of text"))
+    };
+    Ok(Some((
+        part("title", MESSAGE_TITLE)?,
+        part("text", MESSAGE_TEXT)?,
+    )))
 }
 
 /// In the owner's time zone.

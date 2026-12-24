@@ -43,6 +43,7 @@ mod definitions;
 mod delegation;
 mod displays;
 mod extension_actions;
+mod extension_messages;
 mod extensions;
 mod missions;
 mod owner_done_wake;

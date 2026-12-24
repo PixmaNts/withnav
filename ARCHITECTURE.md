@@ -1016,7 +1016,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   and the standing words are the engine's (`store/extension_actions.rs`, migration 36), outside the
   extension's data, which is in one transaction during the call and can be brought back to an earlier
   day. Questions are held in memory. An approval of a version and a restored home forget the standing
-  words. A new way of acting outside passes through `Act::leave`. The record of a press that left is never pruned; its content is.
+  words. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
 - Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
   functions, the model step and its closed form). The clock is the missions': the transaction that records
@@ -1032,6 +1032,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   tied to the version and the installation (`_bosco_install`) it began with: another one in service ends it
   without `after`. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
+- A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): kept in the
+  extension's file (`_bosco_message`; `_bosco_said`, the identities: words and collections published) in
+  the publication's transaction, both Bosco's records that data brought back does not roll back, then handed to
+  `engine.db` (`extension_message`, migration 37) under its key, again after a stop. The page reads it with
+  the reminders' notices; `telegram/messages.rs` sends it, marked before it leaves, within the hourly budget
+  of the automatic messages (never its last place) and 2 per extension, outside the quiet hours; the claim
+  checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
 - A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
   before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
   that builds a host itself keeps the four.

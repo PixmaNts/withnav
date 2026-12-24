@@ -3792,6 +3792,7 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
         [
             "display-authoring",
             "extension-authoring",
+            "extension-meetings",
             "persona-authoring",
             "workflow-authoring",
             "workflow-steps",

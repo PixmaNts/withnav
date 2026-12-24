@@ -435,6 +435,17 @@ async fn a_button_of_an_older_page_does_nothing() {
 struct Nobody;
 
 impl super::super::call::World for Nobody {
+    fn send(
+        &mut self,
+        _: &super::super::call::Outgoing,
+        _: std::time::Instant,
+    ) -> super::super::call::Outside {
+        Err((
+            assistant_n1_worker::call::Raise::Permission,
+            "no".to_owned(),
+        ))
+    }
+
     fn fetch(&mut self, _: &str, _: Option<&str>, _: std::time::Instant) -> Outside {
         unreachable!()
     }

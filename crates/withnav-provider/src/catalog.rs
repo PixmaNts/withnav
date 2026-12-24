@@ -477,6 +477,7 @@ fn short(e: &ProviderError) -> String {
             status, message, ..
         } => format!("{message} (HTTP {status})"),
         ProviderError::MalformedResponse(m) => m.clone(),
+        ProviderError::TooLarge(m) => (*m).to_owned(),
         ProviderError::Http(e) if e.is_timeout() => "request timed out".into(),
         ProviderError::Http(e) if e.is_connect() => "connection failed".into(),
         ProviderError::Http(_) => "request failed".into(),
@@ -604,7 +605,7 @@ fn effort_tiers(entry: &serde_json::Value) -> Option<Vec<String>> {
 /// zero (the parser never writes one, so it means the file was damaged).
 fn read_cache(path: &Path) -> Option<CacheFile> {
     use std::io::Read;
-    const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_CACHE_BYTES + 1)

@@ -100,7 +100,7 @@ If Authelia has no client yet, it first needs a key and an `hmac_secret`: see [i
 ### Set it up in Bosco
 
 1. In **« Connexion »**, type Authelia’s address, for example `https://auth.example.com`, without a slash at the end. Click **« Vérifier »** (check).
-2. Type the client identifier, `bosco`, and the “Random Password”. It goes to the [secrets vault](first-start.md) and is never shown again.
+2. Type the client identifier, `bosco`, and the “Random Password”. It goes to the [secrets vault](first-start.md) and is never shown again. Paste it alone, without a space: if your terminal showed it followed by a `%`, that sign is not part of it.
 3. Give a name for the button, for example “Authelia”, then click **« Enregistrer »** (save).
 4. Click **« Lier mon identité »** (link my identity). Sign in at Authelia and accept.
 
@@ -129,7 +129,7 @@ The provider’s address is the one it calls “issuer”. It often has a path, 
 | **« Le fournisseur ne répond pas »** (the provider does not answer) | Enter with a link or the password. Check that Bosco’s machine reaches this address. If it has only just stopped, you may see the browser’s own error page instead. |
 | **« ne reconnaît pas le certificat »** (does not recognise the certificate) | Add your certificate authority to those of that machine’s system. |
 | **« se présente sous une autre adresse »** (calls itself by another address) | Copy the address given in the detail, final slash included. |
-| **« ne reconnaît pas Bosco »** (does not recognise Bosco) | The identifier or the secret differs. Bosco takes the secret in clear, Authelia its digest. |
+| **« ne reconnaît pas Bosco »** (does not recognise Bosco) | The identifier or the secret differs. Bosco takes the secret in clear, Authelia its digest. Check too that no `%` was copied at the end: zsh shows one after a text without a line break. Paste the secret again, save, then try again. |
 | **« Cette identité n’est pas celle liée »** (this identity is not the one linked) | Sign out at the provider, then try again with your account. |
 | **« En panne »** (broken) in **« Connexion »** | The secret cannot be read in the vault: the page says why. |
 

@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-24
+
 ### Fixed
 
 - `nav` and Bosco: the model list of a server is read up to 16 MB instead of 2. A router with 2,678 models

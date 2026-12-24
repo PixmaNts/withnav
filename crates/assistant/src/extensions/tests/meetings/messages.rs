@@ -121,7 +121,7 @@ async fn the_card_says_that_it_may_write_and_a_version_that_begins_to_has_a_new_
     assert_eq!(
         said,
         [
-            "Peut vous écrire quand « Veille du matin » passe (chaque jour à 07:30), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs : 2 par heure au plus, hors des heures calmes."
+            "Peut vous écrire quand « Veille du matin » passe (chaque jour à 07:30), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré et ses notifications activées, le texte part aussi vers ses serveurs : 2 par heure au plus, hors des heures calmes."
         ]
     );
     let rights = |m| assistant_core::extension::rights(m, &Pins::new());
@@ -744,7 +744,7 @@ async fn the_card_says_what_leaves_by_telegram() {
     };
     assert_eq!(
         of("message"),
-        "Peut vous écrire quand « Veille du matin » passe (chaque jour à 07:30), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs : 2 par heure au plus, hors des heures calmes."
+        "Peut vous écrire quand « Veille du matin » passe (chaque jour à 07:30), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré et ses notifications activées, le texte part aussi vers ses serveurs : 2 par heure au plus, hors des heures calmes."
     );
     assert_eq!(
         of("risk"),
@@ -782,4 +782,54 @@ async fn a_title_cannot_forge_bosco_and_nothing_of_it_can_be_pressed() {
             {"type": "pre", "offset": units(&head), "length": units(quoted)},
         ])
     );
+}
+
+// Given a request Telegram delays
+// When meanwhile the message is silenced, read, paused or its version replaced
+// Then it is not tried again
+#[tokio::test]
+async fn a_delayed_retry_checks_again_that_the_message_may_leave() {
+    for change in [
+        "INSERT INTO extension_silenced VALUES ('garden')",
+        "UPDATE extension_message SET acknowledged_at = 1",
+        "UPDATE mission_meeting SET paused = 1",
+        "UPDATE extension_message SET version = version + 1",
+    ] {
+        let rdv = Rdv::writing().await;
+        let db = rdv.home.dirs.engine_db();
+        let (server, send) = bot_with(&rdv, 429, 6, move |_| {
+            let db = rusqlite::Connection::open(&db).unwrap();
+            db.execute_batch(change).unwrap();
+        })
+        .await;
+        rdv.tell("2026-03-02T09:00:00Z", "a\n").await;
+        send().await;
+        assert_eq!(received(&server).await.len(), 1, "{change}");
+    }
+}
+
+// Given a restored home whose extension's file is locked at its first start
+// When it starts, then takes its runs up while the file is still locked, then once it is free
+// Then it starts, and what waited in the file never leaves for Telegram
+#[tokio::test]
+async fn a_restore_that_cannot_reach_a_locked_file_tries_again_before_anything_leaves() {
+    let mut rdv = Rdv::writing().await;
+    telegram_set_up(&rdv);
+    rdv.home.extensions.die(Dies::BeforeHandOver);
+    rdv.run().await.unwrap();
+    let data = rdv.home.extensions.live("garden").unwrap();
+    let lock = rusqlite::Connection::open(data).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let dirs = &rdv.home.dirs;
+    let backup = dirs.data_dir.parent().unwrap();
+    crate::restored::mark(&dirs.data_dir, backup, "2026-01-01T00:00:00Z").unwrap();
+    crate::restored::settle(dirs, &rdv.home.engine)
+        .await
+        .unwrap();
+    rdv.again();
+    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
+    assert_eq!(waiting(&rdv), 0);
+    lock.execute_batch("ROLLBACK").unwrap();
+    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
+    assert_eq!((waiting(&rdv), rdv.messages().len()), (0, 1));
 }

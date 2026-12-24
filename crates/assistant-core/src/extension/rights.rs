@@ -320,7 +320,7 @@ pub fn abilities(
             say(
                 "message",
                 format!(
-                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs : {} par heure au plus, hors des heures calmes.",
+                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré et ses notifications activées, le texte part aussi vers ses serveurs : {} par heure au plus, hors des heures calmes.",
                     meeting.title,
                     meeting.when.words(),
                     meeting::MESSAGES_AN_HOUR

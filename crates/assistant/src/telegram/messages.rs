@@ -233,13 +233,15 @@ impl Inner {
                 give_back()?;
                 continue;
             }
-            let sent = self.send_message(&body(&message, chat_id)).await;
+            let still = || engine.may_still_leave(message.id).map_err(failed);
+            let sent = self.send_message(&body(&message, chat_id), still).await;
             let came = match &sent {
-                Ok(()) => Sending::Sent,
+                Ok(true) => Sending::Sent,
+                Ok(false) => Sending::Dropped,
                 Err(ChannelError::Api(_) | ChannelError::RateLimited(_)) => Sending::Again,
                 Err(_) => Sending::Unknown,
             };
-            let refused = matches!(came, Sending::Again);
+            let refused = matches!(came, Sending::Again | Sending::Dropped);
             engine
                 .message_came_to(message.id, came)
                 .await
@@ -247,17 +249,21 @@ impl Inner {
             if refused {
                 // Nothing reached him: the hour's budget is given back.
                 give_back()?;
-                tracing::warn!("a message of an extension was refused by Telegram");
+                tracing::warn!("a message of an extension did not leave");
                 continue;
             }
-            sent?;
+            sent.map(|_| ())?;
         }
         Ok(())
     }
 
     /// One `sendMessage`, tried again after the wait Telegram names, but never into the quiet
-    /// hours.
-    async fn send_message(&self, body: &Value) -> Result<(), ChannelError> {
+    /// hours; `false` when after that wait the message may no longer leave.
+    async fn send_message(
+        &self,
+        body: &Value,
+        still: impl Fn() -> Result<bool, ChannelError>,
+    ) -> Result<bool, ChannelError> {
         let mut attempt = 1;
         loop {
             match self.call("sendMessage", body).await {
@@ -269,8 +275,11 @@ impl Inner {
                     if self.quiet_now() {
                         return Err(ChannelError::RateLimited(wait));
                     }
+                    if !still()? {
+                        return Ok(false);
+                    }
                 }
-                other => return other.map(|_| ()),
+                other => return other.map(|_| true),
             }
         }
     }

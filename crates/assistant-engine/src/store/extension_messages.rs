@@ -46,6 +46,16 @@ pub enum Sending {
     Dropped,
 }
 
+/// What must still hold of a message `m` for it to leave: unread, its extension not silenced, the
+/// version that wrote it in service (which also means the same installation and a rendez-vous that
+/// writes) and that rendez-vous not paused.
+const MAY_LEAVE: &str = "m.acknowledged_at IS NULL
+    AND NOT EXISTS(SELECT 1 FROM extension_silenced s WHERE s.extension_id=m.extension_id)
+    AND EXISTS(SELECT 1 FROM extension e WHERE e.id=m.extension_id AND e.state='enabled'
+      AND e.active_version=m.version)
+    AND NOT EXISTS(SELECT 1 FROM mission_meeting mm WHERE mm.extension_id=m.extension_id
+      AND mm.name=m.meeting AND mm.paused=1)";
+
 /// The sends tried of a message Telegram refuses.
 const ATTEMPTS: i64 = 5;
 
@@ -192,22 +202,31 @@ impl Store {
         .map(|count| usize::try_from(count).unwrap_or(usize::MAX))
     }
 
-    /// Writes that message `id` is about to leave, if it may still: waiting and unread, its
-    /// extension not silenced, the version that wrote it in service (which also means the same
-    /// installation and a rendez-vous that writes) and that rendez-vous not paused. `false`
-    /// otherwise, and it waits no longer.
+    /// Whether the message `id`, claimed already, may still leave: asked again before a retry.
+    pub(crate) fn may_still_leave(&self, id: i64) -> Result<bool, StoreError> {
+        self.read(|tx| {
+            tx.query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM extension_message AS m
+                       WHERE m.id=?1 AND m.telegram='sending' AND {MAY_LEAVE})"
+                ),
+                [id],
+                |row| row.get(0),
+            )
+        })
+    }
+
+    /// Writes that message `id` is about to leave, if [`MAY_LEAVE`] holds; `false` otherwise, and
+    /// it waits no longer.
     pub(crate) async fn claim_message(&self, id: i64, now: i64) -> Result<bool, StoreError> {
         self.write(move |tx| {
             let claimed = tx.execute(
-                "UPDATE extension_message AS m SET telegram='sending', sent_at=?2,
+                &format!(
+                    "UPDATE extension_message AS m SET telegram='sending', sent_at=?2,
                    attempts=attempts+1
                  WHERE id=?1 AND telegram='waiting' AND acknowledged_at IS NULL
-                   AND NOT EXISTS(SELECT 1 FROM extension_silenced s
-                     WHERE s.extension_id=m.extension_id)
-                   AND EXISTS(SELECT 1 FROM extension e WHERE e.id=m.extension_id
-                     AND e.state='enabled' AND e.active_version=m.version)
-                   AND NOT EXISTS(SELECT 1 FROM mission_meeting mm
-                     WHERE mm.extension_id=m.extension_id AND mm.name=m.meeting AND mm.paused=1)",
+                   AND {MAY_LEAVE}"
+                ),
                 params![id, now],
             )? == 1;
             if !claimed {
@@ -234,7 +253,7 @@ impl Store {
                     [id],
                 )?,
                 Sending::Dropped => tx.execute(
-                    "UPDATE extension_message SET telegram='dropped' WHERE id=?1",
+                    "UPDATE extension_message SET telegram='dropped', sent_at=NULL WHERE id=?1",
                     [id],
                 )?,
                 Sending::Again => tx.execute(

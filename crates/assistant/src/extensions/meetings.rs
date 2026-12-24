@@ -783,9 +783,14 @@ impl Extensions {
         };
         let done = holding(file, async {
             let read = path.clone();
-            let waiting = blocking(move || Data::existing(&read)?.messages())
-                .await
-                .map_err(|_| "the reading stopped".to_owned())??;
+            let waiting = blocking(move || {
+                if let Some(folder) = read.parent() {
+                    super::release(folder)?;
+                }
+                Data::existing(&read)?.messages()
+            })
+            .await
+            .map_err(|_| "the reading stopped".to_owned())??;
             for message in waiting {
                 let key = message.key;
                 let posted = Posted {

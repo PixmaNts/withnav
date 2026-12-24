@@ -648,21 +648,39 @@ pub(crate) fn root(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extensions")
 }
 
+/// Beside the data of an extension: what waits in that file may not have been kept from Telegram.
+/// Nothing of it is handed to Bosco while this is there.
+const UNSURE: &str = "messages-held";
+
 /// For a restored home: the source home may have sent since the backup what waits in the files of
-/// the extensions.
-pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) {
-    let Ok(all) = std::fs::read_dir(root(dirs)) else {
-        return;
+/// the extensions. A file that cannot be reached now stays marked, and is tried again before
+/// anything of it is handed over; a mark that cannot be written fails the settling of the restore.
+pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) -> std::io::Result<()> {
+    let all = match std::fs::read_dir(root(dirs)) {
+        Ok(all) => all,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     };
-    for entry in all.flatten() {
-        let path = entry.path().join("data.sqlite");
-        if path.is_file()
-            && let Err(why) =
-                data::Data::existing(&path).and_then(|mut data| data.keep_from_telegram())
-        {
-            tracing::warn!(why, "a restored message of an extension may be sent again");
+    for entry in all {
+        let folder = entry?.path();
+        if folder.join("data.sqlite").is_file() {
+            std::fs::File::create(folder.join(UNSURE))?.sync_all()?;
+            std::fs::File::open(&folder)?.sync_all()?;
+            if let Err(why) = release(&folder) {
+                tracing::warn!(why, "the restored messages of an extension are held");
+            }
         }
     }
+    Ok(())
+}
+
+/// Keeps what waits in the marked file of `folder` from Telegram, then takes the mark away.
+fn release(folder: &Path) -> Result<(), String> {
+    if !folder.join(UNSURE).exists() {
+        return Ok(());
+    }
+    data::Data::existing(&folder.join("data.sqlite"))?.keep_from_telegram()?;
+    std::fs::remove_file(folder.join(UNSURE)).map_err(|error| error.to_string())
 }
 
 /// Where the data of a removed extension goes when the owner keeps it.

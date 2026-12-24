@@ -24,6 +24,10 @@ impl Engine {
         Ok(self.store.claim_message(id, now_ms).await?)
     }
 
+    pub fn may_still_leave(&self, id: i64) -> Result<bool, EngineError> {
+        Ok(self.store.may_still_leave(id)?)
+    }
+
     pub async fn message_came_to(&self, id: i64, came: Sending) -> Result<(), EngineError> {
         Ok(self.store.message_came_to(id, came).await?)
     }

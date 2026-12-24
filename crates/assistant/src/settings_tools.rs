@@ -79,7 +79,7 @@ const NOW: &str = "tout de suite";
 const DOCUMENTS: [Document; 6] = [
     Document {
         id: "settings",
-        title: "Réglages",
+        title: "Notifications et tâches automatiques",
         page: "Administration › Réglages",
         restart: true,
         applies: "au prochain démarrage de Bosco",
@@ -142,7 +142,7 @@ const DOCUMENTS: [Document; 6] = [
         title: "Conversations",
         page: "Administration › Réglages › Conversations",
         restart: false,
-        applies: "aux nouvelles conversations",
+        applies: "aux conversations ouvertes ou reprises après l’enregistrement",
         fields: &[
             field(
                 "review",
@@ -255,6 +255,10 @@ fn current(host: &HostCore, document: &str) -> Result<Current, String> {
         }
         "conversations" => {
             let state = crate::settings::read_conversations(config).map_err(|e| failed(&e))?;
+            // A refused value shows as another one, which a save of its neighbours would write.
+            if !state.problems.is_empty() {
+                return Err(format!("config.json: {:?}", state.problems));
+            }
             defaults = object(json!(state.defaults));
             let mut values = object(json!(state.values));
             for (key, value) in &mut values {
@@ -287,6 +291,32 @@ fn current(host: &HostCore, document: &str) -> Result<Current, String> {
         revision,
         values,
         defaults,
+    })
+}
+
+/// What the model is told of a document that cannot be read or would not be saved as it is. A
+/// fixed sentence: the reason may quote the file, a Telegram identifier or where the home is.
+fn broken(document: &Document) -> String {
+    format!(
+        "Ces réglages ont un problème à corriger d’abord : ouvrez {}.",
+        document.page
+    )
+}
+
+/// `document` as it is now, only if a save of it unchanged would be accepted: a save writes
+/// what the sheet shows, or the values exactly as they were.
+fn sound(host: &HostCore, document: &Document) -> Result<Current, String> {
+    let now = current(host, document.id).and_then(|now| {
+        let problems = check(host, document.id, &now.values)?;
+        if problems.is_empty() {
+            Ok(now)
+        } else {
+            Err(format!("{problems:?}"))
+        }
+    });
+    now.map_err(|error| {
+        tracing::warn!(document = document.id, %error, "these settings have a problem");
+        broken(document)
     })
 }
 
@@ -424,12 +454,9 @@ fn check(
     Ok(errors)
 }
 
-fn plural(count: u64, one: &str, many: &str) -> String {
-    format!("{count} {}", if count > 1 { many } else { one })
-}
-
 /// What the press would lose or what the owner should know first, and the runs whose erasure the
-/// press agrees to.
+/// press agrees to. Rules in words, never counts: a sheet stays open while runs finish and
+/// backups are written, with the same revision.
 fn warnings(
     host: &HostCore,
     document: &str,
@@ -448,44 +475,55 @@ fn warnings(
                 && (!flag(before, "enabled") || number(after, "days") < number(before, "days")) =>
         {
             let days = number(after, "days");
-            let count = host
-                .engine
-                .retention_would_erase(days)
-                .map_err(|error| error.to_string())?;
-            runs = Some(count);
-            out.push(if count > 0 {
-                format!(
-                    "Le détail de {} sera effacé définitivement dès l’enregistrement.",
-                    plural(count, "exécution terminée", "exécutions terminées")
-                )
-            } else {
-                format!(
-                    "Le détail des exécutions terminées depuis plus de {} sera effacé définitivement.",
-                    plural(days, "jour", "jours")
-                )
-            });
-        }
-        "backups" if !flag(after, "enabled") && flag(before, "enabled") => {
-            out.push("Plus aucune sauvegarde automatique ne sera faite.".to_owned());
-        }
-        "backups" if flag(after, "enabled") && number(after, "keep") < number(before, "keep") => {
-            let made = crate::backup::list_page_backups(&host.dirs)
+            let engine = &host.engine;
+            runs = Some(
+                engine
+                    .retention_would_erase(days)
+                    .map_err(|error| error.to_string())?,
+            );
+            let suspended = engine
+                .retention()
                 .map_err(|error| error.to_string())?
-                .iter()
-                .filter(|backup| backup.automatic)
-                .count() as u64;
-            // The next night's backup is one of those kept.
-            let removed = (made + 1).saturating_sub(number(after, "keep")).min(made);
-            out.push(match removed {
-                0 => "Moins de sauvegardes automatiques seront gardées : les plus anciennes seront supprimées.".to_owned(),
-                1 => format!("À la prochaine sauvegarde, 1 des {made} sauvegardes automatiques actuelles sera supprimée."),
-                _ => format!("À la prochaine sauvegarde, {removed} des {made} sauvegardes automatiques actuelles seront supprimées."),
-            });
+                .suspended
+                .is_some();
+            let when = if suspended {
+                ", mais l’effacement est suspendu tant que la date de la machine n’est pas sûre"
+            } else {
+                " dès l’enregistrement"
+            };
+            out.push(format!(
+                "Le détail des exécutions terminées depuis plus de {} sera effacé définitivement{when}.",
+                if days > 1 {
+                    format!("{days} jours")
+                } else {
+                    format!("{days} jour")
+                }
+            ));
         }
-        "memory" if !flag(after, "learn") && flag(before, "learn") => out.push(
+        "backups" => {
+            let keep = number(after, "keep");
+            let fewer = keep < number(before, "keep");
+            let newest = if keep > 1 {
+                format!("seules les {keep} plus récentes seront gardées")
+            } else {
+                "seule la plus récente sera gardée".to_owned()
+            };
+            if flag(before, "enabled") && !flag(after, "enabled") {
+                out.push("Plus aucune sauvegarde automatique ne sera faite.".to_owned());
+            }
+            if !flag(after, "enabled") && fewer {
+                out.push(format!("Si vous les réactivez, {newest}."));
+            } else if flag(after, "enabled") && (fewer || !flag(before, "enabled")) {
+                out.push(format!(
+                    "Dès la prochaine sauvegarde automatique, {newest} ; les automatiques plus anciennes seront supprimées."
+                ));
+            }
+        }
+        "memory" if !flag(after, "learn") && flag(before, "learn") => out.extend([
+            "Ce que vous avez déjà dit et qui n’est pas encore retenu ne le sera pas.".to_owned(),
             "Ce que vous direz pendant que c’est éteint ne sera jamais relu, même si vous rallumez."
                 .to_owned(),
-        ),
+        ]),
         "timezone" => out.push(
             "Les workflows déjà approuvés gardent le fuseau écrit dans leur planification."
                 .to_owned(),
@@ -495,12 +533,26 @@ fn warnings(
     Ok((out, runs))
 }
 
-fn read(host: &HostCore) -> Result<Value, String> {
-    let documents = DOCUMENTS
+fn read(host: &HostCore) -> Value {
+    let documents: Vec<Value> = DOCUMENTS
         .iter()
         .map(|document| {
-            let now = current(host, document.id)?;
-            let settings: Vec<Value> = document
+            let mut told = json!({
+                "document": document.id,
+                "title": document.title,
+                "page": document.page,
+                "restart": document.restart,
+                "applies": document.applies,
+                "settings": [],
+            });
+            let now = match sound(host, document) {
+                Ok(now) => now,
+                Err(problem) => {
+                    told["problem"] = json!(problem);
+                    return told;
+                }
+            };
+            told["settings"] = document
                 .fields
                 .iter()
                 .filter_map(|field| {
@@ -514,18 +566,11 @@ fn read(host: &HostCore) -> Result<Value, String> {
                     }))
                 })
                 .collect();
-            Ok(json!({
-                "document": document.id,
-                "title": document.title,
-                "page": document.page,
-                "restart": document.restart,
-                "applies": document.applies,
-                "revision": now.revision,
-                "settings": settings,
-            }))
+            told["revision"] = now.revision;
+            told
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(json!({"documents": documents}))
+        .collect();
+    json!({"documents": documents})
 }
 
 /// The line of one change; the two quiet hours make one.
@@ -582,7 +627,7 @@ fn draft(host: &HostCore, args: Value) -> Result<Value, Refused> {
             left_out(&args.document)
         )));
     };
-    let now = current(host, document.id).map_err(unavailable)?;
+    let now = sound(host, document).map_err(unavailable)?;
     let mut after = now.values.clone();
     let mut changes = Map::new();
     let mut problems = Vec::new();
@@ -611,9 +656,13 @@ fn draft(host: &HostCore, args: Value) -> Result<Value, Refused> {
             }
         }
     }
+    let failed = |error: String| {
+        tracing::warn!(document = document.id, %error, "preparing settings failed");
+        unavailable(broken(document))
+    };
     problems.extend(
         check(host, document.id, &after)
-            .map_err(unavailable)?
+            .map_err(failed)?
             .into_iter()
             .map(|d| format!("{}: {}", d.path.trim_start_matches('/'), d.message)),
     );
@@ -628,7 +677,7 @@ fn draft(host: &HostCore, args: Value) -> Result<Value, Refused> {
             "nothing to change: these are the present values".into(),
         ));
     }
-    let (warnings, runs) = warnings(host, document.id, &now.values, &after).map_err(unavailable)?;
+    let (warnings, runs) = warnings(host, document.id, &now.values, &after).map_err(failed)?;
     Ok(json!({
         "draft": {
             "document": document.id,
@@ -693,7 +742,7 @@ impl Tool for SettingsTool {
                 ));
             };
             let body = if self.name == SETTINGS_READ {
-                read(&host).map_err(|message| ("unavailable", message))
+                Ok(read(&host))
             } else {
                 draft(&host, args)
             };

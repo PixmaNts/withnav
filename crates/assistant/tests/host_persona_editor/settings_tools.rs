@@ -174,6 +174,21 @@ async fn a_draft_shows_before_and_after_and_saves_nothing() {
         next.contains("Nothing is changed") && next.contains("Telegram"),
         "{next}"
     );
+    assert_eq!(
+        out["draft"]["title"],
+        "Notifications et tâches automatiques"
+    );
+    let (requests, _) = call(
+        &host,
+        &id,
+        "settings_draft",
+        json!({"document": "conversations", "changes": {"chunk_tokens": 30000}}),
+    )
+    .await;
+    assert_eq!(
+        tool_json(requests.last().unwrap())["draft"]["applies"],
+        "aux conversations ouvertes ou reprises après l’enregistrement"
+    );
     assert_eq!(settings_files(&host), before);
 
     let mut page = json_body(
@@ -191,7 +206,8 @@ async fn a_draft_shows_before_and_after_and_saves_nothing() {
 
 // Given four automatic backups and keeping seven
 // When the Coordinator drafts keeping two, then stopping them
-// Then the sheet says how many the next backup removes, then that none is made anymore
+// Then the sheet says which are kept from the next backup on, then that none is made anymore
+//   and what turning them on again keeps
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_draft_says_what_the_press_would_lose() {
     let (host, id) = coordinator().await;
@@ -219,40 +235,179 @@ async fn a_draft_says_what_the_press_would_lose() {
     )
     .await;
     let out = tool_json(requests.last().unwrap());
+    let newest = |count: &str| {
+        format!(
+            "Dès la prochaine sauvegarde automatique, {count} ; les automatiques plus anciennes seront supprimées."
+        )
+    };
     assert_eq!(
         out["draft"]["warnings"],
-        json!([
-            "À la prochaine sauvegarde, 3 des 4 sauvegardes automatiques actuelles seront supprimées."
-        ]),
+        json!([newest("seules les 2 plus récentes seront gardées")]),
         "{out}"
-    );
-    let (_, result) = call(
-        &host,
-        &id,
-        "settings_draft",
-        json!({"document": "backups", "changes": {"enabled": false}}),
-    )
-    .await;
-    assert!(
-        result.contains("Plus aucune sauvegarde automatique ne sera faite."),
-        "{result}"
     );
     let (requests, _) = call(
         &host,
         &id,
         "settings_draft",
-        json!({"document": "retention", "changes": {"days": 7}}),
+        json!({"document": "backups", "changes": {"enabled": false, "keep": 1}}),
     )
     .await;
+    let out = tool_json(requests.last().unwrap());
+    assert_eq!(
+        out["draft"]["warnings"],
+        json!([
+            "Plus aucune sauvegarde automatique ne sera faite.",
+            "Si vous les réactivez, seule la plus récente sera gardée."
+        ]),
+        "{out}"
+    );
+    let off = json!({"revision": out["draft"]["base_revision"], "enabled": false, "at": "03:00", "keep": 1});
+    let saved = host.owner("PUT", "/api/v1/admin/backups", &off).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let (requests, _) = call(
+        &host,
+        &id,
+        "settings_draft",
+        json!({"document": "backups", "changes": {"enabled": true}}),
+    )
+    .await;
+    let out = tool_json(requests.last().unwrap());
+    assert_eq!(
+        out["draft"]["warnings"],
+        json!([newest("seule la plus récente sera gardée")]),
+        "{out}"
+    );
+}
+
+// Given no finished run, then the same home once its date is no longer believed
+// When the Coordinator drafts a shorter retention
+// Then the sheet gives the rule without a count that could move, and promises no erasure at
+//   once while the purge waits for the date
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shorter_retention_is_said_as_a_rule_and_waits_with_the_clock() {
+    let (host, id) = coordinator().await;
+    let change = json!({"document": "retention", "changes": {"days": 7}});
+    let rule =
+        "Le détail des exécutions terminées depuis plus de 7 jours sera effacé définitivement";
+    let (requests, _) = call(&host, &id, "settings_draft", change.clone()).await;
     let out = tool_json(requests.last().unwrap());
     assert_eq!(out["draft"]["runs"], 0, "{out}");
     assert_eq!(
         out["draft"]["warnings"],
+        json!([format!("{rule} dès l’enregistrement.")]),
+        "{out}"
+    );
+    host.engine.purge_finished_runs().await.unwrap();
+    host.clock
+        .set(std::time::SystemTime::now() + Duration::from_secs(400 * 86_400));
+    host.engine.purge_finished_runs().await.unwrap();
+    assert!(host.engine.retention().unwrap().suspended.is_some());
+    let (requests, _) = call(&host, &id, "settings_draft", change).await;
+    let out = tool_json(requests.last().unwrap());
+    assert_eq!(
+        out["draft"]["warnings"],
+        json!([format!(
+            "{rule}, mais l’effacement est suspendu tant que la date de la machine n’est pas sûre."
+        )]),
+        "{out}"
+    );
+}
+
+// Given learning on
+// When the Coordinator drafts turning it off
+// Then the sheet says that what was already said and not yet kept is dropped too
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_learning_off_says_what_waits_is_dropped() {
+    let (host, id) = coordinator().await;
+    let (requests, _) = call(
+        &host,
+        &id,
+        "settings_draft",
+        json!({"document": "memory", "changes": {"learn": false}}),
+    )
+    .await;
+    let out = tool_json(requests.last().unwrap());
+    assert_eq!(
+        out["draft"]["warnings"],
         json!([
-            "Le détail des exécutions terminées depuis plus de 7 jours sera effacé définitivement."
+            "Ce que vous avez déjà dit et qui n’est pas encore retenu ne le sera pas.",
+            "Ce que vous direz pendant que c’est éteint ne sera jamais relu, même si vous rallumez."
         ]),
         "{out}"
     );
+}
+
+const FIRST: &str = "Ces réglages ont un problème à corriger d’abord : ouvrez ";
+
+// Given a configuration whose review is a word the harness refuses, so it reads as off
+// When the Coordinator reads the settings, then drafts another value of that document
+// Then the draft is refused with the page to correct it in, the other documents are read,
+//   and nothing is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_document_with_a_problem_of_its_own_is_not_drafted() {
+    let (host, id) = coordinator().await;
+    let path = host.dirs.config_dir.join("config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["permissions"] = json!({"review": "sometimes"});
+    std::fs::write(&path, config.to_string()).unwrap();
+    let before = settings_files(&host);
+    let told = format!("{FIRST}Administration › Réglages › Conversations.");
+    let (_, result) = call(
+        &host,
+        &id,
+        "settings_draft",
+        json!({"document": "conversations", "changes": {"chunk_tokens": 30000}}),
+    )
+    .await;
+    assert!(result.contains(&told), "{result}");
+    assert!(!result.contains("base_revision"), "{result}");
+    let (requests, _) = call(&host, &id, "settings_read", json!({})).await;
+    let read = tool_json(requests.last().unwrap());
+    assert_eq!(read["documents"][2]["problem"], told, "{read}");
+    assert_eq!(read["documents"][2]["settings"], json!([]), "{read}");
+    assert_eq!(setting(&read, "backups", "keep")["value"], 7);
+    assert_eq!(settings_files(&host), before);
+}
+
+// Given a settings file edited by hand into something that cannot be read, holding a word of
+//   the owner's
+// When the Coordinator reads and drafts
+// Then each document it spoils is told by one fixed sentence: neither the word nor where the
+//   home is reaches the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_file_is_told_without_its_content_or_path() {
+    let (host, id) = coordinator().await;
+    std::fs::write(
+        host.dirs.config_dir.join("bosco.json"),
+        r#"{"timezone": "Nulle/Part", "backups": {"at": "HIDDEN-WORD"}, "memory": {"HIDDEN-WORD": 1}, "auto_tasks": {"total": "HIDDEN-WORD"}}"#,
+    )
+    .unwrap();
+    let home = host.dirs.config_dir.to_string_lossy().into_owned();
+    let (requests, result) = call(&host, &id, "settings_read", json!({})).await;
+    let read = tool_json(requests.last().unwrap());
+    for index in [0, 1, 4, 5] {
+        let document = &read["documents"][index];
+        assert!(
+            document["problem"]
+                .as_str()
+                .is_some_and(|p| p.starts_with(FIRST)),
+            "{document}"
+        );
+    }
+    let (_, drafted) = call(
+        &host,
+        &id,
+        "settings_draft",
+        json!({"document": "backups", "changes": {"keep": 2}}),
+    )
+    .await;
+    assert!(drafted.contains("Sauvegardes."), "{drafted}");
+    for told in [&result, &drafted] {
+        assert!(
+            !told.contains("HIDDEN-WORD") && !told.contains(&home),
+            "{told}"
+        );
+    }
 }
 
 // Given the tools as the model is offered them, and the installed Coordinator

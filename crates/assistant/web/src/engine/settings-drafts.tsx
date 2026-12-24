@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import { CheckIcon, SlidersHorizontalIcon, XIcon } from "@phosphor-icons/react"
 import { HttpError, type SessionView } from "@withnav/chat"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { typo } from "../display/values"
 import { EngineError } from "./api"
 import {
   getAdminSettings, getAdminTimeZone, getConversationSettings, getRetention, listBackups,
@@ -115,6 +116,21 @@ const DONE: Partial<Record<DraftOutcome, string>> = {
 }
 const STATE: Partial<Record<DraftOutcome, string>> = { saved: "Enregistré", dismissed: "Écarté", unknown: "Résultat inconnu" }
 
+// Whether a draft's revision was still the present one when this page last read it: unknown until then.
+type Checked = "open" | "stale"
+let checked: Record<string, Checked> = {}
+const listeners = new Set<() => void>()
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+const useChecked = () => useSyncExternalStore(subscribe, () => checked, () => checked)
+function noteChecked(call: string, state: Checked) {
+  checked = { ...checked, [call]: state }
+  listeners.forEach((l) => l())
+}
+
+/** Whether the host answered that it saved nothing. */
+const refused = (e: unknown) =>
+  (e instanceof EngineError && !e.unknown && (e.status ?? 0) >= 400) || (e instanceof HttpError && e.status >= 400 && e.status < 500)
+
 const signedOut = (e: unknown) => (e instanceof EngineError || e instanceof HttpError) && e.status === 401
 
 /** One draft: what changes, before and after, then Enregistrer or Écarter. */
@@ -127,12 +143,14 @@ export function SettingsDraftSheet({ draft, conversation, onClose, onUnauthorize
   const check = useCallback(async () => {
     try {
       const now = await present(draft.document, onUnauthorized)
-      setCurrent(now.revision === draft.baseRevision ? "open" : "stale")
+      const state = now.revision === draft.baseRevision ? "open" : "stale"
+      noteChecked(`${conversation}:${draft.call}`, state)
+      setCurrent(state)
     } catch (e) {
       if (signedOut(e)) onUnauthorized()
       else setCurrent({ error: e instanceof Error ? e.message : String(e) })
     }
-  }, [draft, onUnauthorized])
+  }, [draft, conversation, onUnauthorized])
   useEffect(() => { void check() }, [check])
 
   const save = async () => {
@@ -154,8 +172,8 @@ export function SettingsDraftSheet({ draft, conversation, onClose, onUnauthorize
       const code = e instanceof EngineError ? e.code : e instanceof HttpError ? e.reason : null
       if (signedOut(e)) onUnauthorized()
       else if (code === "settings_changed") setNotice({ bad: true, text: REFUSED })
-      else if (sent && ((e instanceof EngineError && e.unknown) || (e instanceof HttpError && (e.status === 0 || e.status >= 500)))) {
-        // The save may have happened: never send it again from here.
+      else if (sent && !refused(e)) {
+        // No answer, or a success that cannot be read: it may have happened, never send it again from here.
         record(conversation, draft.call, "unknown")
         setNotice({ bad: true, text: LOST })
       } else setNotice({ bad: true, text: `Non enregistré : ${e instanceof Error ? e.message : String(e)}.` })
@@ -167,26 +185,26 @@ export function SettingsDraftSheet({ draft, conversation, onClose, onUnauthorize
     <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
       <SheetContent side="right" showCloseButton={false} data-section="settings-draft-sheet" className="w-[min(32rem,100vw)] gap-0 overflow-auto bg-background p-0 sm:max-w-[32rem]">
         <SheetHeader className="flex-row items-center justify-between border-b py-1 pr-1.5 pl-4">
-          <SheetTitle className="font-semibold">Réglages proposés : {draft.title}</SheetTitle>
+          <SheetTitle className="font-semibold">{typo(`Réglages proposés : ${draft.title}`)}</SheetTitle>
           <SheetClose render={<Button variant="ghost" size="icon" aria-label="Fermer" data-action="settings-draft-close" />}><XIcon aria-hidden /></SheetClose>
         </SheetHeader>
         <article data-settings-draft-call={draft.call} className="flex flex-col gap-3 p-4">
-          <p className="m-0 text-meta text-muted-foreground">Préparé par le Coordinateur. Rien ne change tant que vous n’enregistrez pas vous-même ; un message dans la conversation ne vaut pas accord.</p>
+          <p className="m-0 text-meta text-muted-foreground">{typo("Préparé par le Coordinateur. Rien ne change tant que vous n’enregistrez pas vous-même ; un message dans la conversation ne vaut pas accord.")}</p>
           <dl aria-label="Changements proposés" className="m-0 flex flex-col gap-2.5 rounded-xl border bg-card p-3.5">
             {draft.lines.map((l) => (
               <div key={l.name} className="[overflow-wrap:anywhere]">
-                <dt className="font-medium">{l.name}</dt>
-                <dd className="m-0"><span className="text-muted-foreground">Avant : </span>{l.before}</dd>
-                <dd className="m-0"><span className="text-muted-foreground">Après : </span>{l.after}</dd>
+                <dt className="font-medium">{typo(l.name)}</dt>
+                <dd className="m-0"><span className="text-muted-foreground">{typo("Avant : ")}</span>{typo(l.before)}</dd>
+                <dd className="m-0"><span className="text-muted-foreground">{typo("Après : ")}</span>{typo(l.after)}</dd>
               </div>
             ))}
           </dl>
-          {draft.warnings.map((w) => <p key={w} className="m-0 text-meta text-warn">{w}</p>)}
-          <p className="m-0 text-meta"><span className="text-muted-foreground">S’applique : </span>{draft.applies}</p>
-          {!outcome && current === "stale" && <p role="alert" className="m-0 text-meta text-warn">{STALE}</p>}
-          {!outcome && typeof current === "object" && <p role="alert" className="m-0 text-meta text-destructive">Réglages illisibles ({current.error}) : l’état de cette proposition n’est pas connu.</p>}
-          {notice && <p role="status" className={notice.bad ? "m-0 text-destructive" : "m-0 text-accent-text"}>{notice.text}</p>}
-          {!notice && outcome && <p role="status" className="m-0 text-muted-foreground">{DONE[outcome]}</p>}
+          {draft.warnings.map((w) => <p key={w} className="m-0 text-meta text-warn">{typo(w)}</p>)}
+          <p className="m-0 text-meta"><span className="text-muted-foreground">{typo("S’applique : ")}</span>{draft.applies}</p>
+          {!outcome && current === "stale" && <p role="alert" className="m-0 text-meta text-warn">{typo(STALE)}</p>}
+          {!outcome && typeof current === "object" && <p role="alert" className="m-0 text-meta text-destructive">{typo(`Réglages illisibles (${current.error}) : l’état de cette proposition n’est pas connu.`)}</p>}
+          {notice && <p role="status" className={notice.bad ? "m-0 text-destructive" : "m-0 text-accent-text"}>{typo(notice.text)}</p>}
+          {!notice && outcome && <p role="status" className="m-0 text-muted-foreground">{typo(DONE[outcome] ?? "")}</p>}
           {!outcome && (
             <div className="flex flex-wrap gap-2">
               <Button data-action="settings-draft-save" className="pointer-coarse:min-h-11" disabled={busy || current !== "open"} onClick={() => void save()}><CheckIcon aria-hidden />{busy ? "Enregistrement…" : "Enregistrer"}</Button>
@@ -200,14 +218,16 @@ export function SettingsDraftSheet({ draft, conversation, onClose, onUnauthorize
 }
 
 /** A draft in the conversation's context, opening its sheet; done ones say what became of them. */
-export function SettingsDraftItem({ draft, outcome, onOpen }: { draft: SettingsDraft; outcome: DraftOutcome | undefined; onOpen: () => void }) {
+export function SettingsDraftItem({ draft, conversation, outcome, onOpen }: { draft: SettingsDraft; conversation: string; outcome: DraftOutcome | undefined; onOpen: () => void }) {
+  const seen = useChecked()[`${conversation}:${draft.call}`]
+  const state = (outcome && STATE[outcome]) ?? (seen === "open" ? "À relire, rien n’est changé" : seen === "stale" ? "Plus à jour" : "À vérifier")
   return (
     <button type="button" data-action="settings-draft-open" data-settings-draft-call={draft.call} onClick={onOpen}
       className="flex w-full items-start gap-2 rounded-lg border bg-card p-2.5 text-left text-foreground hover:border-foreground/30">
       <SlidersHorizontalIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
       <div className="min-w-0">
-        <div className="font-medium [overflow-wrap:anywhere]">Réglages proposés : {draft.title}</div>
-        <div className="text-muted-foreground">{(outcome && STATE[outcome]) ?? "À relire, rien n’est changé"}</div>
+        <div className="font-medium [overflow-wrap:anywhere]">{typo(`Réglages proposés : ${draft.title}`)}</div>
+        <div className="text-muted-foreground">{typo(state)}</div>
       </div>
     </button>
   )

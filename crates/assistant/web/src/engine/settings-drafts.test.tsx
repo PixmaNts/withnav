@@ -96,6 +96,8 @@ async function open() {
   render(<App />)
   await settle()
 }
+/** The page holds French punctuation to its line with non-breaking spaces: read as plain text. */
+const said = (e: Element | null | undefined) => e?.textContent?.replace(/\u00a0/g, " ")
 const writes = () => calls.filter((c) => c.method !== "GET").map((c) => ({ path: c.path, body: JSON.parse(c.body!) }))
 async function item(call: string) {
   const ctx = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
@@ -116,16 +118,16 @@ describe("settings drafts in the Coordinator's conversation", () => {
   it("shows only what changes, before and after, what waits and what is lost, and writes nothing", async () => {
     host()
     await open()
-    expect((await item("settings")).textContent).toBe("Réglages proposés : RéglagesÀ relire, rien n’est changé")
+    expect(said(await item("settings"))).toBe("Réglages proposés : RéglagesÀ vérifier")
     const sheet = await sheetOf("settings")
-    expect([...sheet.querySelectorAll("dl > div")].map((d) => d.textContent)).toEqual([
+    expect([...sheet.querySelectorAll("dl > div")].map(said)).toEqual([
       "Heures calmesAvant : 22:00 à 08:00Après : 22:00 à 07:00",
       "Tâches automatiques : Au total à la foisAvant : 4Après : 2",
     ])
-    expect(sheet.textContent).toContain("S’applique : au prochain démarrage de Bosco")
+    expect(said(sheet)).toContain("S’applique : au prochain démarrage de Bosco")
     expect(sheet.textContent).not.toMatch(/quiet_|\{/)
     fireEvent.click(document.querySelector('[data-action="settings-draft-close"]')!)
-    expect((await sheetOf("retention")).textContent).toContain(WARNING)
+    expect(said(await sheetOf("retention"))).toContain(WARNING)
     expect(writes()).toEqual([])
   })
 
@@ -145,12 +147,12 @@ describe("settings drafts in the Coordinator's conversation", () => {
     fireEvent.click(save)
     await settle()
     expect(writes()).toEqual([{ path, body }])
-    expect(sheet.querySelector('[role="status"]')?.textContent).toMatch(/^Enregistré/)
+    expect(said(sheet.querySelector('[role="status"]'))).toMatch(/^Enregistré/)
     expect(button(sheet, "settings-draft-save")).toBeNull()
     cleanup()
     await open()
     const again = await sheetOf(id)
-    expect(again.querySelector('[role="status"]')?.textContent).toBe("Déjà enregistré depuis cette page.")
+    expect(said(again.querySelector('[role="status"]'))).toBe("Déjà enregistré depuis cette page.")
     expect(button(again, "settings-draft-save")).toBeNull()
     expect(writes()).toHaveLength(1)
   })
@@ -160,7 +162,7 @@ describe("settings drafts in the Coordinator's conversation", () => {
     revision.backups = "r9"
     await open()
     const sheet = await sheetOf("backups")
-    expect(sheet.querySelector('[role="alert"]')?.textContent).toBe("Ces réglages ont changé depuis cette proposition : elle ne peut plus être enregistrée. Demandez-en une autre au Coordinateur.")
+    expect(said(sheet.querySelector('[role="alert"]'))).toBe("Ces réglages ont changé depuis cette proposition : elle ne peut plus être enregistrée. Demandez-en une autre au Coordinateur.")
     expect(button(sheet, "settings-draft-save")!.disabled).toBe(true)
     expect(writes()).toEqual([])
   })
@@ -170,7 +172,7 @@ describe("settings drafts in the Coordinator's conversation", () => {
     await open()
     const sheet = await sheetOf("timezone")
     await press(sheet)
-    expect(sheet.querySelector('[role="status"]')?.textContent).toBe("Refusé : ces réglages ont changé depuis cette proposition. Rien n’a été enregistré ; demandez-en une autre au Coordinateur.")
+    expect(said(sheet.querySelector('[role="status"]'))).toBe("Refusé : ces réglages ont changé depuis cette proposition. Rien n’a été enregistré ; demandez-en une autre au Coordinateur.")
   })
 
   it("never sends again a save whose answer was lost", async () => {
@@ -178,7 +180,7 @@ describe("settings drafts in the Coordinator's conversation", () => {
     await open()
     const sheet = await sheetOf("settings")
     await press(sheet)
-    expect(sheet.querySelector('[role="status"]')?.textContent).toBe("Résultat inconnu : l’enregistrement a peut-être eu lieu. Il n’est pas renvoyé ; vérifiez dans Administration.")
+    expect(said(sheet.querySelector('[role="status"]'))).toBe("Résultat inconnu : l’enregistrement a peut-être eu lieu. Il n’est pas renvoyé ; vérifiez dans Administration.")
     expect(button(sheet, "settings-draft-save")).toBeNull()
   })
 
@@ -187,7 +189,7 @@ describe("settings drafts in the Coordinator's conversation", () => {
     await open()
     const sheet = await sheetOf("retention")
     await press(sheet)
-    expect(sheet.querySelector('[role="status"]')?.textContent).toBe("Rien n’a été enregistré : ce sont maintenant 6 exécutions qui seraient effacées. Demandez une nouvelle proposition au Coordinateur.")
+    expect(said(sheet.querySelector('[role="status"]'))).toBe("Rien n’a été enregistré : ce sont maintenant 6 exécutions qui seraient effacées. Demandez une nouvelle proposition au Coordinateur.")
   })
 
   it("dismisses without a write", async () => {
@@ -195,7 +197,41 @@ describe("settings drafts in the Coordinator's conversation", () => {
     await open()
     fireEvent.click(button(await sheetOf("memory"), "settings-draft-dismiss")!)
     await settle()
-    expect((await item("memory")).textContent).toBe("Réglages proposés : MémoireÉcarté")
+    expect(said(await item("memory"))).toBe("Réglages proposés : MémoireÉcarté")
     expect(writes()).toEqual([])
   })
+
+  it("says to check a draft until its revision was read, then what it is", async () => {
+    host()
+    await open()
+    revision.backups = "r9"
+    expect(said(await item("backups"))).toBe("Réglages proposés : SauvegardeÀ vérifier")
+    for (const call of ["backups", "memory"]) {
+      await sheetOf(call)
+      fireEvent.click(document.querySelector('[data-action="settings-draft-close"]')!)
+    }
+    expect(said(await item("backups"))).toBe("Réglages proposés : SauvegardePlus à jour")
+    expect(said(await item("memory"))).toBe("Réglages proposés : MémoireÀ relire, rien n’est changé")
+  })
+
+  it("never leaves a French punctuation mark free to begin a line", async () => {
+    host()
+    await open()
+    const panel = () => document.querySelector('[data-section="settings-draft-sheet"]')!
+    const sheet = await sheetOf("retention")
+    expect(panel().textContent).toContain("Avant\u00a0: ")
+    expect(panel().textContent! + (await item("retention")).textContent).not.toMatch(/ [;:!?»]|« /)
+    await press(sheet)
+    expect(panel().textContent).not.toMatch(/ [;:!?»]|« /)
+  })
+
+  it.each(["settings", "timezone", "conversations", "retention", "backups", "memory"])(
+    "calls unknown a save of %s answered with a success that cannot be read", async (id) => {
+      host(() => new Response("<html>", { status: 200, headers: { "content-type": "text/html" } }))
+      await open()
+      const sheet = await sheetOf(id)
+      await press(sheet)
+      expect(said(sheet.querySelector('[role="status"]'))).toBe("Résultat inconnu : l’enregistrement a peut-être eu lieu. Il n’est pas renvoyé ; vérifiez dans Administration.")
+      expect(button(sheet, "settings-draft-save")).toBeNull()
+    })
 })

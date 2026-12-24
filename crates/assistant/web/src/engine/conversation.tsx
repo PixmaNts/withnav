@@ -623,7 +623,7 @@ function Context({ settingsDrafts, settingsOutcome, onOpenSettingsDraft, mission
           </div>
         ))}
         {openDrafts.map((d) => <DraftItem key={d.call} draft={d} outcome={undefined} onOpen={() => onOpenDraft(d.call)} />)}
-        {openSettings.map((d) => <SettingsDraftItem key={d.call} draft={d} outcome={undefined} onOpen={() => onOpenSettingsDraft(d.call)} />)}
+        {openSettings.map((d) => <SettingsDraftItem key={d.call} draft={d} conversation={conversation!} outcome={undefined} onOpen={() => onOpenSettingsDraft(d.call)} />)}
         {openMissions.map((d) => <MissionDraftItem key={d.call} draft={d} outcome={missionOutcome(d)} onOpen={() => onOpenMissionDraft(d.call)} />)}
         {notices.map((n) => <NoticeCard key={n.id} notice={n} compact showOrigin={false} />)}
         {cards.map((l) => (
@@ -677,7 +677,7 @@ function Context({ settingsDrafts, settingsOutcome, onOpenSettingsDraft, mission
       {doneSettings.length > 0 && (
         <section aria-labelledby="ctx-settings-drafts" className="flex flex-col gap-1.5">
           <h2 id="ctx-settings-drafts" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Réglages proposés traités</h2>
-          {doneSettings.map((d) => <SettingsDraftItem key={d.call} draft={d} outcome={settingsOutcome(d)} onOpen={() => onOpenSettingsDraft(d.call)} />)}
+          {doneSettings.map((d) => <SettingsDraftItem key={d.call} draft={d} conversation={conversation!} outcome={settingsOutcome(d)} onOpen={() => onOpenSettingsDraft(d.call)} />)}
         </section>
       )}
       {doneDrafts.length > 0 && (

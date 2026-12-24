@@ -16,7 +16,7 @@ export type Column = { label: string; unit?: string }
 export type Series = { name: string; y: (number | null)[] }
 export type Goal = { value: number; label: string }
 export type Zone = { from?: number; to?: number; label: string; state?: State }
-export type ListBlock = { type: "list"; label?: string; numbered: boolean; items: Item[] }
+export type ListBlock = { type: "list"; label?: string; numbered: boolean; exact?: boolean; items: Item[] }
 export type TableBlock = { type: "table"; label?: string; columns: Column[]; rows: (Scalar | null)[][]; open?: (Open | null)[] }
 export type ChartBlock = { type: "chart"; label?: string; kind: "bar" | "line"; unit?: string; x: Scalar[]; series: Series[]; goal?: Goal; zone?: Zone; open?: (Open | null)[] }
 export type DrawingBlock = { type: "drawing"; label?: string; svg: string; alt: string }
@@ -88,7 +88,7 @@ function block(v: unknown): Block {
     case "text": return typeof v.text === "string" ? { type: "text", label, text: v.text, tone: v.tone === "warning" ? "warning" : undefined } : { type: "unreadable" }
     case "list": {
       const items = each(v.items, item)
-      return items ? { type: "list", label, numbered: v.numbered === true, items } : { type: "unreadable" }
+      return items ? { type: "list", label, numbered: v.numbered === true, ...(v.exact === true ? { exact: true } : {}), items } : { type: "unreadable" }
     }
     case "table": {
       const columns = each(v.columns, (c) => (isObject(c) ? { label: str(c.label) ?? "", unit: str(c.unit) } : null))

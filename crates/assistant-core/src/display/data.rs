@@ -104,6 +104,7 @@ fn facts(label: Option<String>, map: &Map<String, Value>, depth: usize, out: &mu
         out.push(Block::List(List {
             label: label.clone(),
             numbered: false,
+            exact: false,
             items,
         }));
     }
@@ -125,6 +126,7 @@ fn entries_of(label: Option<String>, entries: &[Value]) -> Block {
         return Block::List(List {
             label,
             numbered: false,
+            exact: false,
             items,
         });
     };
@@ -181,6 +183,7 @@ fn entries_of(label: Option<String>, entries: &[Value]) -> Block {
     Block::List(List {
         label,
         numbered: false,
+        exact: false,
         items,
     })
 }

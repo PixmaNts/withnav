@@ -9,6 +9,8 @@ Un workflow peut s’arrêter pour vous demander un choix. La carte « Étape �
 
 L’exécution reprend aussitôt. Sans réponse dans l’heure, la question compte comme refusée et le workflow suit le chemin prévu pour un refus. La nuit, l’heure se compte à partir de la fin des heures calmes, sauf pour une question que le workflow a marquée comme urgente.
 
+Parfois, le workflow a trouvé plusieurs choses (cinq voitures, par exemple) et vous en fait choisir une. La carte montre la liste, avec un bouton « Choisir » par élément et « Aucun » à part ; sur Telegram, la liste est numérotée et chaque numéro a son bouton. La suite du workflow utilise l’élément tel que vous l’avez vu. Si rien n’a été trouvé, aucune question n’est posée et l’exécution le dit. Si la liste ne tient pas dans un message Telegram, choisissez dans Bosco. Dans Bosco, le lien d’un élément ouvre sa page ; sur Telegram, l’adresse est écrite en toutes lettres. La liste n’a pas encore d’images.
+
 ## Choisir la bonne commande
 
 Toutes sont sur la page du workflow, dans « Workflows ».

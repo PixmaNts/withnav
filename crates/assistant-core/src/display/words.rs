@@ -196,6 +196,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "next" => "prochain départ",
         "next_due_at" => "prochaine échéance",
         "node_id" => "étape",
+        "nothing_found" => "rien trouvé",
         "nodes" => "étapes",
         "occurred_at" => "survenu le",
         "occurrences" => "nombre de fois",
@@ -469,4 +470,67 @@ pub fn visible(text: &str) -> String {
             c => c.to_string(),
         })
         .collect()
+}
+
+/// `value` with every digit it holds: two offers must never read alike.
+pub(super) fn exact_number(value: f64) -> String {
+    let text = format!("{}", value.abs());
+    let (whole, rest) = text.split_once('.').unwrap_or((&text, ""));
+    let mut out = String::from(if value < 0.0 { "-" } else { "" });
+    let grouped = value.abs() >= 10_000.0;
+    for (index, digit) in whole.chars().enumerate() {
+        if grouped && index > 0 && (whole.len() - index).is_multiple_of(3) {
+            out.push('\u{202f}');
+        }
+        out.push(digit);
+    }
+    if !rest.is_empty() {
+        out.push(',');
+        out.push_str(rest);
+    }
+    out
+}
+
+/// [`words`], an instant keeping its seconds and their fraction, and its offset in the hour a
+/// clock goes through twice.
+pub(super) fn exact_words(text: &str, zone: &dyn Zone) -> String {
+    let said = words(text, zone);
+    let Some(at) = (text.len() >= 20 && said != text)
+        .then(|| OffsetDateTime::parse(text, &Rfc3339).ok())
+        .flatten()
+    else {
+        return said;
+    };
+    let Ok(local) = to_local(at, zone) else {
+        return said;
+    };
+    let fraction = text[19..]
+        .strip_prefix('.')
+        .map(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.trim_end_matches('0').to_owned()
+        })
+        .unwrap_or_default();
+    let mut said = said;
+    if local.second() != 0 || !fraction.is_empty() {
+        said.push_str(&format!(":{:02}", local.second()));
+        if !fraction.is_empty() {
+            said.push_str(&format!(",{fraction}"));
+        }
+    }
+    let clock = |t: OffsetDateTime| (t.date(), t.hour(), t.minute(), t.second());
+    let twice = [-1, 1].iter().any(|hours| {
+        to_local(at + time::Duration::hours(*hours), zone)
+            .is_ok_and(|other| clock(other) == clock(local))
+    });
+    if twice {
+        let minutes = local.offset().whole_minutes();
+        said.push_str(&format!(
+            " (UTC{}{:02}:{:02})",
+            if minutes < 0 { '-' } else { '+' },
+            minutes.abs() / 60,
+            minutes.abs() % 60
+        ));
+    }
+    said
 }

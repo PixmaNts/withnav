@@ -1047,6 +1047,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   holds a run's content must be added to it, and to the rows its ADR says are kept
   (`docs/adr/0035-run-retention.md`).
 
+- An `ask` step offers fixed `options` or `choose`s one item of a list the run computed
+  (`workers/choose.rs`: 20 items at most, never cut; items and what is shown of them are frozen in
+  the card's request, and the item later steps read comes from there).
 - The rights approved workflow versions hold live in `store/grants.rs` (read, withdrawn and
   brought back there only); the "Always" rules live in the harness's permission database.
   `web/rights.rs` shows both.

@@ -71,6 +71,11 @@ pub struct List {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub numbered: bool,
+    /// Values and titles are written without loss: no rounded figure, an instant to its second.
+    /// Set by Bosco on a list to choose from, where two offers must never read alike; no author
+    /// may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
     pub items: Vec<Item>,
 }
 

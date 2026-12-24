@@ -37,6 +37,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Notify;
 
+use super::choose;
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
@@ -155,6 +156,8 @@ pub(crate) struct HostPorts {
 pub(crate) struct CannedSteps {
     pub(crate) asks: BTreeMap<String, Option<String>>,
     pub(crate) calls: BTreeMap<String, Value>,
+    /// A replay stops at a list that has items: it has no answer to give. An empty one goes on.
+    pub(crate) stops_at_lists: bool,
 }
 
 /// Requeue the expired claims of the runs `sources` started, expire the pending step cards past
@@ -368,31 +371,46 @@ impl Reading {
             }
             return;
         }
-        let Some(ty) = blocks::result_type(located.step, &outputs) else {
-            return;
-        };
-        // The engine computed this result itself: a large finite float it wrote is read back as
-        // that float, never refused like outside integer text.
-        match value::Value::from_committed_json(result, &ty) {
-            Ok(value) => {
-                if loop_step.is_some_and(|step| {
-                    blocks::all(&step["loop"]["do"])
-                        .iter()
-                        .any(|body| body["id"] == node)
-                }) {
-                    self.loop_results
-                        .entry(node.to_owned())
-                        .or_default()
-                        .insert(iteration, value);
-                } else {
-                    self.results.insert(node.to_owned(), value);
+        // The item the owner chose is read like a loop's item: as the value it is.
+        let value = if located.step.pointer("/ask/choose").is_some() {
+            // An id the language gives a meaning of its own (`now`, `dates`) keeps it.
+            let Some(value) = result
+                .get("item")
+                .and_then(|item| json_value(&json!({"item": item})))
+                .filter(|_| blocks::readable(node))
+            else {
+                return;
+            };
+            value
+        } else {
+            let Some(ty) = blocks::result_type(located.step, &outputs) else {
+                return;
+            };
+            // The engine computed this result itself: a large finite float it wrote is read back
+            // as that float, never refused like outside integer text.
+            match value::Value::from_committed_json(result, &ty) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(
+                        step = node,
+                        error = %error.message,
+                        "a committed step result does not decode; later reads of it fail their step"
+                    );
+                    return;
                 }
             }
-            Err(error) => tracing::warn!(
-                step = node,
-                error = %error.message,
-                "a committed step result does not decode; later reads of it fail their step"
-            ),
+        };
+        if loop_step.is_some_and(|step| {
+            blocks::all(&step["loop"]["do"])
+                .iter()
+                .any(|body| body["id"] == node)
+        }) {
+            self.loop_results
+                .entry(node.to_owned())
+                .or_default()
+                .insert(iteration, value);
+        } else {
+            self.results.insert(node.to_owned(), value);
         }
     }
 
@@ -921,7 +939,7 @@ fn evaluate(expression: &Value, env: &eval::Env) -> Option<Value> {
 /// An N0 expression's value, or `None` when it does not parse or evaluate. Unlike [`evaluate`],
 /// the value keeps its dates and datetimes, which [`value_to_json`] serialises to text: the
 /// worker's `source` carries a date as `YYYY-MM-DD` and a datetime as RFC 3339.
-fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
+pub(super) fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
     let expr = syntax::parse(expression.as_str()?, &syntax::Limits::default()).ok()?;
     eval::evaluate(&expr, env, &eval::Limits::default()).ok()
 }
@@ -929,7 +947,7 @@ fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
 /// An N0 value as JSON: like [`value::Value::to_json`], except a date becomes `YYYY-MM-DD` text
 /// and a datetime RFC 3339 text, the forms the engine commits a date in and the worker reads it
 /// in. `None` only for a NaN or infinite float, which the checker already refuses.
-fn value_to_json(value: &value::Value) -> Option<Value> {
+pub(super) fn value_to_json(value: &value::Value) -> Option<Value> {
     use time::format_description::well_known::Iso8601;
     Some(match value {
         value::Value::None => Value::Null,
@@ -955,21 +973,43 @@ fn value_to_json(value: &value::Value) -> Option<Value> {
 enum AskStep {
     /// A card was created (or is still pending): the run is now `waiting`, worker released.
     Waited,
-    /// The owner chose this option: continue into `on_answer[option]`.
-    Answered(String),
+    /// The owner chose this option: continue into `on_answer[option]`. With a list, the option is
+    /// the number of the item and the item comes with it, as the card froze it.
+    Answered(String, Option<Value>),
+    /// The list to choose from was empty: continue into `on_refused` without a card.
+    Nothing,
     /// The owner refused, or the card expired: continue into `on_refused`.
     Refused,
     /// The card was withdrawn: the run it asked for was cancelled.
     Cancelled,
     /// The context could not be shown: the run fails without a card.
     Failed(FinishOutcome),
+    /// The list could not be offered: the run fails without a card, saying why.
+    Code(&'static str),
     /// The claim was lost under the driver.
     Lost,
 }
 
 /// A test case's canned answer to an `ask` step: the chosen option when the step offers it, a
 /// refusal for `None`; an option the step does not offer fails the run as a card would refuse it.
-fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
+fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
+    if ask.get("choose").is_some() {
+        let items = match prepare(ask, env) {
+            Ok((_, Some(listed))) => listed.items,
+            Ok((_, None)) => return AskStep::Failed(FinishOutcome::Failed),
+            Err(AskStep::Nothing) if choice.is_some() => return AskStep::Code(choose::UNLISTED),
+            Err(step) => return step,
+        };
+        let item = choice
+            .and_then(|number| number.parse::<usize>().ok())
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| items.get(index));
+        return match (choice, item) {
+            (Some(number), Some(item)) => AskStep::Answered(number.to_owned(), Some(item.clone())),
+            (Some(_), None) => AskStep::Code(choose::UNLISTED),
+            (None, _) => AskStep::Refused,
+        };
+    }
     let Some(option) = choice else {
         return AskStep::Refused;
     };
@@ -979,7 +1019,7 @@ fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
         .flatten()
         .any(|offer| offer.as_str() == Some(option));
     if offered {
-        AskStep::Answered(option.to_owned())
+        AskStep::Answered(option.to_owned(), None)
     } else {
         AskStep::Failed(FinishOutcome::Failed)
     }
@@ -988,6 +1028,27 @@ fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
 /// The most bytes an `ask` step's evaluated context may take, serialised: a card shows a short,
 /// whole question, never an unbounded dump of event data.
 const MAX_ASK_CONTEXT_BYTES: usize = 16 * 1024;
+
+/// What a question needs before it can be put: its context and, to choose from, its list. The list
+/// is settled first: an empty one asks nothing, so a context that could not be shown is never
+/// read. A run, a test case and a replay all prepare a list here.
+fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed>), AskStep> {
+    let listed = match ask.get("choose") {
+        Some(choose) => match choose::listed(choose, env) {
+            Ok(listed) if listed.items.is_empty() => return Err(AskStep::Nothing),
+            Ok(listed) => Some(listed),
+            Err(code) => return Err(AskStep::Code(code)),
+        },
+        None => None,
+    };
+    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), env)
+        .and_then(|value| value_to_json(&value))
+        .filter(|context| context.to_string().len() <= MAX_ASK_CONTEXT_BYTES);
+    match context {
+        Some(context) => Ok((context, listed)),
+        None => Err(AskStep::Failed(FinishOutcome::Failed)),
+    }
+}
 
 /// Park a run at its `ask` step behind a card, or read the card that already answers it. The
 /// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a card,
@@ -1001,25 +1062,29 @@ async fn drive_ask(
     clock: Arc<dyn Clock>,
     rules: &CardRules,
 ) -> Result<AskStep, EngineError> {
-    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), &reading.env())
-        .and_then(|value| value_to_json(&value));
-    let Some(context) = context else {
-        return Ok(AskStep::Failed(FinishOutcome::Failed));
+    let (context, listed) = match prepare(ask, &reading.env()) {
+        Ok(prepared) => prepared,
+        Err(step) => return Ok(step),
     };
-    if context.to_string().len() > MAX_ASK_CONTEXT_BYTES {
-        return Ok(AskStep::Failed(FinishOutcome::Failed));
-    }
-    let options: Vec<String> = ask["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let options: Vec<String> = match &listed {
+        Some(listed) => (1..=listed.items.len()).map(|n| n.to_string()).collect(),
+        None => ask["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    };
     let urgent = ask.get("urgent").and_then(Value::as_bool).unwrap_or(false);
     let mut request = json!({"context": context, "options": options});
     if urgent {
         request["urgent"] = json!(true);
+    }
+    if let Some(listed) = listed {
+        request["choose"] = json!({
+            "items": listed.items, "shown": listed.shown, "unshown": listed.unshown
+        });
     }
     let iteration = u64::try_from(at.iteration).unwrap_or_default();
     let card = NewCard {
@@ -1036,7 +1101,16 @@ async fn drive_ask(
     };
     match store.run_ask(clock, rules, token, card).await {
         Ok(crate::store::cards::AskResolved::Wait) => Ok(AskStep::Waited),
-        Ok(crate::store::cards::AskResolved::Answered(option)) => Ok(AskStep::Answered(option)),
+        Ok(crate::store::cards::AskResolved::Answered(option, request)) => {
+            // The item is read from the card, never from the list as computed now.
+            let item = option
+                .parse::<usize>()
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .and_then(|index| request.pointer(&format!("/choose/items/{index}")))
+                .cloned();
+            Ok(AskStep::Answered(option, item))
+        }
         Ok(crate::store::cards::AskResolved::Refused) => Ok(AskStep::Refused),
         Ok(crate::store::cards::AskResolved::Withdrawn) => Ok(AskStep::Cancelled),
         Err(RunError::StaleClaim) => Ok(AskStep::Lost),
@@ -1269,24 +1343,52 @@ async fn drive(
         let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
         let done: Option<StepDone>;
         if let Some(ask) = located.step.get("ask") {
+            if ask.get("choose").is_some()
+                && ports.canned.as_ref().is_some_and(|c| c.stops_at_lists)
+                && prepare(ask, &reading.env()).is_ok()
+            {
+                return Ok(Driven::Stopped);
+            }
             let asked = match ports
                 .canned
                 .as_deref()
                 .and_then(|c| c.asks.get(&at.next_node))
             {
-                Some(choice) => canned_ask(ask, choice.as_deref()),
+                Some(choice) => canned_ask(ask, choice.as_deref(), &reading.env()),
                 None => drive_ask(store, &token, &at, ask, &reading, clock.clone(), rules).await?,
             };
             match asked {
                 AskStep::Waited => return Ok(Driven::Waited),
-                AskStep::Answered(option) => {
+                AskStep::Answered(option, item) => {
+                    let arm = if item.is_some() { "chosen" } else { &option };
                     next = ask
                         .pointer("/on_answer")
                         .and_then(Value::as_object)
-                        .and_then(|answers| answers.get(&option))
+                        .and_then(|answers| answers.get(arm))
                         .and_then(blocks::first)
                         .or(next);
-                    done = Some(StepDone::result(json!({"answer": option})));
+                    let mut result = json!({"answer": option});
+                    if let Some(item) = item {
+                        result["item"] = item;
+                        reading.record(&definition, &at.next_node, at.iteration, &result);
+                    }
+                    done = Some(StepDone::result(result));
+                }
+                AskStep::Nothing => {
+                    next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
+                    done = Some(StepDone::result(json!({"found": 0})));
+                }
+                AskStep::Code(code) => {
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        code,
+                        json!({"reason": code}),
+                    )
+                    .await;
                 }
                 AskStep::Refused => {
                     next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
@@ -2273,7 +2375,13 @@ pub(crate) async fn replay_drive(
         store,
         claimed,
         clock,
-        HostPorts::default(),
+        HostPorts {
+            canned: Some(Arc::new(CannedSteps {
+                stops_at_lists: true,
+                ..CannedSteps::default()
+            })),
+            ..HostPorts::default()
+        },
         rules,
         before_step,
     )

@@ -1,7 +1,7 @@
 //! A display as text, for Telegram and for whoever does not see it: the same data, in the order it
 //! is drawn, cut honestly when it is too long.
 
-use super::words::{number, origin, words};
+use super::words::{exact_number, exact_words, number, origin, words};
 use crate::time::zone::Zone;
 use assistant_api::display::{Answer, Block, Chart, ChartKind, Display, Item, Scalar, State, Tone};
 
@@ -240,7 +240,7 @@ fn lines(block: &Block, zone: &dyn Zone, marks: Marks) -> Lines {
                     } else {
                         "•".into()
                     };
-                    let line = self::item(item, &mark, zone, marks);
+                    let line = self::item(item, &mark, zone, marks, list.exact);
                     let title = item.group.as_ref().filter(|_| item.group != group);
                     let line = match title {
                         Some(title) => format!("{title}\n{line}"),
@@ -345,13 +345,16 @@ fn state(state: State) -> &'static str {
     }
 }
 
-fn item(item: &Item, mark: &str, zone: &dyn Zone, marks: Marks) -> String {
-    let mut line = format!("{mark} {}", words(&item.title, zone));
+fn item(item: &Item, mark: &str, zone: &dyn Zone, marks: Marks, exact: bool) -> String {
+    let named = if exact { exact_words } else { words };
+    let mut line = format!("{mark} {}", named(&item.title, zone));
     if let Some(value) = &item.value {
-        line.push_str(&format!(
-            " : {}",
-            amount(Some(value), item.unit.as_deref(), zone)
-        ));
+        let said = match value {
+            Scalar::Number(value) if exact => exact_number(*value),
+            Scalar::Text(text) if exact => exact_words(text, zone),
+            value => amount(Some(value), item.unit.as_deref(), zone),
+        };
+        line.push_str(&format!(" : {said}"));
     }
     if let Some(known) = item.state {
         line.push_str(&format!(
@@ -361,7 +364,7 @@ fn item(item: &Item, mark: &str, zone: &dyn Zone, marks: Marks) -> String {
     }
     let indented = |text: &str| text.replace('\n', "\n   ");
     if let Some(text) = &item.text {
-        line.push_str(&format!("\n   {}", indented(&marks(&words(text, zone)))));
+        line.push_str(&format!("\n   {}", indented(&marks(&named(text, zone)))));
     }
     if let Some(quote) = &item.quote {
         line.push_str(&format!("\n   « {} »", indented(quote)));

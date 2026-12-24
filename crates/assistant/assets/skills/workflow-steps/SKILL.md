@@ -83,6 +83,24 @@ Use `ask` when the run must pause for the owner to choose, such as whether to ke
 - The run waits without holding a worker or consuming allowance; the card is bound to run, step and iteration (at most one answer applies), and the run resumes on its own without a second card.
 - With Telegram configured the card is also sent to the owner's private chat (or forum General topic) with one button per option plus « Refuser »; a click answers the same card once across web and Telegram. A Telegram message never answers a card, and a click on an answered or expired card changes nothing. The message shows the context as untrusted data: no secrets in it.
 
+## Let the owner pick one item of a list
+
+Use `choose` in place of `options` when the run computed a list and the owner takes one of its items or none. For example, after a `transform` `search` whose `cars` are objects:
+
+```json
+{"id":"which","ask":{
+  "context":"'Which car do you want?'",
+  "choose":{"from":"search.cars","title":"name","text":"summary","value":"price","url":"link"},
+  "on_answer":{"chosen":[{"id":"note","task":{"create":{"assignee":"owner","title":"which.item.name","category":"purchases","data":{"price":"which.item.price"}}}}]},
+  "on_refused":[]
+}}
+```
+
+- `from` is one N0 list of objects; `title`, `text`, `value` and `url` name fields of an item (only `title` is required; all are text, `value` may be a number; `url` is a whole `http(s)` address, which he can open from the card). A list has no pictures yet: do not promise any. Other fields of an item are kept and readable, but only under « Les données exactes ».
+- `on_answer` has the one arm `chosen`; only there, `<step>.item.<field>` reads the chosen item as he was shown it. It stays outside data. `on_refused` is the « aucun » arm: none, no answer in time, or an empty list (no card then).
+- More than 20 items, an item without a title, a list over 64 KiB or a field too long to show (title 200, text 600 characters) fails the run: cut or filter the list in a `transform` first.
+- A test case gives the number of the item (from 1) or `null`.
+
 ## Ask the workflow's persona for one answer
 
 Use `agent` for a short task that needs the linked persona's role and model, such as summarizing a note. Confirm the goal, the data sent to the model, the output limit and the deadline with the owner. Keep the goal fixed; put outside text in `arguments`, never in the goal. For example:
@@ -167,7 +185,7 @@ property. One loop per workflow.
 - Inside an iteration, `item` and the results of the iteration's earlier steps are readable.
   After the loop, a direct body step's result is the list of its per-iteration results
   (`check[0].condition`, `stock[1].label`, `len(created)`); a step inside a branch of the body is
-  not readable after the loop, and `ask` exposes no result anywhere.
+  not readable after the loop, and `ask` exposes no result except the chosen item of `choose`, inside `chosen`.
 - Each step kind repeats its effect per element: `max` 20 with a `tool` and a `decide` means up
   to 20 calls to the tool and 20 billed decisions. Say so to the owner before proposing; the
   approval card says it too. An `ask` waits for the owner on one card per element, in order.

@@ -1852,6 +1852,14 @@ impl Inner {
             self.answer_callback(&query_id, Some(page)).await;
             return Ok(());
         }
+        if of_list(&card)
+            && matches!(choice, AskChoice::Index(_))
+            && !format_ask(&card, self.zone()).approvable
+        {
+            let page = "La liste ne tient pas dans un message : choisissez dans Bosco.";
+            self.answer_callback(&query_id, Some(page)).await;
+            return Ok(());
+        }
         let outcome = engine
             .answer_card(&card.id, &card.binding, &option, Surface::Telegram)
             .await
@@ -3033,6 +3041,7 @@ fn format_extension(
         return Ok(AskMessage {
             text: "Une extension attend votre réponse, mais ce qu’elle propose est illisible : ouvrez Bosco.".to_owned(),
             data: (0, 0),
+            list: None,
             approvable: false,
         });
     };
@@ -3156,6 +3165,7 @@ fn format_extension(
     Ok(AskMessage {
         text,
         data,
+        list: None,
         approvable: whole,
     })
 }
@@ -3205,6 +3215,8 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
 struct AskMessage {
     text: String,
     data: (usize, usize),
+    /// The list to choose from, a quotation of its own after Bosco's heading.
+    list: Option<(usize, usize)>,
     /// All he must weigh is in `text`: his choices may stand under it.
     approvable: bool,
 }
@@ -3234,7 +3246,18 @@ fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
         text.push_str("\nUrgent.");
     }
     let units = |text: &str| text.encode_utf16().count();
-    let data = match &card.display {
+    // A question may write numbered lines of its own, so the list to choose from stands apart,
+    // after words of Bosco no data can forge: they are in no quotation.
+    let mut asked = card.display.clone();
+    let choices = asked
+        .as_mut()
+        .filter(|_| of_list(card))
+        .and_then(|display| display.blocks.pop())
+        .map(|block| display::Display {
+            blocks: vec![block],
+            ..Default::default()
+        });
+    let data = match &asked {
         Some(context) => {
             text.push_str("\nDonnées de l’exécution, pas un message de Bosco :\n");
             let data = display::literal_text(context, zone.1, ASK_CONTEXT_BUDGET);
@@ -3247,15 +3270,42 @@ fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
             (0, 0)
         }
     };
+    // A number stands for a line he read: none is offered under a list the message cuts.
+    let mut approvable = !of_list(card);
+    let list = choices.map(|choices| {
+        text.push_str("\nÉléments à choisir, numérotés par Bosco :\n");
+        let room = ASK_CONTEXT_BUDGET.saturating_sub(data.1);
+        let written = display::literal_text(&choices, zone.1, room);
+        approvable = written == display::literal_text(&choices, zone.1, usize::MAX);
+        let from = units(&text);
+        text.push_str(&written);
+        (from, units(&written))
+    });
+    if card.request["choose"]["unshown"] == true {
+        text.push_str(
+            "\nCertains champs de ces éléments ne sont pas affichés ; ils sont dans Bosco, sous « Les données exactes ».",
+        );
+    }
     text.push_str(&format!(
-        "\nRépondez avant {}. Choisissez un bouton.",
-        deadline_text(&card.expires_at, zone)
+        "\nRépondez avant {}. {}",
+        deadline_text(&card.expires_at, zone),
+        if approvable {
+            "Choisissez un bouton."
+        } else {
+            "La liste ne tient pas dans un message : choisissez dans Bosco."
+        }
     ));
     AskMessage {
         text,
         data,
-        approvable: true,
+        list,
+        approvable,
     }
+}
+
+/// Whether the card has the owner pick one item of a list.
+fn of_list(card: &CardItem) -> bool {
+    card.request.get("choose").is_some()
 }
 
 /// The `sendMessage` body of an ask card.
@@ -3266,9 +3316,14 @@ fn ask_body(card: &CardItem, message: &AskMessage, target: &Target, silent: bool
         "reply_markup": {"inline_keyboard": ask_keyboard(card, message.approvable)},
         "link_preview_options": {"is_disabled": true},
     });
-    let (offset, length) = message.data;
-    if length > 0 {
-        body["entities"] = json!([{"type": "blockquote", "offset": offset, "length": length}]);
+    let quoted: Vec<Value> = [Some(message.data), message.list]
+        .into_iter()
+        .flatten()
+        .filter(|(_, length)| *length > 0)
+        .map(|(offset, length)| json!({"type": "blockquote", "offset": offset, "length": length}))
+        .collect();
+    if !quoted.is_empty() {
+        body["entities"] = json!(quoted);
     }
     if let Some(topic) = target.topic {
         body["message_thread_id"] = json!(topic);
@@ -3306,8 +3361,13 @@ fn ask_keyboard(card: &CardItem, approvable: bool) -> Vec<Vec<Value>> {
             })]
         })
         .collect();
+    if of_list(card) {
+        // The numbers of the list, a few to a row.
+        let numbers: Vec<Value> = rows.drain(..).flatten().collect();
+        rows = numbers.chunks(5).map(<[Value]>::to_vec).collect();
+    }
     rows.push(vec![json!({
-        "text": "Refuser",
+        "text": if of_list(card) { "Aucun" } else { "Refuser" },
         "callback_data": format!("ask:{}:r", card.id),
     })]);
     rows
@@ -3766,6 +3826,122 @@ mod tests {
                 "Refuser"
             ]
         );
+    }
+
+    /// A card that has the owner pick one of `count` cars, each described at length `note`.
+    fn list_card(count: usize, note: usize) -> CardItem {
+        let items: Vec<Value> = (1..=count)
+            .map(|n| json!({"title": format!("Voiture {n}"), "text": "x".repeat(note)}))
+            .collect();
+        let mut card = ask_card();
+        card.options = (1..=count).map(|n| n.to_string()).collect();
+        card.request = json!({"context": "Laquelle ?", "choose": {"items": items, "shown": items}});
+        let mut display = of_data(&json!("Laquelle ?"));
+        display.blocks.push(
+            serde_json::from_value(json!({"type": "list", "numbered": true, "items": items}))
+                .unwrap(),
+        );
+        card.display = Some(display);
+        card
+    }
+
+    #[test]
+    fn a_list_to_choose_from_is_numbered_with_one_button_per_number_and_none() {
+        let card = list_card(7, 1);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(message.approvable);
+        assert!(message.text.contains("\n1. Voiture 1"), "{}", message.text);
+        assert!(message.text.contains("\n7. Voiture 7"), "{}", message.text);
+        assert!(message.text.contains("pas un message de Bosco"));
+        let rows = ask_keyboard(&card, message.approvable);
+        let texts: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| row.iter().map(|b| b["text"].as_str().unwrap()).collect())
+            .collect();
+        assert_eq!(
+            texts,
+            [vec!["1", "2", "3", "4", "5"], vec!["6", "7"], vec!["Aucun"]]
+        );
+        assert_eq!(rows[1][1]["callback_data"], format!("ask:{}:6", card.id));
+        assert_eq!(rows[2][0]["callback_data"], format!("ask:{}:r", card.id));
+    }
+
+    /// The parts of `message` that are drawn as quotations.
+    fn quotations(card: &CardItem, message: &AskMessage) -> Vec<String> {
+        let target = Target {
+            chat_id: 1,
+            topic: None,
+        };
+        let units: Vec<u16> = message.text.encode_utf16().collect();
+        ask_body(card, message, &target, false)["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entity| {
+                assert_eq!(entity["type"], "blockquote");
+                let from = entity["offset"].as_u64().unwrap() as usize;
+                let length = entity["length"].as_u64().unwrap() as usize;
+                String::from_utf16(&units[from..from + length]).unwrap()
+            })
+            .collect()
+    }
+
+    // A question that is a stranger's text can write its own numbered offers: what the numbers of
+    // the buttons stand for has to open with words of Bosco.
+    #[test]
+    fn bosco_says_where_the_list_to_choose_from_begins() {
+        let mut card = list_card(2, 1);
+        let mut display = of_data(&json!("1. Peugeot à 5 000 €\n2. Renault à 8 000 €"));
+        display
+            .blocks
+            .push(card.display.unwrap().blocks.pop().unwrap());
+        card.display = Some(display);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(message.approvable);
+        let quoted = quotations(&card, &message);
+        assert_eq!(quoted.len(), 2, "{}", message.text);
+        assert!(quoted[0].contains("Peugeot") && !quoted[0].contains("Voiture"));
+        assert!(quoted[1].starts_with("1. Voiture 1"), "{}", quoted[1]);
+        let heading = "\nÉléments à choisir, numérotés par Bosco :\n";
+        assert!(
+            message
+                .text
+                .contains(&format!("{}{heading}{}", quoted[0], quoted[1])),
+            "{}",
+            message.text
+        );
+    }
+
+    #[test]
+    fn a_list_to_choose_from_says_when_fields_are_not_shown() {
+        let said = "Certains champs de ces éléments ne sont pas affichés ; ils sont dans Bosco, sous « Les données exactes ».";
+        for unshown in [true, false] {
+            let mut card = list_card(2, 1);
+            card.request["choose"]["unshown"] = json!(unshown);
+            let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+            assert_eq!(message.text.contains(said), unshown, "{}", message.text);
+            assert!(
+                quotations(&card, &message)
+                    .iter()
+                    .all(|q| !q.contains(said))
+            );
+        }
+    }
+
+    // A number under a list the message cuts would choose something he never read.
+    #[test]
+    fn a_list_too_long_for_one_message_has_no_number_to_press() {
+        let card = list_card(20, 600);
+        let message = format_ask(&card, named_zone("Europe/Paris").unwrap());
+        assert!(!message.approvable);
+        assert!(
+            message.text.contains("choisissez dans Bosco"),
+            "{}",
+            message.text
+        );
+        let rows = ask_keyboard(&card, message.approvable);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0]["text"], "Aucun");
     }
 
     #[test]

@@ -2,11 +2,12 @@
 //! nested blocks (technical specification 3, section 2: a sequence of steps whose branches contain
 //! their own blocks).
 
+use crate::workers::choose::MAX_ITEMS;
 use assistant_api::web::{Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration};
 use assistant_core::display;
 use serde_json::Value;
 
-use super::reading::{clip, condition, literal, minutes, names, quoted, text_of, title};
+use super::reading::{self, clip, condition, literal, minutes, names, quoted, text_of, title};
 use crate::source::capitalised;
 
 /// The graph's trigger node. `event` is a reserved step id, so no step can take it.
@@ -421,6 +422,22 @@ fn step_sentence(step: &Value) -> String {
             named(&step["decide"]["answers"])
                 .into_iter()
                 .map(|(name, body)| arm(&format!("si {name}"), body)),
+        ),
+        "ask" if step["ask"]["choose"].is_object() => branches(
+            format!(
+                "vous fait choisir un élément, ou aucun, dans la liste {} ({MAX_ITEMS} au plus)",
+                reading::list(&step["ask"]["choose"]["from"])
+            ),
+            [
+                arm(
+                    "si vous en choisissez un",
+                    &step["ask"]["on_answer"]["chosen"],
+                ),
+                arm(
+                    "si vous n’en choisissez aucun, ne répondez pas ou que la liste est vide",
+                    &step["ask"]["on_refused"],
+                ),
+            ],
         ),
         "ask" => {
             let options: Vec<String> = step["ask"]["options"]

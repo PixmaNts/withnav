@@ -495,6 +495,67 @@ struct Walker<'a> {
     persona: &'a str,
 }
 
+/// The type of one item of the list `choose` offers, once the list is one of objects and each
+/// field it names can be shown.
+fn choose_item(
+    walker: &Walker<'_>,
+    choose: &Value,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) -> Option<schema::Type> {
+    let from = ptr(path, "from");
+    let expression = scope::Expression {
+        text: choose["from"].as_str().unwrap_or_default(),
+        path: &from,
+        step_id: id,
+        kind: scope::ExpressionKind::Value,
+    };
+    let fields = match checked(walker, &expression) {
+        Ok(Some(schema::Type::List(item))) => match *item {
+            schema::Type::Object(fields) => Some(fields),
+            _ => None,
+        },
+        Err(error) => {
+            errors.push(error);
+            return None;
+        }
+        _ => None,
+    };
+    let Some(fields) = fields else {
+        errors.push(diag(
+            "choose_from_type",
+            &from,
+            Some(id),
+            "choose from must be a non-optional list of objects",
+        ));
+        return None;
+    };
+    for name in ["title", "text", "value", "url"] {
+        let Some(field) = choose.get(name).and_then(Value::as_str) else {
+            continue;
+        };
+        let ty = match fields.get(field) {
+            Some(schema::Type::Optional(inner)) => Some(&**inner),
+            other => other,
+        };
+        let shown = match ty {
+            Some(schema::Type::Str | schema::Type::Enum(_)) => true,
+            Some(schema::Type::Int | schema::Type::Number) => name == "value",
+            _ => false,
+        };
+        if !shown {
+            errors.push(diag(
+                "choose_field",
+                &ptr(path, name),
+                Some(id),
+                "name a text field of the items (value may also be a number)",
+            ));
+        }
+    }
+    Some(schema::Type::Object(fields))
+}
+
 /// The outputs written before a step, by name: `true` when every route to it wrote the output,
 /// `false` when only some did. Writing a name already here would write it twice on some route.
 type Writes = BTreeMap<String, bool>;
@@ -938,6 +999,7 @@ fn walk(
                     .map(|name| (*name, &node[*name]))
                     .collect(),
             };
+            let mut chosen = None;
             if key == "ask" {
                 // The context is an N0 value expression read against what the step sees: any
                 // serializable value (scalar, list, object, date, datetime, optional) is shown to
@@ -961,12 +1023,29 @@ fn walk(
                     )),
                 }
                 let answers = node["on_answer"].as_object().expect("schema checked");
-                for option in node["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
+                if node.contains_key("options") == node.contains_key("choose") {
+                    errors.push(diag(
+                        "ask_options_or_choose",
+                        &node_path,
+                        Some(id),
+                        "give either options or choose",
+                    ));
+                }
+                if let Some(choose) = node.get("choose") {
+                    chosen = choose_item(walker, choose, &ptr(&node_path, "choose"), id, errors);
+                }
+                // A list has one arm for the item taken, whichever it is.
+                let offered: Vec<&str> = if node.contains_key("choose") {
+                    vec!["chosen"]
+                } else {
+                    node.get("options")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect()
+                };
+                for &option in &offered {
                     if option.trim().is_empty() || option.chars().count() > MAX_ASK_OPTION {
                         errors.push(diag(
                             "invalid_ask_option",
@@ -986,14 +1065,8 @@ fn walk(
                 }
                 // Every `on_answer` key names an option: a branch for an option the card never
                 // offers could never run, so it is a typo, not a dead branch to keep.
-                let option_names: Vec<&str> = node["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
                 for name in answers.keys() {
-                    if !option_names.contains(&name.as_str()) {
+                    if !offered.contains(&name.as_str()) {
                         errors.push(diag(
                             "unknown_answer_branch",
                             &ptr(&node_path, "on_answer"),
@@ -1012,6 +1085,16 @@ fn walk(
                 let mut branch_scope = inside.clone();
                 if key == "find_tasks" && name == "one" {
                     expose(&mut branch_scope, step, output_schemas);
+                }
+                // The item taken is readable where one was taken, and nowhere else.
+                if name == "chosen"
+                    && blocks::readable(id)
+                    && let Some(item) = &chosen
+                {
+                    let item = BTreeMap::from([("item".to_owned(), item.clone())]);
+                    branch_scope
+                        .entry(id.to_owned())
+                        .or_insert(scope::Type::N0(schema::Type::Object(item)));
                 }
                 let branch_walker = Walker {
                     context,

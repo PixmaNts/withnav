@@ -833,3 +833,22 @@ async fn a_restore_that_cannot_reach_a_locked_file_tries_again_before_anything_l
     Arc::clone(&rdv.home.extensions).take_up_meetings().await;
     assert_eq!((waiting(&rdv), rdv.messages().len()), (0, 1));
 }
+
+// Given a restored home where the folder of an extension cannot be looked into
+// When its waiting messages are kept from Telegram
+// Then the restore is told that it failed: taken for an empty folder, it would write again later
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_looked_into_is_not_taken_for_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let rdv = Rdv::writing().await;
+    let folder = rdv.home.extensions.live("garden").unwrap();
+    let folder = folder.parent().unwrap();
+    let open_to = |mode| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    open_to(0o000);
+    let told = crate::extensions::keep_messages_from_telegram(&rdv.home.dirs);
+    open_to(0o700);
+    assert!(told.is_err());
+}

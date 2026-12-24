@@ -662,8 +662,14 @@ pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) -> std::io::Resu
         Err(error) => return Err(error),
     };
     for entry in all {
-        let folder = entry?.path();
-        if folder.join("data.sqlite").is_file() {
+        let entry = entry?;
+        // The lock of the backups is a file beside them.
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let folder = entry.path();
+        // A folder that cannot be looked into is no proof that nothing waits there.
+        if folder.join("data.sqlite").try_exists()? {
             std::fs::File::create(folder.join(UNSURE))?.sync_all()?;
             std::fs::File::open(&folder)?.sync_all()?;
             if let Err(why) = release(&folder) {
@@ -676,7 +682,8 @@ pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) -> std::io::Resu
 
 /// Keeps what waits in the marked file of `folder` from Telegram, then takes the mark away.
 fn release(folder: &Path) -> Result<(), String> {
-    if !folder.join(UNSURE).exists() {
+    let marked = folder.join(UNSURE).try_exists();
+    if !marked.map_err(|error| error.to_string())? {
         return Ok(());
     }
     data::Data::existing(&folder.join("data.sqlite"))?.keep_from_telegram()?;

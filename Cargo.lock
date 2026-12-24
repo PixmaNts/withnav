@@ -323,6 +323,7 @@ version = "0.1.0"
 dependencies = [
  "assistant-api",
  "assistant-core",
+ "futures-util",
  "getrandom 0.2.17",
  "hmac 0.13.0",
  "nix 0.32.0",

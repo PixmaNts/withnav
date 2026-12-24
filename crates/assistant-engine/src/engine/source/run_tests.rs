@@ -257,10 +257,9 @@ async fn a_call_on_a_stopped_source_resumes_when_the_called_workflow_ends() {
 // Given a run of an HTTP source whose process died after its first step, its source stopped, and
 //   a queued run the same source started meanwhile
 // When the engine is reopened and the host's start-up recovery runs before the claim expires
-// Then the queued run finishes at once, the claimed one once its claim expires, from its second
-//   step: its task is not made again
+// Then both finish at once, the claimed one from its second step: its task is not made again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_recovers_an_http_sources_queued_run_and_expired_claim() {
+async fn a_restart_recovers_an_http_sources_queued_and_claimed_runs() {
     let (dir, clock, engine) = home().await;
     approve(
         &engine,
@@ -283,13 +282,11 @@ async fn a_restart_recovers_an_http_sources_queued_run_and_expired_claim() {
         let engine = engine.clone();
         async move { engine.drain_at_startup().await.unwrap() }
     });
-    until(&engine, "simple", "succeeded").await;
-    assert!(states(&engine, "tri").contains(&"running".to_owned()));
-    clock.advance(Duration::from_secs(61));
     let finished = tokio::time::timeout(Duration::from_secs(5), recovery)
         .await
-        .expect("the recovery ends once the claim has expired")
+        .expect("the recovery does not wait for the claim to expire")
         .unwrap();
+    assert_eq!(states(&engine, "simple"), ["succeeded"]);
     assert_eq!(finished, 3);
     assert_eq!(states(&engine, "tri"), ["succeeded", "succeeded"]);
     assert_eq!(tasks(&engine), 2, "one task for each event");

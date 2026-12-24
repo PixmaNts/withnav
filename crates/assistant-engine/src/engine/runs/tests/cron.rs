@@ -923,3 +923,68 @@ async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
     let nodes: Vec<_> = path.iter().map(|step| step.node_id.as_str()).collect();
     assert_eq!(nodes, ["which", "kept", "invoke"]);
 }
+
+/// Budget, whose turn never ends.
+struct Hung(std::sync::atomic::AtomicUsize);
+
+impl crate::ports::agents::PersonaAgents for Hung {
+    fn serves(&self, persona: &str) -> bool {
+        persona == "budget"
+    }
+
+    fn run(&self, _: crate::ports::agents::AgentRequest) -> crate::ports::agents::AgentFuture<'_> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{what}");
+}
+
+// Given a recurring workflow whose step hangs
+// When another one comes due meanwhile, then the first again
+// Then the other finishes, and the first one's next run waits for the one going on
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hung_step_does_not_delay_another_workflow() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    let agents = std::sync::Arc::new(Hung(Default::default()));
+    engine.set_agents(agents.clone());
+    let mut hung = cron_workflow("hung", "*/5 * * * *", "UTC", None);
+    hung["steps"] = json!([{"id": "think", "agent": {
+        "goal": "Think.", "arguments": {}, "tools": [], "max_turns": 1,
+        "max_output_tokens": 64, "timeout_s": 60}}, {"id": "seen", "output": {"seen": "True"}}]);
+    approved(&engine, &hung).await;
+    approved(&engine, &cron_workflow("quick", "7 * * * *", "UTC", None)).await;
+    let worker = tokio::spawn(engine.clone().run_cron());
+    clock.advance(Duration::from_secs(5 * 60));
+    until("the hung step is asked", || {
+        agents.0.load(std::sync::atomic::Ordering::SeqCst) == 1
+    })
+    .await;
+    clock.advance(Duration::from_secs(5 * 60));
+    until("the other workflow finishes meanwhile", || {
+        runs_of(&engine, "quick")
+            .iter()
+            .any(|(_, state)| state == "succeeded")
+    })
+    .await;
+    let states: Vec<String> = runs_of(&engine, "hung").into_iter().map(|r| r.1).collect();
+    assert_eq!(
+        states.iter().filter(|s| *s == "running").count(),
+        1,
+        "{states:?}"
+    );
+    assert_eq!(
+        states.iter().filter(|s| *s == "queued").count(),
+        1,
+        "{states:?}"
+    );
+    worker.abort();
+}

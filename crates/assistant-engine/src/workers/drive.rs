@@ -34,6 +34,7 @@ use assistant_core::kanban::{
     TaskKind, TaskState, fits, task::Task,
 };
 use assistant_core::n0::{eval, schema, syntax, value};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -253,55 +254,72 @@ async fn drain_ids(
             Ok(_) => {}
         }
     }
+    // Several runs at once, so one long step does not hold back every other workflow; `Limits`
+    // still gives each workflow one run at a time, in order.
     let mut finished = 0;
     let work = Arc::new(DemoWork(sources));
+    let mut going = FuturesUnordered::new();
+    // A hook stands for a process that dies at that point, in the middle of one run.
+    let at_once = if before_finish.is_some() || before_step.is_some() {
+        1
+    } else {
+        DRIVEN_AT_ONCE
+    };
+    let (mut stopped, mut failed) = (false, None);
     loop {
-        store
-            .wake_schedules(
-                crate::run::clock_ms(clock.as_ref()).map_err(run_error)?,
-                Some(&work.0),
-            )
-            .await?;
-        store
-            .wake_workflow_call_parents(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
-            .await?;
-        let Some(claimed) = store
-            .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
-            .await
-            .map_err(run_error)?
-        else {
+        while !stopped && going.len() < at_once {
+            match claim(store, &clock, &work).await {
+                Ok(Some(claimed)) => going.push(drive(
+                    store,
+                    claimed,
+                    clock.clone(),
+                    &ports,
+                    rules,
+                    before_finish,
+                    before_step,
+                )),
+                Ok(None) => break,
+                Err(error) => {
+                    stopped = true;
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        if going.is_empty() {
             break;
+        }
+        // What is admitted or woken while the others go on is taken up without waiting for them.
+        let driven = tokio::select! {
+            driven = going.next() => driven,
+            () = tokio::time::sleep(LOOK_AGAIN) => continue,
         };
-        let driven = drive(
-            store,
-            claimed,
-            clock.clone(),
-            &ports,
-            rules,
-            before_finish,
-            before_step,
-        )
-        .await?;
         match driven {
-            Driven::Finished => finished += 1,
-            Driven::Lost => {}
-            Driven::Waited => {}
-            Driven::Stopped => break,
+            Some(Ok(Driven::Finished)) => finished += 1,
+            Some(Ok(Driven::Lost | Driven::Waited)) | None => {}
+            Some(Ok(Driven::Stopped)) => stopped = true,
+            // The others go on; the drain answers with the first failure once they ended.
+            Some(Err(error)) => {
+                tracing::error!(%error, "driving a run failed; the drain goes on without it");
+                failed.get_or_insert(error);
+            }
         }
     }
-    Ok(finished)
+    failed.map_or(Ok(finished), Err)
 }
 
-/// When the last claim on a run this driver drives, those of the installed HTTP sources
-/// included, expires (Unix milliseconds), if one is held: a drain before then leaves that run alone.
-pub(crate) fn claims_expire_at(store: &Store) -> Result<Option<i64>, EngineError> {
-    let mut latest = None;
-    let installed = store.http_sources()?.into_iter().map(|source| source.id);
-    for source in SOURCES.into_iter().map(str::to_owned).chain(installed) {
-        let expiry = store.latest_claim_expiry(source)?;
-        latest = latest.max(expiry);
-    }
-    Ok(latest)
+/// Wakes what may go on and claims the next run of these sources.
+async fn claim(
+    store: &Store,
+    clock: &Arc<dyn Clock>,
+    work: &Arc<DemoWork>,
+) -> Result<Option<ClaimedRun>, EngineError> {
+    let now = || crate::run::clock_ms(clock.as_ref()).map_err(run_error);
+    store.wake_schedules(now()?, Some(&work.0)).await?;
+    store.wake_workflow_call_parents(now()?).await?;
+    store
+        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
+        .await
+        .map_err(run_error)
 }
 
 /// How driving one run ended.
@@ -2501,6 +2519,11 @@ async fn unfit(
 /// Time kept between a call's deadline and the claim's expiry, so the second commit lands
 /// while the claim still holds.
 const LEASE_MARGIN_MS: i64 = 5_000;
+
+/// The most runs one drain drives at once.
+const DRIVEN_AT_ONCE: usize = 4;
+/// How often a drain waiting on its runs looks for another to take.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The most a step's stored result takes, serialised.
 const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;

@@ -217,6 +217,8 @@ pub struct Engine {
     /// Woken (all waiters) after a drive of call runs, so a caller waiting for its run's end
     /// reads the state again instead of sleeping out its poll interval.
     call_settled: Arc<tokio::sync::Notify>,
+    /// The claims a stopped process left, taken back by the startup drain.
+    left: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
     /// Woken when the retention setting is saved, so a shorter duration is applied at once.
     retention: Arc<tokio::sync::Notify>,
     /// The clock as the purge reads it, to erase nothing on a date that cannot be right.
@@ -279,6 +281,7 @@ impl Engine {
             tracing::error!("no random source: workflow pause is unavailable until a restart");
         }
         let store = Store::open(path)?;
+        let left = Arc::new(std::sync::Mutex::new(store.held_claims()?));
         let owner_zone = OwnerZone::default();
         if let Some(name) = store.owner_zone_name()? {
             owner_zone.set(&name);
@@ -316,6 +319,7 @@ impl Engine {
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),
             retention: Arc::new(tokio::sync::Notify::new()),
+            left,
             pause_key,
         })
     }

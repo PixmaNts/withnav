@@ -98,6 +98,27 @@ pub trait PersonaAgents: Send + Sync {
     /// Whether the host serves `persona` now.
     fn serves(&self, persona: &str) -> bool;
 
+    /// The one model that may read what `persona` reads, when its owner restricted it.
+    fn only_model(&self, _persona: &str) -> Option<String> {
+        None
+    }
+
+    /// Who reads what `persona` is handed by a restricted one: the model it keeps to, or words
+    /// saying it keeps to none, which equal no model.
+    fn kept_to(&self, persona: &str) -> Option<String> {
+        self.only_model(persona).or_else(|| {
+            let theirs = self.model_name(persona)?;
+            Some(format!(
+                "{theirs} (activez « N’utiliser que ce modèle » sur « {persona} »)"
+            ))
+        })
+    }
+
+    /// The catalogue name of the model `persona` answers with now.
+    fn model_name(&self, _persona: &str) -> Option<String> {
+        None
+    }
+
     /// The model `persona` answers with now, for what the owner reads.
     fn model(&self, _persona: &str) -> Option<assistant_core::extension::ModelNow> {
         None

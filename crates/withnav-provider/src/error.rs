@@ -19,6 +19,9 @@ pub enum SseError {
 
 #[derive(Debug, Error)]
 pub enum ProviderError {
+    /// The host's gate refused to send this content to that model.
+    #[error("{0}")]
+    Withheld(String),
     #[error("HTTP transport error: {0}")]
     Http(#[from] reqwest::Error),
     #[error("SSE decode error: {0}")]

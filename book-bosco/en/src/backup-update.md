@@ -85,7 +85,7 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
    ```sh
    mkdir ~/bosco-restore
-   tar -xzf ~/bosco-0.14.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
+   tar -xzf ~/bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
    ~/bosco-restore/bosco restore BACKUP_PATH --home ~/bosco-home
    ```
 

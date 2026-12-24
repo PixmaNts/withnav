@@ -258,3 +258,74 @@
 .notice {
   font-family: var(--font-ui);
 }
+
+/* A narrow chat keeps « Arrêter » and « Envoyer » on one line: the first shows its square alone, its name still read,
+   and the model and the context's fill give way before the buttons do. */
+@container (max-width: 34rem) {
+  /* Only while an answer runs; named by the stop button, which also outranks the wrapping of the attachments' rules. */
+  .composer-row:has(.send.stop) {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .composer-row:has(.send.stop) .chip.model,
+  .composer-row:has(.send.stop) .ctx-meter {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-row .send {
+    flex: none;
+  }
+  .composer-row .send.stop {
+    justify-content: center;
+    min-width: 30px;
+    min-height: 27px;
+    gap: 0;
+    font-size: 0;
+  }
+}
+
+/* From 360 px up the controls hold on one row: a long model name is cut, never « Envoyer » sent to a second line
+   (seen at 1440 px with « relais/combo/deepseek-v4-flash · low »). Its whole name is in its title and its menu. */
+@container (min-width: 360px) {
+  .composer .composer-row {
+    flex-wrap: nowrap;
+  }
+  /* The name gives way first, down to what still tells models apart; the context's fill only after it. */
+  .composer-row .chip.model {
+    flex: 0 100 auto;
+    min-width: 7rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-row .ctx-meter {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-row .chip:not(.model),
+  .composer-row .send {
+    flex: none;
+  }
+  /* A touch screen has three 44 px controls before the name: kept at 7rem it pushed « Envoyer » out of the box
+     (26 px at 390 px wide). */
+  @media (pointer: coarse) {
+    .composer .composer-row {
+      gap: 6px;
+    }
+    .composer-row .chip.model {
+      min-width: 2.5rem;
+    }
+  }
+}
+/* Too narrow under a finger for the name and the context's fill both: the name is the one he can press. */
+@container (min-width: 360px) and (max-width: 420px) {
+  @media (pointer: coarse) {
+    .composer-row .ctx-meter {
+      display: none;
+    }
+  }
+}

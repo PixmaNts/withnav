@@ -20,12 +20,14 @@ import { useHashArg } from "../app"
 import { EngineError, getAutoTasks, personaChanges, type AutoTasksStatus, type PersonaChange } from "./api"
 import {
   assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition, type NotInService,
-  type DefinitionGroup, type DefinitionServer, type DefinitionView,
+  type DefinitionGroup, type DefinitionServer, type DefinitionView, type Readers,
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
 import { nameOf, setName, setNames } from "./persona-names"
 import { CREATE, CreatePersona } from "./persona-create"
 import { DeleteSection, PauseSection, PersonaChanges } from "./persona-lifecycle"
+import { OFFER_DECLINED, PersonaOffers, declinedElsewhere, forgetChosen, useChosenRights } from "./persona-offers"
+import { answerPersonaUpdate } from "./conversation-client"
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { WorkflowTools } from "./persona-workflow-tools"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
@@ -62,6 +64,7 @@ const store = {
   subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l) } },
 }
 const useStoreVersion = () => useSyncExternalStore(store.subscribe, () => version, () => 0)
+const has = (d: Draft, tool: string) => Object.values(d.groups).some((g) => g.granted.includes(tool))
 const dirtyOf = (e: Entry | undefined) => (e?.status === "ready" ? changed(e.base, e.draft) : [])
 /** Every unsaved change of a persona: its definition's fields, and « memory » for staged facts too. */
 const unsavedOf = (id: string): DraftField[] => {
@@ -97,6 +100,16 @@ async function load(id: string, onUnauthorized: () => void) {
 if (typeof window !== "undefined") window.addEventListener(DEFINITION_SAVED, (e) => {
   const id = (e as CustomEvent<string>).detail
   if (typeof id === "string" && entries.has(id)) void load(id, () => {})
+})
+
+// Rights he declines after « Choisir »: what the offer had ticked is unticked, his own boxes stay.
+if (typeof window !== "undefined") window.addEventListener(OFFER_DECLINED, (e) => {
+  const { persona, ticked } = (e as CustomEvent<{ persona: string; ticked: string[] }>).detail
+  store.update(persona, (x) => {
+    const groups = Object.fromEntries(Object.entries(x.draft.groups).map(([id, g]) =>
+      [id, g.whole ? g : { whole: false, granted: g.granted.filter((n) => !ticked.includes(n)) }]))
+    return { ...x, draft: { ...x.draft, groups } }
+  })
 })
 
 type Listed = { id: string; name?: string; paused?: boolean }
@@ -283,6 +296,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   const [conversations, setConversations] = useState<SessionListEntry[] | null>(null)
   const [autoStatus, setAutoStatus] = useState<AutoTasksStatus | null>(null)
   const autoSwitch = useId()
+  const onlySwitch = useId()
   const autoConcurrentId = useId()
   const autoHourId = useId()
   const autoConcurrentErrorId = useId()
@@ -304,9 +318,29 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
     setAutoStatus(null)
     void refreshAutoStatus()
   }, [persona, refreshAutoStatus])
-  const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => ({
-    ...x, draft: f(x.draft), notice: x.notice?.kind === "saved" || x.notice?.kind === "invalid" ? null : x.notice,
-  })), [persona])
+  // « Choisir » on an offer of new rights: ticked here once, saved only by him.
+  const chosen = useChosenRights(persona)
+  const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => {
+    const draft = f(x.draft)
+    // A box he changes himself is his from then on, not the offer's.
+    if (chosen?.ticked) chosen.ticked = chosen.ticked.filter((n) => has(x.draft, n) === has(draft, n))
+    return { ...x, draft, notice: x.notice?.kind === "saved" || x.notice?.kind === "invalid" ? null : x.notice }
+  }), [persona, chosen])
+  useEffect(() => {
+    const entry = store.get(persona)
+    if (!chosen || chosen.ticked || entry?.status !== "ready") return
+    const added: string[] = []
+    const groups = { ...entry.draft.groups }
+    for (const g of entry.view.tools) {
+      const gd = groups[g.id] ?? { whole: false, granted: [] }
+      const add = g.tools.map((t) => t.name).filter((n) => chosen.tools.includes(n) && !gd.whole && !gd.granted.includes(n))
+      if (add.length === 0) continue
+      groups[g.id] = { whole: false, granted: [...gd.granted, ...add] }
+      added.push(...add)
+    }
+    chosen.ticked = added
+    store.update(persona, (x) => ({ ...x, draft: { ...x.draft, groups } }))
+  }, [chosen, ready, persona])
 
   if (!e || e.status === "loading") return <div className="min-w-0 flex-1 p-6"><Loading rows={4} label={`Lecture de ${nameOf(persona)}`} /></div>
   if (e.status === "error") return (
@@ -361,10 +395,22 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   const saveDefinition = async () => {
     if (invalidLimit) return
     try {
+      if (await declinedElsewhere(persona, onUnauthorized)) {
+        const said = "ces nouveaux droits ont été refusés dans une autre page : ils sont décochés. Vérifiez, puis enregistrez à nouveau"
+        store.update(persona, (x) => ({ ...x, saving: true, notice: { kind: "failed", message: said } }))
+        return
+      }
       const saved: Awaited<ReturnType<typeof putDefinition>> & Named = await putDefinition(persona, editOf(view, draft), onUnauthorized)
       const next = draftOf(saved)
       setName(persona, saved.name)
       onRenamed()
+      // Saved after « Choisir »: what he left unticked is declined, not asked again.
+      if (chosen) {
+        forgetChosen(persona)
+        const left = chosen.tools.filter((n) => !saved.tools.some((g) => g.tools.some((t) => t.name === n && t.granted)))
+        if (left.length > 0) await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: left }, onUnauthorized).catch(() => {})
+        window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: persona }))
+      }
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,
         notice: { kind: "saved", at: new Date(), now: saved.applied?.now ?? [], next: saved.applied?.next_message ?? [], refused: saved.not_in_service ?? [] } })
     } catch (err) {
@@ -375,7 +421,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       store.update(persona, (x) => ({ ...x, saving: true, notice: n }))
     }
   }
-  const discard = () => { store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })); discardMemory(persona) }
+  const discard = () => { forgetChosen(persona); store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })); discardMemory(persona) }
   const reread = async () => {
     // The owner chose to drop the edit made on a revision the file has left.
     store.update(persona, (x) => ({ ...x, draft: x.base }))
@@ -410,6 +456,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       </header>
 
       <div className="flex flex-col gap-2.5 pb-2">
+        <PersonaOffers persona={persona} onUnauthorized={onUnauthorized} />
         <NoticeView notice={notice} file={view.file} onReread={() => void reread()} />
         {view.pending_restart.length > 0 && (
           <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>Le fichier a été modifié hors de cette page</AlertTitle>
@@ -440,6 +487,17 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
 
       <Section id="pz-h-model" title="Modèle" invalid={invalid === "model"}>
         <ModelField view={view} value={draft.model} models={models} invalid={invalid === "model"} onChange={(model) => edit((d) => ({ ...d, model }))} />
+        {view.readers && (
+          <>
+            <div className="flex flex-wrap items-center gap-3">
+              <Switch id={onlySwitch} checked={draft.onlyModel} onCheckedChange={(on) => edit((d) => ({ ...d, onlyModel: on === true }))} data-action="only-model-toggle" />
+              <label htmlFor={onlySwitch} className="font-medium">N’utiliser que ce modèle</label>
+            </div>
+            <p className="m-0 text-meta text-muted-foreground">Tout ce qui lit ses conversations passe par son modèle, ou n’est pas fait.</p>
+            {view.readers.coordinator_note && <p className="m-0 text-meta text-warn">{view.readers.coordinator_note}</p>}
+            <ReadersList persona={persona} readers={view.readers} unsaved={draft.onlyModel !== base.onlyModel || draft.model !== base.model} />
+          </>
+        )}
       </Section>
 
       <Section id="pz-h-rights" focusable title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
@@ -614,6 +672,31 @@ function RoleField({ value, invalid, onChange }: { value: string; invalid: boole
   )
 }
 
+/** The host's account of who reads what, as saved. */
+function ReadersList({ persona, readers, unsaved }: { persona: string; readers: Readers; unsaved: boolean }) {
+  return (
+    <div className="flex flex-col gap-1.5" data-section="readers">
+      <h3 className="m-0 font-medium">Qui lit ce que lit {nameOf(persona)}</h3>
+      {unsaved && <p className="m-0 text-meta text-warn">Selon les réglages enregistrés : enregistrez pour voir la nouvelle liste.</p>}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {readers.lines.map((line) => (
+          <li key={line.model}>
+            <span className="font-mono [overflow-wrap:anywhere]">{line.model}</span>{line.provider && <span className="text-muted-foreground"> (chez {line.provider})</span>}
+            <ul className="m-0 list-disc pl-5 text-meta text-muted-foreground">{line.jobs.map((job) => <li key={job}>{job}</li>)}</ul>
+          </li>
+        ))}
+      </ul>
+      {readers.not_run.length > 0 && (
+        <>
+          <p className="m-0 font-medium">Ce qui n’est plus fait</p>
+          <ul className="m-0 list-disc pl-5 text-meta text-muted-foreground">{readers.not_run.map((what) => <li key={what}>{what}</li>)}</ul>
+        </>
+      )}
+      <p className="m-0 text-meta text-muted-foreground">{readers.note}</p>
+    </div>
+  )
+}
+
 const SOURCE_FR: Record<string, string> = {
   host: "le modèle donné au démarrage de Bosco", assignment: "l’affectation de config.json", definition: "ce fichier",
   default_agent: "le modèle de l’agent par défaut de config.json", unassigned: "aucun réglage",
@@ -678,6 +761,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   web: ["Web", "Lire une adresse http(s) avec fetch"],
   shell: ["Shell", "Commandes générales avec bash"],
   memory: ["Mémoire", "Noter un fait que vous lui demandez de retenir"],
+  connections: ["Serveurs MCP", "Préparer la feuille qui connecte un service, que vous enregistrez"],
   settings: ["Réglages de Bosco", "Lire les réglages et préparer un changement que vous enregistrez"],
   displays: ["Réponses dessinées", "Dessiner une réponse et préparer la boîte pour la garder"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],

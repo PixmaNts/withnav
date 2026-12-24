@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ports::tools::declared_result;
+use crate::store::definitions::{other_reader, other_reader_words};
 use assistant_core::definitions::rights::NATIVE_SERVER;
 use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
@@ -1347,6 +1348,34 @@ async fn drive(
             }
         }
         let mut answered = None;
+        // Whoever's data this run carries, its own persona's or a caller's, no step hands it
+        // to another model than the one that persona keeps to: calls admitted and versions
+        // approved before included.
+        if ["agent", "decide", "call", "task"]
+            .iter()
+            .any(|kind| located.step.get(kind).is_some())
+            && let Some(agents) = ports.agents.as_deref()
+        {
+            let mut carried = store.callers_of(token.run_id().to_owned())?;
+            carried.push(origin.persona.to_owned());
+            let handed = serde_json::json!({"persona": origin.persona, "steps": [located.step]});
+            let mut callees = std::collections::BTreeMap::new();
+            for found in store.active_workflows()? {
+                if let Some(id) = found["id"].as_str() {
+                    callees.insert(id.to_owned(), found.clone());
+                }
+            }
+            let refused = carried.iter().find_map(|persona| {
+                let only = agents.only_model(persona)?;
+                let (_, model) = other_reader(&handed, persona, &only, &callees, &|persona| {
+                    agents.kept_to(persona)
+                })?;
+                Some(other_reader_words(persona, &only, &model))
+            });
+            if let Some(reason) = refused {
+                return unfit(store, &token, &at, started, clock, &reason).await;
+            }
+        }
         if let Some(agent) = located.step.get("agent") {
             let turn = AgentTurn {
                 agent,

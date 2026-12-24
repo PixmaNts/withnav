@@ -7,6 +7,8 @@ Open **« Personas »** (personas) and choose the one to set up. After a change,
 - **« Rôle »** (role) tells the persona who it is and what it must do. Write it in the second person. The original ones are in French, and you can rewrite them. In an installation made before version 0.14 they stay in English: Bosco never rewrites a definition already saved.
 - **« Modèle de ce persona »** (this persona’s model) replaces the default model.
 
+**Choose who reads.** Under the model, **« Qui lit ce que lit ce persona »** (who reads what this persona reads) lists each model, with what it is given and when, from the saved settings. Tick **« N’utiliser que ce modèle »** (use only this model) so that nothing else reads its conversations: summaries, learning, permission review and the goal check use its model; permission judgement, pruning before a summary and the watch over long work are no longer run, and a call without a written rule asks you. No other model takes its place, even when it fails. A workflow that would hand its data to another model is refused, when proposed and when run. It can neither delegate nor give a task to a persona that reads with another model, or does not have the switch on itself; you can, from the page. The Coordinator, with its own model, can still read the tasks this persona writes and its answers to a delegation. Picking another model in a conversation is still possible, after a confirmation; after Bosco restarts, confirm again.
+
 ## Give a permission
 
 In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona use a tool. It may still ask for your agreement each time.
@@ -27,6 +29,12 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 **Be careful with `bash`.** It runs commands with your user account. The persona’s folder does not confine it.
 
 **« Accès »** (access) set to **« Lecture seule »** (read only) removes the persona’s writing tools and `bash`, but changes nothing for the tools of MCP servers.
+
+## After an update
+
+When a version brings new permissions to a persona that comes with Bosco, **« Aujourd’hui »** (today) and **« Personas »** say them in words: « Bosco peut maintenant : … Donner ces droits au Coordinateur ? » (Bosco can now… give these permissions to the Coordinator?). **« Donner ces droits »** (give them) grants them at once; **« Choisir »** (choose) ticks them in the persona without saving; **« Non merci »** (no thanks) declines. A permission you removed yourself is not proposed again. On an older installation Bosco cannot always tell: it says « Certains ont peut-être été retirés par vous » (some may have been removed by you).
+
+The role is never changed by itself. If yours is the former one, you can compare and take the new one. If you edited it, Bosco only says that a new version exists.
 
 ## Make it remember information
 
@@ -68,6 +76,10 @@ An **MCP server** is a program that brings tools, such as a web search or a mail
 2. Click **« Ajouter un serveur HTTP »** (add an HTTP server) or **« Ajouter une commande locale »** (add a local command).
 3. Fill in the form, then click **« Enregistrer »**.
 4. In **« Personas »**, tick its tools for a persona and save.
+
+**Ask the Coordinator.** Write for example « ajoute camofox, à l’adresse https://camofox.example/mcp » (add camofox at this address). The Coordinator prepares a sheet in the conversation. Type the token there, in the **« Jeton »** (token) field: it goes to the secrets vault, never into the conversation or to the model. Click **« Tester »** (test), tick the tools to grant, then **« Enregistrer »**: the secret, the server and the permissions are saved together, or nothing is. Replacing a server withdraws what personas were granted of the former one, except the tools you tick. From Telegram, open this conversation on Bosco’s page. It prepares HTTP servers only, and OAuth sign-ins are not supported. Never paste a token in the chat; if you did, renew it with the service. In an older installation, first tick **« Serveurs MCP »** in the permissions of the **« Coordinator »** persona.
+
+The form in Administration has a **« Jeton »** field too, which stores the token in the secrets for you.
 
 There is nothing to restart: the persona has the tools at its next message. If Bosco cannot reach a server's new address, it says so and keeps the former connection.
 

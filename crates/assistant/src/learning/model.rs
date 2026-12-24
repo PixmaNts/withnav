@@ -9,9 +9,7 @@ use withnav_harness::assignments::{AgentModel, AssignedModel, AssignmentResolver
 use withnav_harness::provider::catalog::{ModelCatalog, resolve_chat};
 use withnav_harness::provider::client::ModelClient;
 use withnav_harness::provider::config::ModelsConfig;
-use withnav_harness::provider::openai::{
-    ChatMessage, ChatRequest, ClientCache, StreamOptions, UserProvenance,
-};
+use withnav_harness::provider::openai::{ChatMessage, ChatRequest, StreamOptions, UserProvenance};
 use withnav_harness::settings::{AssignmentVariant, Settings};
 
 use crate::persona_editor::PersonaEditor;
@@ -79,12 +77,15 @@ fn chosen(core: &std::sync::Arc<HostCore>, persona: &Persona) -> Result<Assigned
     let dirs = &core.dirs;
     let models = ModelsConfig::load(&dirs.models_path()).map_err(|e| e.to_string())?;
     let settings = withnav_harness::settings::load(&dirs.config_dir).map_err(|e| e.to_string())?;
-    let layer = format!("layers.{}", assistant_core::admin::assignments::LEARNING);
-    if let Some(value) = settings.get_dotted(&layer) {
-        return assigned(&models, value);
-    }
     let roster = core.live.current();
     let definition = roster.definition(persona).ok_or("no such persona")?;
+    let layer = format!("layers.{}", assistant_core::admin::assignments::LEARNING);
+    if let Some(value) = settings
+        .get_dotted(&layer)
+        .filter(|_| !definition.only_model)
+    {
+        return assigned(&models, value);
+    }
     let own = PersonaEditor::new(std::sync::Arc::clone(core))
         .model_view(persona, definition)
         .effective
@@ -117,7 +118,7 @@ pub(super) async fn ask(
         model: assigned.name.to_string(),
         tokens: None,
     };
-    let call = call(core, &assigned, system, input);
+    let call = call(core, persona, &assigned, system, input);
     let called = tokio::select! {
         called = tokio::time::timeout(TIMEOUT, call) => called,
         _ = stops.changed() => Ok(Err(Fault::Stopped)),
@@ -140,6 +141,7 @@ pub(super) async fn ask(
 
 async fn call(
     core: &HostCore,
+    persona: &Persona,
     assigned: &AssignedModel,
     system: String,
     input: String,
@@ -152,7 +154,7 @@ async fn call(
         resolved.provider.api_key_env.as_deref(),
     )
     .map_err(|_| Fault::NoModel)?;
-    let clients = ClientCache::new();
+    let clients = core.gated_cache(persona);
     let client = ModelClient::new(
         &resolved.provider_name,
         &resolved.provider,

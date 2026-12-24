@@ -56,6 +56,23 @@ pub(crate) struct CallSnapshot {
     pub(crate) declared: BTreeMap<String, Value>,
 }
 
+impl Store {
+    /// The personas whose calls led to the run `run_id`: its caller, then its ancestors'.
+    pub(crate) fn callers_of(&self, run_id: String) -> Result<Vec<String>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "WITH RECURSIVE up(id) AS (
+                    SELECT ?1
+                    UNION SELECT n.parent_run_id FROM nested_call n JOIN up ON n.child_run_id=up.id
+                 )
+                 SELECT DISTINCT c.caller_persona FROM workflow_call c JOIN up ON c.run_id=up.id",
+            )?
+            .query_map([&run_id], |row| row.get(0))?
+            .collect()
+        })
+    }
+}
+
 pub(super) fn cancel_linked_child(
     tx: &Transaction<'_>,
     parent: &str,

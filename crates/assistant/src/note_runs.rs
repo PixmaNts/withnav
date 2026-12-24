@@ -97,6 +97,14 @@ impl Tool for RunNote {
                 Err(error) => return Ok(ToolResult::error("invalid_arguments", error.to_string())),
             };
             let workflow = workflow.trim();
+            match self
+                .engine
+                .refused_reader(crate::personas::Persona::Coordinator.id(), workflow)
+            {
+                Ok(None) => {}
+                Ok(Some(refusal)) => return Ok(ToolResult::error("other_model", refusal)),
+                Err(error) => return Ok(ToolResult::error("unavailable", error.to_string())),
+            }
             let submitted = self
                 .engine
                 .run_owner_note(workflow, &reference, &text, items)

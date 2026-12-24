@@ -344,8 +344,10 @@ export class EngineError extends Error {
 export const DISK_FULL_FR = "le disque de Bosco est plein ; libérez de la place, puis réessayez"
 
 /** Why a request failed, as the page's sentences take it: the refusal's code, or the few words that say it better. */
+const UNREAD_FR = "la conversation n’a pas pu être lue, réessayez dans un instant"
+
 export const reasonOf = (e: unknown): string =>
-  e instanceof EngineError ? (e.code === "disk_full" ? DISK_FULL_FR : e.code ?? e.message) : String(e)
+  e instanceof EngineError ? (e.code === "disk_full" ? DISK_FULL_FR : e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 const objectValue = (v: unknown): Record<string, unknown> | undefined => isObject(v) ? v : undefined

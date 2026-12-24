@@ -147,6 +147,10 @@ pub struct DefinitionView {
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
+    /// Whether only the persona's model may read what it reads.
+    pub only_model: bool,
+    /// Who reads what the persona reads, and what does not run, with today's settings.
+    pub readers: crate::persona_readers::Readers,
     /// What a save could not put in service, and why; the former connection stays.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) not_in_service: Vec<crate::persona_host::NotInService>,
@@ -237,6 +241,20 @@ pub struct Applied {
     pub next_message: Vec<&'static str>,
 }
 
+/// `POST /api/v1/personas/{persona}/update`: the owner's answer to what an update brings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateAnswer {
+    pub revision: String,
+    /// Give (`true`) or decline (`false`) what is named.
+    pub take: bool,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// The `digest` of the proposed role, when the answer is about it.
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
 /// `PUT /api/v1/personas/{persona}/definition`: the whole editable definition, every field
 /// required, and the revision it was made on.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -269,6 +287,9 @@ pub struct DefinitionEdit {
     /// Turns automatic tasks on or off; absent keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_tasks: Option<bool>,
+    /// Turns "only this model" on or off; absent keeps it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_model: Option<bool>,
     /// Sets the persona's concurrent automatic-task limit; `null` inherits the global default,
     /// absent keeps it as it is. A signed integer is read so negatives reach the field's
     /// range refusal instead of failing body deserialization.
@@ -370,6 +391,14 @@ struct Prepared {
     roster: crate::personas::Roster,
 }
 
+/// A persona file's change, checked and not yet written.
+pub(crate) struct Staged {
+    pub(crate) file: PathBuf,
+    pub(crate) before: String,
+    pub(crate) after: String,
+    roster: crate::personas::Roster,
+}
+
 struct ModelBatch {
     editor: PersonaEditor,
     _guard: tokio::sync::OwnedMutexGuard<()>,
@@ -437,6 +466,7 @@ impl DefinitionView {
             auto_tasks: None,
             auto_tasks_concurrent: None,
             auto_tasks_per_hour: None,
+            only_model: None,
         }
     }
 }
@@ -464,11 +494,50 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
         auto_tasks: None,
         auto_tasks_concurrent: None,
         auto_tasks_per_hour: None,
+        only_model: None,
+    }
+}
+
+impl HostCore {
+    /// The model `persona` answers with now, and where it comes from.
+    pub(crate) fn model_view(&self, persona: &Persona, definition: &Definition) -> ModelView {
+        let settings = withnav_harness::settings::load(&self.dirs.config_dir).ok();
+        let assigned = |agent: &str| {
+            settings
+                .as_ref()
+                .and_then(|s| s.agent_assignment(agent).ok().flatten())
+                .map(|a| a.model)
+        };
+        let assignment = assigned(persona.id());
+        let default_agent = settings
+            .as_ref()
+            .and_then(|s| s.default_agent().ok().map(str::to_owned))
+            .and_then(|agent| assigned(&agent));
+        let configured = definition.agent.model.clone();
+        let host_override = self.model.clone();
+        let (effective, source) = [
+            (&host_override, "host"),
+            (&assignment, "assignment"),
+            (&configured, "definition"),
+            (&default_agent, "default_agent"),
+        ]
+        .into_iter()
+        .find_map(|(model, source)| model.clone().map(|m| (Some(m), source)))
+        .unwrap_or((None, "unassigned"));
+        ModelView {
+            configured,
+            assignment,
+            default_agent,
+            host_override,
+            effective,
+            source,
+            options: format!("/api/v1/personas/{}/models", persona.id()),
+        }
     }
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 12] = [
+const FIELDS: [&str; 13] = [
     "name",
     "description",
     "role",
@@ -481,6 +550,7 @@ const FIELDS: [&str; 12] = [
     "auto_tasks",
     "auto_tasks_concurrent",
     "auto_tasks_per_hour",
+    "only_model",
 ];
 
 impl PersonaEditor {
@@ -546,7 +616,18 @@ impl PersonaEditor {
         edit: DefinitionEdit,
     ) -> Result<DefinitionView, EditError> {
         let offers = self.offers().await;
-        let _edits = self.core.edits.lock().await;
+        let edits = self.core.edits.lock().await;
+        self.save_held(edits, persona, edit, offers).await
+    }
+
+    /// [`Self::save`] for a caller that already holds [`HostCore::edits`].
+    async fn save_held(
+        &self,
+        _edits: tokio::sync::MutexGuard<'_, ()>,
+        persona: &Persona,
+        edit: DefinitionEdit,
+        offers: BTreeMap<String, Vec<String>>,
+    ) -> Result<DefinitionView, EditError> {
         let Prepared {
             file,
             rendered,
@@ -555,6 +636,7 @@ impl PersonaEditor {
             roster,
         } = self.prepare(persona, &edit, &offers)?;
         write_atomically(&file, rendered.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
+        crate::persona_update::saved(&self.core.dirs.config_dir, persona, [&before, &after]);
         let roster = Arc::new(roster);
         self.core.live.set(Arc::clone(&roster));
         let mut not_in_service = Vec::new();
@@ -603,6 +685,106 @@ impl PersonaEditor {
         );
         view.not_in_service = not_in_service;
         Ok(view)
+    }
+
+    /// What this version's default definitions bring to the built-in personas.
+    pub(crate) async fn updates(&self) -> Result<Vec<crate::persona_update::Update>, EditError> {
+        let _edits = self.core.edits.lock().await;
+        let personas: Vec<Persona> = self.core.live.current().personas().cloned().collect();
+        crate::persona_update::updates(
+            &self.core.dirs.config_dir,
+            &self.core.dirs.personas_dir,
+            &personas,
+        )
+        .map_err(|e| EditError::Io(e.to_string()))
+    }
+
+    /// The owner's answer to an update, made on the definition of revision `answer.revision`:
+    /// what he takes is saved like any edit, in effect at once; what he answered for is not
+    /// proposed again.
+    pub(crate) async fn answer_update(
+        &self,
+        persona: &Persona,
+        answer: UpdateAnswer,
+    ) -> Result<(), EditError> {
+        if !crate::persona_update::ships(persona, &answer.tools) {
+            return Err(EditError::invalid(
+                "tools",
+                "not a tool of this persona's default definition",
+            ));
+        }
+        let offers = self.offers().await;
+        let edits = self.core.edits.lock().await;
+        let (text, revision) = self.read(persona)?;
+        if revision != answer.revision {
+            return Err(EditError::Changed);
+        }
+        // Only what is still offered now: another page may have answered meanwhile.
+        let config = &self.core.dirs.config_dir;
+        let io = |e: std::io::Error| EditError::Io(e.to_string());
+        let open = crate::persona_update::updates(
+            config,
+            &self.core.dirs.personas_dir,
+            std::slice::from_ref(persona),
+        )
+        .map_err(io)?
+        .pop();
+        let offered = |tool: &String| {
+            open.as_ref()
+                .is_some_and(|u| u.rights.iter().any(|right| &right.tool == tool))
+        };
+        if !answer.tools.iter().all(offered) {
+            return Err(EditError::Changed);
+        }
+        let role = match &answer.role {
+            None => None,
+            Some(named) => Some(
+                open.as_ref()
+                    .and_then(|u| u.role.as_ref())
+                    .filter(|role| &role.digest == named)
+                    .ok_or(EditError::Changed)?,
+            ),
+        };
+        if answer.take && role.is_some_and(|role| role.edited) {
+            return Err(EditError::invalid(
+                "role",
+                "the role was edited by the owner: it is never replaced",
+            ));
+        }
+        // Recorded first and taken back if the save fails: rights are never given by an answer
+        // that is then reported as refused.
+        let before = crate::persona_update::load(config).map_err(io)?;
+        let digest = role.map(|role| role.digest.as_str());
+        crate::persona_update::answered(config, persona, &answer.tools, digest).map_err(io)?;
+        if !answer.take {
+            return Ok(());
+        }
+        let file = self.file(persona);
+        let definition = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+        let mut edit = self
+            .render_view(persona, file, revision, &definition, &offers, None)
+            .as_edit();
+        for group in &mut edit.tools {
+            if group.whole {
+                continue;
+            }
+            let of_group = |tool: &&String| ToolGroup::of(tool).id == group.group;
+            for tool in answer.tools.iter().filter(of_group) {
+                if !group.granted.contains(tool) {
+                    group.granted.push(tool.clone());
+                }
+            }
+        }
+        if let Some(role) = role {
+            edit.role = role.proposed.clone();
+        }
+        if let Err(error) = self.save_held(edits, persona, edit, offers).await {
+            if let Err(undo) = crate::persona_update::store(config, &before) {
+                tracing::warn!(persona = persona.id(), %undo, "the answer stays recorded");
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn publish_roster<'a>(
@@ -822,6 +1004,59 @@ impl PersonaEditor {
         }
     }
 
+    /// What a change of `persona`'s MCP grants would write, checked as [`Self::save`] checks an
+    /// edit, for a caller that holds [`HostCore::edits`] over several writes. `offers` judges the
+    /// newly granted tools. Nothing is written until [`Self::write_held`].
+    pub(crate) fn stage_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        persona: &Persona,
+        offers: &BTreeMap<String, Vec<String>>,
+        change: impl FnOnce(&mut DefinitionEdit),
+    ) -> Result<Staged, EditError> {
+        let (text, revision) = self.read(persona)?;
+        let file = self.file(persona);
+        let definition = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+        let mut edit = self
+            .render_view(persona, file, revision, &definition, offers, None)
+            .as_edit();
+        change(&mut edit);
+        let prepared = self.prepare(persona, &edit, offers)?;
+        Ok(Staged {
+            file: prepared.file,
+            before: text,
+            after: prepared.rendered,
+            roster: prepared.roster,
+        })
+    }
+
+    /// Writes a staged change and puts its definition in the roster; the services take it up at
+    /// the caller's [`HostCore::put_all_in_service`].
+    pub(crate) fn write_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        staged: Staged,
+    ) -> Result<(), EditError> {
+        write_atomically(&staged.file, staged.after.as_bytes())
+            .map_err(|e| EditError::Io(e.to_string()))?;
+        self.core.live.set(Arc::new(staged.roster));
+        Ok(())
+    }
+
+    /// Puts `persona`'s file, as it is now, in the roster: after a change was taken back.
+    pub(crate) fn reread_held(&self, _held: &tokio::sync::MutexGuard<'_, ()>, persona: &Persona) {
+        match self.on_disk(persona) {
+            Ok(definition) => {
+                let mut roster = (*self.core.live.current()).clone();
+                roster.replace(persona, definition);
+                self.core.live.set(Arc::new(roster));
+            }
+            Err(error) => {
+                tracing::warn!(persona = persona.id(), %error, "not read again");
+            }
+        }
+    }
+
     /// Writes a new persona `id` from `edit` (revision [`NEW`]), checked as an edit is, once:
     /// never over a file that exists, even one that appeared meanwhile. It runs at once, with its
     /// own service, conversations and memory; a persona that cannot be started is not kept.
@@ -1007,6 +1242,9 @@ impl PersonaEditor {
             }
             false => {}
         }
+        if edit.only_model.unwrap_or(before.only_model) {
+            header.push_str("only_model: true\n");
+        }
         if auto_tasks {
             header.push_str("auto_tasks: true\n");
         }
@@ -1087,6 +1325,8 @@ impl PersonaEditor {
             auto_tasks_per_hour: definition.auto_tasks_per_hour,
             auto_tasks_note: AUTO_TASKS_NOTE,
             applied,
+            only_model: definition.only_model,
+            readers: crate::persona_readers::readers(&self.core, persona, definition),
             not_in_service: Vec::new(),
         }
     }
@@ -1115,38 +1355,7 @@ impl PersonaEditor {
     }
 
     pub(crate) fn model_view(&self, persona: &Persona, definition: &Definition) -> ModelView {
-        let settings = withnav_harness::settings::load(&self.core.dirs.config_dir).ok();
-        let assigned = |agent: &str| {
-            settings
-                .as_ref()
-                .and_then(|s| s.agent_assignment(agent).ok().flatten())
-                .map(|a| a.model)
-        };
-        let assignment = assigned(persona.id());
-        let default_agent = settings
-            .as_ref()
-            .and_then(|s| s.default_agent().ok().map(str::to_owned))
-            .and_then(|agent| assigned(&agent));
-        let configured = definition.agent.model.clone();
-        let host_override = self.core.model.clone();
-        let (effective, source) = [
-            (&host_override, "host"),
-            (&assignment, "assignment"),
-            (&configured, "definition"),
-            (&default_agent, "default_agent"),
-        ]
-        .into_iter()
-        .find_map(|(model, source)| model.clone().map(|m| (Some(m), source)))
-        .unwrap_or((None, "unassigned"));
-        ModelView {
-            configured,
-            assignment,
-            default_agent,
-            host_override,
-            effective,
-            source,
-            options: format!("/api/v1/personas/{}/models", persona.id()),
-        }
+        self.core.model_view(persona, definition)
     }
 
     fn mcp_view(
@@ -1446,6 +1655,7 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
         "root" => a.root != b.root,
         "memory" => a.memory != b.memory,
+        "only_model" => a.only_model != b.only_model,
         "auto_tasks" => a.auto_tasks != b.auto_tasks,
         "auto_tasks_concurrent" => a.auto_tasks_concurrent != b.auto_tasks_concurrent,
         "auto_tasks_per_hour" => a.auto_tasks_per_hour != b.auto_tasks_per_hour,

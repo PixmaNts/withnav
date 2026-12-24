@@ -132,7 +132,8 @@ if [ -n "$triple" ]; then
   mkdir -p "$ext/bin"
   install -m 0755 "$binary" "$ext/bin/$executable"
 else
-  version="$( (cd "$root" && cargo check -p withnav --lib --message-format=json) | node -e "$cargo_version_parser" )"
+  # A debug build only says <version>-dev: ask for the version a release would say.
+  version="$( (cd "$root" && WITHNAV_STAMP=1 cargo check -p withnav --lib --message-format=json) | node -e "$cargo_version_parser" )"
 fi
 
 [ -n "$version" ] || { echo "error: failed to determine version" >&2; exit 1; }

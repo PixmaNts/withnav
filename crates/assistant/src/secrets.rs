@@ -100,6 +100,36 @@ pub fn set(config_dir: &Path, name: &str, value: &str) -> Result<(), SecretError
     }
 }
 
+/// [`set`] for a name no secret has: `false`, with nothing written, when one does. `set_at`
+/// identifies this write for [`remove_set_at`].
+pub(crate) fn create(
+    config_dir: &Path,
+    name: &str,
+    value: &str,
+    set_at: &str,
+) -> Result<bool, SecretError> {
+    if !valid_name(name) {
+        return Err(SecretError::InvalidName);
+    }
+    if !valid_value(value) {
+        return Err(SecretError::InvalidValue);
+    }
+    crate::vault::create_secret(config_dir, name, value, set_at)
+        .map_err(store)?
+        .map_err(SecretError::Locked)
+}
+
+/// Removes `name` unless it was written again since `set_at`.
+pub(crate) fn remove_set_at(
+    config_dir: &Path,
+    name: &str,
+    set_at: &str,
+) -> Result<(), SecretError> {
+    crate::vault::delete_secret_set_at(config_dir, name, set_at)
+        .map_err(store)?
+        .map_err(SecretError::Locked)
+}
+
 /// Removes `name`; returns whether it existed. Refused while locked.
 pub fn remove(config_dir: &Path, name: &str) -> Result<bool, SecretError> {
     if !valid_name(name) {

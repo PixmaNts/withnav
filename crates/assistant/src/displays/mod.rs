@@ -181,18 +181,32 @@ pub(crate) fn read(
     display::fill(authored, &reads)
 }
 
+/// The conversation could not be read: nothing is known of what it holds.
+#[derive(Debug)]
+pub(crate) struct Unread;
+
 /// The answer `source` names, with the request that led to it and what was read for it: `None`
 /// when there is no such drawn answer now.
 async fn turn_of(
     core: &HostCore,
     source: &AnswerRef,
+) -> Result<Option<(Persona, Turn, Vec<Answered>, Answer)>, Unread> {
+    let Some(persona) = core.live.current().persona(&source.persona).cloned() else {
+        return Ok(None);
+    };
+    let Some(service) = core.service(&persona) else {
+        return Ok(None);
+    };
+    let events = events(&service, &source.conversation).await?;
+    Ok(drawn_answer(persona, &events, source))
+}
+
+fn drawn_answer(
+    persona: Persona,
+    events: &[EventEnvelope],
+    source: &AnswerRef,
 ) -> Option<(Persona, Turn, Vec<Answered>, Answer)> {
-    let persona = core.live.current().persona(&source.persona)?.clone();
-    let service = core.service(&persona)?;
-    let turn = Turn::of(
-        &events(&service, &source.conversation).await?,
-        Some(&source.call),
-    );
+    let turn = Turn::of(events, Some(&source.call));
     let call = turn
         .done
         .last()
@@ -203,17 +217,23 @@ async fn turn_of(
     Some((persona, turn, answered, answer))
 }
 
-pub(crate) async fn events(service: &Service, conversation: &str) -> Option<Vec<EventEnvelope>> {
-    let id = conversation.parse().ok()?;
+/// What `conversation` holds; nothing for a name no conversation can have.
+pub(crate) async fn events(
+    service: &Service,
+    conversation: &str,
+) -> Result<Vec<EventEnvelope>, Unread> {
+    let Ok(id) = conversation.parse() else {
+        return Ok(Vec::new());
+    };
     match service
         .history()
         .replay(id, None, i64::MAX.unsigned_abs())
         .await
     {
-        Ok(events) => Some(events),
+        Ok(events) => Ok(events),
         Err(error) => {
             tracing::warn!(%error, "a conversation could not be read for its display");
-            None
+            Err(Unread)
         }
     }
 }
@@ -222,9 +242,13 @@ pub(crate) async fn events(service: &Service, conversation: &str) -> Option<Vec<
 pub(crate) async fn offer(
     core: &Arc<HostCore>,
     source: &AnswerRef,
-) -> Option<(KeepOffer, Answer, Recipe)> {
-    let (persona, turn, answered, answer) = turn_of(core, source).await?;
-    let layout = turn.done.last()?.args.clone();
+) -> Result<Option<(KeepOffer, Answer, Recipe)>, Unread> {
+    let Some((persona, turn, answered, answer)) = turn_of(core, source).await? else {
+        return Ok(None);
+    };
+    let Some(layout) = turn.done.last().map(|call| call.args.clone()) else {
+        return Ok(None);
+    };
     let kept = display::values_only(&layout);
     let mut refusals = BTreeMap::new();
     for read in &answered {
@@ -297,7 +321,7 @@ pub(crate) async fn offer(
         gone,
         preview,
     };
-    Some((offer, answer, recipe))
+    Ok(Some((offer, answer, recipe)))
 }
 
 /// The owner's question as a name: its first line, at most as long as a name.
@@ -367,6 +391,8 @@ pub(crate) enum Kept {
     Yes(Box<KeptDisplay>),
     /// No such drawn answer now.
     Missing,
+    /// Its conversation could not be read: to try again.
+    Unread,
 }
 
 /// Keeps an answer as the owner asked.
@@ -375,8 +401,10 @@ pub(crate) enum Kept {
 /// [`EngineError::Invalid`] naming each refused field, the way he chose among them when this
 /// answer cannot be kept that way.
 pub(crate) async fn keep(core: &Arc<HostCore>, request: KeepRequest) -> Result<Kept, EngineError> {
-    let Some((offer, mut answer, mut recipe)) = offer(core, &request.source).await else {
-        return Ok(Kept::Missing);
+    let (offer, mut answer, mut recipe) = match offer(core, &request.source).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(Kept::Missing),
+        Err(Unread) => return Ok(Kept::Unread),
     };
     let refused = |path: &str, message: String| {
         EngineError::Invalid(vec![Diagnostic {

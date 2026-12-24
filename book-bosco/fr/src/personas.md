@@ -7,6 +7,8 @@ Ouvrez « Personas » et choisissez celui à régler. Après une modification,
 - « Rôle » dit au persona qui il est et ce qu’il doit faire. Écrivez-le à la deuxième personne. Ceux d’origine sont en français, et vous pouvez les réécrire. Dans une installation faite avant la version 0.14, ils restent en anglais : Bosco ne réécrit jamais une définition déjà enregistrée.
 - « Modèle de ce persona » remplace le modèle par défaut.
 
+**Choisir qui lit.** Sous le modèle, « Qui lit ce que lit ce persona » liste chaque modèle, avec ce qu’il reçoit et quand, selon les réglages enregistrés. Cochez « N’utiliser que ce modèle » pour que rien d’autre ne lise ses conversations : les résumés, l’apprentissage, la relecture et la vérification de l’objectif passent par son modèle ; le jugement des permissions, le tri avant résumé et la surveillance des longs travaux ne sont plus faits, et un appel sans règle écrite vous est demandé. Aucun autre modèle ne prend sa place, même en panne. Un workflow qui confierait ses données à un autre modèle est refusé, à la proposition comme à l’exécution. Il ne peut ni déléguer ni confier une tâche à un persona qui lit avec un autre modèle, ou qui n’a pas lui-même « N’utiliser que ce modèle » ; vous le pouvez depuis la page. Le Coordinateur, avec son propre modèle, peut encore lire les tâches que ce persona écrit et ses réponses à une délégation. Choisir un autre modèle dans une conversation reste possible après confirmation ; après un redémarrage de Bosco, confirmez à nouveau.
+
 ## Donner un droit
 
 Dans « Droits (outils) », une case cochée permet au persona d’utiliser un outil. Il peut encore vous demander votre accord à chaque fois.
@@ -27,6 +29,12 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 **Attention à `bash`.** Il exécute des commandes avec votre compte utilisateur. Le dossier du persona ne l’enferme pas.
 
 « Accès » sur « Lecture seule » retire au persona ses outils d’écriture et `bash`, mais ne change rien aux outils des serveurs MCP.
+
+## Après une mise à jour
+
+Quand une version apporte de nouveaux droits à un persona fourni avec Bosco, « Aujourd’hui » et « Personas » les disent en mots : « Bosco peut maintenant : … Donner ces droits au Coordinateur ? ». « Donner ces droits » les accorde aussitôt ; « Choisir » les précoche dans le persona, sans rien enregistrer ; « Non merci » les écarte. Un droit que vous avez retiré vous-même n’est pas reproposé. Sur une installation plus ancienne, Bosco ne peut pas toujours le savoir : il le signale par « Certains ont peut-être été retirés par vous ».
+
+Le rôle n’est jamais changé tout seul. Si le vôtre est l’ancien, vous pouvez prendre le nouveau après comparaison. Si vous l’avez modifié, Bosco signale seulement qu’une nouvelle version existe.
 
 ## Lui faire retenir des informations
 
@@ -68,6 +76,10 @@ Un **serveur MCP** est un programme qui apporte des outils, comme une recherche 
 2. Cliquez sur « Ajouter un serveur HTTP » ou « Ajouter une commande locale ».
 3. Remplissez le formulaire, puis cliquez sur « Enregistrer ».
 4. Dans « Personas », cochez ses outils pour un persona et enregistrez.
+
+**Le demander au Coordinateur.** Écrivez par exemple « ajoute camofox, à l’adresse https://camofox.example/mcp ». Le Coordinateur prépare une fiche dans la conversation. Saisissez-y le jeton, dans le champ « Jeton » : il va dans le coffre des secrets, jamais dans la conversation ni chez le modèle. Cliquez sur « Tester », cochez les outils à accorder, puis sur « Enregistrer » : le secret, le serveur et les droits sont enregistrés ensemble, ou rien. Remplacer un serveur retire les droits que les personas avaient sur l’ancien, sauf les outils cochés. Depuis Telegram, ouvrez cette conversation sur la page de Bosco. Il ne prépare que des serveurs HTTP, et les connexions OAuth ne sont pas prises en charge. Ne collez jamais un jeton dans la conversation ; si c’est fait, renouvelez-le chez le service. Dans une installation plus ancienne, cochez d’abord « Serveurs MCP » dans les droits du persona « Coordinator ».
+
+Dans le formulaire d’Administration, le champ « Jeton » range aussi le jeton dans les secrets à votre place.
 
 Il n’y a rien à redémarrer : le persona a les outils à son prochain message. Si Bosco ne joint pas la nouvelle adresse d’un serveur, il le dit et garde l’ancienne connexion.
 

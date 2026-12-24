@@ -161,6 +161,25 @@ pub(crate) const EARLIER: [(Persona, &str); 3] = [
     ),
 ];
 
+/// Every definition Bosco shipped under another text than today's, oldest first: a role or a
+/// tool list still equal to one of these is Bosco's writing, not the owner's
+/// ([`crate::persona_update`]). A release that changes a shipped definition adds the former
+/// text here.
+pub(crate) fn shipped_earlier(persona: &Persona) -> impl Iterator<Item = &'static str> + '_ {
+    const COORDINATOR: [&str; 3] = [
+        include_str!("../assets/personas/earlier/coordinator-0.12.md"),
+        include_str!("../assets/personas/earlier/coordinator-0.13.md"),
+        include_str!("../assets/personas/earlier/coordinator-0.14.md"),
+    ];
+    let coordinator = persona.is_coordinator().then_some(COORDINATOR);
+    coordinator.into_iter().flatten().chain(
+        EARLIER
+            .iter()
+            .filter(move |(of, _)| of == persona)
+            .map(|(_, text)| *text),
+    )
+}
+
 /// Harness tools no persona definition may grant: the plain-text secret store, the editor's
 /// tools and the harness's memory register.
 pub const EXCLUDED_TOOLS: [&str; 7] = [
@@ -199,7 +218,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 16] = [
+pub const TOOL_GROUPS: [ToolGroup; 17] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -268,6 +287,13 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
     ToolGroup {
         id: "settings",
         members: &crate::settings_tools::TOOLS,
+        whole: true,
+        coordinator_only: true,
+    },
+    // The sheet that connects an MCP server, prepared; only the owner's press saves.
+    ToolGroup {
+        id: "connections",
+        members: &crate::mcp_sheet::TOOLS,
         whole: true,
         coordinator_only: true,
     },
@@ -364,6 +390,10 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     if crate::settings_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} prepares Bosco's settings, granted to the Coordinator only"));
+    }
+    if crate::mcp_sheet::TOOLS.contains(&name) {
+        return (!persona.is_coordinator())
+            .then(|| format!("{name} prepares MCP servers, granted to the Coordinator only"));
     }
     if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;
@@ -506,6 +536,9 @@ pub struct Definition {
     /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
     /// unattended turn each; off unless the header says `auto_tasks: true`.
     pub auto_tasks: bool,
+    /// Whether only the persona's own model may read what it reads; off unless the header says
+    /// `only_model: true`.
+    pub only_model: bool,
     /// The persona's own concurrent automatic-task limit, from `auto_tasks_concurrent`; `None`
     /// inherits the shared default from `bosco.json`.
     pub auto_tasks_concurrent: Option<usize>,
@@ -1015,6 +1048,12 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     let auto_tasks_concurrent =
         persona_auto_task_limit(&mut extra, "auto_tasks_concurrent", &refused)?;
     let auto_tasks_per_hour = persona_auto_task_limit(&mut extra, "auto_tasks_per_hour", &refused)?;
+    let only_model: bool = extra
+        .remove("only_model")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("only_model", e.to_string()))?
+        .unwrap_or(false);
     let mcp_servers: Vec<String> = extra
         .remove("mcp_servers")
         .map(serde_json::from_value)
@@ -1032,7 +1071,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
             key,
             "not a persona header field; the fields are name, description, model, mode, access, \
              tools, groups, mcp, mcp_servers, memory, auto_tasks, auto_tasks_concurrent, \
-             auto_tasks_per_hour and root"
+             auto_tasks_per_hour, only_model and root"
                 .into(),
         ));
     }
@@ -1144,6 +1183,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         auto_tasks,
         auto_tasks_concurrent,
         auto_tasks_per_hour,
+        only_model,
     })
 }
 
@@ -1234,6 +1274,7 @@ mod tests {
                 .into_iter()
                 .chain(crate::extensions::TOOLS)
                 .chain(crate::settings_tools::TOOLS)
+                .chain(crate::mcp_sheet::TOOLS)
                 .chain(files)
                 .collect()
             } else {
@@ -1677,6 +1718,7 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::settings_tools::TOOLS)
+                    .chain(crate::mcp_sheet::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
                     .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)

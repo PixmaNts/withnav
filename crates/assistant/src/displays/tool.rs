@@ -224,7 +224,7 @@ impl DisplayTool {
         };
         let core = host.get().and_then(Weak::upgrade).ok_or_else(gone)?;
         let service = core.service(&self.persona).ok_or_else(gone)?;
-        let events = super::events(&service, id).await.ok_or_else(gone)?;
+        let events = super::events(&service, id).await.map_err(|_| gone())?;
         let session = id.parse().map_err(|_| gone())?;
         let model = service
             .session_summary(session)
@@ -305,22 +305,29 @@ impl DisplayTool {
                 "every hour alone, every day with at (HH:MM), or every week with day and at",
             );
         }
-        let events = match host.get().and_then(Weak::upgrade) {
-            Some(core) => match core.service(&self.persona) {
-                Some(service) => super::events(&service, id).await,
-                None => None,
-            },
+        let service = host
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|core| core.service(&self.persona));
+        let events = match service {
+            Some(service) => super::events(&service, id).await.ok(),
             None => None,
+        };
+        let Some(events) = events else {
+            return ToolResult::error(
+                "unavailable",
+                "the conversation could not be read: try again",
+            );
         };
         // The model fills this argument: a name the owner did not say could judge his figures, and
         // would stand above every new reading of them.
-        let said = Turn::of(events.as_deref().unwrap_or_default(), None).question;
+        let said = Turn::of(&events, None).question;
         let name = args
             .name
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty())
             .filter(|name| said.to_lowercase().contains(&name.to_lowercase()));
-        let Some(call) = events.as_deref().and_then(last_drawn) else {
+        let Some(call) = last_drawn(&events) else {
             return ToolResult::error(
                 "nothing_drawn",
                 "no answer was drawn in this conversation: draw it with display first, then prepare the box",

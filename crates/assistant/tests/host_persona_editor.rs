@@ -410,8 +410,14 @@ mod vault_support;
 #[path = "host_persona_editor/live_changes.rs"]
 mod live_changes;
 
+#[path = "host_persona_editor/mcp_sheet.rs"]
+mod mcp_sheet;
+
 #[path = "host_persona_editor/settings_tools.rs"]
 mod settings_tools;
+
+#[path = "host_persona_editor/updates.rs"]
+mod updates;
 
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
@@ -1000,6 +1006,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "reminders",
             "introspection",
             "settings",
+            "connections",
             "delegation",
             "missions",
             "extensions",

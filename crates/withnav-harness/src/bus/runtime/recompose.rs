@@ -45,7 +45,12 @@ impl Composed {
 pub struct Recomposer {
     composed: Composed,
     apply: Recompose,
+    /// Run before every message, a changed composition or not.
+    refresh: Refresh,
 }
+
+/// Re-reads what may change with no new composition: the running model's provider.
+pub type Refresh = Box<dyn Fn(&mut AgentActor, &Arc<RuntimeStatus>) + Send + Sync>;
 
 impl std::fmt::Debug for Recomposer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -55,11 +60,17 @@ impl std::fmt::Debug for Recomposer {
 
 impl Recomposer {
     /// For a session built with composition number `built_with` of `current`.
-    pub fn new(current: Arc<AtomicU64>, built_with: u64, apply: Recompose) -> Self {
+    pub fn new(
+        current: Arc<AtomicU64>,
+        built_with: u64,
+        apply: Recompose,
+        refresh: Refresh,
+    ) -> Self {
         let applied = Arc::new(AtomicU64::new(built_with));
         Self {
             composed: Composed { current, applied },
             apply,
+            refresh,
         }
     }
 
@@ -74,6 +85,7 @@ impl Recomposer {
         sequencer: &Sequencer,
         cancel: &CancellationToken,
     ) {
+        (self.refresh)(actor, status);
         // Read first: a composition installed while this one is applied is taken up next time.
         let number = self.composed.current.load(Ordering::Acquire);
         if number != self.composed.applied.load(Ordering::Acquire) {

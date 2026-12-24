@@ -230,6 +230,9 @@ impl Service {
             outcome => {
                 source = ModelSource::DefaultAgent;
                 if let AgentModel::Fallback(warning) = outcome {
+                    if self.host().only_model.is_some() {
+                        return Err(ServerError::History(warning.reason));
+                    }
                     tracing::warn!("{warning}");
                     warning_text = Some(warning.to_string());
                 }
@@ -274,7 +277,7 @@ impl Service {
         )))
     }
 
-    pub(super) fn resolve_model(
+    pub(in crate::session) fn resolve_model(
         &self,
         workspace: &Path,
         alias: &str,

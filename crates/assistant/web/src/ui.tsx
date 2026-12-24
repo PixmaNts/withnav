@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { QuotesIcon, WarningIcon } from "@phosphor-icons/react"
+import { QuotesIcon, InfoIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Skeleton } from "@/components/ui/skeleton"
 
@@ -85,10 +85,11 @@ export function Loading({ rows = 4, label = "Chargement" }: { rows?: number; lab
   )
 }
 
-export function Callout({ tone = "muted", title, children, className }: { tone?: "muted" | "warn" | "bad"; title?: ReactNode; children: ReactNode; className?: string }) {
+export function Callout({ tone = "muted", title, children, className }: { tone?: "muted" | "info" | "warn" | "bad"; title?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <div className={cn("flex gap-3 rounded-xl border p-4", tone === "warn" && "border-warn/50 bg-warn/6", tone === "bad" && "border-destructive/50 bg-destructive/6", tone === "muted" && "border-dashed text-muted-foreground", className)}>
-      {tone !== "muted" && <WarningIcon aria-hidden className={cn("mt-0.5 size-5 shrink-0", tone === "warn" ? "text-warn" : "text-destructive")} />}
+    <div data-tone={tone} className={cn("flex gap-3 rounded-xl border p-4", tone === "info" && "border-primary/40 bg-tint", tone === "warn" && "border-warn/50 bg-warn/6", tone === "bad" && "border-destructive/50 bg-destructive/6", tone === "muted" && "border-dashed text-muted-foreground", className)}>
+      {tone === "info" && <InfoIcon aria-hidden className="mt-0.5 size-5 shrink-0 text-primary" />}
+      {(tone === "warn" || tone === "bad") && <WarningIcon aria-hidden className={cn("mt-0.5 size-5 shrink-0", tone === "warn" ? "text-warn" : "text-destructive")} />}
       <div className="flex min-w-0 flex-col gap-1">{title && <p className="m-0 font-medium text-foreground">{title}</p>}{children}</div>
     </div>
   )

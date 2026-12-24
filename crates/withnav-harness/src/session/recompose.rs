@@ -31,6 +31,7 @@ impl Service {
     pub(super) fn recomposer(&self, session: OpenSession, built_with: u64) -> Recomposer {
         let service = self.clone();
         let session = Arc::new(session);
+        let (refreshing, refreshed) = (self.clone(), session.clone());
         Recomposer::new(
             self.compositions(),
             built_with,
@@ -42,7 +43,54 @@ impl Service {
                         .await;
                 })
             }),
+            Box::new(move |actor, status| {
+                refreshing.follow_provider(&refreshed, actor, status);
+            }),
         )
+    }
+
+    /// Takes up the running model's provider as the catalogue and the keys now hold it: its
+    /// address, headers or key, under the same provider id. Only for a host with a gate, which
+    /// refuses whatever no longer matches; WithNav keeps what the session started with.
+    fn follow_provider(
+        &self,
+        session: &OpenSession,
+        actor: &mut AgentActor,
+        status: &Arc<RuntimeStatus>,
+    ) {
+        if self.client_cache.gate().is_none() {
+            return;
+        }
+        let Some(workspace) = self.handle(session.id).map(|handle| handle.workspace) else {
+            return;
+        };
+        let mut selected = session.selected.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok((resolved, _)) = self.resolve_model(&workspace, &selected.alias) else {
+            return;
+        };
+        let Ok(api_key) = crate::provider::auth::resolve_key(
+            &self.config().config_dir,
+            &resolved.provider_name,
+            resolved.provider.api_key_env.as_deref(),
+        ) else {
+            return;
+        };
+        actor.provider = resolved.provider.clone();
+        actor.api_key = api_key.clone();
+        if let Some(confirmed) = status
+            .confirmed_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .filter(|confirmed| confirmed.alias == selected.alias)
+        {
+            confirmed.reader = crate::provider::openai::Reader::new(&resolved.provider, &api_key);
+        }
+        if let Some(execution) = &mut selected.execution {
+            let execution = Arc::make_mut(execution);
+            execution.resolved.provider = resolved.provider;
+            execution.api_key = api_key;
+        }
     }
 
     async fn recompose(
@@ -119,6 +167,20 @@ impl Service {
         if let Err(error) = self.apply_compaction_settings(actor, &workspace).await {
             tracing::warn!(session = %session.id, %error, "the compaction settings are not taken up");
         }
+        // With no watchdog to judge it, a turn keeps the fixed limit a new session gets.
+        if host.only_model.is_some() && actor.max_steps == usize::MAX {
+            actor.max_steps = crate::agent::run_loop::WATCHDOG_FALLBACK_STEPS;
+        }
+        actor.compaction_decision = None;
+        if host.only_model.is_none() {
+            actor.compaction_decision = super::service::compaction_decision(
+                self.config().models_path.as_deref(),
+                &workspace,
+                self.config(),
+                session.id,
+                self.client_cache.clone(),
+            );
+        }
         actor.registry = fresh.registry;
         actor.tool_context = fresh.tool_context;
         actor.scratch_roots = fresh.scratch_roots;
@@ -131,12 +193,35 @@ impl Service {
 
         let own_model =
             selected_provenance.is_some_and(|provenance| provenance.model == ModelSource::Override);
-        if former.model != role.model && !own_model {
+        // A restricted conversation leaves any model but its host's and the one he confirmed.
+        let running = session
+            .selected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .alias
+            .clone();
+        let confirmed = status
+            .confirmed_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|confirmed| confirmed.alias == running);
+        let elsewhere = actor
+            .host
+            .only_model
+            .clone()
+            .filter(|only| !only.is_empty() && *only != running && !confirmed);
+        if elsewhere.is_some() || (former.model != role.model && !own_model) {
             let request = SelectionRequest {
-                alias: String::new(),
+                command: if elsewhere.is_some() {
+                    "model"
+                } else {
+                    "agent"
+                }
+                .into(),
+                alias: elsewhere.unwrap_or_default(),
                 target_agent: Some(role.id.to_string()),
                 requesting_agent: role.id.to_string(),
-                command: "agent".into(),
                 variant: None,
             };
             if let Err(error) = crate::bus::runtime::model::run(

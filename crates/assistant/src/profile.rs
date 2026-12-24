@@ -72,6 +72,7 @@ pub(crate) fn compose(
         flows: flows(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
         tool_change_note: true,
+        only_model: None,
         gate: Some(gate),
     })
 }

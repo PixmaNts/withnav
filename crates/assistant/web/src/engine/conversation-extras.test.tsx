@@ -307,8 +307,9 @@ describe("a draft's attachments", () => {
     await follow("#conversation/coordinator/c2")
     expect(chat().queryByRole("alertdialog")).toBeNull()
     expect(attached()).toEqual([])
-    // The words being written follow the owner, as before.
-    expect(chat().getByRole<HTMLTextAreaElement>("textbox").value).toBe("Relis")
+    // The words being written stay with their conversation too.
+    expect(chat().getByRole<HTMLTextAreaElement>("textbox").value).toBe("")
+    fireEvent.change(chat().getByRole("textbox"), { target: { value: "Relis" } })
     await send()
     expect(posts("/messages").map((c) => [c.path, JSON.parse(String(c.body)).content])).toEqual([["/api/v1/personas/coordinator/conversations/c2/messages", [{ type: "text", text: "Relis" }]]])
     expect(posts("/files").some((c) => c.path.includes("outside_confirmed"))).toBe(false)
@@ -331,6 +332,49 @@ describe("a draft's attachments", () => {
     expect(posts("/files")).toHaveLength(1)
     expect(posts("/messages")).toHaveLength(2)
     expect(attached()).toEqual([])
+  })
+})
+
+describe("a file that arrives late", () => {
+  it("stays in the draft when the message that was on its way has gone without it", async () => {
+    let arrive = () => {}
+    host({ images: () => new Promise((done) => { arrive = () => done(reply(200, { attachment_id: "up1", media_type: "image/png", name: "photo é.png" })) }) })
+    await open("conversation/coordinator/c1")
+    await drop([PNG()])
+    await send()
+    await drop([PDF()])
+    await act(async () => { arrive() })
+    await settle()
+    expect(posts("/messages")).toHaveLength(1)
+    expect(attached()).toEqual([expect.stringContaining("bail.pdf")])
+  })
+
+  it("shows in no other draft once its conversation is deleted", async () => {
+    let arrive = () => {}
+    host({ images: () => new Promise((done) => { arrive = () => done(reply(200, { attachment_id: "up1", media_type: "image/png", name: "photo é.png" })) }) })
+    await open("conversation/coordinator/c1")
+    await drop([PNG()])
+    await send()
+    fireEvent.click(screen.getAllByRole("button", { name: "Supprimer la conversation Photo" })[0])
+    await settle()
+    await act(async () => { chat().getByRole("button", { name: "Supprimer la conversation" }).click() })
+    await settle()
+    await act(async () => { arrive() })
+    await settle()
+    expect(attached()).toEqual([])
+    expect(chat().getByRole<HTMLTextAreaElement>("textbox").value).toBe("")
+  })
+
+  it("keeps the note « déjà enregistré » with its draft, through another persona and another screen", async () => {
+    host({ refuseMessages: 1 })
+    await open("conversation/coordinator/c1")
+    await drop([PDF()])
+    await send()
+    await follow("#conversation/shopper")
+    expect(chat().queryByRole("group", { name: "bail.pdf, déjà enregistré" })).toBeNull()
+    await follow("#aujourdhui")
+    await follow("#conversation/coordinator/c1")
+    expect(chat().getByRole("group", { name: "bail.pdf, déjà enregistré" })).toBeTruthy()
   })
 })
 
@@ -467,6 +511,21 @@ describe("images too large to send as they are", () => {
   }
   afterEach(() => vi.restoreAllMocks())
   const status = () => chat().getByRole("status", { name: "Images à envoyer" }).textContent!
+
+  it("lands in the draft it was dropped in when he has gone elsewhere before it is ready", async () => {
+    const { createImageBitmap } = browser()
+    let ready = () => {}
+    createImageBitmap.mockImplementationOnce(() => new Promise((done) => { ready = () => done({ width: 4000, height: 3000, close() {} }) }))
+    host()
+    await open("conversation/coordinator/c1")
+    await drop([big("IMG_2.jpg", "image/jpeg")])
+    await follow("#conversation/shopper")
+    await act(async () => { ready() })
+    await settle()
+    expect(attached()).toEqual([])
+    await follow("#conversation/coordinator/c1")
+    expect(attached()).toEqual([expect.stringContaining("IMG_2.jpg")])
+  })
 
   it("reduces a photo to 2,048 px as JPEG the right way up, says so, and sends the reduced one", async () => {
     const { encoded, createImageBitmap } = browser({ size: ({ quality }) => (quality! > 0.8 ? 5_000_000 : 1_100_000) })

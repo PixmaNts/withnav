@@ -930,6 +930,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   roster, never `CONVERSATIONAL` (the built-ins alone); the Coordinator's privileges are checked
   with `Persona::is_coordinator`. An added persona is served as soon as its file is written.
 
+- What an update brings to a built-in persona (new tools, a new role) is
+  `crates/assistant/src/persona_update.rs`; `<config>/persona-defaults.json` keeps the shipped tools
+  already seen. A release that changes a shipped definition adds the former text to
+  `assets/personas/earlier` and to `personas::shipped_earlier`.
 - A conversational persona's definition is its `.md` file, read by `personas.rs`
   (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
   routes in `web/persona_definition.rs`) writes that file and installs the result through
@@ -948,6 +952,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a server granted by name keeps exact names. What declared servers offer is read for the owner
   by the editor's own `McpManager` (`McpManager::offered_tools`), never given to a session.
 
+- Who may read a persona's conversations is `HostComposition::only_model` (nav leaves it `None`).
+  A new harness feature that sends conversation text to a model must honour it, and the persona's
+  page must list it (`crates/assistant/src/persona_readers.rs`). Every model request of a persona
+  passes the gate of its client cache (`withnav_provider`'s `ClientCache::gated`), so build no
+  other cache for one. Text handed to another persona is refused by `Engine::refused_handover`, a
+  workflow step by `other_reader` (`assistant-engine`'s `store/definitions`), for the run's persona
+  and for every persona that called it.
 - Bosco's engine state lives in `assistant-engine` (sole writer of `engine.db`);
   `crates/assistant` composes the web host, pairing and the harness host. See the
   [Bosco README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a
@@ -1197,6 +1208,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   every value that may leave, and check changes with the saves' own validation, writing nothing.
   The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
   the revision the draft was made on.
+
+- MCP servers from a conversation: the Coordinator's `mcp_draft` (`crates/assistant/src/mcp_sheet.rs`,
+  group `connections`) writes nothing and refuses anything that reads as a token; that file also
+  holds what a token may be and how its secret is named. The page's sheet
+  (`web/src/engine/mcp-drafts.tsx`) posts to `web/mcp_install.rs`: `mcp-test` connects once
+  (`withnav_harness::mcp::probe`), `mcp-install` saves secret, declaration and grants, journalled by
+  `mcp_journal.rs` so a refusal or a stop part way is taken back (at once, or at the next start).
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

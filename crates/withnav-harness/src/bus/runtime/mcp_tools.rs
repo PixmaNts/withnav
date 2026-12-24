@@ -40,6 +40,14 @@ pub(super) fn apply(
     sequencer: &Sequencer,
     request: McpRefresh,
 ) {
+    // The host replaced servers or composition: the next message installs both together. What
+    // is retired is let go now, so its connection closes while the session is idle.
+    if status.composition_stale() {
+        let retired: std::collections::HashSet<String> =
+            request.installed.release_retired().into_iter().collect();
+        actor.registry.retain(|name| !retired.contains(name));
+        return;
+    }
     let Some(change) = request.installed.refresh(request.manager.inventory()) else {
         return;
     };

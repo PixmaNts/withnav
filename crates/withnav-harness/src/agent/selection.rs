@@ -71,7 +71,7 @@ impl Drop for SwitchGuard<'_> {
 /// The agents a session can use and the one it runs as.
 #[derive(Debug)]
 pub struct AgentSelection {
-    agents: Arc<Agents>,
+    agents: Mutex<Arc<Agents>>,
     gate: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     /// Whether turns send the role prompt. Off for a runtime driven without
@@ -100,7 +100,7 @@ impl AgentSelection {
     }
     pub fn new(agents: Arc<Agents>, current: Arc<AgentDefinition>) -> Self {
         Self {
-            agents,
+            agents: Mutex::new(agents),
             gate: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 current,
@@ -114,8 +114,14 @@ impl AgentSelection {
     }
 
     /// The agents this session was created or resumed with.
-    pub fn agents(&self) -> &Agents {
-        &self.agents
+    pub fn agents(&self) -> Arc<Agents> {
+        Arc::clone(&self.agents.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Runs as `current`, one of `agents`, from now on: the host composed the session anew.
+    pub fn recompose(&self, agents: Arc<Agents>, current: Arc<AgentDefinition>) {
+        *self.agents.lock().unwrap_or_else(|e| e.into_inner()) = agents;
+        self.state().current = current;
     }
 
     /// The agent the session runs as now.

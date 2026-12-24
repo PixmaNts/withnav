@@ -17,6 +17,7 @@ mod deferred;
 mod delivery;
 pub mod mcp_tools;
 pub mod progress;
+pub mod recompose;
 mod steering;
 mod watchdog;
 pub use delivery::BoundaryEligible;
@@ -273,7 +274,11 @@ pub struct RuntimeStatus {
     editor_prompt: Mutex<Option<String>>,
     /// The host's contract the session's requests start with, counted with the role in the
     /// system category; set with the tracker.
-    contract: std::sync::OnceLock<Arc<str>>,
+    contract: Mutex<Option<Arc<str>>>,
+    /// Set for a session that takes up its host's later compositions.
+    composed: std::sync::OnceLock<recompose::Composed>,
+    /// Taken by the runtime task when it starts.
+    recomposer: Mutex<Option<recompose::Recomposer>>,
     /// The id of the permission request the actor waits on, if any, so the
     /// service can refuse a stale decision without waiting for the runtime.
     pending_permission: Mutex<PermissionSlot>,
@@ -1250,16 +1255,27 @@ impl RuntimeStatus {
         editor_prompt: Option<String>,
         contract: Arc<str>,
     ) {
-        if self.contract.set(Arc::clone(&contract)).is_err()
-            && self.contract.get().is_some_and(|set| *set != contract)
-        {
-            tracing::warn!("runtime status already counts another host contract");
-        }
+        self.set_contract(contract);
         *self.lock_context() = Some(tracker);
         *match self.editor_prompt.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         } = editor_prompt;
+    }
+
+    /// The host's contract the context gauge counts from now on.
+    pub fn set_contract(&self, contract: Arc<str>) {
+        *self.contract.lock().unwrap_or_else(|e| e.into_inner()) = Some(contract);
+    }
+
+    pub fn install_recomposer(&self, recomposer: recompose::Recomposer) {
+        let _ = self.composed.set(recomposer.composed());
+        *self.recomposer.lock().unwrap_or_else(|e| e.into_inner()) = Some(recomposer);
+    }
+
+    /// Whether the host installed a composition this session has not taken up yet.
+    pub(crate) fn composition_stale(&self) -> bool {
+        self.composed.get().is_some_and(|c| c.stale())
     }
 
     /// Parks the runtime after its next compaction and before the result is
@@ -1292,9 +1308,13 @@ impl RuntimeStatus {
             crate::agent::actor::compose_role_message(Some(&role.prompt), editor.as_deref());
         let mut tracker = self.lock_context();
         let tracker = tracker.as_mut()?;
-        let contract = self.contract.get()?;
+        let contract = self
+            .contract
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
         let mut breakdown = tracker.snapshot().breakdown;
-        breakdown.system = crate::agent::context::system_tokens(contract, message.as_deref());
+        breakdown.system = crate::agent::context::system_tokens(&contract, message.as_deref());
         tracker.update(breakdown).cloned()
     }
 
@@ -1629,6 +1649,11 @@ async fn runtime_loop(
     let on_turn_end: SharedHook = Arc::new(Mutex::new(on_turn_end));
     let mut active_task_id: Option<Ulid> = None;
     let mut control = status.controls.take_receiver();
+    let recomposer = status
+        .recomposer
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let mut delivery_waiting = false;
     let mut replacement_waiting = false;
     let mut restart_waiting = false;
@@ -1839,6 +1864,17 @@ async fn runtime_loop(
             if !inbox.has_buffered() {
                 continue;
             }
+        }
+        // A message that starts a turn takes up what the host changed since the last one; one
+        // that answers a question or a request goes on with what that turn has.
+        if matches!(inbound, Inbound::Batch(_))
+            && !actor.has_pending()
+            && !status.progress_parked()
+            && let Some(recomposer) = &recomposer
+        {
+            recomposer
+                .run(&mut actor, &status, &sequencer, &session_cancel)
+                .await;
         }
         // Pin policy before command mutation. Earlier completion-only wakes may already
         // have committed delivery; rejected commands cannot enter any delivery callback.

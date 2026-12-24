@@ -320,6 +320,10 @@ type Ack = oneshot::Sender<Result<(), String>>;
 
 /// What the writer thread accepts.
 enum Write {
+    MoveWorkspace {
+        from: String,
+        to: String,
+    },
     WorkspaceVisibility {
         path: String,
         hidden: bool,
@@ -1337,6 +1341,11 @@ impl HistoryStore {
     /// OFFLINE ONLY: the caller must quiesce all runtimes using this database.
     /// This raw store cannot inspect registries; live callers use `Service::mark_archive`.
     /// Reasons are single-line safe text, at most 512 UTF-8 bytes.
+    /// Files the conversations of the folder `from` under `to`: the host moved it.
+    pub(super) async fn move_workspace(&self, from: String, to: String) -> Result<(), String> {
+        self.acked(Write::MoveWorkspace { from, to }).await
+    }
+
     pub async fn mark_archive(&self, id: Ulid, reason: &str) -> Result<(), String> {
         if reason.trim().is_empty()
             || reason.len() > 512
@@ -1879,6 +1888,12 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
             tx.execute(
                 "DELETE FROM sessions WHERE id = ?1",
                 params![id.to_string()],
+            )?;
+        }
+        Write::MoveWorkspace { from, to } => {
+            tx.execute(
+                "UPDATE sessions SET workspace = ?2 WHERE workspace = ?1",
+                params![from, to],
             )?;
         }
         Write::MarkArchive { id, reason } => {

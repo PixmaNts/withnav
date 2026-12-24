@@ -92,9 +92,6 @@ pub struct AgentActor {
     pub permission_store: Option<Arc<crate::permission::store::PermissionStore>>,
     /// The open error when the shared store is unavailable, exposed to clients.
     pub permissions_unavailable: Option<String>,
-    /// Why no model may read this conversation now: the host restricted it to one that could
-    /// not be switched to. Nothing is sent until the next composition lifts it.
-    pub unreadable: Option<String>,
     /// WithNav's own configuration and data directories, which the fixed floor protects.
     pub permission_dirs: PermissionDirs,
     /// The session the decision table files this actor's decisions under.
@@ -338,7 +335,6 @@ impl AgentActor {
                     .expect("an in-memory permission database opens"),
             )),
             permissions_unavailable: None,
-            unreadable: None,
             permission_dirs: PermissionDirs::machine(),
             permission_session: String::new(),
             permission_turn: String::new(),

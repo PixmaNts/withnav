@@ -243,10 +243,6 @@ async fn run_steps_inner(
         }
     }
 
-    if let Some(reason) = &actor.unreadable {
-        return Err(AgentError::Unreadable(reason.clone()));
-    }
-
     // One client (one connection pool) for every step of this run.
     let client = ModelClient::new(
         "agent",

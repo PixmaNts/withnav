@@ -436,9 +436,6 @@ pub(super) async fn run(
     cancel: &CancellationToken,
     focus: Option<&str>,
 ) -> Result<Compacted, String> {
-    if let Some(reason) = &actor.unreadable {
-        return Err(reason.clone());
-    }
     if actor.has_pending() {
         return Err(
             "the agent is waiting for an answer or a decision: reply to its question or \

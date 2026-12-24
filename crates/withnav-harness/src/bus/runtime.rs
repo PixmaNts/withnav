@@ -203,6 +203,14 @@ impl std::fmt::Debug for ReviewStarterCell {
 /// What the runtime shares with the session service about its actor, so the
 /// service can decide whether a session command may run without reaching
 /// into the actor.
+/// A model the owner accepted as another reader of one conversation.
+#[derive(Debug, Clone)]
+pub struct ConfirmedReader {
+    pub alias: String,
+    pub base_url: String,
+    pub model: String,
+}
+
 #[derive(Debug, Default)]
 pub struct RuntimeStatus {
     pub permissions_unavailable: Option<String>,
@@ -224,6 +232,8 @@ pub struct RuntimeStatus {
     /// before the bypass recheck of that request.
     #[cfg(test)]
     arrival_barrier: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// The model the owner confirmed for this conversation, though its host keeps to another.
+    pub confirmed_reader: Arc<Mutex<Option<ConfirmedReader>>>,
     pub watchdog: watchdog::WatchdogPark,
     pub watchdog_goal: Mutex<String>,
     /// The session this runtime runs, set when it is spawned: the root watchdog reads the
@@ -2857,7 +2867,6 @@ fn error_code(err: &AgentError) -> String {
         AgentError::Bus(_) => "bus".to_string(),
         AgentError::Server(_) => "server".to_string(),
         AgentError::Compaction(_) => "compaction".to_string(),
-        AgentError::Unreadable(_) => "config".to_string(),
     }
 }
 

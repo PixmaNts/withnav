@@ -604,6 +604,20 @@ pub struct ClientCache {
     clients: std::sync::Mutex<std::collections::HashMap<(String, u64, u64), reqwest::Client>>,
     same_origin: std::sync::Mutex<std::collections::HashMap<(String, u64, u64), reqwest::Client>>,
     pinned_endpoint: Option<String>,
+    reads: Option<Gate>,
+}
+
+/// Whether `(base_url, wire model)` may be sent a request's content, asked at each send; a
+/// refusal is in the host's words.
+#[derive(Clone)]
+pub struct Gate(pub std::sync::Arc<GateCheck>);
+
+pub type GateCheck = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
+
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gate")
+    }
 }
 
 impl ClientCache {
@@ -612,6 +626,20 @@ impl ClientCache {
     }
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Every client of this cache asks `gate` before each request carrying content: the one
+    /// place a restriction holds for every caller, those added later included.
+    pub fn gated(gate: Gate) -> Self {
+        Self {
+            reads: Some(gate),
+            ..Self::default()
+        }
+    }
+
+    /// The gate of this cache, if it has one.
+    pub fn gate(&self) -> Option<&Gate> {
+        self.reads.as_ref()
     }
 
     /// Restrict this cache to one already validated endpoint, with no redirects or proxies.

@@ -3312,6 +3312,34 @@ pub enum InstinctSetup {
     Broken(String),
 }
 
+/// Asked at each call, so a flow already under way stops asking once the switch closes.
+struct SwitchedClient {
+    client: Arc<dyn DecisionClient>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+impl DecisionClient for SwitchedClient {
+    fn capabilities(&self) -> instinct_flow::Capabilities {
+        self.client.capabilities()
+    }
+    fn identity(&self) -> instinct_flow::ClientIdentity {
+        self.client.identity()
+    }
+    fn decide<'a>(
+        &'a self,
+        request: instinct_flow::protocol::DecisionRequest<'a>,
+        cancel: &'a CancellationToken,
+        deadline: Instant,
+    ) -> instinct_flow::BoxFuture<
+        'a,
+        Result<instinct_flow::protocol::DecisionResponse, instinct_flow::DecisionError>,
+    > {
+        if self.closed.load(std::sync::atomic::Ordering::Acquire) {
+            return Box::pin(async { Err(instinct_flow::DecisionError::ProviderError) });
+        }
+        self.client.decide(request, cancel, deadline)
+    }
+}
+
 pub struct FlowRuntime {
     instinct: InstinctSetup,
     pub store: Arc<FlowStore>,
@@ -3373,9 +3401,13 @@ impl FlowRuntime {
     /// unreachable. Its outcome must not be read as fresh evidence about the
     /// endpoint (see [`Outage::observe`]).
     fn dialable_client(&self) -> (Arc<dyn DecisionClient>, bool) {
-        if self.closed() {
-            (Arc::new(super::client::UnavailableClient), true)
-        } else if self.outage.active() {
+        let (client, suppressed) = self.outage_client();
+        let closed = self.closed.clone();
+        let suppressed = suppressed || self.closed();
+        (Arc::new(SwitchedClient { client, closed }), suppressed)
+    }
+    fn outage_client(&self) -> (Arc<dyn DecisionClient>, bool) {
+        if self.outage.active() {
             (Arc::new(OutageClient(self.client.clone())), true)
         } else {
             (self.client.clone(), false)

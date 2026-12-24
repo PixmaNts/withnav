@@ -29,6 +29,7 @@ pub struct ModelClient {
     api_key: String,
     http: reqwest::Client,
     stream_limit: Option<usize>,
+    reads: Option<crate::openai::Gate>,
 }
 
 impl std::fmt::Debug for ModelClient {
@@ -58,7 +59,15 @@ impl ModelClient {
             api_key,
             http: cache.get(provider_name, provider)?,
             stream_limit: cache.is_pinned().then_some(64 * 1024),
+            reads: cache.gate().cloned(),
         })
+    }
+
+    fn allowed(&self, model: &str) -> Result<(), ProviderError> {
+        match &self.reads {
+            Some(gate) => (gate.0)(&self.base_url, model).map_err(ProviderError::Withheld),
+            None => Ok(()),
+        }
     }
 
     /// A POST to `{base_url}/{endpoint}` carrying the bearer key.
@@ -162,6 +171,10 @@ impl ModelClient {
         budget: Duration,
         cancel: &CancellationToken,
     ) -> Result<bytes::Bytes, ProviderError> {
+        if self.reads.is_some() {
+            let model = serde_json::to_value(body).unwrap_or_default();
+            self.allowed(model["model"].as_str().unwrap_or_default())?;
+        }
         let req = self.prepare_request(self.post(endpoint)).json(body);
         let call = async {
             let response = cancellable(cancel, req.send()).await??;
@@ -215,6 +228,7 @@ impl ModelClient {
         if let Some(variant) = variant {
             request.apply_variant(variant);
         }
+        self.allowed(&request.model)?;
         enforce_replay_rule(&mut request, &self.base_url);
         let response = cancellable(
             cancel,

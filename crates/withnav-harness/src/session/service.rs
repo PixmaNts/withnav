@@ -636,6 +636,25 @@ impl Service {
         &self.config
     }
 
+    /// Records the owner's word that `alias` may read the conversation `id`, though the host
+    /// keeps its conversations to another model.
+    pub fn confirm_reader(&self, id: SessionId, alias: &str) -> Result<(), ServerError> {
+        let handle = self
+            .handle(id)
+            .ok_or_else(|| ServerError::SessionNotFound(id.to_string()))?;
+        let (resolved, _) = self.resolve_model(&handle.workspace, alias)?;
+        *handle
+            .status
+            .confirmed_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(runtime::ConfirmedReader {
+            alias: alias.to_owned(),
+            base_url: resolved.provider.base_url.trim_end_matches('/').to_owned(),
+            model: resolved.model.model,
+        });
+        Ok(())
+    }
+
     /// The composition the next session built by this service starts with.
     pub fn host(&self) -> Arc<crate::agent::host::HostComposition> {
         Arc::clone(&self.host.read().unwrap_or_else(|e| e.into_inner()))
@@ -3759,6 +3778,23 @@ impl Service {
                 )
             }),
         };
+        // What he confirms later for this conversation alone is let through its own clients.
+        if let Some(gate) = self.client_cache.gate().cloned() {
+            let confirmed = status.confirmed_reader.clone();
+            actor.client_cache = Arc::new(crate::provider::openai::ClientCache::gated(
+                crate::provider::openai::Gate(Arc::new(move |base_url, model| {
+                    let his = confirmed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .is_some_and(|c| c.base_url == base_url && c.model == model);
+                    match his {
+                        true => Ok(()),
+                        false => (gate.0)(base_url, model),
+                    }
+                })),
+            ));
+        }
         status.install_model_switcher(self.model_switcher(
             session_id,
             workspace.clone(),
@@ -3782,12 +3818,6 @@ impl Service {
                 incarnation,
                 selected: selected_model.clone(),
                 mcp_tools: mcp_tools.clone(),
-                resumed_revision: is_resume.then(|| {
-                    selected_model
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .revision
-                }),
             };
             status.install_recomposer(self.recomposer(session, built_with));
         }

@@ -292,6 +292,9 @@ pub(crate) struct HostCore {
     pub(crate) memory_writes: tokio::sync::Mutex<()>,
     /// Where a test stops the owner's deletion once it failed, before its note is cleared: nothing
     /// seen from outside happens there.
+    /// Holds a replacement between reading who holds a server and writing it, for a test.
+    #[cfg(test)]
+    pub(crate) replacing: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
     #[cfg(test)]
     pub(crate) failed_deletion: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
     /// Serializes the attempts to delete a conversation, all conversations together: the owner's,
@@ -450,6 +453,8 @@ impl PersonaHost {
             memory_read: memory_settings.read.into(),
             memory_writes: Default::default(),
             deletions: Default::default(),
+            #[cfg(test)]
+            replacing: Default::default(),
             #[cfg(test)]
             failed_deletion: Default::default(),
             learning_stops: tokio::sync::watch::Sender::new(0),

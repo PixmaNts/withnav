@@ -613,3 +613,83 @@ fn the_coordinator_calls_it_la_fiche() {
     let role = include_str!("../../assets/personas/coordinator.md");
     assert!(role.contains("la fiche") && !role.contains("la feuille"));
 }
+
+// Given Budget granted a whole server
+// When the owner replaces it
+// Then the whole grant is withdrawn
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_server_withdraws_a_whole_grant() {
+    let (host, _) = coordinator().await;
+    let former = fixture(&[support::SEARCH]).await;
+    let url = format!("{}/mcp", former.uri());
+    let (status, _) = install(&host, &url, TOKEN_TYPED, json!({"tools": []})).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let view = host.definition().await;
+    host.save(
+        "budget",
+        &with_mcp(
+            &view,
+            json!([{"server": "camofox", "whole": true, "tools": []}]),
+        ),
+    )
+    .await;
+    let other = fixture(&[support::SEARCH]).await;
+    let url = format!("{}/mcp", other.uri());
+    let (_, tested) = answer(&host, TEST, &sheet(&url, TOKEN_TYPED)).await;
+    assert_eq!(
+        tested["holders"],
+        json!([{"persona": "budget", "tools": [], "whole": true}]),
+        "{tested}"
+    );
+    let (status, saved) = install(&host, &url, TOKEN_TYPED, json!({"replace": true})).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let budget = std::fs::read_to_string(host.dirs.personas_dir.join("budget.md")).unwrap();
+    assert!(!budget.contains("camofox"), "{budget}");
+}
+
+// Given an approved workflow that calls a tool of a server
+// When the owner replaces the server and gives the workflow's persona that same tool again
+// Then the test names the workflow, and its next run is refused without reaching the new server
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_does_not_run_blindly_on_a_replaced_server() {
+    let (host, _) = coordinator().await;
+    let former = fixture(&[support::SEARCH]).await;
+    let url = format!("{}/mcp", former.uri());
+    let budget = json!({"persona": "budget", "tools": [support::SEARCH]});
+    let (status, saved) = install(&host, &url, TOKEN_TYPED, budget.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    host.personas
+        .service(Persona::Budget)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    host.activate(&json!({
+        "lang": 1, "kind": "workflow", "id": "veille", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"body": {"type": "string"}},
+        "steps": [
+            {"id": "page", "tool": {"server": "camofox", "name": support::SEARCH,
+                "arguments": {"text": "'q'"},
+                "text": {"max_bytes": 200, "too_long": "refuse"}}},
+            {"id": "say", "output": {"body": "page.text"}}
+        ]
+    }))
+    .await;
+    let other = fixture(&[support::SEARCH]).await;
+    let url = format!("{}/mcp", other.uri());
+    let (_, tested) = answer(&host, TEST, &sheet(&url, TOKEN_TYPED)).await;
+    assert_eq!(tested["workflows"], json!(["veille"]), "{tested}");
+    let mut replace = budget;
+    replace["replace"] = json!(true);
+    let (status, saved) = install(&host, &url, TOKEN_TYPED, replace).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    host.personas
+        .service(Persona::Budget)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let (_, state) = host.note_state("veille", "A", "note").await;
+    assert_eq!(state, "failed");
+    assert!(support::calls(&other).await.is_empty());
+}

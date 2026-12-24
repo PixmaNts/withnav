@@ -93,6 +93,7 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
   const [token, setToken] = useState("")
   const [offered, setOffered] = useState<McpTool[] | null>(null)
   const [holders, setHolders] = useState<McpHolder[]>([])
+  const [workflows, setWorkflows] = useState<string[]>([])
   // Counts what was typed or reread: an answer about an earlier value is dropped.
   const asked = useRef(0)
   const [ticked, setTicked] = useState<string[]>([])
@@ -115,6 +116,8 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
   }, [draft.id, onUnauthorized])
   useEffect(() => { void read() }, [read])
 
+  // The stored secrets the proposal would send there.
+  const secrets = Object.values(draft.headers).flatMap((value) => /\{secret:([a-z0-9_]+)\}/.exec(value)?.[1] ?? [])
   const header = draft.tokenHeader ?? (needsToken ? "Authorization" : null)
   const server = (): McpSheetServer => ({
     id: draft.id, url: draft.url, headers: draft.headers,
@@ -144,6 +147,7 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
         setOffered(result.tools)
         setTicked(draft.tools.filter((tool) => result.tools.some((t) => t.name === tool)))
         setHolders(result.holders ?? [])
+        setWorkflows(result.workflows ?? [])
         setNotice({ bad: false, text: result.tools.length > 0 ? "Connexion réussie." : "Connexion réussie, mais le serveur ne propose aucun outil." })
       } else {
         if (result.problem === "token_refused" || result.problem === "oauth") setNeedsToken(true)
@@ -200,11 +204,11 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
             <div><dt className="font-medium">Nom</dt><dd className="m-0">{draft.id}</dd></div>
             <div><dt className="font-medium">Adresse</dt><dd className="m-0">{draft.url}</dd></div>
             {Object.entries(draft.headers).map(([name, value]) => (
-              <div key={name}><dt className="font-medium">{name}</dt><dd className="m-0">{typo(`Le secret déjà enregistré ${value} sera envoyé à cette adresse.`)}</dd></div>
+              <div key={name}><dt className="font-medium">{name}</dt><dd className="m-0">{value}</dd></div>
             ))}
           </dl>
           {!outcome && <>
-            {header && <TokenTarget url={draft.url} origin={draft.origin} />}
+            {(header || secrets.length > 0) && <TokenTarget url={draft.url} origin={draft.origin} token={header !== null} secrets={secrets} />}
             {header && <Field>
               <FieldLabel htmlFor="mcp-draft-token">Jeton (en-tête {header})</FieldLabel>
               <Input id="mcp-draft-token" type="password" autoComplete="off" value={token}
@@ -235,7 +239,7 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
                   <input type="checkbox" className="mt-1" checked={ticked.includes(tool.name)}
                     onChange={() => setTicked((now) => (now.includes(tool.name) ? now.filter((t) => t !== tool.name) : [...now, tool.name]))} />
                   <span className="min-w-0">
-                    {tool.name} <span className="text-meta text-muted-foreground">· {tool.read_only ? "lit seulement" : "peut agir"}</span>
+                    {tool.name} <span className="text-meta text-muted-foreground">· {tool.read_only ? "lit seulement, d’après le serveur" : "peut agir"}</span>
                     {tool.description && <span className="block text-meta text-muted-foreground">{typo(`Le serveur dit : « ${tool.description} »`)}</span>}
                   </span>
                 </label>
@@ -250,6 +254,9 @@ export function McpDraftSheet({ draft, conversation, personas, onClose, onUnauth
               ))}
             </ul>
           </div>}
+          {!outcome && offered && workflows.length > 0 && <p className="m-0 text-meta text-warn [overflow-wrap:anywhere]">
+            {typo(`En enregistrant, les workflows approuvés sur ce serveur (${workflows.join(", ")}) n’appelleront plus ses outils : leurs exécutions seront refusées à cette étape jusqu’à ce que vous approuviez une nouvelle version.`)}
+          </p>}
           {!outcome && exists && <label className="flex items-start gap-2 text-warn pointer-coarse:min-h-11">
             <input type="checkbox" className="mt-1" checked={replace} onChange={() => setReplace(!replace)} />
             {typo(`Remplacer le serveur « ${draft.id} » déjà déclaré`)}

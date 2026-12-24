@@ -36,7 +36,7 @@ export async function mcpRequest(method = "GET", id?: string, body?: object): Pr
 export type McpSheetServer = { id: string; url: string; headers: Record<string, string>; token_header?: string; token?: string }
 export type McpTool = { name: string; description: string; read_only: boolean }
 export type McpHolder = { persona: string; tools: string[]; whole: boolean }
-export type McpTested = { ok: true; tools: McpTool[]; holders?: McpHolder[] } | { ok: false; problem: string }
+export type McpTested = { ok: true; tools: McpTool[]; holders?: McpHolder[]; workflows?: string[] } | { ok: false; problem: string }
 export type McpInstall = McpSheetServer & { revision: string; persona: string; tools: string[]; replace: boolean }
 export type McpInstalled = { id: string; secret: string | null; not_in_service?: McpState["not_in_service"] }
 

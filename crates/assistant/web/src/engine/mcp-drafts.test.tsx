@@ -207,7 +207,7 @@ describe("the sheet of a proposed MCP server", () => {
     await press("Tester")
     expect(said(sheet)).toContain("Le serveur dit : « Opens a page »")
     expect(said(box("browse").closest("label"))).toContain("peut agir")
-    expect(said(box("read").closest("label"))).toContain("lit seulement")
+    expect(said(box("read").closest("label"))).toContain("lit seulement, d’après le serveur")
     await press("Tout cocher")
     expect([...document.querySelectorAll<HTMLInputElement>("fieldset input")].map((i) => i.checked)).toEqual([true, true, true, true])
   })
@@ -223,5 +223,25 @@ describe("the sheet of a proposed MCP server", () => {
     fireEvent.click(box("Remplacer le serveur « camofox »"))
     await press("Enregistrer")
     expect(said(sheet)).toContain("Les droits sur l’ancien serveur ont été retirés, sauf les outils cochés.")
+  })
+
+  it("shows the destination of stored credentials", async () => {
+    const url = "https://c\u0430mofox.example/mcp"
+    const origin = new URL(url).origin
+    proposed = { ...draft, draft: { ...draft.draft, url, origin,
+      token_header: null, headers: { Authorization: "Bearer {secret:cf}" }
+    }} as unknown as typeof draft
+    const sheet = await openSheet()
+    expect(said(sheet)).toContain(origin)
+    expect(said(sheet)).toContain(`Le secret « cf » sera envoyé à ${origin}`)
+  }, 30000)
+
+  it("says which workflows lose the replaced server's tools", async () => {
+    tested = { status: 200, body: { ok: true, tools: [tool("browse")], workflows: ["veille"] } }
+    const sheet = await openSheet()
+    typeToken(TOKEN)
+    await press("Tester")
+    expect(said(sheet)).toContain("veille")
+    expect(said(sheet)).toContain("n’appelleront plus ses outils")
   })
 })

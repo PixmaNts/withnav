@@ -3,11 +3,11 @@
 //! grants the ticked tools to one persona, all of it or nothing ([`crate::mcp_journal`]). The
 //! token comes in these two bodies only: no answer, log line or file repeats it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use assistant_api::web::Diagnostic;
+use assistant_api::web::{Diagnostic, WorkflowRightKind};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -226,7 +226,26 @@ fn holders(core: &HostCore, id: &str) -> Vec<(Persona, Vec<String>, bool)> {
         .collect()
 }
 
-/// `POST /api/v1/admin/mcp-test`: `200` with `{ok: true, tools, holders}` or `{ok: false, problem}`;
+/// The tool rights approved workflows still hold on server `id`, as `(workflow, target)`.
+async fn workflow_rights(state: &HostState, id: &str) -> Option<Vec<(String, String)>> {
+    let prefix = format!("{id}/");
+    super::handlers::engine_read(state.engine.clone(), |engine| engine.workflow_rights())
+        .await
+        .ok()
+        .map(|rights| {
+            rights
+                .into_iter()
+                .filter(|right| {
+                    right.kind == WorkflowRightKind::Tool
+                        && right.withdrawn_at.is_none()
+                        && right.target.starts_with(&prefix)
+                })
+                .map(|right| (right.workflow, right.target))
+                .collect()
+        })
+}
+
+/// `POST /api/v1/admin/mcp-test`: `200` with `{ok: true, tools, holders, workflows}` or `{ok: false, problem}`;
 /// nothing is written.
 pub(super) async fn test(
     State(state): State<HostState>,
@@ -253,7 +272,12 @@ pub(super) async fn test(
                 })
                 .collect();
             let tools: Vec<Value> = tools.into_iter().map(told).collect();
-            Json(json!({"ok": true, "tools": tools, "holders": holders})).into_response()
+            let Some(rights) = workflow_rights(&state, &server.id).await else {
+                return problem::internal();
+            };
+            let workflows: BTreeSet<String> = rights.into_iter().map(|(id, _)| id).collect();
+            Json(json!({"ok": true, "tools": tools, "holders": holders, "workflows": workflows}))
+                .into_response()
         }
         Err(Unconnected::Server(problem)) => {
             Json(json!({"ok": false, "problem": problem})).into_response()
@@ -304,19 +328,21 @@ pub(super) async fn install(
         .unwrap_or_else(|_| problem::internal())
 }
 
-/// A sheet's save under way: what it wrote, to take back together.
+/// A sheet's save under way, holding the editor's lock: what it wrote, to take back together.
 struct Save<'a> {
     dir: &'a Path,
     editor: &'a PersonaEditor,
+    held: tokio::sync::MutexGuard<'a, ()>,
     journal: Journal,
     personas: Vec<Persona>,
 }
 
 impl Save<'_> {
-    /// Saves `persona`'s definition with `change`, recorded first.
-    async fn grant(
+    /// Writes `persona`'s definition with `change`, recorded first.
+    fn grant(
         &mut self,
         persona: &Persona,
+        offers: &BTreeMap<String, Vec<String>>,
         change: impl FnOnce(&mut DefinitionEdit),
     ) -> Result<(), Box<Response>> {
         let refuse = |error: crate::persona_editor::EditError| {
@@ -326,29 +352,29 @@ impl Save<'_> {
                 error.to_string(),
             ))
         };
-        let mut edit = self.editor.view(persona).await.map_err(refuse)?.as_edit();
-        change(&mut edit);
-        let (file, before, after) = self.editor.preview(persona, &edit).await.map_err(refuse)?;
+        let staged = self
+            .editor
+            .stage_held(&self.held, persona, offers, change)
+            .map_err(refuse)?;
         self.journal.changes.push(Change {
-            file,
-            before: Some(before),
-            after,
+            file: staged.file.clone(),
+            before: Some(staged.before.clone()),
+            after: staged.after.clone(),
         });
         self.personas.push(persona.clone());
         if let Err(error) = self.journal.record(self.dir) {
             tracing::error!(%error, "recording an MCP save failed");
             return Err(Box::new(problem::internal()));
         }
-        self.editor.save(persona, edit).await.map_err(refuse)?;
-        Ok(())
+        self.editor.write_held(&self.held, staged).map_err(refuse)
     }
 
-    async fn take_back(&self, response: Response) -> Response {
+    fn take_back(&self, response: Response) -> Response {
         if let Err(error) = undo(self.dir) {
             tracing::error!(%error, "taking back an MCP save failed");
         }
         for persona in &self.personas {
-            self.editor.reread(persona).await;
+            self.editor.reread_held(&self.held, persona);
         }
         response
     }
@@ -455,9 +481,13 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
             "invalid server id or header",
         );
     }
+    let names = offered.iter().map(|tool| tool.name.clone()).collect();
+    let offers = BTreeMap::from([(id.clone(), names)]);
+    // Held until everything is written: no grant of this server is given or read in between.
     let mut save = Save {
         dir,
         editor: &editor,
+        held: core.edits.lock().await,
         journal: Journal {
             secret: None,
             changes: Vec::new(),
@@ -466,14 +496,16 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
     };
     // What was granted of a former server of this id goes first, so no persona ever holds a
     // tool of the new one that the owner did not tick.
-    for (holder, ..) in holders(&core, &id) {
-        if let Err(response) = save
-            .grant(&holder, |edit| {
-                edit.mcp.retain(|server| server.server != id)
-            })
-            .await
-        {
-            return save.take_back(*response).await;
+    let held = holders(&core, &id);
+    #[cfg(test)]
+    if let Some(barrier) = core.replacing.get() {
+        barrier.wait().await;
+        barrier.wait().await;
+    }
+    for (holder, ..) in held {
+        let withdraw = |edit: &mut DefinitionEdit| edit.mcp.retain(|server| server.server != id);
+        if let Err(response) = save.grant(&holder, &offers, withdraw) {
+            return save.take_back(*response);
         }
     }
     save.journal.changes.push(Change {
@@ -489,11 +521,11 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
         Ok(true) => {}
         Ok(false) => {
             let changed = refused(StatusCode::CONFLICT, "mcp_changed", "the secrets changed");
-            return save.take_back(changed).await;
+            return save.take_back(changed);
         }
         Err(error) => {
             tracing::warn!(%error, "storing an MCP token failed");
-            return save.take_back(locked()).await;
+            return save.take_back(locked());
         }
     }
     let written = crate::persona_editor::replace_unchanged(
@@ -509,11 +541,11 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
                 "mcp_changed",
                 "MCP configuration changed; prepare the sheet again",
             );
-            return save.take_back(changed).await;
+            return save.take_back(changed);
         }
         Err(error) => {
             tracing::error!(%error, "writing persona-mcp.json failed");
-            return save.take_back(problem::internal()).await;
+            return save.take_back(problem::internal());
         }
     }
     if !tools.is_empty() {
@@ -525,8 +557,23 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
                 tools: tools.clone(),
             });
         };
-        if let Err(response) = save.grant(&found, grant).await {
-            return save.take_back(*response).await;
+        if let Err(response) = save.grant(&found, &offers, grant) {
+            return save.take_back(*response);
+        }
+    }
+    // A workflow approved for the former server's tools must not call the new one's: its right
+    // is withdrawn until the owner approves a new version. Last, as it cannot be given back.
+    let Some(rights) = workflow_rights(&state, &id).await else {
+        return save.take_back(problem::internal());
+    };
+    for (workflow, target) in rights {
+        let withdrawn = state
+            .engine
+            .withdraw_workflow_right(&workflow, WorkflowRightKind::Tool, &target)
+            .await;
+        if let Err(error) = withdrawn {
+            tracing::error!(%error, "withdrawing a workflow right failed");
+            return save.take_back(problem::internal());
         }
     }
     if let Err(error) = save.journal.finish(dir) {
@@ -536,14 +583,92 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
             "mcp_rolled_back",
             "the save could not be completed and was taken back",
         );
-        return save.take_back(rolled_back).await;
+        return save.take_back(rolled_back);
     }
     // A replaced server, or a grant written before it was declared, may be another persona's too.
-    let saved = core.edits.lock().await;
-    let not_in_service = core.put_all_in_service(saved).await;
+    let not_in_service = core.put_all_in_service(save.held).await;
     (
         StatusCode::CREATED,
         Json(json!({"id": id, "secret": secret, "not_in_service": not_in_service})),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::grants::Presence;
+    use crate::persona_host::PersonaHost;
+    use crate::web::{Conversations, HostConfig};
+
+    async fn server() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+                let Some(id) = body.get("id").cloned() else {
+                    return ResponseTemplate::new(202);
+                };
+                let result = match body["method"].as_str() {
+                    Some("initialize") => json!({
+                        "protocolVersion": body["params"]["protocolVersion"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fixture", "version": "1"}
+                    }),
+                    _ => json!({"tools": [{"name": "look", "inputSchema": {"type": "object"}}]}),
+                };
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+            })
+            .mount(&server)
+            .await;
+        server
+    }
+
+    // Given a server being replaced, between reading who holds it and writing it
+    // When another tab saves a persona
+    // Then that save waits for the replacement to be over
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_grant_attempted_during_a_replacement_waits_for_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        dirs.create().unwrap();
+        let engine = assistant_engine::Engine::open(dirs.engine_db()).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let config = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: None,
+        };
+        let token = "0123456789abcdef0123456789abcdef".to_owned();
+        let state = HostState::new(engine, dirs.browser_db(), token, &config)
+            .unwrap()
+            .with_assistant_dirs(&dirs)
+            .with_conversations(Conversations::from_host(&host));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        host.core().replacing.set(barrier.clone()).unwrap();
+        let server = server().await;
+        let body = json!({"id": "camofox", "url": format!("{}/mcp", server.uri()),
+            "revision": crate::settings::revision_of(None, None), "persona": "coordinator",
+            "tools": ["look"]});
+        let replacement = tokio::spawn(save(state, Ok(Bytes::from(body.to_string()))));
+        barrier.wait().await;
+
+        let editor = host.editor();
+        let other = tokio::spawn(async move {
+            let persona = Persona::Shopper;
+            let edit = editor.view(&persona).await.unwrap().as_edit();
+            editor.save(&persona, edit).await.map(drop)
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!other.is_finished(), "a save ran inside the replacement");
+
+        barrier.wait().await;
+        assert_eq!(replacement.await.unwrap().status(), StatusCode::CREATED);
+        other.await.unwrap().unwrap();
+        host.close().await;
+    }
 }

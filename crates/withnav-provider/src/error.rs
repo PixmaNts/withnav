@@ -49,6 +49,10 @@ pub enum ProviderError {
     /// shape.
     #[error("malformed provider response: {0}")]
     MalformedResponse(String),
+
+    /// A response over the bound this client reads, whatever it holds.
+    #[error("{0}")]
+    TooLarge(&'static str),
     /// A configured transport bound was exceeded by an otherwise readable response.
     #[error("model stream exceeds byte limit")]
     StreamLimitExceeded,

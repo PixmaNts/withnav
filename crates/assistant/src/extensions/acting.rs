@@ -180,13 +180,14 @@ impl Act {
 }
 
 /// What the owner reads of a request that left and did not end in data kept. Nothing of it says
-/// that nothing was done.
-pub(super) fn warning(target: &str, state: ActionState, kept: bool) -> String {
+/// that nothing was done. `kept`: whether the button's changes were kept, `None` when its own
+/// record is not there to say it, since it failed or thousands of presses have passed.
+pub(super) fn warning(target: &str, state: ActionState, kept: Option<bool>) -> String {
     let target = tool_words(target);
-    let lost = if kept {
-        ""
-    } else {
-        " Les données de l’extension n’ont pas été mises à jour."
+    let lost = match kept {
+        Some(true) => "",
+        Some(false) => " Les données de l’extension n’ont pas été mises à jour.",
+        None => " Les données de l’extension n’ont peut-être pas été mises à jour.",
     };
     match state {
         ActionState::Unknown => format!(
@@ -269,6 +270,19 @@ impl Questions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Given a request that left and whose button's own record is gone since
+    // When the owner asks again what became of it
+    // Then Bosco does not claim that the data stayed as it was
+    #[test]
+    fn a_missing_record_is_no_proof_that_nothing_was_kept() {
+        for state in [ActionState::Unknown, ActionState::Error] {
+            let said = |kept| warning("maison__send", state, kept);
+            assert!(!said(Some(true)).contains("mises à jour"));
+            assert!(said(Some(false)).contains("n’ont pas été mises à jour"));
+            assert!(said(None).contains("n’ont peut-être pas été mises à jour"));
+        }
+    }
 
     // Given a question put to the owner
     // When it is answered in time, a second time, and after its time

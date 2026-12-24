@@ -24,7 +24,8 @@ const PAGE = {
 
 type Sent = { path: string; body: unknown }
 let sent: Sent[]
-let answers: Record<string, (body: unknown) => { status?: number; body?: unknown } | Error>
+type Answer = { status?: number; body?: unknown } | Error
+let answers: Record<string, (body: unknown) => Answer | Promise<Answer>>
 const reply = (status: number, body: unknown) => new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": status < 400 ? "application/json" : "application/problem+json" } })
 
 beforeEach(() => {
@@ -38,7 +39,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body
     if (init?.method === "POST") sent.push({ path, body })
-    const answer = answers[path.split("?")[0]]?.(body) ?? { status: 404, body: { code: "not_found" } }
+    const answer = (await answers[path.split("?")[0]]?.(body)) ?? { status: 404, body: { code: "not_found" } }
     if (answer instanceof Error) throw answer
     return reply(answer.status ?? 200, answer.body)
   })
@@ -560,6 +561,23 @@ describe("after a button that acts outside", () => {
     // An answer to no question: it can show what was done, and can send nothing.
     expect(last.agree).toEqual({ question: "", send: true, never: false })
     expect(await screen.findByText("Envoyé.")).toBeTruthy()
+  })
+
+  it("no longer says that nothing left once his agreement is on its way", async () => {
+    let first = true
+    let reply!: (value: { body: unknown }) => void
+    answers["/api/v1/extensions/budget/press"] = () => {
+      if (first) { first = false; return { body: { ask: ASK } } }
+      return new Promise((done) => { reply = done })
+    }
+    await open()
+    await press()
+    const dialog = await popup("[data-section=extension-send]")
+    expect(dialog.getByText("Rien n’est encore parti.")).toBeTruthy()
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
+    expect(dialog.queryByText("Rien n’est encore parti.")).toBeNull()
+    expect(dialog.getByText("Envoi en cours : la demande est peut-être déjà partie.")).toBeTruthy()
+    await act(async () => { reply({ body: { said: "Envoyé." } }) })
   })
 
   it("keeps a card of Aujourd’hui that has nothing left to show while Bosco has a warning on it", async () => {

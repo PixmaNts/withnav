@@ -11,12 +11,13 @@ export function Send({ ask, answer, close }: { ask: SendAsk; answer: (send: bool
   const [lost, setLost] = useState(false)
   const [never, setNever] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const reply = async (send: boolean) => {
-    setBusy(true); setError(null)
+    setBusy(true); setLeaving(send); setError(null)
     try { await answer(send, send && never, ask.id) } catch (e) {
       if (send && e instanceof Unknown) setLost(true); else setError(why(e))
-      setBusy(false)
+      setBusy(false); setLeaving(false)
     }
   }
   const askAgain = async () => {
@@ -27,8 +28,8 @@ export function Send({ ask, answer, close }: { ask: SendAsk; answer: (send: bool
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) { if (lost) close(); else void reply(false) } }}>
       <DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-lg grid-cols-[minmax(0,1fr)] overflow-auto" showCloseButton={false} data-section="extension-send">
-        <DialogHeader><DialogTitle>{lost ? "Résultat inconnu" : "Envoyer ?"}</DialogTitle><DialogDescription>{lost ? "Vous avez répondu « Envoyer » et la réponse de Bosco s’est perdue : la demande est peut-être partie." : "Rien n’est encore parti."}</DialogDescription></DialogHeader>
-        {ask.changed && !lost && <p role="status" className="m-0 font-medium">Votre accord ne vaut plus pour cet envoi : rien n’est parti. Relisez.</p>}
+        <DialogHeader><DialogTitle>{lost ? "Résultat inconnu" : "Envoyer ?"}</DialogTitle><DialogDescription>{lost ? "Vous avez répondu « Envoyer » et la réponse de Bosco s’est perdue : la demande est peut-être partie." : leaving ? "Envoi en cours : la demande est peut-être déjà partie." : "Rien n’est encore parti."}</DialogDescription></DialogHeader>
+        {ask.changed && !lost && !leaving && <p role="status" className="m-0 font-medium">Votre accord ne vaut plus pour cet envoi : rien n’est parti. Relisez.</p>}
         <dl className="m-0 flex min-w-0 flex-col gap-2 [&_dd]:m-0 [&_dt]:text-meta [&_dt]:text-muted-foreground [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
           <div><dt>Extension</dt><dd className="font-medium">{ask.extension}</dd></div>
           <div><dt>Bouton</dt><dd className="font-medium">{ask.button}</dd></div>

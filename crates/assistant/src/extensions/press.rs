@@ -96,7 +96,7 @@ impl Extensions {
                             "C’est fait : {} a reçu la demande et répondu.",
                             real::tool_words(&made.target)
                         ),
-                        state => acting::warning(&made.target, state, true),
+                        state => acting::warning(&made.target, state, Some(true)),
                     }));
                 }
             };
@@ -114,7 +114,9 @@ impl Extensions {
             if let Some(made) = &made
                 && made.state != ActionState::Done
             {
-                let kept = Data::existing(&self.data(id))?.earlier(&writes)?.is_some();
+                let kept = Data::existing(&self.data(id))?
+                    .earlier(&writes)?
+                    .map(|_| true);
                 return Ok(Pressed::Warned(acting::warning(
                     &made.target,
                     made.state,
@@ -222,7 +224,7 @@ impl Extensions {
             if let Some(made) = &made
                 && (made.state != ActionState::Done || done.result.is_err())
             {
-                let kept = done.result.is_ok();
+                let kept = Some(done.result.is_ok());
                 return Ok(Pressed::Warned(acting::warning(
                     &made.target,
                     made.state,

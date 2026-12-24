@@ -599,3 +599,19 @@ describe("after a button that acts outside", () => {
     expect(screen.getByText("Bosco : la demande a été reçue.")).toBeTruthy()
   })
 })
+
+describe("a request of the extension’s own", () => {
+  const ASK = { id: "q1", extension: "Budget", button: "Clore", target: "l’adresse POST https://a.example/items/7/close", request: { covers: "POST https://a.example/items/*/close", secrets: [{ header: "X-Key", secret: "meteo" }] }, fields: [{ name: "Corps (JSON)", value: '{\n  "n": 1\n}', data: true }] }
+
+  it("shows the address, which secret goes, and what the box would cover", async () => {
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, do: [{ tool: "ring", label: "Clore", with: {}, asks: [] }] } } })
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Clore" }))
+    await popup("[data-section=extension-send]")
+    const said = document.querySelector("[data-section=extension-send]")!.textContent!
+    expect(said).toContain("l’adresse POST https://a.example/items/7/close")
+    expect(said).toContain("En-tête X-Key : votre secret « meteo »")
+    expect(said).toContain("à toute adresse couverte par « POST https://a.example/items/*/close »")
+  })
+})

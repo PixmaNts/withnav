@@ -9,8 +9,8 @@ const EXPECTED: [&str; 7] = [
     "shows", "hides", "order", "says", "buttons", "none", "raises",
 ];
 /// `answer` and `trouble` stand for the model in a step that runs a rendez-vous.
-const CALL: [&str; 8] = [
-    "call", "args", "now", "fetch", "tool", "answer", "trouble", "expect",
+const CALL: [&str; 9] = [
+    "call", "args", "now", "fetch", "tool", "send", "answer", "trouble", "expect",
 ];
 const QUERY: [&str; 2] = ["sql", "rows"];
 
@@ -120,7 +120,7 @@ fn step(step: &Value) -> Result<bool, String> {
     if !step["call"].is_string() {
         return Err("\"call\" names a view or a tool".to_owned());
     }
-    for name in ["args", "fetch", "tool"] {
+    for name in ["args", "fetch", "tool", "send"] {
         if entries.get(name).is_some_and(|value| !value.is_object()) {
             return Err(format!("{name} is an object"));
         }

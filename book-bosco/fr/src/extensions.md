@@ -118,17 +118,19 @@ Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois p
 
 ## Les boutons qui agissent à l’extérieur
 
-Un bouton qui se sert d’un outil capable d’agir ne part pas tout de suite. Bosco affiche « Envoyer ? » : l’extension, le bouton, l’outil, et tout le contenu, en entier. Les caractères invisibles ou qui inversent le texte y sont écrits par leur code.
+Un bouton peut agir avec un outil capable d’agir, ou envoyer lui-même une demande à une adresse que la carte d’approbation nomme. Il ne part pas tout de suite. Bosco affiche « Envoyer ? » : l’extension, le bouton, l’outil ou la méthode et l’adresse entière, le nom de vos secrets qui partent avec (jamais leur valeur), et tout le contenu, en entier. Les caractères invisibles ou qui inversent le texte y sont écrits par leur code.
 
 - **Envoyer** envoie ce que vous lisez. Si ce qui partirait a changé entre-temps, ou si vous répondez après quinze minutes ou un redémarrage, rien ne part et Bosco vous redemande.
 - **Ne pas envoyer** laisse tout comme avant.
-- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil, et n’est retenu que si l’outil répond. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
+- **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil, et n’est retenu que si l’outil répond. Pour une demande à une adresse, cela vaut pour ce bouton, cette méthode et l’adresse telle que la carte la nomme : un `*` y couvre n’importe quel élément, et les paramètres sont libres. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
+
+Bosco ne suit aucune redirection : il dit que l’adresse a répondu par une redirection, sans prétendre que c’est fait. Un fichier que vous donnez ne part jamais par une telle demande. Un essai n’envoie rien.
 
 Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se perd ou tarde trop, il affiche « Résultat inconnu » : la demande a peut-être été faite. Il ne la renvoie jamais de lui-même : vérifiez à l’arrivée avant d’appuyer de nouveau. Si la demande a abouti mais que la suite a échoué, il affiche « C’est fait », et dit que les données n’ont pas été mises à jour.
 
 ## Ce qu’elle ne fait pas encore
 
-- Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.
+- Elle n’envoie rien toute seule : ni à l’affichage d’une page, ni à un rendez-vous, ni depuis une conversation. Seul un appui de votre part envoie, à une adresse nommée sur la carte ou avec un outil que vous avez permis.
 - Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessus).

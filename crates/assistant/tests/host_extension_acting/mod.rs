@@ -14,6 +14,7 @@ title = "Notes"
 api = 1
 [reach]
 read = ["maison__send", "maison__other", "maison__slow"]
+act = ["POST http://127.0.0.1:1/x"]
 [views.page]
 place = "bar"
 [tools.ring]
@@ -59,6 +60,11 @@ def ring(text, mode):
         try:
             tool("maison__send", text="again")
         except (OSError, PermissionError) as e:
+            note("second " + str(e))
+    if mode == "both":
+        try:
+            send("http://127.0.0.1:1/x")
+        except PermissionError as e:
             note("second " + str(e))
     if mode == "after":
         tool("maison__slow", text="x")
@@ -841,4 +847,19 @@ async fn bosco_says_apart_that_the_request_was_received() {
     );
     let (_, said) = a.press_as("add", json!({}), "call-add", Value::Null).await;
     assert_eq!(said, json!({"said": "Noté"}));
+}
+
+// Given a button that calls a tool that acts, then sends a request of its own
+// When it is pressed and agreed to
+// Then the press sends the one, and the other is refused
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_and_a_request_share_the_one_sending_of_a_press() {
+    let a = Acting::new().await;
+    assert_eq!(a.send("both", "call-both").await, sent_and("Envoyé"));
+    assert_eq!(a.sent().await, ["Bonjour"]);
+    let notes = a.notes().await;
+    assert!(
+        notes[0].starts_with("second nothing was sent: one press sends one request"),
+        "{notes:?}"
+    );
 }

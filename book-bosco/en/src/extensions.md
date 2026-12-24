@@ -118,17 +118,19 @@ Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 
 
 ## Buttons that act outside
 
-A button that uses a tool able to act does not send at once. Bosco shows « Envoyer ? » (send?): the extension, the button, the tool, and the whole content. Characters that are invisible or reorder the text are written by their code.
+A button may act with a tool able to act, or send a request of its own to an address the approval card names. It does not send at once. Bosco shows « Envoyer ? » (send?): the extension, the button, the tool or the method and whole address, the names of your secrets that go with it (never their value), and the whole content. Characters that are invisible or reorder the text are written by their code.
 
 - **Envoyer** (send) sends what you read. If what would leave changed meanwhile, or you answer after fifteen minutes or a restart, nothing leaves and Bosco asks again.
 - **Ne pas envoyer** (do not send) leaves everything as it was.
-- **Ne plus demander** (do not ask again), unticked at first: with « Envoyer », this button then sends without showing anything, whatever the content. It covers this button and this tool, and is kept only if the tool answers. A new version of the extension, or a tool its server declares otherwise, asks again. To take it back: « Administration », « Droits ».
+- **Ne plus demander** (do not ask again), unticked at first: with « Envoyer », this button then sends without showing anything, whatever the content. It covers this button and this tool, and is kept only if the tool answers. For a request to an address, it covers this button, this method and the address as the card names it: a `*` there covers any one segment, and the query is free. A new version of the extension, or a tool its server declares otherwise, asks again. To take it back: « Administration », « Droits ».
+
+Bosco follows no redirection: it says the address answered with one, and does not claim it was done. A file you give never leaves by such a request. A trial sends nothing.
 
 One press sends at most one request. If Bosco stops, or the reply is lost or too slow, it shows « Résultat inconnu » (unknown outcome): the request may have been made. Bosco never sends it again by itself: check at the other end before you press again. If the request succeeded and what followed failed, it shows « C’est fait » (done), and says the data was not updated.
 
 ## What it does not do yet
 
-- It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when you press one of its buttons.
+- It sends nothing by itself: not when a page is shown, not at a rendez-vous, not from a conversation. Only your press sends, to an address named on the card or with a tool you allowed.
 - It watches nothing as it changes: it starts no workflow, and neither a workflow nor another persona can use it.
 - It brings no persona and no page written in HTML.
 - It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).

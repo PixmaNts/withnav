@@ -12,7 +12,7 @@ use super::acting::{self, Act, Question};
 use super::call::Writes;
 use super::data::Data;
 use super::given::From;
-use super::{Extensions, check, holding, real, token};
+use super::{Extensions, check, holding, token};
 
 /// What a tool of an extension answered.
 #[derive(Debug, PartialEq)]
@@ -94,7 +94,7 @@ impl Extensions {
                     return Ok(Pressed::Warned(match made.state {
                         ActionState::Done => format!(
                             "C’est fait : {} a reçu la demande et répondu.",
-                            real::tool_words(&made.target)
+                            acting::target_words(&made.target)
                         ),
                         state => acting::warning(&made.target, state, Some(true)),
                     }));
@@ -112,7 +112,7 @@ impl Extensions {
                 ));
             }
             if let Some(made) = &made
-                && made.state != ActionState::Done
+                && !was_answered(made.state)
             {
                 let kept = Data::existing(&self.data(id))?
                     .earlier(&writes)?
@@ -127,7 +127,10 @@ impl Extensions {
                 return told(self, value, &version.manifest, made.as_ref());
             }
             if let Some(made) = made {
-                return Ok(Pressed::Warned(acting::unkept(&made.target)));
+                return Ok(Pressed::Warned(match made.state {
+                    ActionState::Done => acting::unkept(&made.target),
+                    state => acting::warning(&made.target, state, None),
+                }));
             }
             let at = std::time::Instant::now();
             let waiting = self
@@ -222,7 +225,7 @@ impl Extensions {
             // The record says what left, whatever the program or its process made of it.
             let made = self.made(id, &writes.id)?;
             if let Some(made) = &made
-                && (made.state != ActionState::Done || done.result.is_err())
+                && (!was_answered(made.state) || done.result.is_err())
             {
                 let kept = Some(done.result.is_ok());
                 return Ok(Pressed::Warned(acting::warning(
@@ -255,16 +258,28 @@ fn told(
     let Some(made) = made else {
         return answer;
     };
-    let target = real::tool_words(&made.target);
+    let target = acting::target_words(&made.target);
+    let note = if made.state == ActionState::Moved {
+        format!(
+            "Bosco : la demande a été reçue par {target}, qui a répondu par une redirection. Bosco ne la suit pas : rien ne dit qu’elle ait été faite."
+        )
+    } else {
+        format!("Bosco : la demande a été reçue par {target}, qui a répondu.")
+    };
     Ok(match answer {
         Ok(answer) => Pressed::Sent {
-            note: format!("Bosco : la demande a été reçue par {target}, qui a répondu."),
+            note,
             answer: Box::new(answer),
         },
         Err(_) => Pressed::Warned(format!(
             "C’est fait : {target} a reçu la demande et répondu. La réponse du bouton ne peut pas être affichée."
         )),
     })
+}
+
+/// The other side received it and said so.
+fn was_answered(state: ActionState) -> bool {
+    matches!(state, ActionState::Done | ActionState::Moved)
 }
 
 /// What a tool returned: a display, or a sentence.

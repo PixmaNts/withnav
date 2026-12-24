@@ -24,7 +24,7 @@ export type ExtensionCard = {
   abilities: Ability[]; added: string[]; dropped: string[]; evidence: Evidence; files: FileChange[]
 }
 /** What a button wants to send outside, in Bosco's words: nothing has left. */
-export type SendAsk = { id: string; extension: string; button: string; target: string; fields: { name: string; value: string; data: boolean }[]; changed: boolean }
+export type SendAsk = { id: string; extension: string; button: string; target: string; request?: { covers: string; secrets: { header: string; secret: string }[] }; fields: { name: string; value: string; data: boolean }[]; changed: boolean }
 export type Pressed = { sent?: string; said?: string; display?: DisplayData; warn?: string; ask?: SendAsk; call: string }
 export type Agree = { question: string; send: boolean; never: boolean }
 
@@ -92,6 +92,7 @@ export async function pressTool(id: string, tool: string, given: With, version: 
 
 const sendAsk = (o: Json): SendAsk => ({
   id: text(o.id), extension: text(o.extension), button: text(o.button), target: text(o.target), changed: o.changed === true,
+  request: isObject(o.request) ? { covers: text(o.request.covers), secrets: list(o.request.secrets, (s) => ({ header: text(s.header), secret: text(s.secret) })) } : undefined,
   fields: list(o.fields, (f) => ({ name: text(f.name), value: text(f.value), data: f.data === true })),
 })
 

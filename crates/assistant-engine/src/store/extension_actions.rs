@@ -31,10 +31,13 @@ impl Store {
     ) -> Result<Option<ActionMade>, StoreError> {
         self.read(|tx| {
             tx.query_row(
-                "SELECT what, target, state FROM extension_action WHERE extension_id=?1 AND call=?2",
+                "SELECT what, target, state, EXISTS(SELECT 1 FROM extension_redirect r
+                   WHERE r.extension_id=?1 AND r.call=?2)
+                 FROM extension_action WHERE extension_id=?1 AND call=?2",
                 [&extension, &call],
                 |row| {
                     let state = match row.get::<_, String>(2)?.as_str() {
+                        "done" if row.get(3)? => ActionState::Moved,
                         "done" => ActionState::Done,
                         "error" => ActionState::Error,
                         _ => ActionState::Unknown,
@@ -63,7 +66,7 @@ impl Store {
                 &action.extension,
                 action.version,
                 &action.button,
-                &action.target,
+                &action.covers,
                 &action.declaration,
             );
             if !action.agreed {
@@ -116,6 +119,14 @@ impl Store {
             let key = [action.extension.as_str(), action.call.as_str()];
             let state = match state {
                 Some(ActionState::Done) => "done",
+                Some(ActionState::Moved) => {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO extension_redirect(extension_id, call)
+                         VALUES (?1, ?2)",
+                        key,
+                    )?;
+                    "done"
+                }
                 Some(ActionState::Error) => "error",
                 Some(ActionState::Unknown) => return Ok(()),
                 None => {
@@ -139,7 +150,7 @@ impl Store {
                         &action.extension,
                         action.version,
                         &action.button,
-                        &action.target,
+                        &action.covers,
                         &action.declaration,
                         title,
                         label,

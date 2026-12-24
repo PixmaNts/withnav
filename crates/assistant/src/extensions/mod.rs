@@ -30,6 +30,7 @@ mod proposal;
 mod reach;
 mod reads;
 mod real;
+mod sending;
 mod story;
 mod tools;
 mod total;
@@ -58,6 +59,7 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::AssistantDirs;
 use crate::persona_host::{HostCore, PersonaHost};
+pub(crate) use acting::target_words;
 use acting::{Act, Questions};
 pub(crate) use approval::Port;
 use call::{Call, Done, Writes, run};
@@ -71,7 +73,6 @@ pub(crate) use handover::COPIES as HANDOVER;
 use handover::Held;
 pub use meetings::Outcome;
 pub use press::{Agree, Pressed};
-pub(crate) use real::tool_words;
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
 
@@ -484,6 +485,15 @@ impl Extensions {
             },
             |name| crate::secrets::get(&config, name).map_err(|error| error.to_string()),
         );
+        let mut secrets: std::collections::BTreeMap<String, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+        for header in &version.manifest.reach.headers {
+            let carried = (header.name.clone(), header.secret.clone());
+            secrets
+                .entry(header.origin.clone())
+                .or_default()
+                .push(carried);
+        }
         let grants = Grants {
             origins: had.fetch,
             files: had.files,
@@ -514,6 +524,7 @@ impl Extensions {
             runtime: tokio::runtime::Handle::current(),
             tools,
             headers,
+            secrets,
             reach: version.manifest.reach.fetch.clone(),
             grants,
             withheld: Vec::new(),

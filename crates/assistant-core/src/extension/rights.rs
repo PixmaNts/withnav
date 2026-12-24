@@ -3,8 +3,9 @@
 
 use assistant_api::extension::Ability;
 
+use super::act::Sends;
 use super::input::Kind;
-use super::manifest::{Manifest, Place};
+use super::manifest::{Manifest, Place, origin};
 use super::meeting::Meeting;
 use super::{Files, ModelNow, PROGRAM, Tools};
 
@@ -23,6 +24,11 @@ fn takes_files(manifest: &Manifest) -> bool {
 
 fn tool_words(tool: &str) -> (&str, &str) {
     tool.split_once("__").unwrap_or(("?", tool))
+}
+
+/// « api.example.org/off (POST) ».
+fn address(sends: &Sends) -> String {
+    format!("{} ({})", host(&sends.url), sends.method)
 }
 
 /// A tool nobody looked at is one that may act.
@@ -202,6 +208,12 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             format!("interroger l’outil « {tool} » du serveur {server}")
         }
     }));
+    out.extend(
+        reach
+            .act
+            .iter()
+            .map(|sends| format!("envoyer des données à {}", address(sends))),
+    );
     out.extend(reach.files.iter().map(|name| {
         let (server, tool) = tool_words(name);
         format!("confier les fichiers que vous lui donnez à l’outil « {tool} » du serveur {server}")
@@ -249,6 +261,12 @@ pub fn abilities(
         let server = format!("le serveur {}", tool_words(tool).0);
         if !outside.contains(&server) {
             outside.push(server);
+        }
+    }
+    for sends in &reach.act {
+        let site = origin(&sends.url).map(host).unwrap_or_default().to_owned();
+        if !outside.contains(&site) {
+            outside.push(site);
         }
     }
     let files = takes_files(manifest);
@@ -356,6 +374,26 @@ pub fn abilities(
             );
         }
     }
+    for sends in &reach.act {
+        say(
+            "send",
+            format!(
+                "Peut envoyer des données à {}, quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ».",
+                address(sends)
+            ),
+            true,
+        );
+        if sends.url.starts_with("http://") {
+            say(
+                "send",
+                format!(
+                    "Envoie à {} sans chiffrement : qui est sur le chemin peut lire ou changer ce qui passe.",
+                    sends.url
+                ),
+                true,
+            );
+        }
+    }
     for name in &reach.files {
         let (server, tool) = tool_words(name);
         say(
@@ -380,7 +418,7 @@ pub fn abilities(
     }
     if outside.is_empty() {
         say("none", "N’a aucun accès à Internet.".to_owned(), false);
-    } else if !reach.read.iter().any(|name| acts(tools, name)) {
+    } else if reach.act.is_empty() && !reach.read.iter().any(|name| acts(tools, name)) {
         // « Elle y lit » alone would be untrue of one that hands his files over.
         let text = if reach.files.is_empty() {
             "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."

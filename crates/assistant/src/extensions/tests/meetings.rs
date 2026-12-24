@@ -1055,6 +1055,17 @@ async fn the_request_starts_under_the_guard_of_the_version_it_was_checked_on() {
 struct Half;
 
 impl World for Half {
+    fn send(
+        &mut self,
+        _: &super::super::call::Outgoing,
+        _: std::time::Instant,
+    ) -> super::super::call::Outside {
+        Err((
+            assistant_n1_worker::call::Raise::Permission,
+            "no".to_owned(),
+        ))
+    }
+
     fn fetch(&mut self, _: &str, _: Option<&str>, _: Instant) -> Outside {
         Ok("\"\"".to_owned())
     }

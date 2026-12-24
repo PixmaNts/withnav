@@ -191,6 +191,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 36,
         sql: include_str!("extension_action.sql"),
     },
+    Migration {
+        version: 37,
+        sql: include_str!("extension_redirect.sql"),
+    },
 ];
 
 /// The migrations that rebuild a table others refer to. SQLite would refuse to drop it, or drop

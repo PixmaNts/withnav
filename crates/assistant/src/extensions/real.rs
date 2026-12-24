@@ -13,8 +13,8 @@ use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::{DirectOutcome, McpTool, UnknownOutcome};
 use withnav_harness::session::UnattendedRefusal;
 
-use super::acting::{Act, Record};
-use super::call::{Outside, World};
+use super::acting::{self, Act, Record};
+use super::call::{Outgoing, Outside, World};
 use super::drafts;
 use super::handover::{self, Held};
 use super::reach::{self, Door, Failed, site};
@@ -145,7 +145,7 @@ pub(super) enum No {
 }
 
 /// « l’outil « add » du serveur demo », as the owner reads it.
-pub(crate) fn tool_words(name: &str) -> String {
+pub(super) fn tool_words(name: &str) -> String {
     let (server, tool) = name.split_once("__").unwrap_or(("?", name));
     format!("l’outil « {tool} » du serveur {server}")
 }
@@ -243,6 +243,8 @@ pub(super) struct Real {
     pub tools: Tools,
     /// The headers of each origin, their secrets inside, or why they cannot be written.
     pub headers: BTreeMap<String, Result<Vec<(String, String)>, String>>,
+    /// The names of the headers of each origin that carry a secret, with the secret's name.
+    pub secrets: BTreeMap<String, Vec<(String, String)>>,
     /// The origins of the manifest that runs.
     pub reach: Vec<String>,
     pub grants: Grants,
@@ -386,6 +388,10 @@ impl World for Real {
         }
     }
 
+    fn send(&mut self, request: &Outgoing, until: Instant) -> Outside {
+        self.post(request, until)
+    }
+
     fn tool(&mut self, name: &str, args: Map<String, Value>, until: Instant) -> Outside {
         if handover::holds(&args) {
             let said = self.handed(name, args, until);
@@ -418,11 +424,7 @@ impl World for Real {
                 .act
                 .as_mut()
                 .ok_or_else(|| (Raise::Permission, "nothing was sent: no press".to_owned()))?;
-            let record = Record {
-                target: name.to_owned(),
-                declaration: declaration.to_owned(),
-                content: args.clone(),
-            };
+            let record = Record::tool(name, declaration, &args);
             act.leave(&self.runtime, record)?;
         }
         let cancel = CancellationToken::new();
@@ -444,7 +446,7 @@ impl World for Real {
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
         if !read_only && let Some(act) = &self.act {
-            act.came(&self.runtime, &answer);
+            act.came(&self.runtime, acting::of_tool(&answer));
         }
         // Its error says what it read as well as its answer does.
         self.private_elsewhere = true;

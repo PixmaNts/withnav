@@ -331,6 +331,9 @@ pub struct SendAsk {
     pub target: String,
     /// Everything that leaves.
     pub fields: Vec<SendField>,
+    /// For a request of the extension's own, what `target` and `fields` do not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<SendRequest>,
     /// His answer to the question before could not serve: nothing left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
@@ -343,6 +346,20 @@ pub struct SendField {
     /// The value is not a text: it is written as JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub data: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendRequest {
+    /// The declared method and address a standing word would cover.
+    pub covers: String,
+    /// The headers that carry a secret of his; never its value.
+    pub secrets: Vec<SendSecret>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendSecret {
+    pub header: String,
+    pub secret: String,
 }
 
 /// A button that sends without asking, by the owner's word.

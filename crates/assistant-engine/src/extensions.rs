@@ -90,8 +90,9 @@ pub struct NewAction {
     /// The name of the press, and the digest of what was pressed.
     pub call: String,
     pub what: String,
-    /// Where it goes, and how that was declared.
+    /// Where it goes, what the owner's standing word covers of that, and how it was declared.
     pub target: String,
+    pub covers: String,
     pub declaration: String,
     /// Everything that is about to leave, as JSON.
     pub content: String,
@@ -119,6 +120,8 @@ pub enum ActionState {
     Done,
     /// The other side answered that it failed, after receiving it.
     Error,
+    /// It answered by sending elsewhere, which is not followed: nothing says it was done.
+    Moved,
 }
 
 /// What a press is known to have sent.

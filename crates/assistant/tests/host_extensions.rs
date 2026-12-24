@@ -13,6 +13,8 @@ use withnav_harness::permission::store::PermissionStore;
 
 #[path = "support/personas.rs"]
 mod support;
+#[path = "support/vault.rs"]
+mod vault;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
@@ -68,6 +70,7 @@ impl Home {
         let off = json!({"authentication": "off-anyone-can-take-control"});
         std::fs::write(config.join("bosco.json"), off.to_string()).unwrap();
         let home = Self { root };
+        vault::write_key(&home.root.path().join("vault-key/key"), 7);
         for (name, text) in [
             ("extension.toml", TOML),
             ("main.py", PROGRAM),
@@ -105,6 +108,11 @@ impl Home {
             .env_remove(assistant::vault::CREDENTIALS_ENV)
             .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
             .env("BOSCO_TOKEN", "0123456789abcdef0123456789abcdef");
+        // The key of this home's own vault, never a real one.
+        command.env(
+            assistant::vault::KEY_FILE_ENV,
+            self.root.path().join("vault-key/key"),
+        );
         command
     }
 
@@ -1381,3 +1389,6 @@ mod files;
 
 #[path = "host_extension_acting/mod.rs"]
 mod acting;
+
+#[path = "host_extension_send/mod.rs"]
+mod sending;

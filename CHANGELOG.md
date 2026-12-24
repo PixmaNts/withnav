@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: an extension may send a request of its own from a button, to an address its card names
+  (`[reach] act`). The same question shows the method, the whole address, the content and which secret
+  goes; one request per press, never sent again, no redirection followed.
+
 - Bosco: a button of an extension that acts outside now shows exactly what it is about to send and waits for
   « Envoyer ». « Ne plus demander », off by default, lets that button send without asking until the extension
   or the tool changes; Administration › Droits lists these and takes them back.

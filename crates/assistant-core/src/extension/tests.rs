@@ -70,9 +70,13 @@ fn what_does_not_exist_yet_is_refused_in_plain_words() {
     assert!(!said.contains("is not known"), "{said}");
     let act = TOML.replace(
         "[reach]\n",
-        "[reach]\nact = [\"POST https://api.example.org/off\"]\n",
+        "[reach]\nact = [\"GET https://api.example.org/off\"]\n",
     );
-    assert!(faults(&act).contains("it only reads"), "{}", faults(&act));
+    assert!(
+        faults(&act).contains("act holds requests"),
+        "{}",
+        faults(&act)
+    );
     let mut with_page = files(TOML);
     with_page.insert("page.html".to_owned(), "<p>".to_owned());
     let said = super::read("garden", &with_page).unwrap_err().join("\n");
@@ -95,7 +99,7 @@ fn every_fault_is_told_at_once() {
         "without a path",
         "server__tool",
         "must name a secret",
-        "this origin is not in fetch",
+        "this origin is not in fetch nor in act",
         "place is \"bar\"",
         "is not a delay",
         "\"description\" is missing",
@@ -608,4 +612,39 @@ fn handing_files_is_declared_and_said() {
     }));
     let faults = super::read("docs", &manifest("a__other")).unwrap_err();
     assert!(faults[0].contains("is not in read"), "{faults:?}");
+}
+
+// Given a version in service and one that adds a request it may send
+// When their rights are compared, and a header that would change the address shown is asked for
+// Then the request is a right more, and the header is refused
+#[test]
+fn a_request_to_send_is_a_right_more() {
+    let act = TOML.replace(
+        "[reach]\n",
+        "[reach]\nact = [\"POST https://api.example.org/items/*/close\"]\n",
+    );
+    let rights = |text: &str| {
+        let manifest = super::read("garden", &files(text)).unwrap();
+        super::rights(&manifest, &Tools::new())
+    };
+    let added: Vec<String> = rights(&act)
+        .into_iter()
+        .filter(|right| !rights(TOML).contains(right))
+        .collect();
+    assert_eq!(
+        added,
+        ["envoyer des données à api.example.org/items/*/close (POST)"]
+    );
+    for name in [
+        "Host",
+        "content-length",
+        "Content-Type",
+        "Transfer-Encoding",
+    ] {
+        let header = format!(
+            "{act}\n[reach.headers.\"https://api.example.org\"]\n{name} = \"{{secret:x}}\"\n"
+        );
+        let said = faults(&header);
+        assert!(said.contains("Bosco writes itself"), "{name}: {said}");
+    }
 }

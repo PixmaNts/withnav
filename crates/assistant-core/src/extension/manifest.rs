@@ -3,6 +3,7 @@
 
 use toml::{Table, Value};
 
+use super::act::Sends;
 use super::input::{Input, Kind};
 use super::meeting::{self, Form, MAX_MEETINGS, Meeting, ModelStep};
 
@@ -21,6 +22,16 @@ pub struct Manifest {
     pub color: Option<String>,
 }
 
+/// The headers of a request that say where it goes and what its body is.
+const WRITTEN: [&str; 6] = [
+    "host",
+    "content-length",
+    "content-type",
+    "content-encoding",
+    "transfer-encoding",
+    "connection",
+];
+
 /// Everything outside its own data that the program may ask Bosco for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reach {
@@ -31,6 +42,8 @@ pub struct Reach {
     /// The tools of `read` that receive the files the owner gives.
     pub files: Vec<String>,
     pub headers: Vec<Header>,
+    /// The requests `send` may make, by a button alone.
+    pub act: Vec<Sends>,
 }
 
 /// A header Bosco adds to the requests of one origin, its secret inside. No program, page or model
@@ -106,6 +119,11 @@ pub fn within(origins: &[String], url: &str) -> bool {
 impl Reach {
     pub fn covers(&self, url: &str) -> bool {
         within(&self.fetch, url)
+    }
+
+    /// The declaration this request falls under.
+    pub fn sends(&self, method: &str, url: &str) -> Option<&Sends> {
+        self.act.iter().find(|sends| sends.covers(method, url))
     }
 
     pub fn web(&self) -> impl Iterator<Item = &str> {
@@ -573,19 +591,11 @@ impl Faults {
     }
 
     fn reach(&mut self, table: &Table) -> Reach {
-        if table.contains_key("act") {
-            self.say("[reach]: act: an extension cannot send, order or change anything outside yet; it only reads. Tell the owner, and leave that button out");
-        }
-        let known: Table = table
-            .iter()
-            .filter(|(key, _)| *key != "act")
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
         self.keys(
             "[reach]",
-            &known,
+            table,
             &[],
-            &["fetch", "read", "headers", "files"],
+            &["fetch", "read", "headers", "files", "act"],
         );
         let fetch = self.strings("[reach]", table, "fetch");
         for asked in &fetch {
@@ -617,12 +627,21 @@ impl Faults {
                 "[reach]: files names the tools of read that receive his files; \"{tool}\" is not in read"
             ));
         }
+        let mut act = Vec::new();
+        for asked in self.strings("[reach]", table, "act") {
+            match Sends::read(&asked) {
+                Some(sends) => act.push(sends),
+                None => self.say(format!(
+                    "[reach]: act holds requests such as \"POST https://api.example.org/items/*/close\": POST, PUT, PATCH or DELETE, then the address up to its path, in lowercase, without a query; * stands for one whole segment, never in the host. Not \"{asked}\""
+                )),
+            }
+        }
         let mut headers = Vec::new();
         let written = table.get("headers").and_then(Value::as_table);
         for (asked, names) in written.into_iter().flatten() {
-            if !fetch.contains(asked) {
+            if !fetch.contains(asked) && !act.iter().any(|a| origin(&a.url) == Some(asked)) {
                 self.say(format!(
-                    "[reach.headers.\"{asked}\"]: this origin is not in fetch"
+                    "[reach.headers.\"{asked}\"]: this origin is not in fetch nor in act"
                 ));
             }
             if asked.contains('*') {
@@ -630,7 +649,14 @@ impl Faults {
                     "[reach.headers.\"{asked}\"]: a secret goes to one named host, not to every host under a name"
                 ));
             }
+            let sent_to = act.iter().any(|a| origin(&a.url) == Some(asked));
             for (name, value) in names.as_table().into_iter().flatten() {
+                // One of these would name another host, or another body, than the owner reads.
+                if sent_to && WRITTEN.iter().any(|w| name.eq_ignore_ascii_case(w)) {
+                    self.say(format!(
+                        "[reach.headers.\"{asked}\"]: Bosco writes itself {name} on what it sends; leave it out"
+                    ));
+                }
                 let read = value.as_str().and_then(|text| {
                     let (before, rest) = text.split_once("{secret:")?;
                     let (secret, after) = rest.split_once('}')?;
@@ -655,6 +681,7 @@ impl Faults {
             read,
             files,
             headers,
+            act,
         }
     }
 }

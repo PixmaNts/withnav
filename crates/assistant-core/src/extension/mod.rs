@@ -5,6 +5,7 @@
 //! The format is `api = 1` and only grows: a version approved today must still be read by a later
 //! Bosco, because its owner has data in it.
 
+mod act;
 mod input;
 pub mod look;
 mod manifest;
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use act::Sends;
 pub use input::{Input, Kind, arguments};
 pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
 pub use meeting::{Form, MAX_MEETINGS, Meeting, ModelStep, When};

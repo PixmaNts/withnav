@@ -91,12 +91,12 @@ const text = (pane: HTMLElement) => root(pane).textContent ?? ""
 const area = (pane: HTMLElement) => root(pane).querySelector("textarea")!
 const type = (pane: HTMLElement, value: string) => act(async () => { fireEvent.change(area(pane), { target: { value } }) })
 /** Picks a conversation in the side chat's own list, opened from its header when it has no column. */
-async function pickRight(title: string) {
+async function pickRight(title: string, role: "link" | "button" = "link") {
   const pane = right()
   fireEvent.click(within(pane).getByRole("button", { name: "Conversations" }))
   // Found by its element: jsdom takes the sheet still sliding in for hidden.
   const list = await waitFor(() => { const el = document.querySelector<HTMLElement>(".cn-sheet-content"); expect(el).toBeTruthy(); return el! })
-  fireEvent.click(within(list).getByRole("link", { name: new RegExp(title), hidden: true }))
+  fireEvent.click(within(list).getByRole(role, { name: new RegExp(title), hidden: true }))
   await settle()
 }
 
@@ -422,6 +422,18 @@ describe("two new conversations at once", () => {
     await both()
     await type(left(), "private")
     expect(area(right()).value).toBe("")
+  })
+
+  it("finds each its own draft again after a saved conversation in both", async () => {
+    await both()
+    await type(left(), "one")
+    await type(right(), "two")
+    await go("conversation/coordinator/c1")
+    await pickRight("Fil c2")
+    await pickRight("^Nouvelle conversation", "button")
+    expect(area(right()).value).toBe("two")
+    await go("conversation/coordinator")
+    expect([area(left()).value, area(right()).value]).toEqual(["one", "two"])
   })
 
   it("sends each its own text when both are sent at the same moment", async () => {

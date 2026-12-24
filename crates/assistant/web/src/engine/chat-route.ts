@@ -62,6 +62,8 @@ export type Slot = 0 | 1
 type State = { page: Thread; side: Thread | null; pageSlot: Slot; auto: boolean; visits: number }
 
 let state: State | null = null
+/** The unsaved conversation each chat last held, by persona: it comes back to it from a saved one. */
+const lastFresh = new Map<string, number>()
 /** Whether a chat is kept beside: only then must the two differ. */
 let beside = false
 /** The conversations opened, the last one first. */
@@ -91,18 +93,20 @@ const elsewhere = (t: Thread): Thread => used.find((u) => !held(u, t)) ?? { pers
 const swapped = (slot: Slot): Slot => (slot === 0 ? 1 : 0)
 /**
  * Each unsaved conversation in one of the two chats gets its identity: the one it came with, else the one its place
- * held, else the first the other chat does not hold.
+ * held, now or before a saved conversation, else the first the other chat does not hold.
  */
 function named(next: State, before?: State): State {
-  const identify = (t: Thread, was: Thread | null | undefined, other: Thread | null): Thread => {
+  const identify = (t: Thread, was: Thread | null | undefined, other: Thread | null, slot: Slot): Thread => {
     if (t.id !== null) return t
     const taken = other?.id === null && other.persona === t.persona ? other.fresh : undefined
-    const kept = t.fresh ?? (was?.id === null && was.persona === t.persona ? was.fresh : undefined)
+    const place = `${slot}:${t.persona}`
+    const kept = t.fresh ?? (was?.id === null && was.persona === t.persona ? was.fresh : lastFresh.get(place))
     const fresh = kept !== undefined && kept !== taken ? kept : taken === 0 ? 1 : 0
+    lastFresh.set(place, fresh)
     return fresh === t.fresh ? t : { ...t, fresh }
   }
-  const page = identify(next.page, before?.page, next.side)
-  return { ...next, page, side: next.side && identify(next.side, before?.side, page) }
+  const page = identify(next.page, before?.page, next.side, next.pageSlot)
+  return { ...next, page, side: next.side && identify(next.side, before?.side, page, swapped(next.pageSlot)) }
 }
 /** The slot of the chat beside: the page's own until it has a conversation of its own. */
 export const besideSlot = (s: { side: Thread | null; pageSlot: Slot }): Slot => (s.side ? swapped(s.pageSlot) : s.pageSlot)

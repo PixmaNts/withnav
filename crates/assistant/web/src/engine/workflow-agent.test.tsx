@@ -2,8 +2,8 @@
 import { createRef } from "react"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, agentAsks, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
-import { CardView } from "./cards"
+import { activatable, agentAsk, agentAsks, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { AgentAskFacts, CardView } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, takenBranch, type WorkflowGraph } from "./workflow-graph"
 
@@ -81,7 +81,7 @@ describe("a change card with persona steps", () => {
     ["an unknown tool", { ...classify, agent: { ...classify.agent, tools: ["curl"] } }],
     ["a tool listed twice", { ...classify, agent: { ...classify.agent, tools: ["read", "read"] } }],
     ["no turn allowed", { ...classify, agent: { ...classify.agent, max_turns: 0 } }],
-    ["more than twenty turns", { ...classify, agent: { ...classify.agent, max_turns: 21 } }],
+    ["more than forty turns", { ...classify, agent: { ...classify.agent, max_turns: 41 } }],
     ["a result that is not an object schema", { ...classify, agent: { ...classify.agent, result: { type: "string" } } }],
     ["a blank goal", { ...classify, agent: { ...classify.agent, goal: "  " } }],
     ["no output ceiling", { ...classify, agent: { ...classify.agent, max_output_tokens: undefined } }],
@@ -184,5 +184,31 @@ describe("a persona step on the canvas and in a run", () => {
     expect(nodeRunStatus(graph.nodes[1], runTrace(graph, workflow, away), away)).toBe("Aucune réponse enregistrée : le persona n’a pas pu être joint")
     const late = runOf("timed_out", [])
     expect(nodeRunStatus(graph.nodes[1], runTrace(graph, workflow, late), late)).toBe("Aucune réponse enregistrée : délai dépassé")
+  })
+})
+
+describe("an agent step with tools of an MCP server", () => {
+  it("names each as tool (server), and says it may act outside unless it only reads", () => {
+    const step = { id: "think", agent: { goal: "Research.", arguments: {}, tools: ["mcp:searxng/search", "mcp:contextd/memory_search"], max_turns: 40, max_output_tokens: 16000, timeout_s: 1800 } }
+    const ask = agentAsk(step)!
+    expect(ask.maxTurns).toBe(40)
+    render(<AgentAskFacts ask={ask} reading={["mcp:contextd/memory_search"]} />)
+    const [outside, reads] = [...document.querySelectorAll("[data-agent-tool]")].map((tool) => tool.textContent)
+    expect(outside).toBe("search (searxng) · peut agir à l’extérieur")
+    expect(reads).toBe("memory_search (contextd)")
+  })
+})
+
+describe("a step whose result may be asked again", () => {
+  it("says so on each such step, and not on one without a result", () => {
+    const agent = { goal: "g", arguments: {}, tools: ["fetch"], max_turns: 8, max_output_tokens: 10, timeout_s: 5 }
+    const typed = { id: "typed", agent: { ...agent, result: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] } } }
+    const free = { id: "free", agent: { ...agent, tools: [], max_turns: 1 } }
+    render(<CardView card={cardOf({ ...definition, steps: [typed, free] })} onAnswer={async () => {}} />)
+    const said = "redemandée deux fois au plus"
+    expect(document.querySelector('[data-agent-step="typed"]')!.textContent).toContain(said)
+    expect(document.querySelector('[data-agent-step="free"]')!.textContent).not.toContain(said)
+    expect(document.querySelector('[data-section="card-agent-steps"]')!.textContent).not.toContain("deux de plus")
+    expect(document.body.textContent!.split(said).length - 1).toBeGreaterThanOrEqual(2)
   })
 })

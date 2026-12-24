@@ -27,8 +27,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use assistant_core::definitions::validator::AGENT_MCP_TOOL_PREFIX;
 use assistant_engine::ports::agents::{AgentCallObserver, AgentCallOutcome, BoundedAgentRequest};
 use assistant_engine::{AutoTaskLimits, Engine, PersonaAutoTaskLimits};
 use withnav_harness::agent::actor::AgentActor;
@@ -53,9 +55,23 @@ use crate::personas::{Persona, Roster};
 /// source; the channel itself is recorded on the stored message, not in the session.
 const OWNER_SOURCE: &str = "user:http";
 
-struct WorkflowObserver<'a>(&'a dyn AgentCallObserver);
+/// Records a step's calls. The flag is raised by a tool of the step whose call may have been done
+/// with no usable answer; the calls of a turn run one after the other.
+struct WorkflowObserver<'a>(&'a dyn AgentCallObserver, &'a AtomicBool);
 
 impl BoundedCallObserver for WorkflowObserver<'_> {
+    fn may_ask(&self) -> CallRecord<'_> {
+        self.0.may_ask()
+    }
+
+    fn answer_retries(&self) -> usize {
+        self.0.answer_retries()
+    }
+
+    fn answer_fault(&self, answer: &str) -> Option<String> {
+        self.0.answer_fault(answer)
+    }
+
     fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a> {
         self.0.dispatched(id, tool)
     }
@@ -65,6 +81,7 @@ impl BoundedCallObserver for WorkflowObserver<'_> {
             id,
             tool,
             match status {
+                _ if self.1.swap(false, Ordering::SeqCst) => AgentCallOutcome::Unknown,
                 ToolStatus::Ok => AgentCallOutcome::Ok,
                 ToolStatus::Error => AgentCallOutcome::Error,
                 ToolStatus::Denied => AgentCallOutcome::Denied,
@@ -780,6 +797,7 @@ impl PersonaHost {
         let files = self.core.files(persona).ok_or(OneShotError::Unprepared)?;
         let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
         Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
+        let unknown = Arc::new(AtomicBool::new(false));
         let run = async {
             let mut tools = crate::workflow_tools::bounded_tools(
                 &self.core.engine,
@@ -790,6 +808,23 @@ impl PersonaHost {
             )
             .await
             .map_err(|_| OneShotError::Unprepared)?;
+            for (server, name) in request
+                .tools
+                .iter()
+                .filter_map(|tool| tool.strip_prefix(AGENT_MCP_TOOL_PREFIX)?.split_once('/'))
+            {
+                tools.push(
+                    crate::persona_tools::agent_step_mcp(
+                        &self.core,
+                        persona,
+                        &request.run_id,
+                        server,
+                        name,
+                        &unknown,
+                    )
+                    .await,
+                );
+            }
             if request.tools.iter().any(|tool| tool == "fetch") {
                 // Takes the place of the harness's own, which trusts a decision nobody made here.
                 tools.push(crate::persona_tools::agent_step_fetch(
@@ -803,7 +838,7 @@ impl PersonaHost {
                 // process's environment.
                 tools.push(persona_bash());
             }
-            let observer = WorkflowObserver(request.observer.as_ref());
+            let observer = WorkflowObserver(request.observer.as_ref(), &unknown);
             service
                 .bounded_turn(
                     BoundedTurn {

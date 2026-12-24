@@ -331,6 +331,7 @@ impl ProbeFailure {
             ProviderError::Api { status: 0, .. } => ("timeout", None),
             ProviderError::Api { status, .. } => ("status", Some(*status)),
             ProviderError::MalformedResponse(_) => ("not_a_list", None),
+            ProviderError::TooLarge(_) => ("too_large", None),
             ProviderError::Http(error) if error.is_timeout() => ("timeout", None),
             _ => ("unreachable", None),
         };

@@ -634,3 +634,54 @@ describe("a request of the extension’s own", () => {
     expect(said).toContain("Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres.")
   })
 })
+
+describe("a page a workflow writes in", () => {
+  it("is read again, without a reload, when the list says something was written", async () => {
+    let written = 1, views = 0
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, written }] } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    expect(await screen.findByText("lecture 2")).toBeTruthy()
+  })
+})
+
+describe("a view that reaches outside, once a workflow wrote", () => {
+  it("is not read by itself: it says there is new data and waits for his press", async () => {
+    let written = 1, views = 0
+    const items = () => [{ ...BUDGET, written, views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
+    answers["/api/v1/extensions"] = () => ({ body: { items: items() } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    expect(views).toBe(1)
+    expect(screen.getByText("Nouvelles données")).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Actualiser" })) })
+    expect(views).toBe(2)
+    expect(screen.queryByText("Nouvelles données")).toBeNull()
+  })
+})
+
+describe("a view that waits for his press", () => {
+  it("is not read by a rendez-vous that ends, nor by a change of version", async () => {
+    let written = 1, version = 1, last_at = "2026-12-24T07:30:00Z", views = 0
+    const items = () => [{ ...BUDGET, written, version, meetings: [{ name: "digest", title: "Veille", when: "07:30", paused: false, running: false, waiting: 0, last_at }], views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
+    answers["/api/v1/extensions"] = () => ({ body: { items: items() } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    last_at = "2026-12-24T08:30:00Z"
+    await act(async () => { await refreshExtensions() })
+    version = 2
+    await act(async () => { await refreshExtensions() })
+    expect(views).toBe(1)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Actualiser" })) })
+    expect(views).toBe(2)
+  })
+})

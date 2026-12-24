@@ -100,7 +100,7 @@ Si Authelia n’a encore aucun client, il lui faut d’abord une clé et un `hma
 ### Le régler dans Bosco
 
 1. Dans « Connexion », saisissez l’adresse d’Authelia, par exemple `https://auth.exemple.fr`, sans barre à la fin. Cliquez sur « Vérifier ».
-2. Saisissez l’identifiant du client, `bosco`, et le « Random Password ». Il va dans le [coffre des secrets](first-start.md) et n’est plus jamais affiché.
+2. Saisissez l’identifiant du client, `bosco`, et le « Random Password ». Il va dans le [coffre des secrets](first-start.md) et n’est plus jamais affiché. Collez-le seul, sans espace : si votre terminal l’a affiché suivi d’un `%`, ce signe n’en fait pas partie.
 3. Donnez un nom pour le bouton, par exemple « Authelia », puis cliquez sur « Enregistrer ».
 4. Cliquez sur « Lier mon identité ». Connectez-vous chez Authelia et acceptez.
 
@@ -129,7 +129,7 @@ L’adresse du fournisseur est celle qu’il appelle « issuer ». Elle a souv
 | « Le fournisseur ne répond pas » | Entrez avec un lien ou le mot de passe. Vérifiez que la machine de Bosco joint cette adresse. S’il vient de s’arrêter, vous pouvez voir la page d’erreur du navigateur à la place. |
 | « ne reconnaît pas le certificat » | Ajoutez votre autorité de certification à celles du système de cette machine. |
 | « se présente sous une autre adresse » | Recopiez l’adresse donnée dans le détail, barre finale comprise. |
-| « ne reconnaît pas Bosco » | L’identifiant ou le secret diffère. Bosco prend le secret en clair, Authelia son empreinte. |
+| « ne reconnaît pas Bosco » | L’identifiant ou le secret diffère. Bosco prend le secret en clair, Authelia son empreinte. Vérifiez aussi qu’aucun `%` n’a été copié à la fin : zsh en affiche un après un texte sans retour à la ligne. Collez de nouveau le secret, enregistrez, puis recommencez. |
 | « Cette identité n’est pas celle liée » | Déconnectez-vous chez le fournisseur, puis recommencez avec votre compte. |
 | « En panne » dans « Connexion » | Le secret ne peut pas être lu dans le coffre : la page dit pourquoi. |
 

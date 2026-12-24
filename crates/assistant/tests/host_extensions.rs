@@ -728,7 +728,10 @@ impl Talk {
     /// The Coordinator calls `tool`; what the call answered.
     async fn call(&mut self, tool: &str, args: Value) -> String {
         let events = self.send(&format!("call {tool} {args}")).await;
-        of(&events, "tool.post_call")[0].to_string()
+        of(&events, "tool.post_call")
+            .first()
+            .unwrap_or_else(|| panic!("{events:?}"))
+            .to_string()
     }
 
     /// [`Talk::call`] of `extension_allow`, which the owner accepts once.
@@ -1388,3 +1391,9 @@ mod acting;
 
 #[path = "host_extension_send/mod.rs"]
 mod sending;
+
+#[path = "host_extension_workflow/mod.rs"]
+mod workflows;
+
+#[path = "host_extension_research/mod.rs"]
+mod research;

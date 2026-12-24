@@ -1,5 +1,6 @@
 //! What the pages of the bar call new, for their badges.
 
+use assistant_core::extension::PROGRAM;
 use std::collections::{BTreeMap, BTreeSet};
 
 use assistant_api::apps::AppsSeen;
@@ -72,7 +73,15 @@ impl Extensions {
         if had["news"] != true {
             return None;
         }
-        let calls = Data::existing(&self.data(id)).ok()?.calls();
+        let data = Data::existing(&self.data(id)).ok()?;
+        let source = version.files.get(PROGRAM).map_or("", String::as_str);
+        // What a workflow wrote is not sent outside by the bar: it waits for the owner.
+        if super::reads::held(&version.manifest, source, name)
+            && had["workflows"] != json!(data.written_by_workflows())
+        {
+            return serde_json::from_value(had["new"].clone()).ok()?;
+        }
+        let calls = data.calls();
         let same = had["stamp"] == json!([version.version, calls]);
         let age = self.engine.current_time_ms() / 1000 - had["read"].as_i64().unwrap_or_default();
         let recent = |within: i64| (0..within).contains(&age);

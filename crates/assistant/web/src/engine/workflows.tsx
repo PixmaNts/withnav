@@ -9,10 +9,11 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
-import { EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, reasonOf, type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
+import { EngineError, INVOICE_KIND, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
-import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
+import { RunNow } from "./run-now"
+import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, EXTENSION_LIMITS, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
 import { loopLimits } from "./loop-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { RunCancel, RunEnd } from "./run-cancel"
@@ -477,6 +478,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               {w.cron && <CronStatus workflow={w} show={showRun} />}
               {w.owner_done && <OwnerDoneStatus workflow={w} show={showRun} />}
             </>}
+            {w.problem && <p role="alert" data-workflow-problem className="m-0 text-meta font-medium text-destructive [overflow-wrap:anywhere]">Ne fonctionne pas tant qu’il n’est pas revu. {w.problem}</p>}
             {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
           </div>
           <ChangeLink id={w.id} />
@@ -543,13 +545,14 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               : detail.status === "loading" ? "Lecture de l’exécution…"
                 : !run ? "Le moteur n’a plus cette exécution."
                   : <>{!trace && <>Ce chemin ne peut pas être affiché sur le canevas de la version active. </>}
-                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}${s.failure ? ` · Échec : ${stepFailureWords(s.failure)}` : ""}${s.nothing_found ? " · rien trouvé, question non posée" : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
+                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}${s.failure ? ` · Échec : ${stepFailureWords(s.failure)}${failureDetail(s.failure, run.failure_cause)}` : ""}${s.nothing_found ? " · rien trouvé, question non posée" : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
           </div>}
         </div>
       </article>
       <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
         <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
           clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} onRunChanged={runChanged} onSignedOut={onSignedOut} />
+        {w.state === "enabled" && (w.cron || w.clock) && <RunNow id={w.id} onStarted={(run) => { showRun(run); refresh() }} onSignedOut={onSignedOut} />}
         {!retired && <WorkflowPause workflow={w} onSignedOut={onSignedOut} sourceKey={sourceKey} />}
         <WorkflowRetire id={w.id} retired={retired} onChanged={onChanged} onSignedOut={onSignedOut} />
         {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
@@ -694,7 +697,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
               : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
                 <McpCallFacts call={call} />
-                <p className="m-0 text-muted-foreground">{TOOL_LIMITS}</p>
+                <p className="m-0 text-muted-foreground">{extensionOf(call.server) ? EXTENSION_LIMITS : TOOL_LIMITS}</p>
               </div>
               : node.kind === "if" && typeof step?.if === "string" ? <>
                 <Facts rows={[["Condition", <code className="font-mono">{step.if}</code>]]} />
@@ -836,7 +839,7 @@ function RunRow({ run, workflow, onSignedOut, onRunChanged, show }: { run: RunIt
         {run.cancel_requested && <Pill tone="warn">arrêt demandé</Pill>}
         {run.stalled && <Pill tone="warn">n'avance plus</Pill>}
         <ErasedPill run={run} />
-        <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateFr(run.occurred_at)}</>}</span>
+        <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.by_hand ? "lancée à la main" : run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateFr(run.occurred_at)}</>}</span>
         {run.definition_version !== undefined && <span className="font-mono text-[11px] text-muted-foreground">v{run.definition_version}</span>}
       </button>
       {open && (
@@ -877,7 +880,7 @@ function Run({ run, workflow, onChanged, onSignedOut }: { run: RunDetail; workfl
              return <li key={`${s.node_id}-${s.iteration}-${index}`} data-path-node={s.node_id} data-iteration={s.iteration}><code className="font-mono">{s.node_id}</code>{(repeated || s.iteration > 0) && <> (itération {s.iteration + 1})</>}
               {taken && <span data-branch-taken={taken}> · {branchWords("if", taken)}</span>}
                {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
-               {s.failure && <span className="text-destructive"> · Échec : {stepFailureWords(s.failure)}</span>}
+               {s.failure && <span className="text-destructive"> · Échec : {stepFailureWords(s.failure)}{failureDetail(s.failure, run.failure_cause)}</span>}
               {s.nothing_found && <span> · Rien trouvé : la question n’a pas été posée.</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
           })}

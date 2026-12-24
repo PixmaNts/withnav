@@ -323,6 +323,7 @@ version = "0.1.0"
 dependencies = [
  "assistant-api",
  "assistant-core",
+ "futures-util",
  "getrandom 0.2.17",
  "hmac 0.13.0",
  "nix 0.32.0",
@@ -6584,7 +6585,7 @@ dependencies = [
 
 [[package]]
 name = "withnav"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -6689,7 +6690,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-harness"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6769,7 +6770,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-session-http"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "axum",
  "futures",

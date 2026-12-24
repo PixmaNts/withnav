@@ -1,6 +1,6 @@
 # Install Bosco
 
-At the end of this page, Bosco runs all the time on your machine. The commands below are for version 0.13.0 on `x86_64`. On `aarch64`, replace this word in the file names.
+At the end of this page, Bosco runs all the time on your machine. The commands below are for version 0.13.1 on `x86_64`. On `aarch64`, replace this word in the file names.
 
 Everything lives in one folder, `~/bosco-home`. All the commands in this guide name it with `--home`. **Never forget this option**: without it, the program looks for its data elsewhere and does not find it.
 
@@ -10,8 +10,8 @@ Take the archive whose name starts with `bosco-`, and its signature, from the [r
 
 ```sh
 cd ~
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.13.0/bosco-0.13.0-x86_64-unknown-linux-musl.tar.gz
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.13.0/bosco-0.13.0-x86_64-unknown-linux-musl.tar.gz.minisig
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.13.1/bosco-0.13.1-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.13.1/bosco-0.13.1-x86_64-unknown-linux-musl.tar.gz.minisig
 ```
 
 ## 2. Check the signature
@@ -19,7 +19,7 @@ curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.13.0/bosco-0.1
 Install `minisign` with your system’s package manager, then:
 
 ```sh
-minisign -Vm bosco-0.13.0-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+minisign -Vm bosco-0.13.1-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
 ```
 
 If the check fails, do not install this archive.
@@ -28,9 +28,9 @@ If the check fails, do not install this archive.
 
 ```sh
 mkdir -m 700 ~/bosco-home
-mkdir -p ~/bosco-home/bin/0.13.0
-tar -xzf bosco-0.13.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/0.13.0 --strip-components=1
-ln -s 0.13.0 ~/bosco-home/bin/current
+mkdir -p ~/bosco-home/bin/0.13.1
+tar -xzf bosco-0.13.1-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/0.13.1 --strip-components=1
+ln -s 0.13.1 ~/bosco-home/bin/current
 ```
 
 The archive holds two programs, `bosco` and `bosco-n1-worker`. Keep them together. The `bin/current` link points to the version in use: an update changes it, and your commands stay the same.

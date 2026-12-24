@@ -84,6 +84,8 @@ export type AutoTasksStatus = {
 }
 /** The structural change a change card binds, rendered by the server from the stored version an approval activates. */
 export type CardChange = {
+  /** The MCP tools its steps list that are known to only read; the others may act outside. */
+  reading_tools?: string[]
   target_kind: string
   target_id: string
   version: number
@@ -212,6 +214,13 @@ export async function stopWebhook(generation: number): Promise<void> {
 }
 /** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
 export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null; reason?: string | null }
+
+/** Starts a scheduled workflow before its hour; `already` when an earlier press stands for this one. */
+export const startWorkflow = (id: string) => ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/run`, undefined,
+  (v) => (isObject(v) && typeof v.run_id === "string" ? { runId: v.run_id, already: v.already === true } : null))
+
+/** Why it was not started. */
+export const startRefusal = (code: string | null) => ({ paused: "Il est en pause.", persona_paused: "Son persona est en pause.", runs_per_day_reached: "Son plafond d’exécutions par jour est atteint.", not_in_service: "Il n’est pas en service." } as Record<string, string>)[code ?? ""] ?? "Le lancement n’a pas pu être confirmé."
 
 export async function getWorkflowRetirement(id: string): Promise<WorkflowRetirement> {
   const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
@@ -563,7 +572,7 @@ function change(v: unknown): CardChange | undefined {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
     affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", does: str(v.does), starts: str(v.starts), base_sentence: str(v.base_sentence), retired: v.retired === true, schedule: str(v.schedule), definition: v.definition,
-    base_definition: str(v.base_definition), test_report: testReport(v.test_report),
+    base_definition: str(v.base_definition), test_report: testReport(v.test_report), reading_tools: Array.isArray(v.reading_tools) ? v.reading_tools.filter((tool): tool is string => typeof tool === "string") : undefined,
   }
 }
 
@@ -739,10 +748,13 @@ export async function getCard(id: string): Promise<EngineCard | null> {
 }
 
 /** One MCP call a workflow's `tool` step makes: the exact server and tool, what it sends, the fields it keeps. */
-export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; result: [string, string][] }
+export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; result: [string, string][]; access?: "read" | "write" }
+
+/** The extension a step's `server` names, when it names one rather than an MCP server. */
+export const extensionOf = (server: string) => /^extension:([a-z0-9_-]+)$/.exec(server)?.[1]
 
 /** A server id never holds `/` (assistant-core definitions::rights), so the first `/` after `mcp:` ends it. */
-const MCP_RIGHT = /^mcp:([a-z0-9_-]+)\/(.+)$/s
+const MCP_RIGHT = /^mcp:((?:extension:)?[a-z0-9_-]+)\/(.+)$/s
 const SERVER_ID = /^[a-z0-9_-]+$/
 
 /** One declared `tool` or `transform` result field, read from the JSON Schema subset the engine admits. */
@@ -854,7 +866,10 @@ const isExecuteRight = (right: string) => right.startsWith("execute:") && right.
 export function toolCall(step: unknown): McpCall | null {
   if (!isObject(step) || typeof step.id !== "string") return null
   const tool = step.tool
-  if (!isObject(tool) || typeof tool.server !== "string" || !SERVER_ID.test(tool.server) || typeof tool.name !== "string" || !tool.name) return null
+  if (!isObject(tool) || typeof tool.server !== "string" || typeof tool.name !== "string" || !tool.name) return null
+  // An extension's step says whether it reads or writes; an MCP one says nothing of it.
+  const extension = extensionOf(tool.server) !== undefined
+  if (extension ? tool.access !== "read" && tool.access !== "write" : tool.access !== undefined || !SERVER_ID.test(tool.server)) return null
   const args = tool.arguments ?? {}
   const result = tool.result
   if (!isObject(args) || !isObject(result) || Object.values(args).some((v) => typeof v !== "string")) return null
@@ -864,7 +879,7 @@ export function toolCall(step: unknown): McpCall | null {
     if (text === null) return null
     fields.push([name, text])
   }
-  return { step: step.id, server: tool.server, name: tool.name,
+  return { step: step.id, server: tool.server, name: tool.name, ...(extension ? { access: tool.access as "read" | "write" } : {}),
     arguments: Object.entries(args).map(([k, v]) => [k, v as string]),
     result: fields }
 }
@@ -915,14 +930,21 @@ export type AgentAsk = { step: string; goal: string; arguments: [string, string]
 const AGENT_NATIVE_TOOLS = new Set(["read", "grep", "glob", "fetch", "write", "edit", "bash"])
 const AGENT_OUTSIDE_NATIVE_TOOLS = new Set(["fetch", "write", "edit", "bash"])
 const AGENT_WORKFLOW_TOOL = /^workflow:[A-Za-z0-9_-]{1,200}$/
+const AGENT_MCP_TOOL = /^mcp:([a-z0-9_-]+)\/(.+)$/s
 const MAX_AGENT_TOOLS = 16
-const MAX_AGENT_TURNS = 20
+const MAX_AGENT_TURNS = 40
 
 /**
  * Whether a listed agent tool can act outside the run: the native tools that write, run commands or reach the
  * network, and every workflow tool, whose own steps decide what it touches.
  */
-export const agentToolActsOutside = (tool: string) => AGENT_OUTSIDE_NATIVE_TOOLS.has(tool) || tool.startsWith("workflow:")
+export const agentToolActsOutside = (tool: string) => AGENT_OUTSIDE_NATIVE_TOOLS.has(tool) || tool.startsWith("workflow:") || AGENT_MCP_TOOL.test(tool)
+
+/** A tool a step lists as the owner reads it: « tool (server) » for one of an MCP server. */
+export const agentToolWords = (tool: string) => {
+  const mcp = AGENT_MCP_TOOL.exec(tool)
+  return mcp ? `${mcp[2]} (${mcp[1]})` : tool
+}
 export type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
 export type TransformAsk = { step: string; program: string; arguments: [string, string][]; result: [string, string][]; limits: { cpu_ms: number; memory_bytes: number; output_bytes: number } }
 const TRANSFORM_NAME = /^[a-z_][a-z0-9_]{0,31}$/
@@ -967,6 +989,10 @@ export function transformAsks(definition: string): { asks: TransformAsk[] } | nu
   return { asks }
 }
 
+/** A run's failure cause may say after its code what did not fit. */
+export const causeCode = (cause: string | undefined) => cause?.split(": ")[0]
+export const failureDetail = (code: string | undefined, cause: string | undefined) => (code && cause?.startsWith(`${code}: `) ? ` : ${cause.slice(code.length + 2)}` : "")
+
 export function stepFailureWords(code: string | undefined) {
   if (code === "agent_turn_limit") return "Limite de tours atteinte sans réponse finale"
   if (code === "agent_output_limit") return "Limite de jetons de sortie atteinte"
@@ -984,7 +1010,7 @@ export function agentAsk(step: unknown): AgentAsk | null {
   const agent = step.agent
   if (!isObject(agent) || typeof agent.goal !== "string" || !agent.goal.trim() || !isObject(agent.arguments)
     || Object.values(agent.arguments).some((v) => typeof v !== "string") || !Array.isArray(agent.tools) || agent.tools.length > MAX_AGENT_TOOLS
-    || !agent.tools.every((tool): tool is string => typeof tool === "string" && (AGENT_NATIVE_TOOLS.has(tool) || AGENT_WORKFLOW_TOOL.test(tool)))
+    || !agent.tools.every((tool): tool is string => typeof tool === "string" && (AGENT_NATIVE_TOOLS.has(tool) || AGENT_WORKFLOW_TOOL.test(tool) || AGENT_MCP_TOOL.test(tool)))
     || new Set(agent.tools).size !== agent.tools.length
     || !Number.isSafeInteger(agent.max_turns) || (agent.max_turns as number) < 1 || (agent.max_turns as number) > MAX_AGENT_TURNS
     || !Number.isSafeInteger(agent.max_output_tokens) || (agent.max_output_tokens as number) < 1
@@ -1431,6 +1457,8 @@ export type GraphEdge = { from: string; to: string; label?: string }
 /** One set of a workflow's cross-run memory: its key count and last key added. */
 export type SeenSet = { set: string; count: number; last_key: string }
 export type WorkflowDetail = WorkflowItem & {
+  /** Why it cannot run as it is: an extension it calls no longer fits. */
+  problem?: string
   definition_hash?: string
   graph?: { nodes: GraphNode[]; edges: GraphEdge[] }
   outputs: { name: string; type: string }[]
@@ -1447,6 +1475,8 @@ export type RunItem = {
   finished_at?: string
   /** `cancelled_by_owner` from the moment the owner asks to cancel the run. */
   failure_cause?: string
+  /** The owner started it before its hour. */
+  by_hand?: boolean
   /** Asked to stop and not ended yet. */
   cancel_requested?: boolean
   stalled?: boolean
@@ -1506,7 +1536,7 @@ function workflowDetail(v: Record<string, unknown>): WorkflowDetail | null {
     nodes: objects(v.graph.nodes).map((n) => ({ id: str(n.id) ?? "", kind: str(n.kind) ?? "", label: str(n.label) ?? "" })),
     edges: objects(v.graph.edges).map((e) => ({ from: str(e.from) ?? "", to: str(e.to) ?? "", label: str(e.label) })),
   } : undefined
-  return { ...item, definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })),
+  return { ...item, problem: str(v.problem), definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })),
     seen: objects(v.seen).map((s) => ({ set: str(s.set) ?? "", count: num(s.count) ?? 0, last_key: str(s.last_key) ?? "" })) }
 }
 
@@ -1514,7 +1544,7 @@ function runItem(v: unknown): RunItem | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string") return null
   return {
     id: v.id, workflow_id: str(v.workflow_id) ?? "", definition_version: num(v.definition_version), state: v.state,
-    event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause),
+    event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause), by_hand: v.by_hand === true || undefined,
     cancel_requested: v.cancel_requested === true || undefined, stalled: v.stalled === true ? true : undefined, detail_erased_at: str(v.detail_erased_at),
   }
 }

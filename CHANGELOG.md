@@ -22,6 +22,24 @@ requests land in `develop`.
 - Bosco: « Redémarrer Bosco » for what still needs it (public address, trusted proxies): it says which turns are under way, waits or restarts anyway, and the page comes back.
 - Bosco: reading its own personas, models, MCP servers and missions no longer asks for a
   permission. A written `deny` still refuses it.
+- Bosco: a persona's step in a workflow can use the MCP tools you granted it, listed one by one (a web
+  search, your memory), for up to 40 turns and 30 minutes.
+
+- Bosco: a persona's workflow step that lists `fetch` reads any public web page once you approve its card,
+  without a rule for each site.
+- Bosco: a long workflow step no longer delays your other workflows, and a restart resumes interrupted
+  runs at once.
+
+- Bosco: « Lancer maintenant » starts a scheduled workflow before its hour, from its page or by asking the
+  Coordinator.
+- Bosco: a persona's research is no longer lost when words come before its answer or a field is missing: it is
+  read or asked again, and the run says what did not fit.
+- Bosco: the Coordinator can prepare a persona draft out of the box.
+
+- Bosco: a workflow can read and write in one of your extensions, by the actions the extension opens to
+  workflows, so that a persona can research on a schedule and an application keep and show the result. The
+  two cards say who reads and writes what; when a new version no longer fits, the workflow says so and does
+  not run blindly.
 
 - Bosco: an extension may send a request of its own from a button, to an address its card names
   (`[reach] act`). The same question shows the method, the whole address, the content and which secret
@@ -59,6 +77,13 @@ requests land in `develop`.
 - Bosco: a Nix build says its real version with `bosco --version` and on the Updates page, which says that
   NixOS updates it. It still never updates itself.
 - Bosco: a kept answer recomputed from Bosco's own reads names their fields in French.
+## [0.13.1] - 2026-12-24
+
+### Fixed
+
+- `nav` and Bosco: the model list of a server is read up to 16 MB instead of 2. A router with 2,678 models
+  answered 981 bytes too many, and the first run of Bosco then said that its address was wrong. A list
+  that is still too large is now said as such.
 
 ## [0.13.0] - 2026-12-24
 

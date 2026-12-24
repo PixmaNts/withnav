@@ -140,10 +140,16 @@ Bosco ne suit aucune redirection : il dit que l’adresse a répondu par une red
 
 Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se perd ou tarde trop, il affiche « Résultat inconnu » : la demande a peut-être été faite. Il ne la renvoie jamais de lui-même : vérifiez à l’arrivée avant d’appuyer de nouveau. Si la demande a abouti mais que la suite a échoué, il affiche « C’est fait », et dit que les données n’ont pas été mises à jour.
 
+## Ce qu’un persona prépare pour elle
+
+Pour un travail qui revient et qui demande du jugement (une veille, une sélection), Bosco réunit trois choses : un persona qui cherche et choisit, un workflow qui le lance à l’heure, et une extension qui garde et montre. Le workflow lit dans l’extension (ce qui a déjà été dit, les sources suivies) puis y écrit. Rien ne part vers l’extérieur par ces appels. Pour chercher, le persona se sert des outils MCP que vous lui avez accordés (une recherche web, sa mémoire) : le workflow les nomme un par un et sa carte les montre. Il peut aussi lire n’importe quelle page publique du web, si la carte le dit, et adapter ainsi ses sources. Une fois le workflow approuvé, « Lancer maintenant », sur sa page, l’essaie sans attendre l’heure ; la prochaine échéance ne change pas. Retirer un de ces droits refuse l’appel suivant, sans arrêter l’exécution.
+
+L’extension doit ouvrir chaque action aux workflows, et vous devez approuver le workflow : sa carte dit quelle extension et quelle action, et s’il écrit. La page de l’extension dit quels workflows la lisent ou y écrivent. Si une nouvelle version de l’extension change une action, sa carte nomme les workflows qui ne fonctionneront plus ; ils ne sont pas lancés à l’aveugle et disent pourquoi. La page ouverte se relit d’elle-même quand un workflow a écrit.
+
 ## Ce qu’elle ne fait pas encore
 
 - Elle n’envoie rien toute seule : ni à l’affichage d’une page, ni à un rendez-vous, ni depuis une conversation. Seul un appui de votre part envoie, à une adresse nommée sur la carte ou avec un outil que vous avez permis.
-- Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
+- Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et aucun autre persona ne s’en sert en conversation.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessus).
 

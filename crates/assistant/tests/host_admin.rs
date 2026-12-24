@@ -617,10 +617,13 @@ async fn a_connection_that_needs_no_key_is_tested_without_one() {
 #[tokio::test]
 async fn a_failed_test_gives_its_reason_and_its_status() {
     let html = ResponseTemplate::new(200).set_body_string("<html>");
+    let huge = ResponseTemplate::new(200).set_body_string("x".repeat(16_100_000));
     for (answer, reason, status) in [
         (Some(ResponseTemplate::new(401)), "status", Some(401)),
         (Some(ResponseTemplate::new(404)), "status", Some(404)),
         (Some(html), "not_a_list", None),
+        // Said as « not a list », it sent the owner to check an address that was right.
+        (Some(huge), "too_large", None),
         (None, "unreachable", None),
     ] {
         let server = MockServer::start().await;

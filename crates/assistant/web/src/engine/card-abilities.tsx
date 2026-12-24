@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
-import { agentAsks, agentToolActsOutside, allSteps, callableContract, decisions, sourceCard, taskWaits, type AgentAsk, type CardChange } from "./api"
+import { extensionOf, agentAsks, agentToolActsOutside, agentToolWords, allSteps, callableContract, decisions, sourceCard, taskWaits, type AgentAsk, type CardChange } from "./api"
 import { typo, words } from "../display/values"
 import { loopTotals } from "./loop-words"
 import { nameOf } from "./persona-names"
@@ -33,7 +33,7 @@ function wait(schedule: ObjectValue): string {
 }
 
 const ceilings = (ask: AgentAsk) =>
-  `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s`
+  `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s${ask.result ? ", réponse redemandée deux fois au plus" : ""}`
 
 function abilities(change: CardChange): Ability[] {
   if (change.target_kind === "source") {
@@ -62,11 +62,14 @@ function abilities(change: CardChange): Ability[] {
     if (tool && typeof tool.native === "string") {
       if (tool.native === "fetch") add("fetch", BookOpenIcon, "Lit des pages web, aux seules adresses qu’une règle écrite autorise.")
       else add("files", BookOpenIcon, `Lit des fichiers du dossier de travail de ${persona}.`)
+    } else if (tool && extensionOf(String(tool.server))) {
+      const writes = tool.access === "write"
+      add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>{writes ? "Écrit dans" : "Lit dans"} l’extension <B>{extensionOf(String(tool.server))}</B> (action <B>{String(tool.name)}</B>).</>)
     } else if (tool) add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>Appelle l’outil <B>{String(tool.name)}</B> du serveur <B>{String(tool.server)}</B>, au nom de {persona}, si une règle écrite l’autorise.</>)
     const agent = asks.get(id)
     if (agent) {
-      const outside = agent.tools.filter(agentToolActsOutside)
-      if (agent.tools.length) add(`agent:${id}`, RobotIcon, <>Fait travailler {persona} avec {agent.tools.length > 1 ? "les outils" : "l’outil"} {agent.tools.join(", ")}{typo(" : ")}{ceilings(agent)}.{outside.length > 0 && <span className="text-destructive"> Avec {list(outside)}, il peut agir à l’extérieur.</span>}</>)
+      const outside = agent.tools.filter((tool) => agentToolActsOutside(tool) && !change.reading_tools?.includes(tool))
+      if (agent.tools.length) add(`agent:${id}`, RobotIcon, <>Fait travailler {persona} avec {agent.tools.length > 1 ? "les outils" : "l’outil"} {agent.tools.map(agentToolWords).join(", ")}{typo(" : ")}{ceilings(agent)}.{outside.length > 0 && <span className="text-destructive"> Avec {list(outside.map(agentToolWords))}, il peut agir à l’extérieur.</span>}</>)
       else add(`agent:${id}`, RobotIcon, `Demande une réponse à ${persona}, sans lui donner d’outil : ${ceilings(agent)}.`)
     }
     const decision = models.get(id)
@@ -96,7 +99,7 @@ function abilities(change: CardChange): Ability[] {
   if (waits?.resultRequests.length) add("telegram", LightningIcon, "Vous envoie le résultat sur Telegram.")
   const outputs = steps.flatMap((step) => Object.keys(objectValue(step.output) ?? {}))
   if (outputs.length) add("output", TextAlignLeftIcon, `Garde comme résultat : ${[...new Set(outputs)].join(", ")}.`)
-  if (steps.some((step) => typeof objectValue(step.tool)?.server === "string")) add("unknown", PlugIcon, "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.")
+  if (steps.some((step) => { const server = objectValue(step.tool)?.server; return typeof server === "string" && !extensionOf(server) })) add("unknown", PlugIcon, "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.")
   if (asks.size) add("replay", RobotIcon, "Une étape de persona interrompue avant d’enregistrer sa réponse peut être refaite, et facturée de nouveau.")
   if (asks.size || models.size) add("cost", GaugeIcon, "Ses appels à un modèle peuvent être facturés.")
   const acts = steps.some((step) => "tool" in step || "agent" in step || "decide" in step || "call" in step) || !!waits?.autoStarts.length

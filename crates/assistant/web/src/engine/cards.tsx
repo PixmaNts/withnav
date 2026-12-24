@@ -11,7 +11,7 @@ import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
 import { answeredWords, ChooseList, chosenWords, listOf } from "./cards-choose"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -123,10 +123,14 @@ function rightsFr(c: NonNullable<EngineCard["change"]>) {
 
 /** One MCP call as the card asks for it: the server and tool, what it sends and the fields the run keeps. */
 export function McpCallFacts({ call }: { call: McpCall }) {
+  const extension = extensionOf(call.server)
   return (
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
-      <dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
-      <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd>
+      {extension === undefined
+        ? <><dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
+          <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd></>
+        : <><dt className="text-muted-foreground">Extension</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{extension}</dd>
+          <dt className="text-muted-foreground">Action</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code> : {call.access === "write" ? "écrit dans ses données" : "lit ses données"}</dd></>}
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
       <dt className="text-muted-foreground">Envoie</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
@@ -155,6 +159,8 @@ export function TextCallFacts({ call }: { call: TextCall }) {
 export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
 
 /** Where a `fetch` may go when nobody can be asked, in a tool step as in an agent step. */
+export const AGENT_FETCH = "Cette étape peut lire n’importe quelle page du web, redirections comprises, sans règle par site. Une règle écrite qui refuse ou qui demande l’en empêche. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte."
+
 export const FETCH_RULES = "Chaque adresse lue, redirections comprises, doit être autorisée par une règle écrite. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte, sans caractère générique."
 
 /** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
@@ -189,6 +195,9 @@ function TextRequest({ card, part }: RequestProps) {
 
 /** What activating a workflow that calls MCP tools does and does not allow. */
 export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
+
+/** What activating a workflow that calls an extension does: the approval is the whole grant. */
+export const EXTENSION_LIMITS = "Activer autorise cette version à lire ou écrire dans les données de ces extensions, par ces actions seulement. Rien ne part vers l’extérieur. Si une extension change et que l’appel ne convient plus, l’exécution ne le fait pas et dit pourquoi."
 
 export const TRANSFORM_LIMITS = "Le programme tourne dans le sous-ensemble Python de Monty, sans fichier, réseau, horloge, hasard non seedé ni variable d’environnement. Il n’y a pas d’isolation système complète. Une erreur ou un dépassement de limite échoue l’étape sans réessai. Les données autorisées sont les seules transmises."
 const transformLimits = (limits: TransformAsk["limits"]) => `${limits.cpu_ms / 1000} s de calcul, ${limits.memory_bytes / 1_048_576} Mio de mémoire, ${limits.output_bytes / 1_048_576} Mio de résultat`
@@ -245,7 +254,7 @@ function TransformRequest({ card, part }: RequestProps) {
 }
 
 /** One persona step as the card and the inspector show it: its fixed goal, the data sent, its ceilings and answer. */
-export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
+export function AgentAskFacts({ ask, reading }: { ask: AgentAsk; reading?: string[] }) {
   return (
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{ask.step}</dd>
@@ -257,12 +266,12 @@ export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
         : <>
           <dt className="text-muted-foreground">Tours</dt><dd data-agent-turns className="m-0">{ask.maxTurns === 1 ? "un seul" : `${ask.maxTurns} au plus`}</dd>
           <dt className="text-muted-foreground">Outils</dt>
-          <dd data-agent-tools className="m-0 [overflow-wrap:anywhere]">{ask.tools.length ? ask.tools.map((tool) => <span key={tool} data-agent-tool={tool} className="block"><code className="font-mono">{tool}</code>{agentToolActsOutside(tool) && <span data-agent-outside className="text-destructive"> · peut agir à l’extérieur</span>}</span>) : "aucun"}</dd>
+          <dd data-agent-tools className="m-0 [overflow-wrap:anywhere]">{ask.tools.length ? ask.tools.map((tool) => <span key={tool} data-agent-tool={tool} className="block"><code className="font-mono">{agentToolWords(tool)}</code>{agentToolActsOutside(tool) && !reading?.includes(tool) && <span data-agent-outside className="text-destructive"> · peut agir à l’extérieur</span>}</span>) : "aucun"}</dd>
         </>}
       <dt className="text-muted-foreground">Plafonds</dt><dd data-agent-limits className="m-0">{ask.maxOutputTokens} jetons de réponse, {ask.timeoutS} s</dd>
       <dt className="text-muted-foreground">Réponse</dt>
       <dd className="m-0">{ask.result
-        ? <span data-agent-result>{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.result.{name}</code> ({type})</span>)}</span>
+        ? <><span data-agent-result>{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.result.{name}</code> ({type})</span>)}</span><span className="block text-muted-foreground">Elle peut être redemandée deux fois au plus si elle n’a pas la forme attendue.</span></>
         : <><code className="font-mono">{ask.step}.answer</code> (texte)</>}</dd>
     </dl>
   )
@@ -441,10 +450,10 @@ function AgentRequest({ card, part }: RequestProps) {
       <p className="m-0 font-medium">Questions posées au persona</p>
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Persona du workflow : <PersonaMark persona={read.persona} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} /></li>)}
+        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} reading={card.change?.reading_tools} /></li>)}
       </ul>
       <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
-      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{FETCH_RULES}</p>}
+      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{AGENT_FETCH}</p>}
     </section>
   )
 }
@@ -575,14 +584,16 @@ function ToolRequest({ card, part }: RequestProps) {
   if (part === "alert" || !card.change?.rights_delta || card.change.target_kind !== "workflow") return null
   const check = rightsCheck(card)
   if (check.kind !== "tools" || !check.calls.length) return null
+  const title = check.calls.every((call) => extensionOf(call.server)) ? "Appels à vos extensions demandés" : "Appels d’outils MCP demandés"
   return (
-    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label="Appels d’outils MCP demandés" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
-      <p className="m-0 font-medium">Appels d’outils MCP demandés</p>
+    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">{title}</p>
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>
+      {check.calls.some((call) => !extensionOf(call.server)) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
+      {check.calls.some((call) => extensionOf(call.server)) && <p className="m-0 text-meta text-muted-foreground">{EXTENSION_LIMITS}</p>}
     </section>
   )
 }

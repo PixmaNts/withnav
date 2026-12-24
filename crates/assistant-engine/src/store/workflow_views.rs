@@ -180,7 +180,7 @@ const WORKFLOW_COLUMNS: &str = concat!(
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
-const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN ('held','queued','running','waiting')";
+const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN ('held','queued','running','waiting'),COALESCE(e.source_id IN ('clock','cron') AND instr(e.event_id, r.workflow_id || ':' || r.definition_version || ':hand:')>0, 0)";
 const RUN_FROM: &str = "run r LEFT JOIN event e ON e.admission_id=r.event_admission_id";
 
 fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
@@ -249,6 +249,7 @@ fn run_item(row: &Row<'_>, stalled_before: i64) -> rusqlite::Result<RunItem> {
         finished_at: instant(row, 8)?,
         failure_cause: row.get(9)?,
         cancel_requested: row.get(13)?,
+        by_hand: row.get(14)?,
         stalled,
         detail_erased_at: instant(row, 12)?,
     })

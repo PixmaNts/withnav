@@ -140,10 +140,16 @@ Bosco follows no redirection: it says the address answered with one, and does no
 
 One press sends at most one request. If Bosco stops, or the reply is lost or too slow, it shows « Résultat inconnu » (unknown outcome): the request may have been made. Bosco never sends it again by itself: check at the other end before you press again. If the request succeeded and what followed failed, it shows « C’est fait » (done), and says the data was not updated.
 
+## What a persona prepares for it
+
+For work that comes back and needs judgement (a watch, a selection), Bosco puts three things together: a persona that searches and chooses, a workflow that starts it at the hour, and an extension that keeps and shows. The workflow reads from the extension (what was already told, the sources followed) and writes into it. Nothing goes outside through these calls. To search, the persona uses the MCP tools you granted it (a web search, its memory): the workflow names them one by one and its card shows them. It can also read any public web page, if the card says so, and so change its own sources. Once the workflow is approved, « Lancer maintenant » (run now), on its page, tries it without waiting for the hour; the next occurrence is unchanged. Withdrawing one of these grants refuses the next call without stopping the run.
+
+The extension has to open each action to workflows, and you approve the workflow: its card says which extension and which action, and whether it writes. The extension’s page says which workflows read or write in it. If a new version of the extension changes an action, its card names the workflows that will stop working; they are not run blindly and say why. An open page reads itself again when a workflow has written.
+
 ## What it does not do yet
 
 - It sends nothing by itself: not when a page is shown, not at a rendez-vous, not from a conversation. Only your press sends, to an address named on the card or with a tool you allowed.
-- It watches nothing as it changes: it starts no workflow, and neither a workflow nor another persona can use it.
+- It watches nothing as it changes: it starts no workflow, and no other persona uses it in conversation.
 - It brings no persona and no page written in HTML.
 - It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).
 

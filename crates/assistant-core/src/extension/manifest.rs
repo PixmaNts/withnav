@@ -6,6 +6,7 @@ use toml::{Table, Value};
 use super::act::Sends;
 use super::input::{Input, Kind};
 use super::meeting::{self, Form, MAX_MEETINGS, Meeting, ModelStep};
+use super::workflow::{Access, reaches_outside};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -98,6 +99,8 @@ pub struct Tool {
     pub label: String,
     pub description: String,
     pub input: Vec<Input>,
+    /// What a workflow's step may do with it; `None` for one only a button calls.
+    pub workflow: Option<Access>,
 }
 
 /// `https://host[:port]`, without a path; `None` when the address is not of that form or holds a
@@ -369,6 +372,14 @@ impl Faults {
                 ));
             }
         }
+        for tool in tools.iter().filter(|tool| tool.workflow.is_some()) {
+            if let Some(outside) = reaches_outside(program, &tool.name) {
+                self.say(format!(
+                    "[tools.{}]: a tool open to a workflow only reads and writes its own data, but its code can call {outside}(); move what reaches outside to another function, or leave workflow out",
+                    tool.name
+                ));
+            }
+        }
         Manifest {
             id: id.to_owned(),
             title,
@@ -520,14 +531,33 @@ impl Faults {
 
     fn tool(&mut self, name: &str, table: &Table) -> Tool {
         let at = format!("[tools.{name}]");
-        self.keys(&at, table, &["label", "description"], &["input", "labels"]);
+        self.keys(
+            &at,
+            table,
+            &["label", "description"],
+            &["input", "labels", "workflow"],
+        );
+        let workflow = table.get("workflow").and_then(|value| {
+            let access = value.as_str().and_then(Access::read);
+            if access.is_none() {
+                self.say(format!(
+                    "{at}: workflow is \"read\" or \"write\": what a workflow's step may do with this tool"
+                ));
+            }
+            access
+        });
+        let input = self.inputs(&at, table, true);
+        if workflow.is_some() && input.iter().any(|input| input.kind == Kind::File) {
+            self.say(format!("{at}: a tool open to workflows takes no file"));
+        }
         Tool {
             name: name.to_owned(),
+            workflow,
             label: self.words(&at, table, "label", 40).unwrap_or_default(),
             description: self
                 .words(&at, table, "description", 300)
                 .unwrap_or_default(),
-            input: self.inputs(&at, table, true),
+            input,
         }
     }
 

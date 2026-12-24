@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { toolWords } from "./workflow-tool-text"
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { activatable, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
@@ -128,5 +129,13 @@ describe("a tool step that keeps a text", () => {
     }
     expect(status("tool_text_too_long")).toBe("Échec : Texte de l’outil plus long que la limite de l’étape")
     expect(status("tool_text_missing")).toBe("Échec : L’outil a répondu sans texte")
+  })
+})
+
+describe("the right to use an extension", () => {
+  it("is said by the action and the extension, never by its stored name", () => {
+    expect(toolWords("extension:watch/add")).toBe("l’action add de l’extension watch")
+    expect(toolWords("mcp:extension:watch/add")).toBe("l’action add de l’extension watch")
+    expect(toolWords("docs/get")).toBe("docs/get")
   })
 })

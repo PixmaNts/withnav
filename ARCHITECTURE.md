@@ -1017,6 +1017,23 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
 
+- MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
+  (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at
+  each call, a written `deny` or `ask` rule or a protected target refuses, and the refusal is a result the
+  model reads. The call goes through `Service::call_mcp_consented`, recorded like any call of the step, so
+  an interrupted one is never repeated.
+- A start by hand (`store/hand_start.rs`) is an event of the workflow's own clock under an id no occurrence
+  has, so the schedule neither counts it nor moves; its limits are checked in the admission's transaction.
+- A persona step's `result` is read by `workers/answer.rs`; the turn asks again through the call observer.
+- A drain drives up to four runs at once (`workers/drive.rs`); a workflow keeps one at a time, in order.
+  At start, the claims the database held when it was opened are taken back at once: it is locked to one
+  process.
+- A workflow on an extension: a `tool` step whose server is `extension:<id>` (`assistant-core`
+  `extension/workflow.rs`: the manifest's `workflow = "read"|"write"`, the refusal of any outside reach,
+  and `fit`, whether a step still matches). The host runs it (`extensions/workflows.rs`) with no outside
+  at all; a write keeps the engine's effect name in the same transaction, so a step made again after a
+  stop writes nothing more. The engine asks `PersonaTools::unfit` before a run and before each call, and
+  ends a run that no longer fits without counting it against the workflow.
 - A button that acts outside: `press.rs` is one press, `acting.rs` the gate every request that acts
   goes through (`Act::leave`: one per press, the owner's agreement to the exact content or his standing
   word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record
@@ -1070,6 +1087,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - A workflow's `tool` step reaches MCP servers and the granted native tools through
   `persona_tools.rs`, on a written `allow` rule only, since nobody is there to answer. A `fetch`
+  listed in an `agent` step needs no rule for a public address: the approved version is the consent. A `fetch`
   nobody watches is judged at every hop on the address it connects to
   (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
   host. Text that came from outside keeps its mark through `assistant-core`'s

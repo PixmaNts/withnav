@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use assistant_api::extension::SendSecret;
 use assistant_core::extension::{Manifest, Tools as Pins};
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value};
@@ -18,6 +19,7 @@ use super::call::{Outgoing, Outside, World};
 use super::drafts;
 use super::handover::{self, Held};
 use super::reach::{self, Door, Failed, site};
+use super::veil::Veil;
 use crate::AssistantDirs;
 use crate::persona_host::{GrantedMcpTool, PersonaHost, Sent};
 use crate::personas::Persona;
@@ -244,7 +246,9 @@ pub(super) struct Real {
     /// The headers of each origin, their secrets inside, or why they cannot be written.
     pub headers: BTreeMap<String, Result<Vec<(String, String)>, String>>,
     /// The names of the headers of each origin that carry a secret, with the secret's name.
-    pub secrets: BTreeMap<String, Vec<(String, String)>>,
+    pub secrets: BTreeMap<String, Vec<SendSecret>>,
+    /// Takes out of what the program receives the secrets a server says back.
+    pub veil: Veil,
     /// The origins of the manifest that runs.
     pub reach: Vec<String>,
     pub grants: Grants,
@@ -278,30 +282,7 @@ fn private(read: &mut bool, keeps: &Option<Keeps>) -> Result<(), (Raise, String)
 }
 
 impl Real {
-    /// Said on the page the card shows, so in the owner's words.
-    fn withhold(&mut self, what: String) -> Outside {
-        let why = format!(
-            "{what} : pas encore approuvé, donc pas joint pendant un essai qui contient vos données"
-        );
-        if !self.withheld.contains(&what) {
-            self.withheld.push(what);
-        }
-        Err((Raise::Permission, why))
-    }
-}
-
-impl World for Real {
-    fn halted(&self) -> bool {
-        self.act.as_ref().is_some_and(|act| act.asked.is_some())
-    }
-
-    fn missed(&self) -> bool {
-        self.act
-            .as_ref()
-            .is_some_and(|act| act.answering && act.sent.is_none())
-    }
-
-    fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
+    fn read(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
         let from = assistant_core::extension::origin(url).unwrap_or(url);
         let mut trial = self.grants.trial.clone();
         if self.private_read
@@ -367,7 +348,8 @@ impl World for Real {
             Ok(answer) if !assistant_core::extension::within(&self.reach, &answer.url) => {
                 Err((Raise::Permission, elsewhere(url, &answer.url)))
             }
-            Ok(answer) => reach::decode(&reach::letters(&answer.body), form)
+            // Before it is decoded too: a page made readable rewrites some characters.
+            Ok(answer) => reach::decode(&self.veil.text(&reach::letters(&answer.body)), form)
                 .map_err(|why| (Raise::Value, why)),
             Err(Failed::Status(status, _)) => Err((Raise::Os, format!("HTTP {status} de {name}"))),
             Err(Failed::Silent(why)) => {
@@ -376,7 +358,7 @@ impl World for Real {
             Err(Failed::Elsewhere(to))
                 if trial.is_some() && assistant_core::extension::within(&self.reach, &to) =>
             {
-                self.withhold(site(&to).to_owned())
+                self.withhold(self.veil.text(site(&to)))
             }
             Err(Failed::Elsewhere(to)) => Err((Raise::Permission, elsewhere(url, &to))),
             Err(Failed::Home(origin)) => Err((
@@ -386,6 +368,34 @@ impl World for Real {
                 ),
             )),
         }
+    }
+
+    /// Said on the page the card shows, so in the owner's words.
+    fn withhold(&mut self, what: String) -> Outside {
+        let why = format!(
+            "{what} : pas encore approuvé, donc pas joint pendant un essai qui contient vos données"
+        );
+        if !self.withheld.contains(&what) {
+            self.withheld.push(what);
+        }
+        Err((Raise::Permission, why))
+    }
+}
+
+impl World for Real {
+    fn halted(&self) -> bool {
+        self.act.as_ref().is_some_and(|act| act.asked.is_some())
+    }
+
+    fn missed(&self) -> bool {
+        self.act
+            .as_ref()
+            .is_some_and(|act| act.answering && act.sent.is_none())
+    }
+
+    fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
+        let said = self.read(url, form, until);
+        self.veil.outside(said)
     }
 
     fn send(&mut self, request: &Outgoing, until: Instant) -> Outside {
@@ -446,7 +456,7 @@ impl World for Real {
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
         if !read_only && let Some(act) = &self.act {
-            act.came(&self.runtime, acting::of_tool(&answer));
+            act.came(&self.runtime, acting::of_tool(&answer), None);
         }
         // Its error says what it read as well as its answer does.
         self.private_elsewhere = true;

@@ -29,7 +29,9 @@ impl Sends {
             && origin.to_lowercase() == origin
             && path.starts_with('/')
             && !path.contains('?')
-            && path.split('/').all(|s| s == "*" || !s.contains('*'))
+            && segments(path).all(|(s, last)| {
+                s == "*" || !s.contains('*') && (one_segment(s) || last && s.is_empty())
+            })
             && as_sent(url);
         whole.then(|| Self {
             method: method.to_owned(),
@@ -52,6 +54,12 @@ impl Sends {
                 .zip(path.split('/'))
                 .all(|(had, now)| had == now || had == "*" && one_segment(now))
     }
+}
+
+/// The segments of `path`, which starts with `/`, and whether each is the last.
+fn segments(path: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut all = path.split('/').skip(1).peekable();
+    std::iter::from_fn(move || all.next().map(|s| (s, all.peek().is_none())))
 }
 
 /// Whether `url` is written as it travels, with no name before its host and no fragment: a client
@@ -115,10 +123,19 @@ mod tests {
             "POST https://a.example/x/../y",
             "POST ftp://a.example/x",
             "POST https://a.example/x y",
+            "POST https://a.example/public/..%2Fadmin",
+            "POST https://a.example/public//admin",
+            "POST https://a.example/public/..;x/admin",
+            "POST https://a.example/a%2Fb",
+            "POST https://a.example/a%252e",
         ] {
             assert_eq!(Sends::read(bad), None, "{bad}");
         }
-        for good in ["DELETE https://a.example/", "PATCH http://nas:8080/a/*/b"] {
+        for good in [
+            "DELETE https://a.example/",
+            "PATCH http://nas:8080/a/*/b",
+            "POST https://a.example/a%20b/c/",
+        ] {
             assert!(Sends::read(good).is_some(), "{good}");
         }
     }

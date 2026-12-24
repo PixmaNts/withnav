@@ -22,14 +22,28 @@ pub struct Manifest {
     pub color: Option<String>,
 }
 
+/// Whether the header `name` says where a request goes, how it is made or what its body is: written
+/// by an extension, a server could act on another address or method than the owner read.
+fn writes(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    WRITTEN.contains(&name.as_str()) || name.starts_with("x-forwarded-")
+}
+
 /// The headers of a request that say where it goes and what its body is.
-const WRITTEN: [&str; 6] = [
+const WRITTEN: [&str; 13] = [
     "host",
     "content-length",
     "content-type",
     "content-encoding",
     "transfer-encoding",
     "connection",
+    "forwarded",
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+    "x-original-url",
+    "x-original-uri",
+    "x-rewrite-url",
 ];
 
 /// Everything outside its own data that the program may ask Bosco for.
@@ -652,7 +666,7 @@ impl Faults {
             let sent_to = act.iter().any(|a| origin(&a.url) == Some(asked));
             for (name, value) in names.as_table().into_iter().flatten() {
                 // One of these would name another host, or another body, than the owner reads.
-                if sent_to && WRITTEN.iter().any(|w| name.eq_ignore_ascii_case(w)) {
+                if sent_to && writes(name) {
                     self.say(format!(
                         "[reach.headers.\"{asked}\"]: Bosco writes itself {name} on what it sends; leave it out"
                     ));

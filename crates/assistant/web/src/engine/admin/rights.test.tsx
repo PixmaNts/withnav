@@ -216,3 +216,27 @@ describe("boutons qui envoient sans demander", () => {
     expect(screen.getByText(/Aucun : chaque bouton/)).toBeTruthy()
   })
 })
+
+describe("un bouton qui tient deux « Ne plus demander »", () => {
+  const ONE = { id: 3, extension_id: "notes", title: "Notes", button: "Sonner", target: "l’adresse POST https://a.example/items/*/close", granted_at: 1_796_806_800_000 }
+  const TWO = { ...ONE, id: 4, target: "l’adresse POST https://a.example/echo" }
+
+  it("names the destination withdrawn and does not promise the button asks from now on", async () => {
+    let view: unknown = { ...VIEW, extensions: [ONE, TWO] }
+    serve((call) => {
+      if (call.method === "GET") return { status: 200, body: view }
+      view = { ...VIEW, extensions: [TWO] }
+      return { status: 204 }
+    })
+    const notify = vi.fn()
+    render(<RightsScreen onSignedOut={vi.fn()} notify={notify} />)
+    await screen.findByText("/srv/budget/note.md")
+    expect(item("waiver-3").textContent).toContain("Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres.")
+    expect(item("waiver-4").textContent).not.toContain("Chaque *")
+    withdraw("waiver-3")
+    expect(item("waiver-3").textContent).toContain("avant d’envoyer à l’adresse POST https://a.example/items/*/close")
+    confirm()
+    await waitFor(() => expect(item("waiver-3")).toBeNull())
+    expect(notify).toHaveBeenLastCalledWith({ tone: "ok", text: "Droit retiré pour l’adresse POST https://a.example/items/*/close : le bouton vous demandera avant d’envoyer là." })
+  })
+})

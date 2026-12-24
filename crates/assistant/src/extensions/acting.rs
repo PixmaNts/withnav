@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use assistant_api::extension::{SendAsk, SendField, SendRequest, SendSecret};
 use assistant_core::display::exact;
 use assistant_engine::Engine;
-use assistant_engine::extensions::{ActionState, NewAction, Start};
+use assistant_engine::extensions::{ActionMade, ActionState, NewAction, Start};
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
@@ -38,7 +38,20 @@ pub(super) struct Record {
     /// The same, as the owner reads it: a name, a value, and whether that is data.
     pub shown: Vec<(String, Value, bool)>,
     /// The headers that carry a secret, by name and by the secret's name.
-    pub secrets: Vec<(String, String)>,
+    pub secrets: Vec<SendSecret>,
+    /// What those headers really held when he was asked.
+    sealed: Sealed,
+}
+
+/// A digest of the header values of a request, their secrets inside: a secret changed between the
+/// question and the answer is another request. Held in memory only, never written nor shown.
+#[derive(Clone, Default, PartialEq)]
+struct Sealed([u8; 32]);
+
+impl std::fmt::Debug for Sealed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("…")
+    }
 }
 
 impl PartialEq for Record {
@@ -51,6 +64,7 @@ impl PartialEq for Record {
                 &other.declaration,
                 &other.wire,
             )
+            && self.sealed == other.sealed
     }
 }
 
@@ -67,11 +81,18 @@ impl Record {
                 .map(|(name, value)| (name.clone(), value.clone(), !value.is_string()))
                 .collect(),
             secrets: Vec::new(),
+            sealed: Sealed::default(),
         }
     }
 
     /// A request of the extension's own, with the secrets its headers carry.
-    pub(super) fn request(request: &Outgoing, secrets: Vec<(String, String)>) -> Self {
+    pub(super) fn request(
+        request: &Outgoing,
+        secrets: Vec<SendSecret>,
+        headers: &[(String, String)],
+    ) -> Self {
+        use sha2::Digest;
+        let sent = json!(headers).to_string();
         let wire = json!({
             "method": request.method, "url": request.url,
             "body": request.body, "secrets": secrets,
@@ -83,6 +104,7 @@ impl Record {
             wire: wire.to_string(),
             shown: request.shown.clone(),
             secrets,
+            sealed: Sealed(sha2::Sha256::digest(sent.as_bytes()).into()),
         }
     }
 }
@@ -119,9 +141,11 @@ impl Record {
             secrets: self
                 .secrets
                 .iter()
-                .map(|(header, secret)| SendSecret {
-                    header: exact(header),
-                    secret: exact(secret),
+                .map(|carried| SendSecret {
+                    header: exact(&carried.header),
+                    secret: exact(&carried.secret),
+                    before: exact(carried.before.trim()),
+                    after: exact(carried.after.trim()),
                 })
                 .collect(),
         });
@@ -224,11 +248,11 @@ impl Act {
     }
 
     /// Records what came of the request that left; `None` when it never did.
-    pub(super) fn came(&self, runtime: &Handle, state: Option<ActionState>) {
+    pub(super) fn came(&self, runtime: &Handle, state: Option<ActionState>, status: Option<u16>) {
         let Some(action) = self.sent.clone() else {
             return;
         };
-        let done = self.engine.end_extension_action(action, state);
+        let done = self.engine.end_extension_action(action, state, status);
         // Left as it was written, it reads as unknown, which sends nothing again.
         if let Err(error) = runtime.block_on(done) {
             tracing::error!(%error, "the outcome of an extension's request was not recorded");
@@ -248,40 +272,59 @@ pub(super) fn of_tool(answer: &DirectOutcome) -> Option<ActionState> {
     }
 }
 
+/// That a request was received and answered. An address says only what its status says: a 202 is
+/// « accepted », not « done ».
+pub(super) fn received(made: &ActionMade) -> String {
+    let target = target_words(&made.target);
+    match made.status {
+        Some(status) => format!(
+            "{} a reçu la demande et répondu par un succès ({status}).",
+            capital(&target)
+        ),
+        None => format!("C’est fait : {target} a reçu la demande et répondu."),
+    }
+}
+
+/// « l’adresse … » at the start of a sentence.
+pub(super) fn capital(words: &str) -> String {
+    words.replacen('l', "L", 1)
+}
+
 /// What the owner reads of a request that left and did not end in data kept. Nothing of it says
 /// that nothing was done. `kept`: whether the button's changes were kept, `None` when its own
 /// record is not there to say it, since it failed or thousands of presses have passed.
-pub(super) fn warning(target: &str, state: ActionState, kept: Option<bool>) -> String {
-    let target = tool_words(target);
+pub(super) fn warning(made: &ActionMade, kept: Option<bool>) -> String {
+    let target = target_words(&made.target);
     let lost = match kept {
         Some(true) => "",
         Some(false) => " Les données de l’extension n’ont pas été mises à jour.",
         None => " Les données de l’extension n’ont peut-être pas été mises à jour.",
     };
-    match state {
+    match made.state {
         ActionState::Unknown => format!(
             "Résultat inconnu : une demande à {target} est partie ou allait partir, et Bosco n’a pas de réponse. Elle a peut-être été faite. Bosco ne la renverra pas : vérifiez là-bas avant d’appuyer de nouveau.{lost}"
         ),
         ActionState::Error => format!(
             "{} a reçu la demande et répondu par une erreur : vérifiez là-bas ce qui a été fait. Bosco ne la renverra pas.{lost}",
-            target.replacen('l', "L", 1)
+            capital(&target)
         ),
         ActionState::Moved => format!(
             "{} a reçu la demande et répondu par une redirection, que Bosco ne suit pas : vérifiez là-bas si elle a été faite. Bosco ne la renverra pas.{lost}",
-            target.replacen('l', "L", 1)
+            capital(&target)
         ),
         ActionState::Done => format!(
-            "C’est fait : {target} a reçu la demande et répondu. Mais la suite a échoué : les données de l’extension n’ont pas été mises à jour. Ne recommencez pas sans vérifier."
+            "{} Mais la suite a échoué : les données de l’extension n’ont pas été mises à jour. Ne recommencez pas sans vérifier.",
+            received(made)
         ),
     }
 }
 
 /// A request that was answered, when the button's own answer is not there to be given again: it
 /// failed after it, or thousands of presses have passed since.
-pub(super) fn unkept(target: &str) -> String {
+pub(super) fn unkept(made: &ActionMade) -> String {
     format!(
-        "C’est fait : {} a reçu la demande et répondu. Bosco n’a pas gardé la réponse du bouton, et les données de l’extension n’ont peut-être pas été mises à jour. Ne recommencez pas sans vérifier.",
-        target_words(target)
+        "{} Bosco n’a pas gardé la réponse du bouton, et les données de l’extension n’ont peut-être pas été mises à jour. Ne recommencez pas sans vérifier.",
+        received(made)
     )
 }
 
@@ -350,7 +393,13 @@ mod tests {
     #[test]
     fn a_missing_record_is_no_proof_that_nothing_was_kept() {
         for state in [ActionState::Unknown, ActionState::Error] {
-            let said = |kept| warning("maison__send", state, kept);
+            let made = ActionMade {
+                what: String::new(),
+                target: "maison__send".to_owned(),
+                state,
+                status: None,
+            };
+            let said = |kept| warning(&made, kept);
             assert!(!said(Some(true)).contains("mises à jour"));
             assert!(said(Some(false)).contains("n’ont pas été mises à jour"));
             assert!(said(None).contains("n’ont peut-être pas été mises à jour"));

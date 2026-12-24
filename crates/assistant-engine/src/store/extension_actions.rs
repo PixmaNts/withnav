@@ -31,13 +31,15 @@ impl Store {
     ) -> Result<Option<ActionMade>, StoreError> {
         self.read(|tx| {
             tx.query_row(
-                "SELECT what, target, state, EXISTS(SELECT 1 FROM extension_redirect r
-                   WHERE r.extension_id=?1 AND r.call=?2)
+                "SELECT what, target, state, (SELECT status FROM extension_answer a
+                   WHERE a.extension_id=?1 AND a.call=?2)
                  FROM extension_action WHERE extension_id=?1 AND call=?2",
                 [&extension, &call],
                 |row| {
+                    let status: Option<u16> = row.get(3)?;
+                    let moved = status.is_some_and(|status| (300..400).contains(&status));
                     let state = match row.get::<_, String>(2)?.as_str() {
-                        "done" if row.get(3)? => ActionState::Moved,
+                        "done" if moved => ActionState::Moved,
                         "done" => ActionState::Done,
                         "error" => ActionState::Error,
                         _ => ActionState::Unknown,
@@ -46,6 +48,7 @@ impl Store {
                         what: row.get(0)?,
                         target: row.get(1)?,
                         state,
+                        status,
                     })
                 },
             )
@@ -113,20 +116,14 @@ impl Store {
         &self,
         action: NewAction,
         state: Option<ActionState>,
+        status: Option<u16>,
         now_ms: i64,
     ) -> Result<(), StoreError> {
         self.write(move |tx| {
             let key = [action.extension.as_str(), action.call.as_str()];
             let state = match state {
                 Some(ActionState::Done) => "done",
-                Some(ActionState::Moved) => {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO extension_redirect(extension_id, call)
-                         VALUES (?1, ?2)",
-                        key,
-                    )?;
-                    "done"
-                }
+                Some(ActionState::Moved) => "done",
                 Some(ActionState::Error) => "error",
                 Some(ActionState::Unknown) => return Ok(()),
                 None => {
@@ -141,6 +138,13 @@ impl Store {
                 "UPDATE extension_action SET state=?3 WHERE extension_id=?1 AND call=?2",
                 [key[0], key[1], state],
             )?;
+            if let Some(status) = status {
+                tx.execute(
+                    "INSERT OR REPLACE INTO extension_answer(extension_id, call, status)
+                     VALUES (?1, ?2, ?3)",
+                    (key[0], key[1], status),
+                )?;
+            }
             if let Some((title, label)) = &action.never {
                 tx.execute(
                     "INSERT OR IGNORE INTO extension_waiver(extension_id, version, button, target,

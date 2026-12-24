@@ -11,7 +11,8 @@ id = "notes"
 title = "Notes"
 api = 1
 [reach]
-act = ["POST {BASE}/items/*/close", "PUT {BASE}/echo", "POST {BASE}/moved", "POST {BASE}/gone", "POST {BASE}/huge", "POST {DEAD}/never", "POST {MUTE}/quiet"]
+fetch = ["{BASE}"]
+act = ["POST {BASE}/items/*/close", "PUT {BASE}/echo", "POST {BASE}/moved", "POST {BASE}/gone", "POST {BASE}/huge", "POST {BASE}/accepted", "POST {BASE}/echoes", "POST {BASE}/leak", "POST {DEAD}/never", "POST {MUTE}/quiet"]
 [reach.headers."{BASE}"]
 X-Key = "Bearer {secret:meteo}"
 [views.page]
@@ -63,6 +64,11 @@ def publish(seen, answer, trouble):
         note(said)
 
 def go(url, method, kind):
+    if kind == "read":
+        try:
+            return fetch(url)
+        except PermissionError as e:
+            return str(e)
     if kind == "form":
         return send(url, method, form={"text": "é & b", "n": 2})
     if kind == "none":
@@ -77,6 +83,9 @@ def go(url, method, kind):
     return send(url, method, json={"text": "Bonjour\u202e", "n": 1})
 
 def ring(url, method, kind):
+    if kind == "unshowable":
+        go(url, method, "none")
+        return {"nonsense": 1}
     try:
         answer = go(url, method, kind)
     except (OSError, PermissionError, ValueError, TypeError) as e:
@@ -126,6 +135,32 @@ impl Sending {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::any())
             .respond_with(|request: &wiremock::Request| match request.url.path() {
+                "/accepted" => ResponseTemplate::new(202).set_body_json(json!({"queued": true})),
+                // A server that says back what it was shown, plainly and encoded.
+                "/echoes" => {
+                    let key = request.headers["x-key"].to_str().unwrap();
+                    let secret = key.trim_start_matches("Bearer ");
+                    use base64::Engine as _;
+                    let coded = base64::engine::general_purpose::STANDARD.encode(secret);
+                    let spelled: String = secret
+                        .chars()
+                        .map(|c| format!("\\u{:04x}", u32::from(c)))
+                        .collect();
+                    ResponseTemplate::new(200).set_body_raw(
+                        format!(
+                            r#"{{"key": "{key}", "coded": "{coded}", "spelled": "{spelled}"}}"#
+                        ),
+                        "application/json",
+                    )
+                }
+                "/leak" => {
+                    let key = request.headers["x-key"].to_str().unwrap();
+                    let to = format!(
+                        "http://elsewhere.invalid/?k={}",
+                        key.replace(' ', "%20").replace('-', "%2D")
+                    );
+                    ResponseTemplate::new(302).insert_header("location", to.as_str())
+                }
                 "/moved" => ResponseTemplate::new(302).insert_header("location", "/elsewhere"),
                 "/huge" => ResponseTemplate::new(200).set_body_bytes(vec![b'x'; (5 << 20) + 1]),
                 "/gone" => ResponseTemplate::new(404).set_body_string("no"),
@@ -342,7 +377,7 @@ async fn a_request_is_read_before_it_leaves_and_leaves_once() {
     );
     assert_eq!(
         ask["request"]["secrets"],
-        json!([{"header": "X-Key", "secret": "meteo"}])
+        json!([{"header": "X-Key", "secret": "meteo", "before": "Bearer", "after": ""}])
     );
     assert!(!ask.to_string().contains("s3cret"), "{ask}");
     let shown = ask["fields"][0]["value"].as_str().unwrap();
@@ -360,7 +395,7 @@ async fn a_request_is_read_before_it_leaves_and_leaves_once() {
     assert_eq!(
         done["sent"],
         format!(
-            "Bosco : la demande a été reçue par l’adresse POST {}/items/7/close, qui a répondu.",
+            "Bosco : la demande a été reçue par l’adresse POST {}/items/7/close, qui a répondu par un succès (200).",
             s.base
         )
     );
@@ -553,7 +588,7 @@ async fn the_card_the_trial_and_the_standing_word_name_the_address() {
         .map(|a| a["text"].as_str().unwrap())
         .collect();
     let said = format!(
-        "Peut envoyer des données à {}/items/*/close (POST), quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ».",
+        "Peut envoyer des données à {}/items/*/close (POST), quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ». Chaque * désigne n’importe quel élément à cette place. Les paramètres après « ? » sont libres.",
         s.base
     );
     assert!(abilities.contains(&said.as_str()), "{abilities:#?}");
@@ -648,4 +683,100 @@ async fn the_card_the_trial_and_the_standing_word_name_the_address() {
     assert_eq!(s.received().await.len(), 2);
     s.asked("/echo", "PUT", "none", "call-other-address").await;
     s.asked("/moved", "POST", "none", "call-other-path").await;
+}
+
+// Given a question about a request that carries a secret
+// When the secret is changed before he answers
+// Then nothing leaves and he is asked again
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agreement_does_not_hold_for_another_secret() {
+    let s = Sending::new().await;
+    let ask = s.asked("/items/7/close", "POST", "none", "call-key").await;
+    let (status, said) = s
+        .talk
+        .bosco
+        .put(
+            "/api/v1/admin/secrets/meteo",
+            &json!({"value": "an0ther-value"}),
+        )
+        .await;
+    assert_eq!(status, 204, "{said}");
+    let agree = json!({"question": ask["id"], "send": true});
+    let said = s
+        .press("/items/7/close", "POST", "none", "call-key", agree)
+        .await;
+    assert_eq!(s.received().await, [], "{said}");
+    assert_eq!(said["ask"]["changed"], true, "{said}");
+    assert!(!said.to_string().contains("an0ther"), "{said}");
+}
+
+// Given a server that says back the secret it was shown, in its body or where it redirects
+// When the program sends to it, or reads it
+// Then the program never receives the secret, plain or encoded
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_never_comes_back_to_the_program() {
+    let s = Sending::new().await;
+    for (at, (path, kind)) in [
+        ("/echoes", "none"),
+        ("/echoes", "read"),
+        ("/leak", "none"),
+        ("/leak", "read"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = format!("call-echo-{at}");
+        let said = if kind == "read" {
+            s.press(path, "POST", kind, &call, Value::Null).await
+        } else {
+            s.send(path, "POST", kind, &call, false).await
+        };
+        let text = said.to_string();
+        // Plain, percent-encoded and base64.
+        for never in ["s3cret", "s3cret%2Dvalue", "czNjcmV0LXZhbHVl", "u0073"] {
+            assert!(!text.contains(never), "{path} {kind}: {text}");
+        }
+        assert!(text.contains("[secret]"), "{path} {kind}: {text}");
+    }
+}
+
+// Given an address that accepts without doing yet, one that fails and one that redirects
+// When the button's answer cannot be shown, or the address answered an error
+// Then Bosco names the address, claims no more than it was told, and keeps what is true
+#[tokio::test(flavor = "multi_thread")]
+async fn what_bosco_says_of_an_address_claims_no_more_than_it_answered() {
+    let s = Sending::new().await;
+    let base = s.base.clone();
+    let done = s.send("/accepted", "POST", "none", "call-202", false).await;
+    assert_eq!(
+        done["sent"],
+        format!(
+            "Bosco : la demande a été reçue par l’adresse POST {base}/accepted, qui a répondu par un succès (202)."
+        ),
+    );
+    let shown = s
+        .send("/accepted", "POST", "unshowable", "call-shown", false)
+        .await;
+    assert_eq!(
+        shown["warn"],
+        format!(
+            "L’adresse POST {base}/accepted a reçu la demande et répondu par un succès (202). La réponse du bouton ne peut pas être affichée."
+        ),
+    );
+    let moved = s
+        .send("/moved", "POST", "unshowable", "call-moved-shown", false)
+        .await;
+    let warn = moved["warn"].as_str().unwrap();
+    assert!(
+        warn.contains("redirection")
+            && !warn.contains("C’est fait")
+            && warn.contains("ne peut pas être affichée"),
+        "{warn}"
+    );
+    let failed = s.send("/gone", "POST", "none", "call-404", false).await;
+    let warn = failed["warn"].as_str().unwrap();
+    assert!(
+        warn.starts_with(&format!("L’adresse POST {base}/gone a reçu la demande")),
+        "{warn}"
+    );
 }

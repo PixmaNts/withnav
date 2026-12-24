@@ -30,6 +30,11 @@ function ruleScope(rule: RuleGrant): string {
   return who
 }
 
+/** What a standing word leaves free of an address. */
+const free = (target: string) =>
+  !target.startsWith("l’adresse ") ? ""
+    : target.includes("*") ? " Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres." : " Les paramètres après « ? » sont libres."
+
 /** How a withdrawn workflow right comes back: only by the owner's approval of a card naming it. */
 const GIVE_BACK = "Pour redonner ce droit : demandez au Coordinateur une nouvelle version du workflow (ou revenez à une ancienne sur sa page), puis approuvez une carte qui nomme ce droit. Rien d’autre ne le rend."
 
@@ -257,11 +262,13 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
               {rights.extensions.map((item) => {
                 const id = `waiver-${item.id}`
                 return (
-                  <Right key={id} {...controls(id)} confirm={() => void run(() => withdrawWaiver(item.id), "Droit retiré : ce bouton vous demandera de nouveau.")}
-                    label={`Retirer « Ne plus demander » au bouton ${item.button} de ${item.title}`}
+                  <Right key={id} {...controls(id)} confirm={() => void run(() => withdrawWaiver(item.id),
+                    // The button may hold another of these: only this destination asks again.
+                    `Droit retiré pour ${item.target} : le bouton vous demandera avant d’envoyer là.`)}
+                    label={`Retirer « Ne plus demander » au bouton ${item.button} de ${item.title} pour ${item.target}`}
                     title={<>{item.title} : bouton « {item.button} », vers {item.target}</>}
-                    facts={<>Coché « Ne plus demander » le {when(item.granted_at)}.</>}
-                    warning={<p className="m-0">Au prochain appui, ce bouton montrera de nouveau ce qu’il veut envoyer. Ce qui est déjà parti n’est pas annulé.</p>} />
+                    facts={<>Coché « Ne plus demander » le {when(item.granted_at)}.{free(item.target)}</>}
+                    warning={<p className="m-0">Ce bouton vous montrera de nouveau le contenu avant d’envoyer à {item.target}. Ce qui est déjà parti n’est pas annulé.</p>} />
                 )
               })}
             </ul>

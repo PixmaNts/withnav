@@ -92,11 +92,8 @@ impl Extensions {
                 Err(why) => {
                     let made = self.made(id, &format!("press:{call}"))?.ok_or(why)?;
                     return Ok(Pressed::Warned(match made.state {
-                        ActionState::Done => format!(
-                            "C’est fait : {} a reçu la demande et répondu.",
-                            acting::target_words(&made.target)
-                        ),
-                        state => acting::warning(&made.target, state, Some(true)),
+                        ActionState::Done => acting::received(&made),
+                        _ => acting::warning(&made, Some(true)),
                     }));
                 }
             };
@@ -117,19 +114,15 @@ impl Extensions {
                 let kept = Data::existing(&self.data(id))?
                     .earlier(&writes)?
                     .map(|_| true);
-                return Ok(Pressed::Warned(acting::warning(
-                    &made.target,
-                    made.state,
-                    kept,
-                )));
+                return Ok(Pressed::Warned(acting::warning(made, kept)));
             }
             if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
                 return told(self, value, &version.manifest, made.as_ref());
             }
             if let Some(made) = made {
                 return Ok(Pressed::Warned(match made.state {
-                    ActionState::Done => acting::unkept(&made.target),
-                    state => acting::warning(&made.target, state, None),
+                    ActionState::Done => acting::unkept(&made),
+                    _ => acting::warning(&made, None),
                 }));
             }
             let at = std::time::Instant::now();
@@ -228,11 +221,7 @@ impl Extensions {
                 && (!was_answered(made.state) || done.result.is_err())
             {
                 let kept = Some(done.result.is_ok());
-                return Ok(Pressed::Warned(acting::warning(
-                    &made.target,
-                    made.state,
-                    kept,
-                )));
+                return Ok(Pressed::Warned(acting::warning(made, kept)));
             }
             told(self, done.result?, &version.manifest, made.as_ref())
         })
@@ -263,6 +252,10 @@ fn told(
         format!(
             "Bosco : la demande a été reçue par {target}, qui a répondu par une redirection. Bosco ne la suit pas : rien ne dit qu’elle ait été faite."
         )
+    } else if let Some(status) = made.status {
+        format!(
+            "Bosco : la demande a été reçue par {target}, qui a répondu par un succès ({status})."
+        )
     } else {
         format!("Bosco : la demande a été reçue par {target}, qui a répondu.")
     };
@@ -271,9 +264,20 @@ fn told(
             note,
             answer: Box::new(answer),
         },
-        Err(_) => Pressed::Warned(format!(
-            "C’est fait : {target} a reçu la demande et répondu. La réponse du bouton ne peut pas être affichée."
-        )),
+        // What was received stays as true as it was: a redirection is not « done ».
+        Err(_) => {
+            let said = if made.state == ActionState::Moved {
+                format!(
+                    "{} a reçu la demande et répondu par une redirection, que Bosco ne suit pas : vérifiez là-bas si elle a été faite.",
+                    acting::capital(&target)
+                )
+            } else {
+                acting::received(made)
+            };
+            Pressed::Warned(format!(
+                "{said} La réponse du bouton ne peut pas être affichée."
+            ))
+        }
     })
 }
 

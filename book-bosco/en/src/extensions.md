@@ -124,7 +124,7 @@ A button may act with a tool able to act, or send a request of its own to an add
 - **Ne pas envoyer** (do not send) leaves everything as it was.
 - **Ne plus demander** (do not ask again), unticked at first: with « Envoyer », this button then sends without showing anything, whatever the content. It covers this button and this tool, and is kept only if the tool answers. For a request to an address, it covers this button, this method and the address as the card names it: a `*` there covers any one segment, and the query is free. A new version of the extension, or a tool its server declares otherwise, asks again. To take it back: « Administration », « Droits ».
 
-Bosco follows no redirection: it says the address answered with one, and does not claim it was done. A file you give never leaves by such a request. A trial sends nothing.
+Bosco follows no redirection: it says the address answered with one, and does not claim it was done. A file you give never leaves by such a request. If a secret changes between the question and your answer, Bosco asks again. If an address sends your secret back, the program receives « [secret] » in its place. After a success Bosco gives the number of the answer (200, 202…): it does not claim the thing is done. A trial sends nothing.
 
 One press sends at most one request. If Bosco stops, or the reply is lost or too slow, it shows « Résultat inconnu » (unknown outcome): the request may have been made. Bosco never sends it again by itself: check at the other end before you press again. If the request succeeded and what followed failed, it shows « C’est fait » (done), and says the data was not updated.
 

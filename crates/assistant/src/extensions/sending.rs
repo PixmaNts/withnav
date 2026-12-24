@@ -15,12 +15,22 @@ use super::real::Real;
 
 impl Real {
     pub(super) fn post(&mut self, request: &Outgoing, until: Instant) -> Outside {
+        let said = self.post_once(request, until);
+        self.veil.outside(said)
+    }
+
+    fn post_once(&mut self, request: &Outgoing, until: Instant) -> Outside {
         let origin = origin(&request.url).unwrap_or_default();
         let secrets = self.secrets.get(origin).cloned().unwrap_or_default();
         if self.grants.trial.is_some() {
             let carried: String = secrets
                 .iter()
-                .map(|(header, secret)| format!(", header {header} with his secret {secret}"))
+                .map(|carried| {
+                    format!(
+                        ", header {} with his secret {}",
+                        carried.header, carried.secret
+                    )
+                })
                 .collect();
             let body = request.body.as_ref().map_or_else(
                 || "no body".to_owned(),
@@ -51,7 +61,7 @@ impl Real {
                 ),
             ));
         };
-        act.leave(&self.runtime, Record::request(request, secrets))?;
+        act.leave(&self.runtime, Record::request(request, secrets, &headers))?;
         let body = request
             .body
             .as_ref()
@@ -71,7 +81,11 @@ impl Real {
                 _ => ActionState::Error,
             }),
         };
-        act.came(&self.runtime, state);
+        let status = match &posted {
+            Posted::Answered { status, .. } => Some(*status),
+            _ => None,
+        };
+        act.came(&self.runtime, state, status);
         let name = site(&request.url);
         match posted {
             Posted::NotSent(why) => Err((
@@ -100,7 +114,8 @@ impl Real {
                         format!("{name} a reçu la demande, mais sa réponse est illisible : {why}"),
                     )
                 })?;
-                reach::decode(&reach::letters(&body), None).map_err(|why| (Raise::Value, why))
+                reach::decode(&self.veil.text(&reach::letters(&body)), None)
+                    .map_err(|why| (Raise::Value, why))
             }
             Posted::Answered { status, .. } => Err((Raise::Os, format!("HTTP {status} de {name}"))),
         }

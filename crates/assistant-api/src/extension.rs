@@ -360,6 +360,9 @@ pub struct SendRequest {
 pub struct SendSecret {
     pub header: String,
     pub secret: String,
+    /// The fixed text the extension writes around it.
+    pub before: String,
+    pub after: String,
 }
 
 /// A button that sends without asking, by the owner's word.

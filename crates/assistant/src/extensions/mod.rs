@@ -34,6 +34,7 @@ mod sending;
 mod story;
 mod tools;
 mod total;
+mod veil;
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use assistant_api::extension::SendSecret;
 use assistant_api::extension::{
     ExtensionCard, ExtensionDetail, ExtensionItem, FileChange, ToolItem, ViewItem, ViewShown,
 };
@@ -472,6 +474,8 @@ impl Extensions {
             .as_ref()
             .map(|running| running.manifest.reach.clone())
             .unwrap_or_default();
+        // What leaves in a header, to be taken out of what comes back.
+        let sealed = std::cell::RefCell::new(Vec::new());
         let headers = real::headers(
             &version.manifest,
             |origin, secret| {
@@ -483,12 +487,25 @@ impl Extensions {
                             .any(|h| h.origin == origin && h.secret == secret)
                 })
             },
-            |name| crate::secrets::get(&config, name).map_err(|error| error.to_string()),
+            |name| {
+                let value = crate::secrets::get(&config, name).map_err(|error| error.to_string());
+                sealed.borrow_mut().extend(value.clone().ok().flatten());
+                value
+            },
         );
-        let mut secrets: std::collections::BTreeMap<String, Vec<(String, String)>> =
+        let mut sealed = sealed.into_inner();
+        for headers in headers.values().flatten() {
+            sealed.extend(headers.iter().map(|(_, value)| value.clone()));
+        }
+        let mut secrets: std::collections::BTreeMap<String, Vec<SendSecret>> =
             std::collections::BTreeMap::new();
         for header in &version.manifest.reach.headers {
-            let carried = (header.name.clone(), header.secret.clone());
+            let carried = SendSecret {
+                header: header.name.clone(),
+                secret: header.secret.clone(),
+                before: header.before.clone(),
+                after: header.after.clone(),
+            };
             secrets
                 .entry(header.origin.clone())
                 .or_default()
@@ -525,6 +542,7 @@ impl Extensions {
             tools,
             headers,
             secrets,
+            veil: veil::Veil::new(sealed),
             reach: version.manifest.reach.fetch.clone(),
             grants,
             withheld: Vec::new(),

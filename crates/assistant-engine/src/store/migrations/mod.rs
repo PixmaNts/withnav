@@ -193,7 +193,7 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 37,
-        sql: include_str!("extension_redirect.sql"),
+        sql: include_str!("extension_answer.sql"),
     },
 ];
 

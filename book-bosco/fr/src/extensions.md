@@ -124,7 +124,7 @@ Un bouton peut agir avec un outil capable d’agir, ou envoyer lui-même une dem
 - **Ne pas envoyer** laisse tout comme avant.
 - **Ne plus demander**, décoché au départ : avec « Envoyer », ce bouton partira ensuite sans rien montrer, quel que soit le contenu. Cela vaut pour ce bouton et cet outil, et n’est retenu que si l’outil répond. Pour une demande à une adresse, cela vaut pour ce bouton, cette méthode et l’adresse telle que la carte la nomme : un `*` y couvre n’importe quel élément, et les paramètres sont libres. Une nouvelle version de l’extension, ou un outil que son serveur déclare autrement, redemande. Pour le reprendre : « Administration », « Droits ».
 
-Bosco ne suit aucune redirection : il dit que l’adresse a répondu par une redirection, sans prétendre que c’est fait. Un fichier que vous donnez ne part jamais par une telle demande. Un essai n’envoie rien.
+Bosco ne suit aucune redirection : il dit que l’adresse a répondu par une redirection, sans prétendre que c’est fait. Un fichier que vous donnez ne part jamais par une telle demande. Si un secret change entre la question et votre réponse, Bosco vous redemande. Si une adresse renvoie votre secret, le programme reçoit « [secret] » à sa place. Après un succès, Bosco donne le numéro de la réponse (200, 202…) : il ne prétend pas que c’est fait. Un essai n’envoie rien.
 
 Un appui envoie au plus une demande. Si Bosco s’arrête, si la réponse se perd ou tarde trop, il affiche « Résultat inconnu » : la demande a peut-être été faite. Il ne la renvoie jamais de lui-même : vérifiez à l’arrivée avant d’appuyer de nouveau. Si la demande a abouti mais que la suite a échoué, il affiche « C’est fait », et dit que les données n’ont pas été mises à jour.
 

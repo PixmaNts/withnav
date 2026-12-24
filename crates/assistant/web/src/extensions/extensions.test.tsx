@@ -601,7 +601,7 @@ describe("after a button that acts outside", () => {
 })
 
 describe("a request of the extension’s own", () => {
-  const ASK = { id: "q1", extension: "Budget", button: "Clore", target: "l’adresse POST https://a.example/items/7/close", request: { covers: "POST https://a.example/items/*/close", secrets: [{ header: "X-Key", secret: "meteo" }] }, fields: [{ name: "Corps (JSON)", value: '{\n  "n": 1\n}', data: true }] }
+  const ASK = { id: "q1", extension: "Budget", button: "Clore", target: "l’adresse POST https://a.example/items/7/close", request: { covers: "POST https://a.example/items/*/close", secrets: [{ header: "X-Key", secret: "meteo", before: "", after: "" }, { header: "Authorization", secret: "x", before: "Bearer", after: "" }] }, fields: [{ name: "Corps (JSON)", value: '{\n  "n": 1\n}', data: true }] }
 
   it("shows the address, which secret goes, and what the box would cover", async () => {
     answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, do: [{ tool: "ring", label: "Clore", with: {}, asks: [] }] } } })
@@ -613,5 +613,7 @@ describe("a request of the extension’s own", () => {
     expect(said).toContain("l’adresse POST https://a.example/items/7/close")
     expect(said).toContain("En-tête X-Key : votre secret « meteo »")
     expect(said).toContain("à toute adresse couverte par « POST https://a.example/items/*/close »")
+    expect(said).toContain("En-tête Authorization : Bearer + votre secret « x » (sa valeur n’est pas montrée)")
+    expect(said).toContain("Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres.")
   })
 })

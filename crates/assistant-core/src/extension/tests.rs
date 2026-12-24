@@ -648,3 +648,58 @@ fn a_request_to_send_is_a_right_more() {
         assert!(said.contains("Bosco writes itself"), "{name}: {said}");
     }
 }
+
+/// The manifest that sends, then `headers` for the address it sends to.
+fn sending(headers: &str) -> String {
+    let act = TOML.replace(
+        "[reach]\n",
+        "[reach]\nact = [\"POST https://api.example.org/items/*/close\"]\n",
+    );
+    format!("{act}\n[reach.headers.\"https://api.example.org\"]\n{headers}\n")
+}
+
+// Given a header that would change the method, the route or the origin a server sees
+// When it is asked for on an address Bosco sends to
+// Then it is refused
+#[test]
+fn a_header_that_reroutes_a_request_is_refused() {
+    for name in [
+        "X-HTTP-Method-Override",
+        "x-method-override",
+        "X-HTTP-Method",
+        "X-Original-URL",
+        "X-Rewrite-URL",
+        "X-Forwarded-Host",
+        "x-forwarded-proto",
+        "Forwarded",
+    ] {
+        let said = faults(&sending(&format!("{name} = \"{{secret:x}}\"")));
+        assert!(said.contains("Bosco writes itself"), "{name}: {said}");
+    }
+}
+
+// Given an address with a `*` and a header with a fixed text around a secret
+// When the card is written
+// Then it says what `*` and the parameters leave free, and shows the fixed text
+#[test]
+fn the_card_says_what_is_left_free_and_what_goes_with_a_secret() {
+    let text = sending("Authorization = \"Bearer {secret:x}\"");
+    let manifest = super::read("garden", &files(&text)).unwrap();
+    let said: Vec<String> = super::abilities(&manifest, &Tools::new(), &|_| None)
+        .into_iter()
+        .map(|ability| ability.text)
+        .collect();
+    let all = said.join("\n");
+    assert!(
+        all.contains("Chaque * désigne n’importe quel élément à cette place."),
+        "{all}"
+    );
+    assert!(
+        all.contains("Les paramètres après « ? » sont libres."),
+        "{all}"
+    );
+    assert!(
+        all.contains("(en-tête Authorization : Bearer + votre secret « x »)"),
+        "{all}"
+    );
+}

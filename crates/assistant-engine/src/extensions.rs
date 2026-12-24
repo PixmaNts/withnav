@@ -130,4 +130,6 @@ pub struct ActionMade {
     pub what: String,
     pub target: String,
     pub state: ActionState,
+    /// The HTTP status an address answered with.
+    pub status: Option<u16>,
 }

@@ -5,9 +5,10 @@ use assistant_api::extension::Ability;
 
 use super::act::Sends;
 use super::input::Kind;
-use super::manifest::{Manifest, Place, origin};
+use super::manifest::{Header, Manifest, Place, origin};
 use super::meeting::Meeting;
 use super::{Files, ModelNow, PROGRAM, Tools};
+use crate::display::exact;
 
 /// The site of `origin` as the owner reads it. The scheme of an address without encryption is part
 /// of it: the same site read over http is another right.
@@ -24,6 +25,21 @@ fn takes_files(manifest: &Manifest) -> bool {
 
 fn tool_words(tool: &str) -> (&str, &str) {
     tool.split_once("__").unwrap_or(("?", tool))
+}
+
+/// « Authorization : Bearer + votre secret « x » », the fixed text around it as written.
+fn carried(header: &Header) -> Option<String> {
+    let fixed = |text: &str| Some(exact(text.trim())).filter(|text| !text.is_empty());
+    let (before, after) = (fixed(&header.before), fixed(&header.after));
+    if before.is_none() && after.is_none() {
+        return None;
+    }
+    let secret = format!("votre secret « {} »", header.secret);
+    let parts: Vec<String> = [before, Some(secret), after]
+        .into_iter()
+        .flatten()
+        .collect();
+    Some(format!("{} : {}", header.name, parts.join(" + ")))
 }
 
 /// « api.example.org/off (POST) ».
@@ -375,10 +391,15 @@ pub fn abilities(
         }
     }
     for sends in &reach.act {
+        let star = if sends.url.contains('*') {
+            " Chaque * désigne n’importe quel élément à cette place."
+        } else {
+            ""
+        };
         say(
             "send",
             format!(
-                "Peut envoyer des données à {}, quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ».",
+                "Peut envoyer des données à {}, quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ».{star} Les paramètres après « ? » sont libres.",
                 address(sends)
             ),
             true,
@@ -405,13 +426,18 @@ pub fn abilities(
         );
     }
     for header in &reach.headers {
+        let with = match carried(header) {
+            Some(carried) => format!("un en-tête fait de votre secret (en-tête {carried})"),
+            None => format!(
+                "votre secret « {} » (en-tête {})",
+                header.secret, header.name
+            ),
+        };
         say(
             "key",
             format!(
-                "Se présente à {} avec votre secret « {} » (en-tête {}), que ni elle ni le modèle ne voient.",
-                host(&header.origin),
-                header.secret,
-                header.name
+                "Se présente à {} avec {with}, que ni elle ni le modèle ne voient.",
+                host(&header.origin)
             ),
             false,
         );

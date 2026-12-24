@@ -9944,6 +9944,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .iter()
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
+        .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0]["action"], "display*");

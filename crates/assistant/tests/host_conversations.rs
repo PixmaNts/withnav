@@ -6103,7 +6103,7 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
 /// tools, the engine tools, the display tools, the two settings tools and the eight extension tools.
-const COORDINATOR_OFFERED: [&str; 26] = [
+const COORDINATOR_OFFERED: [&str; 31] = [
     "cards_read",
     "display",
     "display_keep",
@@ -6118,6 +6118,10 @@ const COORDINATOR_OFFERED: [&str; 26] = [
     "extension_write",
     "glob",
     "grep",
+    "mcp_servers",
+    "models_list",
+    "persona_draft",
+    "personas_list",
     "read",
     "runs_read",
     "settings_draft",
@@ -6127,6 +6131,7 @@ const COORDINATOR_OFFERED: [&str; 26] = [
     "task_create",
     "tasks_read",
     "workflow_propose",
+    "workflow_start",
     "workflow_test",
     "workflows_read",
     "write",

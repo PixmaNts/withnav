@@ -215,6 +215,13 @@ export async function stopWebhook(generation: number): Promise<void> {
 /** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
 export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null; reason?: string | null }
 
+/** Starts a scheduled workflow before its hour; `already` when an earlier press stands for this one. */
+export const startWorkflow = (id: string) => ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/run`, undefined,
+  (v) => (isObject(v) && typeof v.run_id === "string" ? { runId: v.run_id, already: v.already === true } : null))
+
+/** Why it was not started. */
+export const startRefusal = (code: string | null) => ({ paused: "Il est en pause.", persona_paused: "Son persona est en pause.", runs_per_day_reached: "Son plafond d’exécutions par jour est atteint.", not_in_service: "Il n’est pas en service." } as Record<string, string>)[code ?? ""] ?? "Le lancement n’a pas pu être confirmé."
+
 export async function getWorkflowRetirement(id: string): Promise<WorkflowRetirement> {
   const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
   if (!body || typeof body.state !== "string" || !Array.isArray(body.sentences)) throw new EngineError(200, "réponse illisible")
@@ -982,6 +989,10 @@ export function transformAsks(definition: string): { asks: TransformAsk[] } | nu
   return { asks }
 }
 
+/** A run's failure cause may say after its code what did not fit. */
+export const causeCode = (cause: string | undefined) => cause?.split(": ")[0]
+export const failureDetail = (code: string | undefined, cause: string | undefined) => (code && cause?.startsWith(`${code}: `) ? ` : ${cause.slice(code.length + 2)}` : "")
+
 export function stepFailureWords(code: string | undefined) {
   if (code === "agent_turn_limit") return "Limite de tours atteinte sans réponse finale"
   if (code === "agent_output_limit") return "Limite de jetons de sortie atteinte"
@@ -1464,6 +1475,8 @@ export type RunItem = {
   finished_at?: string
   /** `cancelled_by_owner` from the moment the owner asks to cancel the run. */
   failure_cause?: string
+  /** The owner started it before its hour. */
+  by_hand?: boolean
   /** Asked to stop and not ended yet. */
   cancel_requested?: boolean
   stalled?: boolean
@@ -1531,7 +1544,7 @@ function runItem(v: unknown): RunItem | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string") return null
   return {
     id: v.id, workflow_id: str(v.workflow_id) ?? "", definition_version: num(v.definition_version), state: v.state,
-    event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause),
+    event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause), by_hand: v.by_hand === true || undefined,
     cancel_requested: v.cancel_requested === true || undefined, stalled: v.stalled === true ? true : undefined, detail_erased_at: str(v.detail_erased_at),
   }
 }

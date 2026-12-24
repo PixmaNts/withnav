@@ -1792,6 +1792,9 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
     };
     let shopper = host.definition_of("shopper").await;
     assert_eq!(group(&shopper)["whole_allowed"], false);
+    let mut untick = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut untick, "introspection", false, &[]);
+    host.save("coordinator", &untick).await;
     let coordinator = host.definition_of("coordinator").await;
     let introspection = group(&coordinator);
     assert_eq!(introspection["whole_allowed"], true);

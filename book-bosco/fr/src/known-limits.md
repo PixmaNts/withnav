@@ -19,8 +19,8 @@ Ce qui peut surprendre dans la version 0.13.0, et quoi faire à la place.
 **Une étape de workflow qui appelle directement un outil MCP échoue sans règle enregistrée.** Personne ne peut répondre à une demande d’autorisation pendant une exécution.\
 → Avant de l’activer, faites utiliser cet outil par le même persona dans une conversation, et acceptez avec le bouton qui commence par `Always`.
 
-**Aucun bouton ne lance un workflow tout de suite.** Seul un workflow [lancé par une note](triggers.md#une-note-de-vous) part à la demande.\
-→ Demandez un départ dans quelques minutes, puis faites corriger l’horaire.
+**Seul un workflow programmé ou [lancé par une note](triggers.md#une-note-de-vous) part à la demande.** Un workflow programmé a « Lancer maintenant » sur sa page.\
+→ Pour un autre, donnez-lui un horaire ou faites-le lancer par une note.
 
 **Une étape de décision demande un modèle spécial.** Sans modèle de type « Décision » dans « Rôles », la proposition est refusée.\
 → Demandez au Coordinateur une condition simple, ou une étape confiée au persona.

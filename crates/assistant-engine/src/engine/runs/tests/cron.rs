@@ -988,3 +988,55 @@ async fn a_hung_step_does_not_delay_another_workflow() {
     );
     worker.abort();
 }
+
+// Given a recurring workflow capped at two runs a day, paused at times
+// When the owner starts it by hand, presses twice, and its hour comes
+// Then each press gives one run marked by hand, the limits hold, and the schedule is unchanged
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_by_hand_is_one_run_under_the_same_limits() {
+    use crate::engine::HandStart;
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    let mut daily = cron_workflow("veille", "0 12 * * *", "UTC", None);
+    daily["limits"]["runs_per_day"] = json!(2);
+    approved(&engine, &daily).await;
+    let next = cron_of(&engine, "veille").next;
+
+    let HandStart::Started(run) = engine.start_by_hand("veille").await.unwrap() else {
+        panic!("not started");
+    };
+    assert_eq!(
+        engine.start_by_hand("veille").await.unwrap(),
+        HandStart::Already(run.clone())
+    );
+    engine.wake_due_crons().await.unwrap();
+    let detail = engine.run(&run).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded");
+    assert!(detail.item.by_hand);
+    assert_eq!(cron_of(&engine, "veille").next, next);
+
+    clock.advance(Duration::from_secs(3 * 3600));
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(
+        occurrences(&engine, "veille").len(),
+        2,
+        "{:?}",
+        occurrences(&engine, "veille")
+    );
+    let runs = runs_of(&engine, "veille");
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(
+        engine.start_by_hand("veille").await.unwrap(),
+        HandStart::Refused("runs_per_day_reached")
+    );
+    assert_eq!(
+        engine.start_by_hand("absent").await.unwrap(),
+        HandStart::Missing
+    );
+
+    clock.advance(Duration::from_secs(24 * 3600));
+    engine.pause_persona("budget").await.unwrap();
+    assert_eq!(
+        engine.start_by_hand("veille").await.unwrap(),
+        HandStart::Refused("persona_paused")
+    );
+}

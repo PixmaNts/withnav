@@ -1584,6 +1584,9 @@ pub struct RunItem {
     /// `home_restored` for a run the first start of a restored home stopped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_cause: Option<String>,
+    /// The owner started it before its hour. Absent unless true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_hand: bool,
     /// An unfinished run asked to stop: the step under way ends first. Absent unless true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cancel_requested: bool,

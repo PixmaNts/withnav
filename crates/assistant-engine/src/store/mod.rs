@@ -38,6 +38,7 @@ mod extension_messages;
 pub use extension_messages::{Outgoing, Posted, Sending};
 mod extensions;
 mod grants;
+mod hand_start;
 pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;

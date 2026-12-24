@@ -15,6 +15,11 @@ struct Script {
     answer: String,
     /// What it read back from each call.
     heard: Vec<String>,
+    /// What it answers in turn once its calls are made, before `answer`; `CUT ` starts one that
+    /// stops at the output limit.
+    answers: Vec<String>,
+    /// The requests of the step as the provider got them.
+    asked: Vec<Value>,
     /// The turn the model takes its time over, for the owner to act meanwhile.
     slow_at: Option<usize>,
 }
@@ -50,12 +55,22 @@ async fn model(script: Arc<Mutex<Script>>) -> wiremock::MockServer {
                     .collect();
                 let at = results.len();
                 script.heard = results;
+                script.asked.push(body.clone());
+                let said = messages.iter().filter(|m| m["role"] == "user").count();
+                let answer = script
+                    .answers
+                    .get(said.saturating_sub(1))
+                    .unwrap_or(&script.answer)
+                    .clone();
                 let wait = if script.slow_at == Some(at) { 1500 } else { 0 };
                 let reply = match script.calls.get(at) {
                     Some((tool, args)) => {
                         support::call_tools(&[(&format!("c{at}"), tool, args.clone())])
                     }
-                    None => support::text(&script.answer),
+                    None => match answer.strip_prefix("CUT ") {
+                        Some(cut) => cut_off(cut),
+                        None => support::text(&answer),
+                    },
                 };
                 return reply.set_delay(Duration::from_millis(wait));
             }
@@ -168,7 +183,7 @@ impl Watch {
         );
         use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
         let rules = PermissionStore::open(home.data()).unwrap();
-        for tool in ["workflow_propose", "workflow_run_note"] {
+        for tool in ["workflow_propose", "workflow_run_note", "workflow_start"] {
             rules
                 .add(
                     tool,
@@ -238,6 +253,8 @@ impl Watch {
             .collect();
         script.answer = json!({"titles": titles}).to_string();
         script.heard.clear();
+        script.answers.clear();
+        script.asked.clear();
     }
 
     fn heard(&self) -> Vec<String> {
@@ -603,4 +620,180 @@ async fn a_listed_fetch_reads_the_web_without_a_rule_for_each_site() {
     let heard = w.heard();
     assert!(heard[0].contains("rule"), "{heard:?}");
     assert!(heard[1].contains("chez moi"), "{heard:?}");
+}
+
+/// An answer the provider stopped at the output limit.
+fn cut_off(text: &str) -> wiremock::ResponseTemplate {
+    let chunk = json!({"choices": [{"index": 0, "finish_reason": "length",
+        "delta": {"content": text}}]});
+    wiremock::ResponseTemplate::new(200).set_body_raw(
+        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        "text/event-stream",
+    )
+}
+
+/// The same step without tools, answering in one turn.
+fn one_turn() -> String {
+    research(&[], "budget").replace("\"max_turns\":40", "\"max_turns\":1")
+}
+
+impl Watch {
+    /// Runs the step with these answers; the run and the requests it made.
+    async fn answering(&mut self, reference: &str, answers: &[&str]) -> (Value, Vec<Value>) {
+        self.searches(vec![], &[]);
+        {
+            let mut script = self.script.lock().unwrap();
+            script.answers = answers.iter().map(|a| (*a).to_owned()).collect();
+            script.answer = (*answers.last().unwrap()).to_owned();
+        }
+        let run = self.run(reference).await;
+        let asked = self.script.lock().unwrap().asked.clone();
+        (run, asked)
+    }
+}
+
+// Given a step with a declared result
+// When its persona answers with the object in a code fence, with words around it
+// Then the step is told the shape, and the one object that fits is kept
+#[tokio::test(flavor = "multi_thread")]
+async fn an_object_among_words_is_read() {
+    let mut w = Watch::new().await;
+    w.install(&research(&[SEARCH], "budget")).await;
+    let fenced = "Voici {le} résultat :\n```json\n{\"titles\": [\"Encadré\"]}\n```\nBonne journée.";
+    let (run, asked) = w.answering("n1", &[fenced]).await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].to_string().contains("\\\"titles\\\""),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(w.titles().await, ["Encadré"]);
+}
+
+// Given that step
+// When its answer does not fit, or is cut at the output limit
+// Then it is told why in the same turn, offered no tool, and its next answer is kept
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_does_not_fit_is_asked_again() {
+    let mut w = Watch::new().await;
+    w.install(&research(&[SEARCH], "budget")).await;
+    let good = "{\"titles\": [\"Repris\"]}";
+    let (run, asked) = w
+        .answering("n1", &["{\"titles\": \"un seul\"}", good])
+        .await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(asked.len(), 2);
+    let again = asked[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(
+        again.contains("titles") && again.contains("list"),
+        "{again}"
+    );
+    assert!(
+        asked[1]["tools"].as_array().is_none_or(Vec::is_empty),
+        "{}",
+        asked[1]
+    );
+
+    let (run, asked) = w.answering("n2", &["CUT {\"titles\": [\"Rep", good]).await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].to_string().contains("was cut"), "{}", asked[1]);
+}
+
+// Given that step
+// When its answer never fits
+// Then it is asked twice more and no further, and the run says what did not fit
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_never_fits_says_what_is_wrong() {
+    let mut w = Watch::new().await;
+    w.install(&research(&[SEARCH], "budget")).await;
+    let (run, asked) = w.answering("n1", &["{\"other\": 1}"]).await;
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(asked.len(), 3);
+    let cause = run["failure_cause"].as_str().unwrap();
+    assert!(cause.starts_with("agent_result_mismatch: "), "{cause}");
+    assert!(cause.contains("il manque « titles »"), "{cause}");
+}
+
+// Given a step of one turn and no tool
+// When its answer does not fit
+// Then it is asked again too
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_turn_step_is_asked_again_too() {
+    let mut w = Watch::new().await;
+    w.install(&one_turn()).await;
+    let (run, asked) = w.answering("n1", &["Rien.", "{\"titles\": []}"]).await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(asked.len(), 2);
+}
+
+// Given an answer cut again after the one more try
+// When the step ends
+// Then the run says the output limit was reached
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_cut_twice_is_the_output_limit() {
+    let mut w = Watch::new().await;
+    w.install(&research(&[SEARCH], "budget")).await;
+    let (run, asked) = w.answering("n1", &["CUT {\"tit", "CUT {\"tit"]).await;
+    assert_eq!(run["failure_cause"], "agent_output_limit", "{run}");
+    assert_eq!(asked.len(), 2);
+}
+
+// Given a scheduled workflow, long before its hour
+// When the owner asks the Coordinator to start it, then presses the button
+// Then one run starts, marked as started by hand, and the press answers with it
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_workflow_is_started_by_hand_once() {
+    let mut w = Watch::new().await;
+    let definition = research(&[SEARCH], "budget").replace(
+        r#"{"event":"owner.note@1"}"#,
+        r#"{"event":"clock.cron@1","expression":"0 7 1 1 *","timezone":"UTC"}"#,
+    );
+    assert!(definition.contains("clock.cron@1"), "{definition}");
+    w.install(&definition).await;
+    w.searches(vec![], &["Lancée"]);
+    let said = w
+        .talk
+        .call("workflow_start", json!({"workflow": "veille"}))
+        .await;
+    assert!(
+        said.contains("started") && said.contains("event:1:veille"),
+        "{said}"
+    );
+    let (status, pressed) = w.talk.bosco.post("/api/v1/workflows/veille/run", "").await;
+    assert_eq!(status, 200, "{pressed}");
+    assert_eq!(pressed["already"], true, "{pressed}");
+    w.started = 1;
+    for _ in 0..300 {
+        let runs = w.talk.bosco.get("/api/v1/runs").await;
+        if runs["items"][0]["state"] == "succeeded" {
+            assert_eq!(runs["items"].as_array().unwrap().len(), 1, "{runs}");
+            assert_eq!(runs["items"][0]["by_hand"], true, "{runs}");
+            assert_eq!(runs["items"][0]["id"], pressed["run_id"]);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the run never ended");
+}
+
+// The guide gives a research step room, and says how its goal ends.
+#[test]
+fn the_guide_gives_a_research_room_and_an_ending() {
+    let authoring = include_str!("../../assets/skills/workflow-authoring/SKILL.md");
+    let steps = include_str!("../../assets/skills/workflow-steps/SKILL.md");
+    for said in [
+        "`max_turns` 30, `max_output_tokens` 12000, `timeout_s` 900",
+        "Answer only with the object.\"",
+        "« Introspection »",
+    ] {
+        assert!(authoring.contains(said), "{said}");
+    }
+    assert!(!steps.contains("1–4,096"));
 }

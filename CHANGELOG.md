@@ -16,6 +16,12 @@ requests land in `develop`.
 - Bosco: a long workflow step no longer delays your other workflows, and a restart resumes interrupted
   runs at once.
 
+- Bosco: « Lancer maintenant » starts a scheduled workflow before its hour, from its page or by asking the
+  Coordinator.
+- Bosco: a persona's research is no longer lost when its answer is wrapped in words or misses a field: it is
+  read or asked again, and the run says what did not fit.
+- Bosco: the Coordinator can prepare a persona draft out of the box.
+
 - Bosco: a workflow can read and write in one of your extensions, by the actions the extension opens to
   workflows, so that a persona can research on a schedule and an application keep and show the result. The
   two cards say who reads and writes what; when a new version no longer fits, the workflow says so and does

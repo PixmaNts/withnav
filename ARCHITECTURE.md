@@ -1015,6 +1015,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   each call, a written `deny` or `ask` rule or a protected target refuses, and the refusal is a result the
   model reads. The call goes through `Service::call_mcp_consented`, recorded like any call of the step, so
   an interrupted one is never repeated.
+- A start by hand (`store/hand_start.rs`) is an event of the workflow's own clock under an id no occurrence
+  has, so the schedule neither counts it nor moves; its limits are checked in the admission's transaction.
+- A persona step's `result` is read by `workers/answer.rs`; the turn asks again through the call observer.
 - A drain drives up to four runs at once (`workers/drive.rs`); a workflow keeps one at a time, in order.
   At start, the claims the database held when it was opened are taken back at once: it is locked to one
   process.

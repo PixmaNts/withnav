@@ -1110,6 +1110,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/workflows/{id}/retirement", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/retire", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/restore", Class::Owner),
+        ("POST", "/api/v1/workflows/{id}/run", Class::Owner),
         ("GET", "/api/v1/workflows/{id}/versions", Class::Read),
         ("GET", "/api/v1/admin", Class::Read),
         ("POST", "/api/v1/admin/catalogue", Class::Owner),

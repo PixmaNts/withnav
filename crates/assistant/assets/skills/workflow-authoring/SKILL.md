@@ -155,7 +155,7 @@ Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read
   {"id": "before", "tool": {"server": "extension:jardin", "name": "recent", "access": "read",
     "arguments": {}, "result": {"told": {"type": "string"}, "sources": {"type": "string"}}}},
   {"id": "think", "agent": {
-    "goal": "Choose up to three gardening tasks for this week. Search the web, read pages among the sources or better ones. Say nothing already in `told`. For each, say why now, and the address you read. Nothing new is a good answer: an empty list.",
+    "goal": "Choose up to three gardening tasks for this week. Search the web, read pages among the sources or better ones. Say nothing already in `told`. For each, say why now, and the address you read. Nothing new is a good answer: an empty list. Answer only with the object.",
     "arguments": {"told": "before.told", "sources": "before.sources"},
     "tools": ["mcp:searxng/searxng_web_search", "fetch"], "max_turns": 30, "max_output_tokens": 12000, "timeout_s": 900,
     "result": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "object",
@@ -172,6 +172,9 @@ Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read
 - **No repeats**: the extension says what it told; the persona receives it. The extension also refuses a title it already holds.
 - **Sources that move**: the persona names what it read; the extension keeps the list and gives it back.
 - **Search and context**: list in `tools` the MCP tools the persona searches and remembers with (a web search, his memory). It calls them as many times as `max_turns` allows; a fixed query before the step is not research. A tool that does not answer is told to it and the run goes on; after a call of a tool that may act gets no answer, the same call is refused for the rest of the step. With `fetch` listed it chooses and changes its own sources.
+- **Room**: a research on a reasoning model takes minutes: `max_turns` 30, `max_output_tokens` 12000, `timeout_s` 900, not less. End the goal with « Answer only with the object."
+- **Try it now**: once approved he presses « Lancer maintenant » on its page, or you call `workflow_start`; never do its work yourself.
+- **Persona first**: when he asks that a persona takes care of it, prepare that persona with `persona_draft` before the workflow. Without that tool, tell him: Personas, Coordinateur, tick « Introspection », Enregistrer.
 - **Nothing new**: an empty list keeps nothing and the run ends well.
 - **Limits**: up to 40 turns, 16384 output tokens and 1800 seconds; a reasoning model spends output tokens before it answers, so leave it room.
 

@@ -60,6 +60,14 @@ const OWNER_SOURCE: &str = "user:http";
 struct WorkflowObserver<'a>(&'a dyn AgentCallObserver, &'a AtomicBool);
 
 impl BoundedCallObserver for WorkflowObserver<'_> {
+    fn answer_retries(&self) -> usize {
+        self.0.answer_retries()
+    }
+
+    fn answer_fault(&self, answer: &str) -> Option<String> {
+        self.0.answer_fault(answer)
+    }
+
     fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a> {
         self.0.dispatched(id, tool)
     }

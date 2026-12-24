@@ -303,6 +303,11 @@ impl Service {
             match outcome {
                 Ok(RunOutcome::StepBudgetExhausted) => return Err(OneShotError::TurnLimitReached),
                 Ok(RunOutcome::Done(ref answer))
+                    if answer.finish_reason.as_deref() == Some("length") =>
+                {
+                    return Err(OneShotError::OutputLimit);
+                }
+                Ok(RunOutcome::Done(ref answer))
                     if answer.text.trim().is_empty()
                         || answer.finish_reason.as_deref() != Some("stop") =>
                 {

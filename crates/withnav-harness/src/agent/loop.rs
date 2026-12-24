@@ -251,7 +251,12 @@ async fn run_steps_inner(
         &actor.client_cache,
     )?;
 
-    for step in 0..budget {
+    // A turn of one request has no room to answer again: its retries come on top, with no tool.
+    let retries = bounded.map_or(0, |(observer, _)| observer.answer_retries());
+    let extra = if budget == 1 { retries } else { 0 };
+    let mut asked_again = 0;
+    let mut cut = false;
+    for step in 0..budget + extra {
         if actor.cancel.is_cancelled() {
             actor.state = AgentState::Idle;
             return Ok(RunOutcome::Interrupted);
@@ -304,8 +309,9 @@ async fn run_steps_inner(
         // Read once per request: a `/goal` change between two steps reaches the next request,
         // never half of one.
         let mut goal_message = actor.goal_message();
-        let remaining = budget - step;
-        let final_request = bounded.is_some() && remaining == 1;
+        let remaining = budget.saturating_sub(step).max(1);
+        // Once an answer is asked again, no tool is offered.
+        let final_request = bounded.is_some() && (remaining == 1 || asked_again > 0);
         if bounded.is_some() {
             let goal = goal_message.get_or_insert_with(String::new);
             use std::fmt::Write as _;
@@ -516,10 +522,34 @@ async fn run_steps_inner(
         observe(AgentEvent::ContextEstimated(actor.context_breakdown()));
 
         if let Some((observer, _)) = bounded {
+            let stopped = message.finish_reason.as_deref();
+            let cut_off = stopped == Some("length") && !cut;
+            if asked_again < retries && step + 1 < budget + extra && message.tool_calls.is_empty() {
+                let why = if cut_off {
+                    cut = true;
+                    Some("it was cut at the output limit: answer again, shorter".to_owned())
+                } else if stopped == Some("stop") {
+                    observer.answer_fault(&message.text)
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    asked_again += 1;
+                    actor.push_user_with_provenance(
+                        format!("Your answer cannot be kept: {why}. Answer again."),
+                        crate::provider::openai::UserProvenance::Navigator,
+                    );
+                    continue;
+                }
+            }
             if message.tool_calls.is_empty()
                 && message.finish_reason.as_deref() == Some("stop")
                 && !message.text.trim().is_empty()
             {
+                return Ok(RunOutcome::Done(message));
+            }
+            // Cut again after being asked again: the caller says the output limit, not the turns.
+            if asked_again > 0 && stopped == Some("length") {
                 return Ok(RunOutcome::Done(message));
             }
             if final_request {

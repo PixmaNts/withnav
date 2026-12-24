@@ -36,6 +36,8 @@ pub(crate) struct Journal {
     pub clock: Arc<dyn Clock>,
     pub active: Mutex<Option<i64>>,
     pub refusal: Mutex<Option<Pinned>>,
+    /// The `result` the step declares, and the most bytes of it.
+    pub result: Option<(serde_json::Value, usize)>,
 }
 
 impl Store {
@@ -98,6 +100,17 @@ impl Journal {
 }
 
 impl AgentCallObserver for Journal {
+    fn answer_retries(&self) -> usize {
+        if self.result.is_some() { 2 } else { 0 }
+    }
+
+    fn answer_fault(&self, answer: &str) -> Option<String> {
+        let (declared, max_bytes) = self.result.as_ref()?;
+        crate::workers::answer::read(answer, declared, *max_bytes)
+            .err()
+            .map(|fault| fault.told())
+    }
+
     fn sequence(&self) -> Option<i64> {
         *self.active.lock().ok()?
     }

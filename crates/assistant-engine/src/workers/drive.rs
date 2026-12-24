@@ -40,6 +40,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Notify;
 
+use super::answer;
 use super::choose;
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
@@ -1358,6 +1359,19 @@ async fn drive(
                 AgentStep::Failed(outcome) => {
                     return finish(store, &token, outcome, &at, clock, None).await;
                 }
+                AgentStep::Mismatch(fault) => {
+                    let code = "agent_result_mismatch";
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        code,
+                        json!({"reason": code, "fault": fault}),
+                    )
+                    .await;
+                }
                 AgentStep::Code(code) => {
                     return finish_with_code(
                         store,
@@ -2324,6 +2338,8 @@ async fn finish_with_code(
         detail["run_id"]
             .as_str()
             .map(|run| format!("{code}: child workflow run {run}"))
+    } else if let Some(fault) = detail["fault"].as_str() {
+        Some(format!("{code}: {fault}"))
     } else if detail.get("reason").is_some()
         || matches!(
             code,
@@ -2827,6 +2843,8 @@ struct AgentTurn<'a> {
 
 /// How an agent step ended.
 enum AgentStep {
+    /// No object of its answers is the declared result; why, in the owner's words.
+    Mismatch(String),
     /// The persona's finished answer, to commit with the run's next position.
     Answered(Value),
     Code(&'static str),
@@ -2988,7 +3006,11 @@ async fn ask_agent(
     }
     let request = AgentRequest {
         persona: turn.persona.to_owned(),
-        goal: turn.agent["goal"].as_str().unwrap_or_default().to_owned(),
+        goal: format!(
+            "{}{}",
+            turn.agent["goal"].as_str().unwrap_or_default(),
+            result.map(answer::instruction).unwrap_or_default()
+        ),
         data,
         max_output_tokens: turn.agent["max_output_tokens"].as_u64().unwrap_or(1),
         max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
@@ -3004,6 +3026,7 @@ async fn ask_agent(
             clock: clock.clone(),
             active: Default::default(),
             refusal: Default::default(),
+            result: result.map(|schema| (schema.clone(), MAX_AGENT_ANSWER_BYTES)),
         })
     });
     let future = if let Some(journal) = &journal {
@@ -3073,32 +3096,12 @@ async fn ask_agent(
         }
     }
     match (answer, result) {
-        (Ok(answer), Some(schema)) => {
-            let projected = (answer.len() <= MAX_AGENT_ANSWER_BYTES)
-                .then(|| serde_json::from_str::<Value>(&answer).ok())
-                .flatten()
-                .and_then(|answer| {
-                    let typed = schema::from_schema(schema).ok()?;
-                    let projected = value::Value::from_json(&answer, &typed)
-                        .ok()?
-                        .to_json()
-                        .ok()?;
-                    let properties = schema.get("properties")?.as_object()?;
-                    let present = Value::Object(
-                        properties
-                            .iter()
-                            .filter(|(name, _)| projected.get(*name).is_some())
-                            .map(|(name, field)| (name.clone(), field.clone()))
-                            .collect(),
-                    );
-                    declared_result(&answer, &present, MAX_AGENT_ANSWER_BYTES)
-                });
-            Ok(
-                projected.map_or(AgentStep::Code("agent_result_mismatch"), |result| {
-                    AgentStep::Answered(json!({"result":result}))
-                }),
-            )
-        }
+        (Ok(answer), Some(schema)) => Ok(
+            match answer::read(&answer, schema, MAX_AGENT_ANSWER_BYTES) {
+                Ok(result) => AgentStep::Answered(json!({"result":result})),
+                Err(fault) => AgentStep::Mismatch(fault.words()),
+            },
+        ),
         (Ok(answer), None)
             if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES =>
         {

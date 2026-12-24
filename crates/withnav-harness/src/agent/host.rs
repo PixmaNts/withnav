@@ -136,6 +136,16 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
 
 /// A sessionless caller's record of admitted work, awaited on both sides of dispatch.
 pub trait BoundedCallObserver: Send + Sync {
+    /// How many times a final answer the host cannot take may be asked again.
+    fn answer_retries(&self) -> usize {
+        0
+    }
+
+    /// Why the host cannot take `answer`, in words for the model.
+    fn answer_fault(&self, _answer: &str) -> Option<String> {
+        None
+    }
+
     fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
     fn settled<'a>(
         &'a self,

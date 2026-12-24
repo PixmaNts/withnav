@@ -1,5 +1,6 @@
 //! Worker decisions.
 
+pub(crate) mod answer;
 pub(crate) mod checkpoint;
 pub(crate) mod choose;
 pub(crate) mod drive;

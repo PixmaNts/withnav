@@ -1,6 +1,7 @@
 //! Shared stdio and Streamable HTTP MCP connections, snapshotted into each session's tool registry.
 pub mod config;
 mod connection;
+pub mod probe;
 mod prompt;
 mod redaction;
 mod resource;

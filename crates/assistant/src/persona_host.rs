@@ -292,6 +292,9 @@ pub(crate) struct HostCore {
     pub(crate) memory_writes: tokio::sync::Mutex<()>,
     /// Where a test stops the owner's deletion once it failed, before its note is cleared: nothing
     /// seen from outside happens there.
+    /// Holds a replacement between reading who holds a server and writing it, for a test.
+    #[cfg(test)]
+    pub(crate) replacing: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
     #[cfg(test)]
     pub(crate) failed_deletion: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
     /// Serializes the attempts to delete a conversation, all conversations together: the owner's,
@@ -374,6 +377,10 @@ impl PersonaHost {
         presence: Presence,
     ) -> Result<Self, HostError> {
         dirs.create()?;
+        // A server's save cut in the middle is taken back before anything reads what it wrote.
+        if let Err(error) = crate::mcp_journal::undo(&dirs.config_dir) {
+            tracing::warn!(%error, "an interrupted MCP save could not be taken back yet");
+        }
         let roster = Arc::new(Roster::load(&dirs.personas_dir)?);
         let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
         let withnav = crate::dirs::withnav_dirs();
@@ -446,6 +453,8 @@ impl PersonaHost {
             memory_read: memory_settings.read.into(),
             memory_writes: Default::default(),
             deletions: Default::default(),
+            #[cfg(test)]
+            replacing: Default::default(),
             #[cfg(test)]
             failed_deletion: Default::default(),
             learning_stops: tokio::sync::watch::Sender::new(0),
@@ -1402,6 +1411,7 @@ impl SessionHooks for PersonaHooks {
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             crate::settings_tools::install(host, actor);
+            crate::mcp_sheet::install(host, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::mission_tools::install(engine, actor);
@@ -1598,6 +1608,7 @@ fn allow_own_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
         .into_iter()
         .filter(|tool| !crate::extensions::OWNER_ASKED.contains(tool))
         .chain(crate::settings_tools::TOOLS)
+        .chain(crate::mcp_sheet::TOOLS)
         .map(|tool| (tool, coordinator.clone()))
         // The reads are global, the weakest scope, so a `deny` written at any scope wins; who
         // holds each is still decided by the grants.

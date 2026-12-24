@@ -41,6 +41,7 @@ mod handlers;
 mod known;
 mod limit;
 mod mcp;
+mod mcp_install;
 mod missions;
 pub mod no_authentication;
 mod page;
@@ -183,6 +184,8 @@ const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
 const ADMIN_MCP: &str = "/api/v1/admin/mcp";
 const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
+const ADMIN_MCP_TEST: &str = "/api/v1/admin/mcp-test";
+const ADMIN_MCP_INSTALL: &str = "/api/v1/admin/mcp-install";
 const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
 const ADMIN_TELEGRAM_TOKEN: &str = "/api/v1/admin/telegram/token";
 const ADMIN_TELEGRAM_TEST: &str = "/api/v1/admin/telegram/test";
@@ -326,6 +329,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
     route("GET", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP, Class::Owner),
+    route("POST", ADMIN_MCP_TEST, Class::Owner),
+    route("POST", ADMIN_MCP_INSTALL, Class::Owner),
     route("PUT", ADMIN_MCP_SERVER, Class::Owner),
     route("PATCH", ADMIN_MCP_SERVER, Class::Owner),
     route("DELETE", ADMIN_MCP_SERVER, Class::Owner),
@@ -786,6 +791,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", ADMIN_SETTINGS) => get(settings::get),
         ("GET", ADMIN_MCP) => get(mcp::get),
         ("POST", ADMIN_MCP) => post(mcp::create),
+        ("POST", ADMIN_MCP_TEST) => post(mcp_install::test),
+        ("POST", ADMIN_MCP_INSTALL) => post(mcp_install::install),
         ("PUT", ADMIN_MCP_SERVER) => put(mcp::replace),
         ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
         ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),

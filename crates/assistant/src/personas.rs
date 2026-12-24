@@ -199,7 +199,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 16] = [
+pub const TOOL_GROUPS: [ToolGroup; 17] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -268,6 +268,13 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
     ToolGroup {
         id: "settings",
         members: &crate::settings_tools::TOOLS,
+        whole: true,
+        coordinator_only: true,
+    },
+    // The sheet that connects an MCP server, prepared; only the owner's press saves.
+    ToolGroup {
+        id: "connections",
+        members: &crate::mcp_sheet::TOOLS,
         whole: true,
         coordinator_only: true,
     },
@@ -364,6 +371,10 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     if crate::settings_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} prepares Bosco's settings, granted to the Coordinator only"));
+    }
+    if crate::mcp_sheet::TOOLS.contains(&name) {
+        return (!persona.is_coordinator())
+            .then(|| format!("{name} prepares MCP servers, granted to the Coordinator only"));
     }
     if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;
@@ -1234,6 +1245,7 @@ mod tests {
                 .into_iter()
                 .chain(crate::extensions::TOOLS)
                 .chain(crate::settings_tools::TOOLS)
+                .chain(crate::mcp_sheet::TOOLS)
                 .chain(files)
                 .collect()
             } else {
@@ -1677,6 +1689,7 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::settings_tools::TOOLS)
+                    .chain(crate::mcp_sheet::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
                     .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)

@@ -69,6 +69,10 @@ An **MCP server** is a program that brings tools, such as a web search or a mail
 3. Fill in the form, then click **« Enregistrer »**.
 4. In **« Personas »**, tick its tools for a persona and save.
 
+**Ask the Coordinator.** Write for example « ajoute camofox, à l’adresse https://camofox.example/mcp » (add camofox at this address). The Coordinator prepares a sheet in the conversation. Type the token there, in the **« Jeton »** (token) field: it goes to the secrets vault, never into the conversation or to the model. Click **« Tester »** (test), tick the tools to grant, then **« Enregistrer »**: the secret, the server and the permissions are saved together, or nothing is. Replacing a server withdraws what personas were granted of the former one, except the tools you tick. From Telegram, open this conversation on Bosco’s page. It prepares HTTP servers only, and OAuth sign-ins are not supported. Never paste a token in the chat; if you did, renew it with the service. In an older installation, first tick **« Serveurs MCP »** in the permissions of the **« Coordinator »** persona.
+
+The form in Administration has a **« Jeton »** field too, which stores the token in the secrets for you.
+
 There is nothing to restart: the persona has the tools at its next message. If Bosco cannot reach a server's new address, it says so and keeps the former connection.
 
 Next: [what Bosco remembers about you](memory.md).

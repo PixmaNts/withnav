@@ -1170,6 +1170,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/admin/retention/resume", Class::Owner),
         ("GET", MCP_ADMIN, Class::Owner),
         ("POST", MCP_ADMIN, Class::Owner),
+        ("POST", "/api/v1/admin/mcp-test", Class::Owner),
+        ("POST", "/api/v1/admin/mcp-install", Class::Owner),
         ("PUT", "/api/v1/admin/mcp/{id}", Class::Owner),
         ("PATCH", "/api/v1/admin/mcp/{id}", Class::Owner),
         ("DELETE", "/api/v1/admin/mcp/{id}", Class::Owner),

@@ -370,6 +370,14 @@ struct Prepared {
     roster: crate::personas::Roster,
 }
 
+/// A persona file's change, checked and not yet written.
+pub(crate) struct Staged {
+    pub(crate) file: PathBuf,
+    pub(crate) before: String,
+    pub(crate) after: String,
+    roster: crate::personas::Roster,
+}
+
 struct ModelBatch {
     editor: PersonaEditor,
     _guard: tokio::sync::OwnedMutexGuard<()>,
@@ -819,6 +827,59 @@ impl PersonaEditor {
             }
             Some(_) => Err(EditError::Exists),
             None => self.prepare_new(persona, edit, &offers).map(drop),
+        }
+    }
+
+    /// What a change of `persona`'s MCP grants would write, checked as [`Self::save`] checks an
+    /// edit, for a caller that holds [`HostCore::edits`] over several writes. `offers` judges the
+    /// newly granted tools. Nothing is written until [`Self::write_held`].
+    pub(crate) fn stage_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        persona: &Persona,
+        offers: &BTreeMap<String, Vec<String>>,
+        change: impl FnOnce(&mut DefinitionEdit),
+    ) -> Result<Staged, EditError> {
+        let (text, revision) = self.read(persona)?;
+        let file = self.file(persona);
+        let definition = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+        let mut edit = self
+            .render_view(persona, file, revision, &definition, offers, None)
+            .as_edit();
+        change(&mut edit);
+        let prepared = self.prepare(persona, &edit, offers)?;
+        Ok(Staged {
+            file: prepared.file,
+            before: text,
+            after: prepared.rendered,
+            roster: prepared.roster,
+        })
+    }
+
+    /// Writes a staged change and puts its definition in the roster; the services take it up at
+    /// the caller's [`HostCore::put_all_in_service`].
+    pub(crate) fn write_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        staged: Staged,
+    ) -> Result<(), EditError> {
+        write_atomically(&staged.file, staged.after.as_bytes())
+            .map_err(|e| EditError::Io(e.to_string()))?;
+        self.core.live.set(Arc::new(staged.roster));
+        Ok(())
+    }
+
+    /// Puts `persona`'s file, as it is now, in the roster: after a change was taken back.
+    pub(crate) fn reread_held(&self, _held: &tokio::sync::MutexGuard<'_, ()>, persona: &Persona) {
+        match self.on_disk(persona) {
+            Ok(definition) => {
+                let mut roster = (*self.core.live.current()).clone();
+                roster.replace(persona, definition);
+                self.core.live.set(Arc::new(roster));
+            }
+            Err(error) => {
+                tracing::warn!(persona = persona.id(), %error, "not read again");
+            }
         }
     }
 

@@ -587,6 +587,7 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
         || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)
         || crate::settings_tools::TOOLS.contains(&query.tool)
+        || crate::mcp_sheet::TOOLS.contains(&query.tool)
     {
         // A shell or a fetch reaches past the persona's files, a delegation starts another
         // persona's turn, a drawing is for his eyes: only in the owner's own conversation. There the harness's permission
@@ -662,7 +663,8 @@ mod tests {
                 // Without a folder nobody attends either: a drawing is for the owner's eyes.
                 let runs = !FILE_TOOLS.contains(&name.as_str())
                     && !crate::displays::tool::TOOLS.contains(&name.as_str())
-                    && !crate::settings_tools::TOOLS.contains(&name.as_str());
+                    && !crate::settings_tools::TOOLS.contains(&name.as_str())
+                    && !crate::mcp_sheet::TOOLS.contains(&name.as_str());
                 assert_eq!(
                     check(&gate, &name) == GateVerdict::Run,
                     runs,
@@ -1267,7 +1269,10 @@ mod tests {
             Some(Arc::clone(&files)),
         );
         files.mark_unattended("delegated");
-        for tool in crate::settings_tools::TOOLS {
+        for tool in crate::settings_tools::TOOLS
+            .into_iter()
+            .chain(crate::mcp_sheet::TOOLS)
+        {
             let check = |session: &str| {
                 gate.check(&GateQuery {
                     session,

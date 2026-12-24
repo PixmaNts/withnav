@@ -1044,6 +1044,49 @@ pub(crate) fn write_secret(
     Ok(Ok(()))
 }
 
+/// Stores `value` under `name` only when no secret has it: `false`, with nothing written, when
+/// one does. The check and the write are one.
+pub(crate) fn create_secret(
+    config_dir: &Path,
+    name: &str,
+    value: &str,
+    set_at: &str,
+) -> Result<Result<bool, VaultState>, VaultError> {
+    let _guard = lock();
+    if list_names(config_dir)?.iter().any(|(held, _)| held == name) {
+        return Ok(Ok(false));
+    }
+    let mut vault = match open_vault(config_dir)? {
+        Opened::Locked(state) => return Ok(Err(state)),
+        Opened::Unlocked(vault) => vault,
+    };
+    vault.insert(name, value, set_at.to_owned())?;
+    vault.save()?;
+    Ok(Ok(true))
+}
+
+/// Removes `name` only while it is still the value stored at `set_at`.
+pub(crate) fn delete_secret_set_at(
+    config_dir: &Path,
+    name: &str,
+    set_at: &str,
+) -> Result<Result<(), VaultState>, VaultError> {
+    let _guard = lock();
+    if !list_names(config_dir)?
+        .iter()
+        .any(|(held, at)| held == name && at == set_at)
+    {
+        return Ok(Ok(()));
+    }
+    let mut vault = match open_vault(config_dir)? {
+        Opened::Locked(state) => return Ok(Err(state)),
+        Opened::Unlocked(vault) => vault,
+    };
+    vault.remove(name);
+    vault.save()?;
+    Ok(Ok(()))
+}
+
 pub(crate) fn delete_secret(
     config_dir: &Path,
     name: &str,

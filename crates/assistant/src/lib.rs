@@ -42,6 +42,8 @@ pub mod host;
 pub mod introspection;
 pub mod journal;
 pub mod learning;
+pub(crate) mod mcp_journal;
+pub mod mcp_sheet;
 pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;

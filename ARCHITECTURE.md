@@ -1198,6 +1198,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
   the revision the draft was made on.
 
+- MCP servers from a conversation: the Coordinator's `mcp_draft` (`crates/assistant/src/mcp_sheet.rs`,
+  group `connections`) writes nothing and refuses anything that reads as a token; that file also
+  holds what a token may be and how its secret is named. The page's sheet
+  (`web/src/engine/mcp-drafts.tsx`) posts to `web/mcp_install.rs`: `mcp-test` connects once
+  (`withnav_harness::mcp::probe`), `mcp-install` saves secret, declaration and grants, journalled by
+  `mcp_journal.rs` so a refusal or a stop part way is taken back (at once, or at the next start).
+
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,
   `resolve_command_images` for admission, `SessionLoader` for requests), never in the transcript or

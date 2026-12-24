@@ -35,125 +35,6 @@ use crate::personas::{Persona, Roster};
 /// client and is written back untouched.
 const OWNED_KEYS: [&str; 3] = ["default_agent", "agents", "layers"];
 
-#[cfg(test)]
-mod suggestion_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_public_catalogue_fixture_suggests_capabilities_for_a_prefixed_id() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/api.json", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 1024];
-            let n = socket.read(&mut request).await.unwrap();
-            assert!(request[..n].starts_with(b"GET /api.json HTTP/1.1"));
-            let body =
-                r#"{"test":{"models":{"model-1":{"limit":{"context":32000},"tool_call":false}}}}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-        });
-        let catalogue = fetch_models_dev(&endpoint).await.unwrap();
-        server.await.unwrap();
-        assert_eq!(
-            find_suggestion(&catalogue, "proxy/model-1"),
-            Some(serde_json::json!({
-                "context_window": 32000, "supports_tools": false,
-                "capability_sources": {"context_window": "models_dev", "supports_tools": "models_dev"}
-            }))
-        );
-    }
-
-    fn catalogue_of(entries: &[(&str, &str, u64)]) -> Value {
-        let mut providers = serde_json::Map::new();
-        for (vendor, model, context) in entries {
-            providers
-                .entry((*vendor).to_owned())
-                .or_insert_with(|| serde_json::json!({"models": {}}))["models"][*model] =
-                serde_json::json!({"limit": {"context": context}});
-        }
-        Value::Object(providers)
-    }
-
-    // Given a bare id that two vendors list with different limits
-    // When a suggestion is looked up
-    // Then nothing is suggested: picking the first vendor in map order would be a guess
-    #[test]
-    fn a_bare_id_listed_by_vendors_that_disagree_suggests_nothing() {
-        let catalogue = catalogue_of(&[("alpha", "shared", 8_000), ("beta", "shared", 32_000)]);
-        assert_eq!(find_suggestion(&catalogue, "shared"), None);
-        assert_eq!(find_suggestion(&catalogue, "gateway/shared"), None);
-    }
-
-    // Given a bare id that two vendors list with the same limits, and one only a vendor lists
-    // When a suggestion is looked up
-    // Then the agreeing vendors and the sole vendor each give their one answer
-    #[test]
-    fn an_unambiguous_bare_id_is_suggested() {
-        let catalogue = catalogue_of(&[
-            ("alpha", "same", 8_000),
-            ("beta", "same", 8_000),
-            ("beta", "sole", 4_000),
-        ]);
-        assert_eq!(
-            find_suggestion(&catalogue, "same").unwrap()["context_window"],
-            8_000
-        );
-        assert_eq!(
-            find_suggestion(&catalogue, "gateway/sole").unwrap()["context_window"],
-            4_000
-        );
-        assert_eq!(find_suggestion(&catalogue, "absent"), None);
-    }
-
-    // Given a vendor-qualified id whose vendor lists the model, and another vendor listing the
-    //   same bare id differently
-    // When a suggestion is looked up
-    // Then the named vendor's entry wins: the qualification is not ambiguous
-    #[test]
-    fn a_vendor_qualified_id_names_its_vendor() {
-        let catalogue = catalogue_of(&[("alpha", "m", 8_000), ("beta", "m", 32_000)]);
-        assert_eq!(
-            find_suggestion(&catalogue, "beta/m").unwrap()["context_window"],
-            32_000
-        );
-    }
-
-    #[tokio::test]
-    async fn the_models_dev_cache_keeps_a_fetch_until_its_ttl_and_never_keeps_a_failure() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let calls = AtomicUsize::new(0);
-        let fetch = |fail: bool| {
-            let calls = &calls;
-            async move {
-                calls.fetch_add(1, Ordering::SeqCst);
-                if fail {
-                    Err("down")
-                } else {
-                    Ok(serde_json::json!({}))
-                }
-            }
-        };
-        let cache = ModelsDevCache::new(Duration::from_secs(3_600));
-        assert!(cache.get(|| fetch(true)).await.is_err());
-        assert!(cache.get(|| fetch(false)).await.is_ok());
-        assert!(cache.get(|| fetch(true)).await.is_ok());
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "a failure is not cached");
-        let expired = ModelsDevCache::new(Duration::ZERO);
-        assert!(expired.get(|| fetch(false)).await.is_ok());
-        assert!(expired.get(|| fetch(false)).await.is_ok());
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            4,
-            "an expired entry is fetched again"
-        );
-    }
-}
-
 /// How long a fetched models.dev catalogue is served before it is fetched again: the catalogue
 /// changes when vendors ship models (days apart), and a process that runs for weeks must not keep
 /// suggesting from the day it first asked.
@@ -411,7 +292,7 @@ impl HostAdmin {
             others.retain(|key, _| !OWNED_KEYS.contains(&key.as_str()));
             others
         };
-        if others(&current) == previous.as_ref().map(&others).unwrap_or_default() {
+        if others(&current) == previous.as_ref().map(others).unwrap_or_default() {
             return None;
         }
         for key in OWNED_KEYS {
@@ -1271,4 +1152,123 @@ fn conversation_databases(core: &crate::persona_host::HostCore) -> BTreeMap<Stri
             (persona.id().to_owned(), database)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod suggestion_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_public_catalogue_fixture_suggests_capabilities_for_a_prefixed_id() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/api.json", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(request[..n].starts_with(b"GET /api.json HTTP/1.1"));
+            let body =
+                r#"{"test":{"models":{"model-1":{"limit":{"context":32000},"tool_call":false}}}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let catalogue = fetch_models_dev(&endpoint).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            find_suggestion(&catalogue, "proxy/model-1"),
+            Some(serde_json::json!({
+                "context_window": 32000, "supports_tools": false,
+                "capability_sources": {"context_window": "models_dev", "supports_tools": "models_dev"}
+            }))
+        );
+    }
+
+    fn catalogue_of(entries: &[(&str, &str, u64)]) -> Value {
+        let mut providers = serde_json::Map::new();
+        for (vendor, model, context) in entries {
+            providers
+                .entry((*vendor).to_owned())
+                .or_insert_with(|| serde_json::json!({"models": {}}))["models"][*model] =
+                serde_json::json!({"limit": {"context": context}});
+        }
+        Value::Object(providers)
+    }
+
+    // Given a bare id that two vendors list with different limits
+    // When a suggestion is looked up
+    // Then nothing is suggested: picking the first vendor in map order would be a guess
+    #[test]
+    fn a_bare_id_listed_by_vendors_that_disagree_suggests_nothing() {
+        let catalogue = catalogue_of(&[("alpha", "shared", 8_000), ("beta", "shared", 32_000)]);
+        assert_eq!(find_suggestion(&catalogue, "shared"), None);
+        assert_eq!(find_suggestion(&catalogue, "gateway/shared"), None);
+    }
+
+    // Given a bare id that two vendors list with the same limits, and one only a vendor lists
+    // When a suggestion is looked up
+    // Then the agreeing vendors and the sole vendor each give their one answer
+    #[test]
+    fn an_unambiguous_bare_id_is_suggested() {
+        let catalogue = catalogue_of(&[
+            ("alpha", "same", 8_000),
+            ("beta", "same", 8_000),
+            ("beta", "sole", 4_000),
+        ]);
+        assert_eq!(
+            find_suggestion(&catalogue, "same").unwrap()["context_window"],
+            8_000
+        );
+        assert_eq!(
+            find_suggestion(&catalogue, "gateway/sole").unwrap()["context_window"],
+            4_000
+        );
+        assert_eq!(find_suggestion(&catalogue, "absent"), None);
+    }
+
+    // Given a vendor-qualified id whose vendor lists the model, and another vendor listing the
+    //   same bare id differently
+    // When a suggestion is looked up
+    // Then the named vendor's entry wins: the qualification is not ambiguous
+    #[test]
+    fn a_vendor_qualified_id_names_its_vendor() {
+        let catalogue = catalogue_of(&[("alpha", "m", 8_000), ("beta", "m", 32_000)]);
+        assert_eq!(
+            find_suggestion(&catalogue, "beta/m").unwrap()["context_window"],
+            32_000
+        );
+    }
+
+    #[tokio::test]
+    async fn the_models_dev_cache_keeps_a_fetch_until_its_ttl_and_never_keeps_a_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let fetch = |fail: bool| {
+            let calls = &calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                if fail {
+                    Err("down")
+                } else {
+                    Ok(serde_json::json!({}))
+                }
+            }
+        };
+        let cache = ModelsDevCache::new(Duration::from_secs(3_600));
+        assert!(cache.get(|| fetch(true)).await.is_err());
+        assert!(cache.get(|| fetch(false)).await.is_ok());
+        assert!(cache.get(|| fetch(true)).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "a failure is not cached");
+        let expired = ModelsDevCache::new(Duration::ZERO);
+        assert!(expired.get(|| fetch(false)).await.is_ok());
+        assert!(expired.get(|| fetch(false)).await.is_ok());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "an expired entry is fetched again"
+        );
+    }
 }

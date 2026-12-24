@@ -38,448 +38,6 @@ use withnav_client_api::{
 
 type StepKey = (String, String, String);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use ulid::Ulid;
-
-    fn apply(state: &mut SessionState, envelope: EventEnvelope) -> Result<(), ProtocolError> {
-        let mut mcp = None;
-        apply_envelope(
-            state,
-            envelope,
-            EnvelopeContext {
-                own_session: None,
-                read_only: false,
-                default_agent: None,
-                catalog: &[],
-                mcp: &mut mcp,
-            },
-        )
-    }
-
-    #[test]
-    fn parent_budget_notice_projects_without_a_child_subscription() {
-        let mut state = SessionState::default();
-        let session = Ulid::generate();
-        let child = Ulid::generate();
-        apply(
-            &mut state,
-            EventEnvelope::new(
-                session,
-                1,
-                EventKind::SubagentWatchdog,
-                json!({"child_session_id":child,"agent":"vigie","verdict":"budget"}),
-            ),
-        )
-        .unwrap();
-        assert_eq!(state.children[0].status, ChildStatus::OutOfSteps);
-    }
-
-    #[test]
-    fn turn_boundaries_discard_unfinished_tool_arguments() {
-        for (kind, payload) in [
-            (EventKind::TurnStart, json!({"turn_id":"next"})),
-            (EventKind::TurnEnd, json!({"outcome":"interrupted"})),
-            (EventKind::TurnEnd, json!({"outcome":"error"})),
-            (EventKind::SessionEnd, json!({})),
-        ] {
-            let mut state = SessionState::default();
-            state
-                .conversation
-                .pending_tool_fragments
-                .insert("0".into(), "unfinished".into());
-            apply(
-                &mut state,
-                EventEnvelope::new(Ulid::generate(), 1, kind, payload),
-            )
-            .unwrap();
-            assert!(state.conversation.pending_tool_fragments.is_empty());
-        }
-    }
-
-    fn permission_envelope(seq: u64, request_id: &str, call_id: &str) -> EventEnvelope {
-        EventEnvelope::new(
-            Ulid::generate(),
-            seq,
-            EventKind::PermissionRequested,
-            json!({
-                "request_id": request_id,
-                "tool_call_id": call_id,
-                "tool": "bash",
-                "arguments": "{\"command\":\"ls\"}",
-                "scope": {"kind": "folder", "value": "/w"},
-                "agent": "build",
-                "reason": "r",
-            }),
-        )
-    }
-
-    fn end_envelope(seq: u64) -> EventEnvelope {
-        EventEnvelope::new(Ulid::generate(), seq, EventKind::SessionEnd, json!({}))
-    }
-
-    #[test]
-    fn session_end_cancels_only_prompts_still_open() {
-        let mut state = SessionState::default();
-        apply(&mut state, permission_envelope(1, "r-open", "c-open")).unwrap();
-        apply(&mut state, permission_envelope(2, "r-done", "c-done")).unwrap();
-        apply(
-            &mut state,
-            EventEnvelope::new(
-                Ulid::generate(),
-                3,
-                EventKind::PermissionResolved,
-                json!({"request_id":"r-done","tool_call_id":"c-done","resolution":"deny"}),
-            ),
-        )
-        .unwrap();
-        // The server said this request was no longer waiting (409) before any
-        // resolution arrived: how it ended stays unknown, not cancelled.
-        apply(&mut state, permission_envelope(4, "r-stale", "c-stale")).unwrap();
-        if let Some(b) = state
-            .conversation
-            .blocks
-            .iter_mut()
-            .find(|b| b.id == "permission:r-stale")
-            && let BlockKind::Permission(p) = &mut b.kind
-        {
-            p.stale = true;
-        }
-        // An answer was sent for the open prompt: the end forgets it, like
-        // the resolution event does.
-        state.answered_permission = Some("r-open".into());
-
-        apply(&mut state, end_envelope(5)).unwrap();
-
-        let resolutions: Vec<(String, Option<String>, bool)> = state
-            .conversation
-            .blocks
-            .iter()
-            .filter_map(|b| match &b.kind {
-                BlockKind::Permission(p) => {
-                    Some((p.request_id.clone(), p.resolution.clone(), p.stale))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            resolutions,
-            vec![
-                ("r-open".into(), Some("cancelled".into()), false),
-                ("r-done".into(), Some("deny".into()), false),
-                ("r-stale".into(), None, true),
-            ]
-        );
-        assert_eq!(state.answered_permission, None);
-        assert!(
-            state.conversation.open_permissions.is_empty()
-                || state
-                    .conversation
-                    .open_permissions
-                    .iter()
-                    .all(|id| id == "permission:r-stale")
-        );
-    }
-
-    fn bound_permission_envelope(seq: u64, request_id: &str) -> EventEnvelope {
-        let mut envelope = permission_envelope(seq, request_id, "c1");
-        envelope.payload["call_digest"] = json!("digest-1");
-        envelope.payload["turn_id"] = json!("turn-1");
-        envelope
-    }
-
-    fn review_envelope(seq: u64, request_id: &str, payload: serde_json::Value) -> EventEnvelope {
-        let mut body = json!({"request_id": request_id, "tool_call_id": "c1"});
-        for (key, value) in payload.as_object().unwrap() {
-            body[key] = value.clone();
-        }
-        EventEnvelope::new(Ulid::generate(), seq, EventKind::PermissionReview, body)
-    }
-
-    fn resolved_envelope(seq: u64, payload: serde_json::Value) -> EventEnvelope {
-        let mut body = json!({"request_id": "r1", "tool_call_id": "c1"});
-        for (key, value) in payload.as_object().unwrap() {
-            body[key] = value.clone();
-        }
-        EventEnvelope::new(Ulid::generate(), seq, EventKind::PermissionResolved, body)
-    }
-
-    fn prompt<'a>(state: &'a SessionState, request_id: &str) -> &'a PermissionPrompt {
-        state
-            .conversation
-            .blocks
-            .iter()
-            .find_map(|b| match &b.kind {
-                BlockKind::Permission(p) if p.request_id == request_id => Some(p),
-                _ => None,
-            })
-            .expect("the prompt")
-    }
-
-    #[test]
-    fn a_request_keeps_the_digest_and_turn_its_answer_is_bound_to() {
-        let mut state = SessionState::default();
-        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
-        let p = prompt(&state, "r1");
-        assert_eq!(p.call_digest.as_deref(), Some("digest-1"));
-        assert_eq!(p.turn_id.as_deref(), Some("turn-1"));
-        assert_eq!(p.review, None);
-        assert!(!p.can_hold());
-    }
-
-    #[test]
-    fn the_review_follows_its_state_and_keeps_its_texts() {
-        let mut state = SessionState::default();
-        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
-        apply(
-            &mut state,
-            review_envelope(2, "r1", json!({"state": "reviewing"})),
-        )
-        .unwrap();
-        assert!(prompt(&state, "r1").can_hold());
-        apply(
-            &mut state,
-            review_envelope(
-                3,
-                "r1",
-                json!({"state": "wait", "conclusion": "Deletes files\u{1b}[31m", "basis": "fix warnings", "consequence": "3 files lost"}),
-            ),
-        )
-        .unwrap();
-        let p = prompt(&state, "r1");
-        assert_eq!(
-            p.review,
-            Some(PermissionReview {
-                state: ReviewState::Wait,
-                conclusion: Some("Deletes files".into()),
-                basis: Some("fix warnings".into()),
-                consequence: Some("3 files lost".into()),
-            })
-        );
-        assert!(!p.can_hold(), "a finished review has nothing left to hold");
-        assert!(p.is_open());
-        apply(
-            &mut state,
-            review_envelope(4, "r1", json!({"state": "held"})),
-        )
-        .unwrap();
-        assert_eq!(
-            prompt(&state, "r1").review.as_ref().unwrap().state,
-            ReviewState::Held
-        );
-    }
-
-    #[test]
-    fn a_review_of_an_unknown_or_ended_request_changes_nothing() {
-        let mut state = SessionState::default();
-        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
-        apply(
-            &mut state,
-            review_envelope(2, "other", json!({"state": "reviewing"})),
-        )
-        .unwrap();
-        apply(
-            &mut state,
-            resolved_envelope(
-                3,
-                json!({"resolution": "allow_once", "approved_by": "captain"}),
-            ),
-        )
-        .unwrap();
-        apply(
-            &mut state,
-            review_envelope(4, "r1", json!({"state": "reviewing"})),
-        )
-        .unwrap();
-        assert_eq!(prompt(&state, "r1").review, None);
-        // A state the client does not know is ignored rather than failing the stream.
-        let mut state = SessionState::default();
-        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
-        apply(
-            &mut state,
-            review_envelope(2, "r1", json!({"state": "sleeping"})),
-        )
-        .unwrap();
-        assert_eq!(prompt(&state, "r1").review, None);
-    }
-
-    #[test]
-    fn a_call_allowed_by_metacognition_carries_its_review() {
-        let mut state = SessionState::default();
-        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
-        apply(
-            &mut state,
-            review_envelope(2, "r1", json!({"state": "reviewing"})),
-        )
-        .unwrap();
-        apply(
-            &mut state,
-            resolved_envelope(
-                3,
-                json!({"resolution": "allow_once", "approved_by": "metacognition",
-                    "review": {"conclusion": "Release implies the push", "basis": "release 0.8.4", "consequence": "pushes the tag"}}),
-            ),
-        )
-        .unwrap();
-        let p = prompt(&state, "r1");
-        assert_eq!(p.resolution.as_deref(), Some("allow_once"));
-        assert_eq!(p.approved_by.as_deref(), Some("metacognition"));
-        assert_eq!(
-            p.review,
-            Some(PermissionReview {
-                state: ReviewState::Allowed,
-                conclusion: Some("Release implies the push".into()),
-                basis: Some("release 0.8.4".into()),
-                consequence: Some("pushes the tag".into()),
-            })
-        );
-        assert!(!p.review_cancelled);
-    }
-
-    #[test]
-    fn the_review_is_cancelled_only_when_the_captain_answers_while_it_runs() {
-        let answered = |review: Option<serde_json::Value>, resolved: serde_json::Value| {
-            let mut state = SessionState::default();
-            apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
-            if let Some(review) = review {
-                apply(&mut state, review_envelope(2, "r1", review)).unwrap();
-            }
-            apply(&mut state, resolved_envelope(3, resolved)).unwrap();
-            prompt(&state, "r1").clone()
-        };
-        let captain = json!({"resolution": "allow_once", "approved_by": "captain"});
-        assert!(answered(Some(json!({"state": "reviewing"})), captain.clone()).review_cancelled);
-        assert!(
-            !answered(
-                Some(json!({"state": "wait", "conclusion": "c"})),
-                captain.clone()
-            )
-            .review_cancelled
-        );
-        assert!(!answered(Some(json!({"state": "held"})), captain.clone()).review_cancelled);
-        assert!(!answered(None, captain).review_cancelled);
-        // A stopped turn is not an answer.
-        assert!(
-            !answered(
-                Some(json!({"state": "reviewing"})),
-                json!({"resolution": "cancelled"})
-            )
-            .review_cancelled
-        );
-    }
-
-    #[test]
-    fn session_end_keeps_a_turn_already_interrupted_by_its_own_event() {
-        let session = Ulid::generate();
-        let mut state = SessionState::default();
-        apply(
-            &mut state,
-            EventEnvelope::new(session, 1, EventKind::TurnStart, json!({"turn_id":"t1"})),
-        )
-        .unwrap();
-        apply(
-            &mut state,
-            EventEnvelope::new(
-                session,
-                2,
-                EventKind::ToolPreCall,
-                json!({"tool_call_id":"c1","name":"bash","args":{"command":"sleep 1"}}),
-            ),
-        )
-        .unwrap();
-        apply(
-            &mut state,
-            EventEnvelope::new(
-                session,
-                3,
-                EventKind::TurnEnd,
-                json!({"turn_id":"t1","outcome":"interrupted"}),
-            ),
-        )
-        .unwrap();
-        // The turn's own event already settled its running call: the status
-        // is interrupted BEFORE the session ends, and the end adds nothing.
-        let status = state
-            .conversation
-            .blocks
-            .iter()
-            .find_map(|b| match &b.kind {
-                BlockKind::ToolCall { id, status, .. } if id == "c1" => *status,
-                _ => None,
-            });
-        assert_eq!(status, Some(ToolStatus::Interrupted));
-        let notices = state
-            .conversation
-            .blocks
-            .iter()
-            .filter(|b| matches!(&b.kind, BlockKind::Notice(text) if text == "turn interrupted"))
-            .count();
-        assert_eq!(notices, 1);
-        let before = state.conversation.blocks.len();
-
-        apply(&mut state, end_envelope(4)).unwrap();
-
-        let status = state
-            .conversation
-            .blocks
-            .iter()
-            .find_map(|b| match &b.kind {
-                BlockKind::ToolCall { id, status, .. } if id == "c1" => *status,
-                _ => None,
-            });
-        assert_eq!(status, Some(ToolStatus::Interrupted));
-        let notices = state
-            .conversation
-            .blocks
-            .iter()
-            .filter(|b| matches!(&b.kind, BlockKind::Notice(text) if text == "turn interrupted"))
-            .count();
-        assert_eq!(notices, 1, "the end adds no second interruption notice");
-        assert_eq!(state.conversation.blocks.len(), before);
-        assert_eq!(state.conversation.current_turn, None);
-    }
-
-    #[test]
-    fn budget_yield_stays_out_of_steps_through_turn_end_and_agent_state() {
-        for kind in [Some("budget"), Some("choice"), None] {
-            let mut state = SessionState::default();
-            let session = Ulid::generate();
-            for (seq, event, payload) in [
-                (
-                    1,
-                    EventKind::AgentYield,
-                    json!({"question":"step budget exhausted", "kind":kind,
-                        "details":{"limit":500}}),
-                ),
-                (2, EventKind::TurnEnd, json!({"outcome":"yielded"})),
-                (3, EventKind::AgentState, json!({"to":"yielded"})),
-            ] {
-                apply(&mut state, EventEnvelope::new(session, seq, event, payload)).unwrap();
-                assert_eq!(
-                    state.activity,
-                    if kind == Some("budget") {
-                        Activity::OutOfSteps
-                    } else {
-                        Activity::AwaitingUser
-                    }
-                );
-            }
-            assert_eq!(
-                state.conversation.blocks[0].kind,
-                if kind == Some("budget") {
-                    BlockKind::Notice(
-                        "Out of steps (limit: 500) · send a message to continue".into(),
-                    )
-                } else {
-                    BlockKind::YieldQuestion("step budget exhausted".into())
-                }
-            );
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct DeltaPayload {
     turn_id: String,
@@ -1638,4 +1196,446 @@ fn secret_request(details: &Value) -> Option<withnav_client_api::secrets::Secret
     request.label = strip_controls(&request.label);
     request.reason = strip_controls(&request.reason);
     Some(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use ulid::Ulid;
+
+    fn apply(state: &mut SessionState, envelope: EventEnvelope) -> Result<(), ProtocolError> {
+        let mut mcp = None;
+        apply_envelope(
+            state,
+            envelope,
+            EnvelopeContext {
+                own_session: None,
+                read_only: false,
+                default_agent: None,
+                catalog: &[],
+                mcp: &mut mcp,
+            },
+        )
+    }
+
+    #[test]
+    fn parent_budget_notice_projects_without_a_child_subscription() {
+        let mut state = SessionState::default();
+        let session = Ulid::generate();
+        let child = Ulid::generate();
+        apply(
+            &mut state,
+            EventEnvelope::new(
+                session,
+                1,
+                EventKind::SubagentWatchdog,
+                json!({"child_session_id":child,"agent":"vigie","verdict":"budget"}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(state.children[0].status, ChildStatus::OutOfSteps);
+    }
+
+    #[test]
+    fn turn_boundaries_discard_unfinished_tool_arguments() {
+        for (kind, payload) in [
+            (EventKind::TurnStart, json!({"turn_id":"next"})),
+            (EventKind::TurnEnd, json!({"outcome":"interrupted"})),
+            (EventKind::TurnEnd, json!({"outcome":"error"})),
+            (EventKind::SessionEnd, json!({})),
+        ] {
+            let mut state = SessionState::default();
+            state
+                .conversation
+                .pending_tool_fragments
+                .insert("0".into(), "unfinished".into());
+            apply(
+                &mut state,
+                EventEnvelope::new(Ulid::generate(), 1, kind, payload),
+            )
+            .unwrap();
+            assert!(state.conversation.pending_tool_fragments.is_empty());
+        }
+    }
+
+    fn permission_envelope(seq: u64, request_id: &str, call_id: &str) -> EventEnvelope {
+        EventEnvelope::new(
+            Ulid::generate(),
+            seq,
+            EventKind::PermissionRequested,
+            json!({
+                "request_id": request_id,
+                "tool_call_id": call_id,
+                "tool": "bash",
+                "arguments": "{\"command\":\"ls\"}",
+                "scope": {"kind": "folder", "value": "/w"},
+                "agent": "build",
+                "reason": "r",
+            }),
+        )
+    }
+
+    fn end_envelope(seq: u64) -> EventEnvelope {
+        EventEnvelope::new(Ulid::generate(), seq, EventKind::SessionEnd, json!({}))
+    }
+
+    #[test]
+    fn session_end_cancels_only_prompts_still_open() {
+        let mut state = SessionState::default();
+        apply(&mut state, permission_envelope(1, "r-open", "c-open")).unwrap();
+        apply(&mut state, permission_envelope(2, "r-done", "c-done")).unwrap();
+        apply(
+            &mut state,
+            EventEnvelope::new(
+                Ulid::generate(),
+                3,
+                EventKind::PermissionResolved,
+                json!({"request_id":"r-done","tool_call_id":"c-done","resolution":"deny"}),
+            ),
+        )
+        .unwrap();
+        // The server said this request was no longer waiting (409) before any
+        // resolution arrived: how it ended stays unknown, not cancelled.
+        apply(&mut state, permission_envelope(4, "r-stale", "c-stale")).unwrap();
+        if let Some(b) = state
+            .conversation
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "permission:r-stale")
+            && let BlockKind::Permission(p) = &mut b.kind
+        {
+            p.stale = true;
+        }
+        // An answer was sent for the open prompt: the end forgets it, like
+        // the resolution event does.
+        state.answered_permission = Some("r-open".into());
+
+        apply(&mut state, end_envelope(5)).unwrap();
+
+        let resolutions: Vec<(String, Option<String>, bool)> = state
+            .conversation
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Permission(p) => {
+                    Some((p.request_id.clone(), p.resolution.clone(), p.stale))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            resolutions,
+            vec![
+                ("r-open".into(), Some("cancelled".into()), false),
+                ("r-done".into(), Some("deny".into()), false),
+                ("r-stale".into(), None, true),
+            ]
+        );
+        assert_eq!(state.answered_permission, None);
+        assert!(
+            state.conversation.open_permissions.is_empty()
+                || state
+                    .conversation
+                    .open_permissions
+                    .iter()
+                    .all(|id| id == "permission:r-stale")
+        );
+    }
+
+    fn bound_permission_envelope(seq: u64, request_id: &str) -> EventEnvelope {
+        let mut envelope = permission_envelope(seq, request_id, "c1");
+        envelope.payload["call_digest"] = json!("digest-1");
+        envelope.payload["turn_id"] = json!("turn-1");
+        envelope
+    }
+
+    fn review_envelope(seq: u64, request_id: &str, payload: serde_json::Value) -> EventEnvelope {
+        let mut body = json!({"request_id": request_id, "tool_call_id": "c1"});
+        for (key, value) in payload.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        EventEnvelope::new(Ulid::generate(), seq, EventKind::PermissionReview, body)
+    }
+
+    fn resolved_envelope(seq: u64, payload: serde_json::Value) -> EventEnvelope {
+        let mut body = json!({"request_id": "r1", "tool_call_id": "c1"});
+        for (key, value) in payload.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        EventEnvelope::new(Ulid::generate(), seq, EventKind::PermissionResolved, body)
+    }
+
+    fn prompt<'a>(state: &'a SessionState, request_id: &str) -> &'a PermissionPrompt {
+        state
+            .conversation
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                BlockKind::Permission(p) if p.request_id == request_id => Some(p),
+                _ => None,
+            })
+            .expect("the prompt")
+    }
+
+    #[test]
+    fn a_request_keeps_the_digest_and_turn_its_answer_is_bound_to() {
+        let mut state = SessionState::default();
+        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
+        let p = prompt(&state, "r1");
+        assert_eq!(p.call_digest.as_deref(), Some("digest-1"));
+        assert_eq!(p.turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(p.review, None);
+        assert!(!p.can_hold());
+    }
+
+    #[test]
+    fn the_review_follows_its_state_and_keeps_its_texts() {
+        let mut state = SessionState::default();
+        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
+        apply(
+            &mut state,
+            review_envelope(2, "r1", json!({"state": "reviewing"})),
+        )
+        .unwrap();
+        assert!(prompt(&state, "r1").can_hold());
+        apply(
+            &mut state,
+            review_envelope(
+                3,
+                "r1",
+                json!({"state": "wait", "conclusion": "Deletes files\u{1b}[31m", "basis": "fix warnings", "consequence": "3 files lost"}),
+            ),
+        )
+        .unwrap();
+        let p = prompt(&state, "r1");
+        assert_eq!(
+            p.review,
+            Some(PermissionReview {
+                state: ReviewState::Wait,
+                conclusion: Some("Deletes files".into()),
+                basis: Some("fix warnings".into()),
+                consequence: Some("3 files lost".into()),
+            })
+        );
+        assert!(!p.can_hold(), "a finished review has nothing left to hold");
+        assert!(p.is_open());
+        apply(
+            &mut state,
+            review_envelope(4, "r1", json!({"state": "held"})),
+        )
+        .unwrap();
+        assert_eq!(
+            prompt(&state, "r1").review.as_ref().unwrap().state,
+            ReviewState::Held
+        );
+    }
+
+    #[test]
+    fn a_review_of_an_unknown_or_ended_request_changes_nothing() {
+        let mut state = SessionState::default();
+        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
+        apply(
+            &mut state,
+            review_envelope(2, "other", json!({"state": "reviewing"})),
+        )
+        .unwrap();
+        apply(
+            &mut state,
+            resolved_envelope(
+                3,
+                json!({"resolution": "allow_once", "approved_by": "captain"}),
+            ),
+        )
+        .unwrap();
+        apply(
+            &mut state,
+            review_envelope(4, "r1", json!({"state": "reviewing"})),
+        )
+        .unwrap();
+        assert_eq!(prompt(&state, "r1").review, None);
+        // A state the client does not know is ignored rather than failing the stream.
+        let mut state = SessionState::default();
+        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
+        apply(
+            &mut state,
+            review_envelope(2, "r1", json!({"state": "sleeping"})),
+        )
+        .unwrap();
+        assert_eq!(prompt(&state, "r1").review, None);
+    }
+
+    #[test]
+    fn a_call_allowed_by_metacognition_carries_its_review() {
+        let mut state = SessionState::default();
+        apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
+        apply(
+            &mut state,
+            review_envelope(2, "r1", json!({"state": "reviewing"})),
+        )
+        .unwrap();
+        apply(
+            &mut state,
+            resolved_envelope(
+                3,
+                json!({"resolution": "allow_once", "approved_by": "metacognition",
+                    "review": {"conclusion": "Release implies the push", "basis": "release 0.8.4", "consequence": "pushes the tag"}}),
+            ),
+        )
+        .unwrap();
+        let p = prompt(&state, "r1");
+        assert_eq!(p.resolution.as_deref(), Some("allow_once"));
+        assert_eq!(p.approved_by.as_deref(), Some("metacognition"));
+        assert_eq!(
+            p.review,
+            Some(PermissionReview {
+                state: ReviewState::Allowed,
+                conclusion: Some("Release implies the push".into()),
+                basis: Some("release 0.8.4".into()),
+                consequence: Some("pushes the tag".into()),
+            })
+        );
+        assert!(!p.review_cancelled);
+    }
+
+    #[test]
+    fn the_review_is_cancelled_only_when_the_captain_answers_while_it_runs() {
+        let answered = |review: Option<serde_json::Value>, resolved: serde_json::Value| {
+            let mut state = SessionState::default();
+            apply(&mut state, bound_permission_envelope(1, "r1")).unwrap();
+            if let Some(review) = review {
+                apply(&mut state, review_envelope(2, "r1", review)).unwrap();
+            }
+            apply(&mut state, resolved_envelope(3, resolved)).unwrap();
+            prompt(&state, "r1").clone()
+        };
+        let captain = json!({"resolution": "allow_once", "approved_by": "captain"});
+        assert!(answered(Some(json!({"state": "reviewing"})), captain.clone()).review_cancelled);
+        assert!(
+            !answered(
+                Some(json!({"state": "wait", "conclusion": "c"})),
+                captain.clone()
+            )
+            .review_cancelled
+        );
+        assert!(!answered(Some(json!({"state": "held"})), captain.clone()).review_cancelled);
+        assert!(!answered(None, captain).review_cancelled);
+        // A stopped turn is not an answer.
+        assert!(
+            !answered(
+                Some(json!({"state": "reviewing"})),
+                json!({"resolution": "cancelled"})
+            )
+            .review_cancelled
+        );
+    }
+
+    #[test]
+    fn session_end_keeps_a_turn_already_interrupted_by_its_own_event() {
+        let session = Ulid::generate();
+        let mut state = SessionState::default();
+        apply(
+            &mut state,
+            EventEnvelope::new(session, 1, EventKind::TurnStart, json!({"turn_id":"t1"})),
+        )
+        .unwrap();
+        apply(
+            &mut state,
+            EventEnvelope::new(
+                session,
+                2,
+                EventKind::ToolPreCall,
+                json!({"tool_call_id":"c1","name":"bash","args":{"command":"sleep 1"}}),
+            ),
+        )
+        .unwrap();
+        apply(
+            &mut state,
+            EventEnvelope::new(
+                session,
+                3,
+                EventKind::TurnEnd,
+                json!({"turn_id":"t1","outcome":"interrupted"}),
+            ),
+        )
+        .unwrap();
+        // The turn's own event already settled its running call: the status
+        // is interrupted BEFORE the session ends, and the end adds nothing.
+        let status = state
+            .conversation
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                BlockKind::ToolCall { id, status, .. } if id == "c1" => *status,
+                _ => None,
+            });
+        assert_eq!(status, Some(ToolStatus::Interrupted));
+        let notices = state
+            .conversation
+            .blocks
+            .iter()
+            .filter(|b| matches!(&b.kind, BlockKind::Notice(text) if text == "turn interrupted"))
+            .count();
+        assert_eq!(notices, 1);
+        let before = state.conversation.blocks.len();
+
+        apply(&mut state, end_envelope(4)).unwrap();
+
+        let status = state
+            .conversation
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                BlockKind::ToolCall { id, status, .. } if id == "c1" => *status,
+                _ => None,
+            });
+        assert_eq!(status, Some(ToolStatus::Interrupted));
+        let notices = state
+            .conversation
+            .blocks
+            .iter()
+            .filter(|b| matches!(&b.kind, BlockKind::Notice(text) if text == "turn interrupted"))
+            .count();
+        assert_eq!(notices, 1, "the end adds no second interruption notice");
+        assert_eq!(state.conversation.blocks.len(), before);
+        assert_eq!(state.conversation.current_turn, None);
+    }
+
+    #[test]
+    fn budget_yield_stays_out_of_steps_through_turn_end_and_agent_state() {
+        for kind in [Some("budget"), Some("choice"), None] {
+            let mut state = SessionState::default();
+            let session = Ulid::generate();
+            for (seq, event, payload) in [
+                (
+                    1,
+                    EventKind::AgentYield,
+                    json!({"question":"step budget exhausted", "kind":kind,
+                        "details":{"limit":500}}),
+                ),
+                (2, EventKind::TurnEnd, json!({"outcome":"yielded"})),
+                (3, EventKind::AgentState, json!({"to":"yielded"})),
+            ] {
+                apply(&mut state, EventEnvelope::new(session, seq, event, payload)).unwrap();
+                assert_eq!(
+                    state.activity,
+                    if kind == Some("budget") {
+                        Activity::OutOfSteps
+                    } else {
+                        Activity::AwaitingUser
+                    }
+                );
+            }
+            assert_eq!(
+                state.conversation.blocks[0].kind,
+                if kind == Some("budget") {
+                    BlockKind::Notice(
+                        "Out of steps (limit: 500) · send a message to continue".into(),
+                    )
+                } else {
+                    BlockKind::YieldQuestion("step budget exhausted".into())
+                }
+            );
+        }
+    }
 }

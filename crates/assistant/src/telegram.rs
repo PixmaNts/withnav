@@ -2399,7 +2399,7 @@ fn build_digest(
     let has_snapshot = previous.has_snapshot;
     let zone = engine.owner_zone().1;
     let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
-    let mut tasks = all_tasks(engine).map_err(&failed)?;
+    let mut tasks = all_tasks(engine).map_err(failed)?;
     tasks.reverse();
     let mut task_marks = BTreeMap::new();
     let mut done = Vec::new();
@@ -2437,13 +2437,13 @@ fn build_digest(
         task_marks.insert(task.id, mark);
     }
     let pending: Vec<String> = if has_snapshot {
-        let mut pending_cards = all_pending_cards(engine).map_err(&failed)?;
+        let mut pending_cards = all_pending_cards(engine).map_err(failed)?;
         pending_cards.reverse();
         pending_cards.iter().map(card_digest_title).collect()
     } else {
         Vec::new()
     };
-    let mut workflows = all_workflows(engine).map_err(&failed)?;
+    let mut workflows = all_workflows(engine).map_err(failed)?;
     workflows.sort_by(|left, right| left.id.cmp(&right.id));
     let mut workflow_marks = BTreeMap::new();
     let mut disabled = Vec::new();
@@ -2472,7 +2472,7 @@ fn build_digest(
         for group in &previous.unknown {
             problems.push(unknown_line(group, None, zone));
         }
-        for run in engine.stalled_runs().map_err(&failed)? {
+        for run in engine.stalled_runs().map_err(failed)? {
             let since = run
                 .claim_expiry
                 .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
@@ -2657,7 +2657,7 @@ fn open_episodes(engine: &Engine, now: u64) -> Result<Vec<Episode>, ChannelError
     loop {
         let batch = engine
             .finished_runs_after(after, FINISHED_BATCH)
-            .map_err(&failed)?;
+            .map_err(failed)?;
         let count = batch.len();
         if let Some(last) = batch.last() {
             after = Some(last.finished_sequence);

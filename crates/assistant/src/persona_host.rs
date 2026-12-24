@@ -1310,12 +1310,17 @@ impl HostCore {
     /// `persona`'s composition from `roster`, with the host's grants and file confinement.
     /// With its memory on, the contract carries the persona's remembered facts after its role.
     pub(crate) fn composition(&self, roster: &Roster, persona: &Persona) -> Arc<HostComposition> {
-        let host = service_composition(
+        let mut host = service_composition(
             roster,
             persona,
             Arc::clone(&self.grants),
             self.files(persona),
         );
+        if let Some(definition) = roster.definition(persona).filter(|d| d.only_model) {
+            let own = self.model_view(persona, definition).effective;
+            // With no model at all, the empty name resolves to none: nothing else reads.
+            Arc::make_mut(&mut host).only_model = Some(own.unwrap_or_default());
+        }
         if !self.memory_read.load(std::sync::atomic::Ordering::Acquire)
             || !roster.definition(persona).is_some_and(|d| d.memory)
         {

@@ -405,6 +405,72 @@ fn validate(
     errors
 }
 
+/// The first step of `definition`, or of a workflow it reaches, that would hand what a persona
+/// restricted to `only` reads to another model: a `decide` step on another one, or a step of a
+/// persona whose model is another one. `of` names the restricted persona.
+pub(crate) fn other_reader(
+    definition: &Value,
+    of: &str,
+    only: &str,
+    callees: &std::collections::BTreeMap<String, Value>,
+    model_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    let mut reached = vec![definition];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(workflow) = reached.pop() {
+        let persona = workflow["persona"].as_str().unwrap_or_default();
+        for step in definitions::blocks::all(&workflow["steps"]) {
+            let at = || step["id"].as_str().unwrap_or_default().to_owned();
+            if step.get("decide").is_some()
+                && let Some(model) = step["model"].as_str()
+                && model != only
+            {
+                return Some((at(), model.to_owned()));
+            }
+            if step.get("agent").is_some()
+                && persona != of
+                && let Some(model) = model_of(persona)
+                && model != only
+            {
+                return Some((at(), model));
+            }
+            // A task made for another persona is read by that persona's model.
+            if let Some(assignee) = step
+                .pointer("/task/create/assignee")
+                .and_then(Value::as_str)
+                .and_then(|assignee| assignee.strip_prefix("persona:"))
+                && assignee != of
+                && let Some(model) = model_of(assignee)
+                && model != only
+            {
+                return Some((at(), model));
+            }
+            let listed = step
+                .pointer("/agent/tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|tool| {
+                    tool.as_str()?
+                        .strip_prefix(validator::AGENT_WORKFLOW_TOOL_PREFIX)
+                });
+            for id in step
+                .pointer("/call/workflow")
+                .and_then(Value::as_str)
+                .into_iter()
+                .chain(listed)
+            {
+                if seen.insert(id.to_owned())
+                    && let Some(callee) = callees.get(id)
+                {
+                    reached.push(callee);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The checks the validator cannot make: the linked persona is one the host runs, a task's
 /// literal assignee names the owner or a persona this host serves, an agent or transform step
 /// has a runnable host port. The longest a workflow may wait for its clock instant: a year.
@@ -412,13 +478,34 @@ const MAX_CLOCK_WAIT_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 
 fn engine_checks(
     value: &Value,
-    _catalogue: &Catalogue,
+    catalogue: &Catalogue,
     host: &Host,
     now_ms: i64,
     check_ports: bool,
 ) -> Vec<Diagnostic> {
     let personas = &host.personas;
-    let mut errors = Vec::new();
+    let restricted = value["persona"].as_str().and_then(|persona| {
+        let only = host.agents.as_ref()?.only_model(persona)?;
+        Some((persona, only))
+    });
+    let mut refused = Vec::new();
+    if let Some((persona, only)) = restricted
+        && let Some((step, model)) = other_reader(value, persona, &only, &catalogue.callees, &|p| {
+            host.agents.as_ref()?.model_name(p)
+        })
+    {
+        refused.push(diagnostic(
+            "other_model",
+            "/steps",
+            &format!(
+                "persona {persona:?} may only be read by its own model {only:?}, and step \
+                 {step:?} would hand its data to {model:?}. Use a written condition (if), or an \
+                 agent step of this persona; the owner can also switch « N'utiliser que ce \
+                 modèle » off on the persona's page."
+            ),
+        ));
+    }
+    let mut errors = refused;
     // A clock instant is checked against the time of the transaction that stores or activates
     // the version: never one already past, so nothing runs because a card waited.
     if let Some((_, at_ms)) = validator::clock_instant(value) {

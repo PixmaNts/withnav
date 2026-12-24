@@ -60,6 +60,7 @@ pub mod persona_host;
 pub mod persona_lifecycle;
 pub mod persona_mcp;
 pub mod persona_memory;
+pub mod persona_readers;
 pub(crate) mod persona_tools;
 pub(crate) mod persona_update;
 pub mod personas;

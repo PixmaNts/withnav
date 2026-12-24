@@ -79,12 +79,15 @@ fn chosen(core: &std::sync::Arc<HostCore>, persona: &Persona) -> Result<Assigned
     let dirs = &core.dirs;
     let models = ModelsConfig::load(&dirs.models_path()).map_err(|e| e.to_string())?;
     let settings = withnav_harness::settings::load(&dirs.config_dir).map_err(|e| e.to_string())?;
-    let layer = format!("layers.{}", assistant_core::admin::assignments::LEARNING);
-    if let Some(value) = settings.get_dotted(&layer) {
-        return assigned(&models, value);
-    }
     let roster = core.live.current();
     let definition = roster.definition(persona).ok_or("no such persona")?;
+    let layer = format!("layers.{}", assistant_core::admin::assignments::LEARNING);
+    if let Some(value) = settings
+        .get_dotted(&layer)
+        .filter(|_| !definition.only_model)
+    {
+        return assigned(&models, value);
+    }
     let own = PersonaEditor::new(std::sync::Arc::clone(core))
         .model_view(persona, definition)
         .effective

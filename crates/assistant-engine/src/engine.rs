@@ -617,6 +617,28 @@ impl Engine {
         })
     }
 
+    /// The `decide` steps of `persona`'s workflows in service: each workflow and the decision
+    /// model that reads that step's data.
+    pub fn decision_readers(&self, persona: &str) -> Result<Vec<(String, String)>, EngineError> {
+        Ok(self
+            .store
+            .active_workflows()?
+            .iter()
+            .filter(|definition| definition["persona"] == persona)
+            .flat_map(|definition| {
+                assistant_core::definitions::blocks::all(&definition["steps"])
+                    .into_iter()
+                    .filter(|step| step.get("decide").is_some())
+                    .filter_map(|step| {
+                        Some((
+                            definition["id"].as_str()?.to_owned(),
+                            step["model"].as_str()?.to_owned(),
+                        ))
+                    })
+            })
+            .collect())
+    }
+
     /// Why the version in service of the workflow `id` cannot run now: the first of its steps
     /// whose extension no longer offers the tool it was written for.
     fn unfit_of(&self, id: &str) -> Result<Option<String>, EngineError> {

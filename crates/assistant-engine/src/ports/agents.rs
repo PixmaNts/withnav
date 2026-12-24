@@ -98,6 +98,16 @@ pub trait PersonaAgents: Send + Sync {
     /// Whether the host serves `persona` now.
     fn serves(&self, persona: &str) -> bool;
 
+    /// The one model that may read what `persona` reads, when its owner restricted it.
+    fn only_model(&self, _persona: &str) -> Option<String> {
+        None
+    }
+
+    /// The catalogue name of the model `persona` answers with now.
+    fn model_name(&self, _persona: &str) -> Option<String> {
+        None
+    }
+
     /// The model `persona` answers with now, for what the owner reads.
     fn model(&self, _persona: &str) -> Option<assistant_core::extension::ModelNow> {
         None

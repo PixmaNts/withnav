@@ -536,6 +536,9 @@ pub struct Definition {
     /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
     /// unattended turn each; off unless the header says `auto_tasks: true`.
     pub auto_tasks: bool,
+    /// Whether only the persona's own model may read what it reads; off unless the header says
+    /// `only_model: true`.
+    pub only_model: bool,
     /// The persona's own concurrent automatic-task limit, from `auto_tasks_concurrent`; `None`
     /// inherits the shared default from `bosco.json`.
     pub auto_tasks_concurrent: Option<usize>,
@@ -1045,6 +1048,12 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     let auto_tasks_concurrent =
         persona_auto_task_limit(&mut extra, "auto_tasks_concurrent", &refused)?;
     let auto_tasks_per_hour = persona_auto_task_limit(&mut extra, "auto_tasks_per_hour", &refused)?;
+    let only_model: bool = extra
+        .remove("only_model")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("only_model", e.to_string()))?
+        .unwrap_or(false);
     let mcp_servers: Vec<String> = extra
         .remove("mcp_servers")
         .map(serde_json::from_value)
@@ -1062,7 +1071,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
             key,
             "not a persona header field; the fields are name, description, model, mode, access, \
              tools, groups, mcp, mcp_servers, memory, auto_tasks, auto_tasks_concurrent, \
-             auto_tasks_per_hour and root"
+             auto_tasks_per_hour, only_model and root"
                 .into(),
         ));
     }
@@ -1174,6 +1183,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         auto_tasks,
         auto_tasks_concurrent,
         auto_tasks_per_hour,
+        only_model,
     })
 }
 

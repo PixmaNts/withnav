@@ -33,7 +33,7 @@
 //! answer (`GET /api/v1/outages`) until a reading succeeds.
 
 pub(crate) mod ledger;
-mod model;
+pub(crate) mod model;
 mod reading;
 
 use std::sync::{Arc, Weak};
@@ -454,6 +454,20 @@ impl Look<'_> {
         row.kept += brought;
         self.save(&writes, id, row).await?;
         let session = id.to_string();
+        // What a restricted persona's model read is told to no other persona's.
+        let restricted = self
+            .core
+            .live
+            .current()
+            .definition(self.persona)
+            .is_some_and(|definition| definition.only_model);
+        let lessons = lessons
+            .into_iter()
+            .map(|mut lesson| {
+                lesson.only_persona |= restricted;
+                lesson
+            })
+            .collect();
         let learned = PersonaMemory::new(Arc::clone(self.core))
             .learn(&writes, self.persona, session, lessons, chosen_against)
             .await;

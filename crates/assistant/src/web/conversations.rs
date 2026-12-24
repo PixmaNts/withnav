@@ -576,6 +576,9 @@ pub(super) async fn list(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateConversation {
+    /// The owner accepts that another model than the persona's only one reads the conversation.
+    #[serde(default)]
+    other_reader_confirmed: bool,
     #[serde(default)]
     model: Option<String>,
     #[serde(default, deserialize_with = "present_or_null")]
@@ -617,6 +620,12 @@ pub(super) async fn create(
             }
         }
         None if let Err(refused) = not_paused(&state, &chat.persona).await => return *refused,
+        None if let Some(model) = &request.model
+            && !request.other_reader_confirmed
+            && let Some(refused) = other_reader(&chat, model) =>
+        {
+            return refused;
+        }
         None => SessionStart {
             workspace: chat.workspace.clone(),
             model: request.model,
@@ -895,6 +904,29 @@ struct ModelChoice {
     model: Option<String>,
     #[serde(default, deserialize_with = "present_or_null")]
     variant: Option<Option<String>>,
+    /// The owner accepts that another model than the persona's only one reads the conversation.
+    #[serde(default)]
+    other_reader_confirmed: bool,
+}
+
+/// Refuses, until the owner confirms it, a model other than the one a persona keeps to.
+fn other_reader(chat: &Chat, model: &str) -> Option<Response> {
+    let host = chat.service.host();
+    let only = host.only_model.as_deref()?;
+    (only != model).then(|| {
+        problem::problem(
+            StatusCode::CONFLICT,
+            "other_reader",
+            vec![assistant_api::web::Diagnostic {
+                code: "other_reader".to_owned(),
+                path: "/model".to_owned(),
+                step_id: None,
+                message: format!(
+                    "Ce persona n’utilise que {only}. Avec {model}, cet autre modèle lira la conversation."
+                ),
+            }],
+        )
+    })
 }
 
 /// A selection word: one token of visible characters, as the harness's selection commands read
@@ -931,6 +963,12 @@ pub(super) async fn select_model(
             ));
         }
     };
+    if name == "model"
+        && !choice.other_reader_confirmed
+        && let Some(refused) = other_reader(&chat, argument)
+    {
+        return refused;
+    }
     let outcome = async {
         let argument = selection_word(argument)?;
         let id = chat.reachable(raw_id).await?;

@@ -361,6 +361,7 @@ fn draft_schema() -> Value {
                 "role_replace": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}}, "required": ["old", "new"], "additionalProperties": false, "description": "replace one exact passage of the current role"},
                 "model": {"type": ["string", "null"], "description": "a model name from models_list, or null for the default"},
                 "access": {"type": "string", "enum": ["full", "read-only"]},
+                "only_model": {"type": "boolean", "description": "true: only this persona's model may read what it reads (« N'utiliser que ce modèle »); give it only when the owner asks"},
                 "add_tools": names.clone(),
                 "remove_tools": names,
                 "mcp": {"type": "array", "items": {"type": "object", "properties": {
@@ -386,6 +387,7 @@ struct DraftArgs {
     role_replace: Option<RoleReplace>,
     #[serde(default, deserialize_with = "present")]
     model: Option<Option<String>>,
+    only_model: Option<bool>,
     access: Option<String>,
     #[serde(default)]
     add_tools: Vec<String>,
@@ -462,6 +464,10 @@ async fn draft(host: &Arc<HostCore>, args: Value) -> Result<Value, Refused> {
     if let Some(model) = args.model {
         changes.insert("model".into(), json!(model));
         edit.model = model;
+    }
+    if let Some(only) = args.only_model {
+        changes.insert("only_model".into(), json!(only));
+        edit.only_model = Some(only);
     }
     if let Some(access) = args.access {
         changes.insert("access".into(), json!(access));

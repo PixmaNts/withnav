@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ports::tools::declared_result;
+use crate::store::definitions::other_reader;
 use assistant_core::definitions::rights::NATIVE_SERVER;
 use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
@@ -1347,6 +1348,34 @@ async fn drive(
             }
         }
         let mut answered = None;
+        // A call, or a task for another persona, hands the run's data on: nothing of a persona restricted to its model leaves
+        // by a workflow approved before.
+        if (located.step.get("call").is_some() || located.step.get("task").is_some())
+            && let Some(agents) = ports.agents.as_deref()
+            && let Some(only) = agents.only_model(origin.persona)
+        {
+            let callees = store
+                .active_workflows()?
+                .into_iter()
+                .filter_map(|found| Some((found["id"].as_str()?.to_owned(), found)))
+                .collect();
+            let handed = serde_json::json!({"persona": origin.persona, "steps": [located.step]});
+            if let Some((_, model)) =
+                other_reader(&handed, origin.persona, &only, &callees, &|persona| {
+                    agents.model_name(persona)
+                })
+            {
+                return unfit(
+                    store,
+                    &token,
+                    &at,
+                    started,
+                    clock,
+                    &other_reader_words(origin.persona, &only, &model),
+                )
+                .await;
+            }
+        }
         if let Some(agent) = located.step.get("agent") {
             let turn = AgentTurn {
                 agent,
@@ -1817,6 +1846,16 @@ async fn drive(
                 );
                 if budget <= 0 {
                     return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
+                }
+                // Approved before its persona was restricted to its own model.
+                if let Some(only) = ports
+                    .agents
+                    .as_deref()
+                    .and_then(|agents| agents.only_model(origin.persona))
+                    .filter(|only| only != model)
+                {
+                    let reason = other_reader_words(origin.persona, &only, model);
+                    return unfit(store, &token, &at, started, clock, &reason).await;
                 }
                 let answers = &decide["answers"];
                 let Some(branches) = answers.as_object() else {
@@ -2530,6 +2569,13 @@ async fn unfit(
         json!({"reason": reason}),
     )
     .await
+}
+
+/// Why a run stops before handing a restricted persona's data to another model, for the owner.
+fn other_reader_words(persona: &str, only: &str, model: &str) -> String {
+    format!(
+        "« {persona} » n’est lu que par son modèle ({only}) : ce pas irait à {model}, qui n’a rien reçu."
+    )
 }
 
 /// Time kept between a call's deadline and the claim's expiry, so the second commit lands

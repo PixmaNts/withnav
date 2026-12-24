@@ -454,6 +454,21 @@ impl Store {
     }
 
     /// The definition of the workflow `id` at its active version.
+    /// The definition in service of every workflow.
+    pub(crate) fn active_workflows(&self) -> Result<Vec<Value>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT v.definition FROM workflow w
+                 JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                   AND v.version=w.active_version
+                 ORDER BY w.id",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|text| Ok(serde_json::from_str(&text?).unwrap_or_default()))
+            .collect()
+        })
+    }
+
     pub(crate) fn active_workflow(&self, id: String) -> Result<Option<Value>, StoreError> {
         self.read(|tx| {
             let text: Option<String> = tx

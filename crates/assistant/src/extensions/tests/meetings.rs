@@ -80,6 +80,7 @@ impl PersonaAgents for Model {
         Some(ModelNow {
             model: self.now.lock().unwrap().unwrap_or("claude-4").to_owned(),
             provider: Some("maison".to_owned()),
+            only: false,
         })
     }
     fn run(&self, request: AgentRequest) -> AgentFuture<'_> {

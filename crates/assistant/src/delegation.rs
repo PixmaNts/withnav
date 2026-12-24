@@ -266,6 +266,11 @@ async fn delegate(
         "persona": target.id(),
         "conversation_id": conversation,
         "model": model,
+        "caller_only_model": host
+            .live
+            .current()
+            .definition(&Persona::Coordinator)
+            .is_some_and(|definition| definition.only_model),
         "tools_used": tools,
         "delegated_from": caller.to_string(),
     });

@@ -62,10 +62,25 @@ impl PersonaAgents for HostAgents {
         self.core.upgrade().is_some_and(|core| core.serves(persona))
     }
 
+    fn only_model(&self, persona: &str) -> Option<String> {
+        let core = self.core.upgrade()?;
+        let persona = core.live.current().persona(persona)?.clone();
+        core.composition(&core.live.current(), &persona)
+            .only_model
+            .clone()
+    }
+
+    fn model_name(&self, persona: &str) -> Option<String> {
+        let core = self.core.upgrade()?;
+        let persona = core.live.current().persona(persona)?.clone();
+        crate::introspection::model_of(&core, &persona)
+    }
+
     fn model(&self, persona: &str) -> Option<ModelNow> {
         let core = self.core.upgrade()?;
         let persona = core.live.current().persona(persona)?.clone();
         let alias = crate::introspection::model_of(&core, &persona)?;
+        let only = self.only_model(persona.id()).is_some();
         let resolved = withnav_harness::provider::config::load_models(
             Some(&core.dirs.models_path()),
             &core.root(&persona)?,
@@ -77,10 +92,12 @@ impl PersonaAgents for HostAgents {
             Some(resolved) => ModelNow {
                 model: resolved.model.model,
                 provider: Some(resolved.provider_name),
+                only,
             },
             None => ModelNow {
                 model: alias,
                 provider: None,
+                only,
             },
         })
     }

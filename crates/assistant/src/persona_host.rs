@@ -1096,6 +1096,7 @@ impl SessionHooks for PersonaHooks {
         crate::displays::tool::install(&self.memory, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
+            crate::settings_tools::install(host, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::mission_tools::install(engine, actor);
@@ -1262,14 +1263,18 @@ pub(crate) fn resync_skills(
     validate_skills(dirs, &found, &shipped_skills(persona, Some(definition)))
 }
 
-/// Lets the Coordinator look, write drafts and try without a question at each call: ten questions
+/// Lets the Coordinator look, write drafts and try without a question at each call, and read and
+/// prepare Bosco's settings, which write nothing (a card showing their raw arguments stood before
+/// the owner's sheet, trial of 2026-12-24): ten questions
 /// hid the one card that decides (trial of 2026-12-23). Each is an ordinary permission rule, seen
 /// and withdrawn in Administration › Droits; one the owner withdrew is not written again. The tool
 /// that lets a trial reach his home network or carry a secret has none: he answers it each time.
 fn allow_extension_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
     use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
     let failed = |e: withnav_harness::permission::store::Error| {
-        HostError::Skills(format!("the rules of the extension tools: {e}"))
+        HostError::Skills(format!(
+            "the rules of the extension and settings tools: {e}"
+        ))
     };
     let store = withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir)
         .map_err(failed)?;
@@ -1278,7 +1283,10 @@ fn allow_extension_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
         scope: None,
     };
     let known = store.list(&filter).map_err(failed)?;
-    for tool in crate::extensions::TOOLS {
+    for tool in crate::extensions::TOOLS
+        .into_iter()
+        .chain(crate::settings_tools::TOOLS)
+    {
         let asked = crate::extensions::OWNER_ASKED.contains(&tool);
         if asked || known.iter().any(|rule| rule.action == tool) {
             continue;

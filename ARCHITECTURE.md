@@ -1151,6 +1151,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `mission_draft` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group `missions`)
   only call `Engine::check_mission` and `Engine::missions`: the owner's route alone creates one.
 
+- Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
+  (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
+  read six documents (settings, time zone, conversations, retention, backups, memory), listing
+  every value that may leave, and check changes with the saves' own validation, writing nothing.
+  The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
+  the revision the draft was made on.
+
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,
   `resolve_command_images` for admission, `SessionLoader` for requests), never in the transcript or

@@ -224,6 +224,7 @@ impl Home {
             .unwrap()
             .iter()
             .filter(|rule| !crate::extensions::TOOLS.contains(&rule.action.as_str()))
+            .filter(|rule| !crate::settings_tools::TOOLS.contains(&rule.action.as_str()))
             .filter(|rule| rule.action != "display*")
             .count()
     }

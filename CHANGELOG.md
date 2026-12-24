@@ -10,6 +10,11 @@ requests land in `develop`.
 
 - Bosco: a workflow can show a list it found (20 items at most) and let you take one of them, or « Aucun », in the
   page or on Telegram. The workflow goes on with the item as you saw it. An empty list asks nothing.
+- Bosco: ask the Coordinator to change a setting (quiet hours, notifications, automatic tasks, morning
+  digest, time zone, conversations, retention, backups, memory). It prepares a sheet that shows before
+  and after; nothing changes until you press « Enregistrer ». On a home installed earlier, tick
+  « Réglages de Bosco » in the Coordinator's permissions.
+
 - Bosco: the data an extension left aside is listed in Administration, « Données de côté », to download, erase, or
   bring back by a card that says what it replaces; the present data is then set aside. The Coordinator can list it
   and prepare that card.

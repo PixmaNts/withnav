@@ -407,6 +407,9 @@ use std::sync::Arc;
 #[path = "support/vault.rs"]
 mod vault_support;
 
+#[path = "host_persona_editor/settings_tools.rs"]
+mod settings_tools;
+
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
@@ -993,6 +996,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "tasks",
             "reminders",
             "introspection",
+            "settings",
             "delegation",
             "missions",
             "extensions",

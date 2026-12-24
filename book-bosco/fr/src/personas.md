@@ -17,9 +17,12 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 | Dessiner ses réponses | « Réponses dessinées » | le groupe entier |
 | Exécuter des commandes | « Shell » | `bash` |
 | Poser des rappels pour vous | « Rappels » | `timer_create` |
+| Changer les réglages de Bosco | « Réglages de Bosco » | le groupe entier, Coordinateur seulement |
 | Vous préparer des missions | « Missions » | `mission_draft`, Coordinateur seulement |
 | Vous préparer un persona | « Introspection » | `persona_draft`, Coordinateur seulement |
 | Confier un travail à un autre persona | « Délégation » | `persona_delegate`, Coordinateur seulement |
+
+**Changer les réglages en le demandant.** Écrivez par exemple « ne me dérange plus après 22 h ». Le Coordinateur prépare le changement, et une feuille montre dans la conversation chaque réglage avant et après. Rien ne change tant que vous n’appuyez pas sur « Enregistrer ». Depuis Telegram, ouvrez cette conversation sur la page de Bosco pour appuyer. Il ne peut pas changer l’adresse publique, Telegram, les serveurs MCP, les fournisseurs, les modèles, la connexion, les secrets ni les droits. Dans une installation faite avant la version 0.14, donnez-lui d’abord ce droit : dans « Personas », ouvrez « Coordinator », dépliez « Droits (outils) », cochez « Réglages de Bosco », enregistrez, puis commencez une nouvelle conversation.
 
 **Attention à `bash`.** Il exécute des commandes avec votre compte utilisateur. Le dossier du persona ne l’enferme pas.
 

@@ -67,6 +67,7 @@ pub mod restored;
 pub mod secrets;
 pub mod service;
 pub mod settings;
+pub mod settings_tools;
 pub(crate) mod source_fetch;
 pub(crate) mod source_run;
 pub(crate) mod source_schedule;

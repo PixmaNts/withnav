@@ -6101,8 +6101,8 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 }
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
-/// tools, the engine tools, the display tools and the eight extension tools.
-const COORDINATOR_OFFERED: [&str; 24] = [
+/// tools, the engine tools, the display tools, the two settings tools and the eight extension tools.
+const COORDINATOR_OFFERED: [&str; 26] = [
     "cards_read",
     "display",
     "display_keep",
@@ -6119,6 +6119,8 @@ const COORDINATOR_OFFERED: [&str; 24] = [
     "grep",
     "read",
     "runs_read",
+    "settings_draft",
+    "settings_read",
     "skill",
     "source_propose",
     "task_create",
@@ -6569,6 +6571,7 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         .unwrap()
         .into_iter()
         .filter(|rule| !rule.action.starts_with("extension_"))
+        .filter(|rule| !rule.action.starts_with("settings_"))
         .filter(|rule| rule.action != "display*")
         .collect()
 }
@@ -9875,12 +9878,13 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
     );
 
     let listed = host.rights().await;
-    // Beside the host's own rules for the extension tools, which he sees and withdraws there too.
+    // Beside the host's own rules for the extension and settings tools, which he sees and withdraws there too.
     let rules: Vec<&Value> = listed["rules"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
         .collect();
     // Newest first; the last one is Bosco's own, for its drawings.
     assert_eq!(rules.len(), 2, "{listed}");
@@ -9927,6 +9931,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .unwrap()
         .iter()
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
         .collect();
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0]["action"], "display*");

@@ -108,7 +108,7 @@ pub fn scope(
         Err(error) if error.kind() == ErrorKind::NotFound => serde_json::Map::new(),
         Err(error) => return Err(invalid(error.to_string())),
     };
-    resolve_secrets(&mut declarations, config_dir).map_err(invalid)?;
+    drop_unresolved(&mut declarations, config_dir);
     let mut servers = serde_json::Map::new();
     let mut allowed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for grant in grants {
@@ -168,16 +168,29 @@ pub fn catalog_scope(config_dir: &Path) -> Result<(ToolScope, String), ConfigErr
 
 pub(crate) fn validated_catalogue(config_dir: &Path, text: &str) -> Result<ToolScope, String> {
     let mut declarations = declarations(text)?;
-    resolve_secrets(&mut declarations, config_dir)?;
+    drop_unresolved(&mut declarations, config_dir);
     let mut scope = ToolScope::default();
     scope.add_configured(&Value::Object(declarations))?;
     Ok(scope)
 }
 
+/// The servers of `persona-mcp.json` that name the secret `name`; none when the file cannot be
+/// read.
+pub(crate) fn naming_secret(config_dir: &Path, name: &str) -> Vec<String> {
+    let reference = format!("{{secret:{name}}}");
+    std::fs::read_to_string(config_dir.join(FILE))
+        .ok()
+        .and_then(|text| declarations(&text).ok())
+        .into_iter()
+        .flatten()
+        .filter(|(_, declaration)| declaration.to_string().contains(&reference))
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// Checks that `text` is well formed, its `{secret:…}` references included, and returns why each
 /// server whose references cannot be resolved now is refused, by server id. A start
-/// ([`scope`]) refuses the whole file for one of them; only the owner's screen reads it this far, to
-/// show and withdraw the server at fault.
+/// ([`scope`]) leaves those servers out; the owner's screen says why.
 ///
 /// # Errors
 /// A malformed file, refused as [`scope`] refuses it.
@@ -341,6 +354,20 @@ fn wrapped(id: &str, fields: &serde_json::Map<String, Value>) -> Result<Value, S
 /// secret, so a locked vault does not stop a persona whose MCP server names none. A reference
 /// to a secret that is not stored refuses, naming the server, the field and the secret, never
 /// a value; a locked vault's refusal says it is locked.
+/// Takes out each declaration naming a secret that cannot be read: that server alone is out of
+/// service, the owner's screen saying why ([`well_formed`]); the others and the start go on.
+fn drop_unresolved(declarations: &mut serde_json::Map<String, Value>, config_dir: &Path) {
+    declarations.retain(|id, declaration| {
+        let mut alone = serde_json::Map::from_iter([(id.clone(), declaration.take())]);
+        let resolved = resolve_secrets(&mut alone, config_dir);
+        if let Err(why) = &resolved {
+            tracing::warn!(%why, "MCP server out of service");
+        }
+        *declaration = alone.remove(id).unwrap_or_default();
+        resolved.is_ok()
+    });
+}
+
 fn resolve_secrets(
     declarations: &mut serde_json::Map<String, Value>,
     config_dir: &Path,
@@ -625,11 +652,21 @@ mod tests {
         crate::secrets::set(config_dir, name, value).unwrap();
     }
 
+    /// The servers `persona` holding `cf/browse` is given, and why each other one is left out.
+    fn admitted(dir: &Path) -> (Vec<String>, BTreeMap<String, String>) {
+        let scope = scope(dir, &[grant("cf", "browse")], &[]).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        (
+            scope.ids().into_iter().map(str::to_owned).collect(),
+            well_formed(dir, &text).unwrap(),
+        )
+    }
+
     // Given a declaration whose header names a stored secret
     // When a persona's scope is built before and after that secret is stored
-    // Then it is refused naming the server and the missing secret, and accepted once stored
+    // Then the server is left out, naming the missing secret, and given once it is stored
     #[test]
-    fn a_secret_reference_is_resolved_and_a_missing_one_refused_by_name() {
+    fn a_secret_reference_is_resolved_and_a_missing_one_leaves_its_server_out() {
         let dir = tempfile::tempdir().unwrap();
         let _key = crate::vault::install_test_key(dir.path());
         std::fs::write(
@@ -637,21 +674,21 @@ mod tests {
             r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"Bearer {secret:cf_token}"}}}}"#,
         )
         .unwrap();
-        let Err(error) = scope(dir.path(), &[grant("cf", "browse")], &[]) else {
-            panic!("a missing secret was accepted");
-        };
-        let error = error.to_string();
-        assert!(error.contains("cf_token"), "{error}");
-        assert!(error.contains("cf:"), "{error}");
-        assert!(!error.contains("cf_token_value"), "{error}");
+        let (given, why) = admitted(dir.path());
+        assert!(given.is_empty(), "{given:?}");
+        assert!(why["cf"].contains("cf_token"), "{why:?}");
         store_secret(dir.path(), "cf_token", "cf_token_value");
-        assert!(scope(dir.path(), &[grant("cf", "browse")], &[]).is_ok());
+        assert_eq!(
+            admitted(dir.path()),
+            (vec!["cf".to_owned()], BTreeMap::new())
+        );
         assert!(catalog_scope(dir.path()).is_ok());
     }
 
     // Given the client's secret of the identity provider in the vault
-    // When a declaration names it, alone or beside another reference
-    // Then the file is refused, naming where that secret belongs, and never the value
+    // When a declaration names it beside another reference
+    // Then its server is given to nobody, and the file's refusal says where that secret belongs,
+    //   never the value
     #[test]
     fn the_identity_providers_secret_is_no_reference() {
         let dir = tempfile::tempdir().unwrap();
@@ -660,15 +697,10 @@ mod tests {
         store_secret(dir.path(), "cf_token", "cf_token_value");
         let text = r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"X":"{secret:cf_token}{secret:oidc_client_secret}"}}}}"#;
         std::fs::write(dir.path().join(FILE), text).unwrap();
-        let Err(error) = scope(dir.path(), &[grant("cf", "browse")], &[]) else {
-            panic!("the secret was given");
-        };
-        for error in [
-            error.to_string(),
-            well_formed(dir.path(), text).unwrap_err(),
-        ] {
-            assert!(error.contains("Connexion"), "{error}");
-            assert!(!error.contains("marker_value"), "{error}");
-        }
+        let given = scope(dir.path(), &[grant("cf", "browse")], &[]).unwrap();
+        assert!(given.ids().is_empty(), "the secret was given");
+        let error = well_formed(dir.path(), text).unwrap_err();
+        assert!(error.contains("Connexion"), "{error}");
+        assert!(!error.contains("marker_value"), "{error}");
     }
 }

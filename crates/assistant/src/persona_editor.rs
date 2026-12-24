@@ -572,6 +572,7 @@ impl PersonaEditor {
         {
             tracing::warn!(persona = persona.id(), %error, "shipped skills not updated");
         }
+        drop(_edits);
         not_in_service.extend(
             self.core
                 .put_in_service(std::slice::from_ref(persona))

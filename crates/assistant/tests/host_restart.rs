@@ -107,3 +107,19 @@ async fn the_owner_restarts_bosco_and_it_comes_back_as_the_same_process() {
         "the same process"
     );
 }
+
+// Given `bosco serve` whose conversation settings were then spoilt by hand
+// When the owner asks to restart
+// Then Bosco says the next start would fail, and goes on running
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_that_could_not_start_again_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let server = serve(&home, &["--listen", "127.0.0.1:0"]);
+    let origin = server.base.clone();
+    let cookie = server.pair(&origin).await;
+    std::fs::write(home.join("config/config.json"), "{ not json").unwrap();
+    let state = read(&server, &cookie).await;
+    assert_eq!(state["available"], false, "{state}");
+    assert_eq!(state["why"], "next_start", "{state}");
+}

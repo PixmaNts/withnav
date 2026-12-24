@@ -395,7 +395,6 @@ pub(super) async fn put_conversations(
         Ok(Ok(ConversationWriteOutcome::Applied(settings))) => {
             // Open conversations take it up at their next message.
             if let Some(conversations) = &state.conversations {
-                let _edits = conversations.host.edits.lock().await;
                 conversations.host.put_all_in_service().await;
             }
             Json(settings).into_response()

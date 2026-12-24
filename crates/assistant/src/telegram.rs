@@ -93,6 +93,11 @@ pub const TOKEN_ENV: &str = "BOSCO_TELEGRAM_BOT_TOKEN";
 
 /// The named secret read when [`TOKEN_ENV`] is not set.
 pub const TOKEN_SECRET: &str = "telegram_bot_token";
+
+/// Whether `config/telegram.json` asks for the channel.
+pub(crate) fn configured_channel_enabled(config_dir: &std::path::Path) -> bool {
+    config(config_dir).is_ok_and(|config| config.is_some_and(|config| config.enabled))
+}
 /// The environment variable that overrides the Bot API address, for a test's local fake: only a
 /// loopback `http` address is accepted.
 pub const API_ENV: &str = "BOSCO_TELEGRAM_API";
@@ -4715,10 +4720,11 @@ mod tests {
             r#"{"test":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"{secret:fake_only} {secret:missing}"}}}}"#,
         )
         .unwrap();
-        let error = crate::persona_mcp::scope(p, &[], &[])
-            .err()
-            .unwrap()
-            .to_string();
+        let why = || {
+            let text = std::fs::read_to_string(p.join("persona-mcp.json")).unwrap();
+            crate::persona_mcp::well_formed(p, &text).unwrap()["test"].clone()
+        };
+        let error = why();
         assert!(
             error.contains("missing") && !error.contains("FAKE_SENTINEL_930"),
             "{error}"
@@ -4728,10 +4734,7 @@ mod tests {
             std::fs::Permissions::from_mode(0o640),
         )
         .unwrap();
-        let error = crate::persona_mcp::scope(p, &[], &[])
-            .err()
-            .unwrap()
-            .to_string();
+        let error = why();
         assert!(
             error.contains("640") && !error.contains("FAKE_SENTINEL_930"),
             "{error}"

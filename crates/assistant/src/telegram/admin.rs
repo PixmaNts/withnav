@@ -261,6 +261,11 @@ impl TelegramRuntime {
         host.telegram(token, self.api.clone())
     }
 
+    /// Why what is saved is not what runs, when it is not.
+    pub fn start_problem(&self) -> Option<String> {
+        self.status().start_problem.clone()
+    }
+
     /// Puts what is saved in service, and returns once it is. Nothing to do without a
     /// supervisor.
     pub async fn apply(&self) {

@@ -249,6 +249,9 @@ pub(crate) struct HostCore {
     pub(crate) boundary: Option<PathBuf>,
     /// Held across an edit's check, write and installation, so two edits never interleave.
     pub(crate) edits: Arc<tokio::sync::Mutex<()>>,
+    /// How many times each persona's tools were installed: a preparation that another one
+    /// overtook is made again.
+    installs: std::sync::Mutex<std::collections::HashMap<Persona, u64>>,
     /// What the declared MCP servers offer, for the owner's editor; started at its first read.
     pub(crate) catalog: tokio::sync::Mutex<Option<crate::persona_editor::Catalog>>,
     /// WithNav's memory register (`data/withnav.db`), where the owner's facts for each persona
@@ -414,6 +417,7 @@ impl PersonaHost {
             withnav,
             boundary: boundary.map(std::path::Path::to_path_buf),
             edits: Default::default(),
+            installs: Default::default(),
             catalog: tokio::sync::Mutex::new(None),
             memory,
             facts: std::sync::RwLock::new(facts),
@@ -1068,53 +1072,77 @@ impl HostCore {
 
     /// Puts the definitions in effect and the declared MCP servers into the services of
     /// `personas`: what a conversation takes up at its next message. Returns what could not be;
-    /// the former connection stays for it. Call under [`Self::edits`].
+    /// the former connection stays for it. Call without [`Self::edits`]: servers are connected
+    /// with no lock held, so a silent one holds back no other edit.
     pub(crate) async fn put_in_service(&self, personas: &[Persona]) -> Vec<NotInService> {
-        let roster = self.live.current();
-        let applied = personas.iter().map(|persona| {
-            let roster = &roster;
-            async move {
-                let Some(service) = self.service(persona) else {
+        let applied = personas
+            .iter()
+            .map(|persona| self.put_one_in_service(persona));
+        futures_util::future::join_all(applied)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    async fn put_one_in_service(&self, persona: &Persona) -> Vec<NotInService> {
+        let report = |server: Option<String>, why: String, kept_former| NotInService {
+            persona: persona.id().to_owned(),
+            server,
+            why,
+            kept_former,
+        };
+        let installed = || {
+            let installs = self.installs.lock().unwrap_or_else(|e| e.into_inner());
+            installs.get(persona).copied().unwrap_or_default()
+        };
+        loop {
+            let (service, scope, before) = {
+                let _edits = self.edits.lock().await;
+                let roster = self.live.current();
+                let (Some(service), Some(definition)) =
+                    (self.service(persona), roster.definition(persona))
+                else {
                     return Vec::new();
-                };
-                let Some(definition) = roster.definition(persona) else {
-                    return Vec::new();
-                };
-                let report = |server: Option<String>, why: String, kept_former| NotInService {
-                    persona: persona.id().to_owned(),
-                    server,
-                    why,
-                    kept_former,
                 };
                 let scope = crate::persona_mcp::scope(
                     &self.dirs.config_dir,
                     &definition.mcp,
                     &definition.mcp_servers,
                 );
-                match scope {
-                    Ok(scope) => {
-                        let staged = service.stage_tool_scope(scope).await;
-                        service
-                            .replace_composition_and_tools(
-                                self.composition(roster, persona),
-                                staged,
-                            )
-                            .into_iter()
-                            .map(|r| report(Some(r.server_id), r.why, r.kept_former))
-                            .collect()
-                    }
-                    Err(error) => {
-                        service.replace_composition(self.composition(roster, persona));
-                        vec![report(None, error.to_string(), true)]
-                    }
+                (service, scope, installed())
+            };
+            let staged = match scope {
+                Ok(scope) => Ok(service.stage_tool_scope(scope).await),
+                Err(error) => Err(error),
+            };
+            let _edits = self.edits.lock().await;
+            if installed() != before || self.service(persona).is_none() {
+                if let Ok(staged) = staged {
+                    service.discard_tool_scope(staged);
                 }
+                continue;
             }
-        });
-        futures_util::future::join_all(applied)
-            .await
-            .into_iter()
-            .flatten()
-            .collect()
+            *self
+                .installs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(persona.clone())
+                .or_default() += 1;
+            let roster = self.live.current();
+            let composition = self.composition(&roster, persona);
+            return match staged {
+                Ok(staged) => service
+                    .replace_composition_and_tools(composition, staged)
+                    .into_iter()
+                    .map(|r| report(Some(r.server_id), r.why, r.kept_former))
+                    .collect(),
+                Err(error) => {
+                    service.replace_composition(composition);
+                    vec![report(None, error.to_string(), true)]
+                }
+            };
+        }
     }
 
     /// [`Self::put_in_service`] for every persona served.

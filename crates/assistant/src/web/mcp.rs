@@ -639,7 +639,7 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         edit.confirm_origin,
         edit.confirm_in_use,
     );
-    // A server whose reference cannot be resolved stops every start: it can be withdrawn as it is.
+    // A server whose reference cannot be resolved can be withdrawn as it is.
     let withdraws =
         action == Action::Remove || (action == Action::Toggle && edit.enabled == Some(false));
     let withdraws_stuck = withdraws && current.unresolved.contains_key(&id);
@@ -661,12 +661,8 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         Ok(next) => next,
         Err(why) => return refused(StatusCode::BAD_REQUEST, "mcp_invalid", why),
     };
-    if !withdraws_stuck
-        && let Some((server, why)) = next
-            .unresolved
-            .get_key_value(&id)
-            .or_else(|| next.unresolved.iter().next())
-    {
+    // Only the edited server is judged: another one out of service stops nothing.
+    if !withdraws_stuck && let Some((server, why)) = next.unresolved.get_key_value(&id) {
         let mut unresolved = diagnostic(unresolved_code(why), why.as_str());
         unresolved.path = format!("/{server}");
         return problem::problem(StatusCode::BAD_REQUEST, "mcp_invalid", vec![unresolved]);
@@ -740,6 +736,8 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         StatusCode::OK
     };
     let mut body = view(&next);
+    drop(_edits);
+    drop(_guard);
     // In service at once: each persona's conversations take it up at their next message.
     if let Some(conversations) = &state.conversations {
         let refused = conversations.host.put_all_in_service().await;

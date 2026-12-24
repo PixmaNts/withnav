@@ -839,8 +839,12 @@ async fn the_channel_follows_what_the_owner_saves() {
         "{refused}"
     );
     assert_eq!(refused["enabled"], true, "{refused}");
-    until_polled(&bot, "222:second-never-shown", polls(&bot, "222:second-never-shown").await + 1)
-        .await;
+    until_polled(
+        &bot,
+        "222:second-never-shown",
+        polls(&bot, "222:second-never-shown").await + 1,
+    )
+    .await;
     assert_eq!(polls(&bot, "999:refused-never-shown").await, 0);
 
     // The same token stored from Administration › Secrets reaches the channel too.

@@ -720,9 +720,12 @@ async fn a_folder_moved_while_a_session_starts_takes_it_along() {
         let (service, from) = (service.clone(), from.clone());
         async move { service.create_session(&from, None, false).await }
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), barrier.reached.notified())
-        .await
-        .expect("the start reaches its registration");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        barrier.reached.notified(),
+    )
+    .await
+    .expect("the start reaches its registration");
     let moving = tokio::spawn({
         let (service, from, to) = (service.clone(), from.clone(), to.clone());
         async move { service.move_workspace(&from, &to).await }

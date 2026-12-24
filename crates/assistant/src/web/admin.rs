@@ -15,6 +15,7 @@ use assistant_api::admin::{
     AdminAssignmentsRequest, AdminCatalogueRequest, AdminDecisionTest, AdminKeyRequest,
     AdminKeyStored, AdminSecretRequest, AdminSecrets, AdminState, DecisionTestReason,
 };
+use assistant_api::web::Diagnostic;
 use assistant_engine::{AdminKeyOutcome, AdminWrite};
 use axum::Json;
 use axum::body::Bytes;
@@ -241,10 +242,7 @@ pub(super) async fn put_secret(
         return invalid_secret_field("value", "the secret value must be 1 to 4096 bytes");
     }
     match crate::secrets::set(config_dir, &name, &request.value) {
-        Ok(()) => {
-            apply_secret(&state).await;
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(()) => apply_secret(&state).await,
         Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
         Err(crate::secrets::SecretError::InvalidName) => {
             invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
@@ -259,25 +257,73 @@ pub(super) async fn put_secret(
     }
 }
 
-/// The Telegram channel and an MCP server naming a stored or changed secret are connected again
-/// with it; a server that cannot be keeps its connection.
-async fn apply_secret(state: &HostState) {
+/// Connects the Telegram channel and the MCP servers again with the secrets now stored: `204`,
+/// or `200` saying what could not be and goes on as before.
+async fn apply_secret(state: &HostState) -> Response {
+    let mut told = serde_json::Map::new();
     if let Some(telegram) = &state.telegram {
         telegram.apply().await;
+        if let Some(why) = telegram.start_problem() {
+            told.insert("telegram_problem".to_owned(), why.into());
+        }
     }
-    let Some(conversations) = &state.conversations else {
-        return;
-    };
-    let _edits = conversations.host.edits.lock().await;
-    for refused in conversations.host.put_all_in_service().await {
-        tracing::warn!(persona = %refused.persona, why = %refused.why, "a secret change is not in service");
+    if let Some(conversations) = &state.conversations {
+        let refused = conversations.host.put_all_in_service().await;
+        if !refused.is_empty() {
+            told.insert("not_in_service".to_owned(), serde_json::json!(refused));
+        }
+    }
+    if told.is_empty() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(told).into_response()
     }
 }
 
-/// `DELETE /api/v1/admin/secrets/{name}`: forget one named secret.
+/// What names the secret `name`, one diagnostic each: its code says what it is, its message
+/// which.
+fn secret_users(state: &HostState, config_dir: &std::path::Path, name: &str) -> Vec<Diagnostic> {
+    let user = |code: &str, message: String| Diagnostic {
+        code: code.to_owned(),
+        path: String::new(),
+        step_id: None,
+        message,
+    };
+    let mut users: Vec<Diagnostic> = crate::persona_mcp::naming_secret(config_dir, name)
+        .into_iter()
+        .map(|id| user("server", id))
+        .collect();
+    if name == crate::telegram::TOKEN_SECRET
+        && crate::telegram::configured_channel_enabled(config_dir)
+    {
+        users.push(user("telegram", "Telegram".to_owned()));
+    }
+    for known in state.engine.known_extensions().unwrap_or_default() {
+        let Ok(Some(active)) = state.engine.active_extension(&known.id) else {
+            continue;
+        };
+        let named = assistant_core::extension::read(&active.id, &active.files)
+            .is_ok_and(|manifest| manifest.reach.headers.iter().any(|h| h.secret == name));
+        if named {
+            users.push(user("extension", known.title));
+        }
+    }
+    users
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Confirm {
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// `DELETE /api/v1/admin/secrets/{name}`: forget one named secret. One something names is kept,
+/// `409 secret_in_use` saying what, until the owner confirms with `?confirm=true`.
 pub(super) async fn delete_secret(
     State(state): State<HostState>,
     name: Result<Path<String>, PathRejection>,
+    query: Result<Query<Confirm>, QueryRejection>,
 ) -> Response {
     let Some(config_dir) = state.config_dir.as_deref() else {
         return problem::internal();
@@ -291,11 +337,19 @@ pub(super) async fn delete_secret(
     if let Some(why) = crate::secrets::reserved(&name) {
         return invalid_secret_field("name", why);
     }
-    match crate::secrets::remove(config_dir, &name) {
-        Ok(true) => {
-            apply_secret(&state).await;
-            StatusCode::NO_CONTENT.into_response()
+    let Ok(Query(Confirm { confirm })) = query else {
+        return problem::malformed();
+    };
+    if !confirm {
+        let users = secret_users(&state, config_dir, &name);
+        let held = crate::secrets::list(config_dir)
+            .is_ok_and(|secrets| secrets.iter().any(|secret| secret.name == name));
+        if held && !users.is_empty() {
+            return problem::problem(StatusCode::CONFLICT, "secret_in_use", users);
         }
+    }
+    match crate::secrets::remove(config_dir, &name) {
+        Ok(true) => apply_secret(&state).await,
         Ok(false) => problem::not_found(),
         Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
         Err(crate::secrets::SecretError::InvalidName) => {

@@ -331,6 +331,8 @@ pub struct StagedServers {
     servers: Vec<Arc<Server>>,
     invalid: Vec<ServerStatus>,
     refused: Vec<ScopeRefusal>,
+    /// Those launched for this replacement, for [`McpManager::discard`].
+    fresh: Vec<Arc<Server>>,
 }
 
 /// A server a replacement could not connect.
@@ -513,7 +515,9 @@ impl McpManager {
             .map(|s| s.config.startup_timeout_ms)
             .max()
             .unwrap_or(0)
-            .saturating_add(1_000);
+            .saturating_add(1_000)
+            // A declared timeout has no bound; a slower server goes on connecting in service.
+            .min(30_000);
         let _ = tokio::time::timeout(std::time::Duration::from_millis(budget), async {
             while fresh.iter().any(|s| s.state() == "starting") {
                 if changed.changed().await.is_err() {
@@ -553,6 +557,14 @@ impl McpManager {
             servers,
             invalid,
             refused,
+            fresh,
+        }
+    }
+
+    /// Gives up `staged`: what was launched for it closes.
+    pub fn discard(&self, staged: StagedServers) {
+        for server in staged.fresh {
+            server.cancel.cancel();
         }
     }
 
@@ -564,6 +576,7 @@ impl McpManager {
             servers,
             invalid,
             refused,
+            fresh: _,
         } = staged;
         let former = std::mem::replace(
             &mut *self.servers.write().unwrap_or_else(|e| e.into_inner()),

@@ -96,6 +96,11 @@ impl ToolScope {
             .collect())
     }
 
+    /// The declared server ids.
+    pub fn ids(&self) -> Vec<&str> {
+        self.servers.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
     pub(super) fn into_parts(self) -> (Vec<ServerDeclaration>, ToolAllowlists) {
         (self.servers, self.allowlists)
     }

@@ -33,9 +33,23 @@ fn next_start(state: &HostState) -> Result<(), String> {
     let Some(dirs) = &state.dirs else {
         return Ok(());
     };
+    let said = |error: &dyn std::fmt::Display| error.to_string();
+    let dirs = (**dirs).clone().configured().map_err(|e| said(&e))?;
     let (saved, _) = crate::settings::read_public_access(&dirs.config_dir)?;
     saved.with(&state.access.flags)?;
-    crate::personas::Roster::load(&dirs.personas_dir).map_err(|error| error.to_string())?;
+    crate::vault::status(&dirs.config_dir).map_err(|e| said(&e))?;
+    crate::telegram::configured_quiet_hours(&dirs.config_dir)?;
+    crate::settings::read_conversations(&dirs.config_dir).map_err(|e| said(&e))?;
+    let roster = crate::personas::Roster::load(&dirs.personas_dir).map_err(|e| said(&e))?;
+    roster
+        .roots_below(&dirs, &crate::dirs::withnav_dirs(), None)
+        .map_err(|e| said(&e))?;
+    for persona in roster.personas() {
+        if let Some(definition) = roster.definition(persona) {
+            crate::persona_mcp::scope(&dirs.config_dir, &definition.mcp, &definition.mcp_servers)
+                .map_err(|e| said(&e))?;
+        }
+    }
     Ok(())
 }
 

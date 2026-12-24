@@ -656,8 +656,14 @@ export async function listAdminSecrets(): Promise<AdminSecrets> {
   throw new EngineError(200, "réponse illisible")
 }
 
+/** What a secret change could not put in service: the former connection stays for it. */
+export type SecretApplied = {
+  telegram_problem?: string
+  not_in_service?: { persona: string; server: string | null; why: string; kept_former: boolean }[]
+}
+
 /** Store one named secret once; its value is never read back. */
-export async function storeAdminSecret(name: string, value: string): Promise<void> {
+export async function storeAdminSecret(name: string, value: string): Promise<SecretApplied> {
   let response: Response
   try {
     response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}`, {
@@ -670,17 +676,17 @@ export async function storeAdminSecret(name: string, value: string): Promise<voi
     lost.unknown = true
     throw lost
   }
-  if (response.ok) return
+  if (response.ok) return response.status === 200 ? ((await response.json()) as SecretApplied) : {}
   const body: unknown = await response.json().catch(() => null)
   const problem = objectValue(body)
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
-/** Forget one named secret. */
-export async function deleteAdminSecret(name: string): Promise<void> {
+/** Forget one named secret. One in use answers `secret_in_use` until `confirmed`. */
+export async function deleteAdminSecret(name: string, confirmed = false): Promise<void> {
   let response: Response
   try {
-    response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}`, {
+    response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}${confirmed ? "?confirm=true" : ""}`, {
       method: "DELETE", credentials: "same-origin", headers: { "x-assistant-request": "1" },
     })
   } catch {

@@ -469,13 +469,11 @@ fn a_locked_vault_refuses_references_and_health_reports_the_state() {
     let engine = root.path().join("data/engine.db");
 
     vs::write_key(&key, 0x72);
-    let error = persona_mcp::scope(&config, &[grant("cf", "browse")], &[])
-        .err()
-        .expect("a locked reference is refused")
-        .to_string();
-    assert!(error.contains("mcp_token"), "{error}");
-    assert!(error.contains("locked"), "{error}");
-    assert!(!error.contains("mcp-secret-value"), "{error}");
+    let locked = persona_mcp::scope(&config, &[grant("cf", "browse")], &[]).unwrap();
+    assert!(
+        locked.ids().is_empty(),
+        "a locked reference leaves its server out"
+    );
     assert_eq!(
         assistant::health::detail(&engine, &config, &data, 0)
             .vault
@@ -484,13 +482,10 @@ fn a_locked_vault_refuses_references_and_health_reports_the_state() {
     );
 
     std::fs::remove_file(&key).unwrap();
-    let error = persona_mcp::scope(&config, &[grant("cf", "browse")], &[])
-        .err()
-        .expect("a locked reference is refused")
-        .to_string();
+    let locked = persona_mcp::scope(&config, &[grant("cf", "browse")], &[]).unwrap();
     assert!(
-        error.contains("mcp_token") && error.contains("locked"),
-        "{error}"
+        locked.ids().is_empty(),
+        "a locked reference leaves its server out"
     );
     assert_eq!(
         assistant::health::detail(&engine, &config, &data, 0)

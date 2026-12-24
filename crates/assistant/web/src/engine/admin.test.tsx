@@ -973,6 +973,38 @@ describe("Secrets", () => {
     await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
   })
 
+  it("says what uses a secret before deleting it, and what a new value could not change", async () => {
+    let items = [{ name: NAME, set_at: "2026-12-20T09:00:00Z" }]
+    serve((call) => {
+      if (call.path === `/api/v1/admin/secrets/${NAME}` && call.method === "DELETE") return {
+        status: 409, problem: true,
+        body: { code: "secret_in_use", errors: [{ code: "server", path: "", message: "boite" }, { code: "telegram", path: "", message: "Telegram" }] },
+      }
+      if (call.path === `/api/v1/admin/secrets/${NAME}?confirm=true`) {
+        items = []
+        return { status: 204 }
+      }
+      if (call.path === `/api/v1/admin/secrets/${NAME}` && call.method === "PUT") return {
+        status: 200, body: { not_in_service: [{ persona: "budget", server: "boite", why: "401 Unauthorized", kept_former: true }] },
+      }
+      return secretsRoute(items)(call)
+    })
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    nav("Secrets")
+    await screen.findByText(NAME)
+    fireEvent.change(document.querySelector("[data-secret-name]")!, { target: { value: NAME } })
+    fireEvent.change(document.querySelector("[data-secret-value]")!, { target: { value: SECRET } })
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer le secret/ }))
+    expect(await screen.findByText(/boite \(401 Unauthorized\).*ancienne connexion reste en service/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: `Supprimer le secret ${NAME}` }))
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmer la suppression/ }))
+    expect(await screen.findByText(/serveur MCP boite, Telegram/)).toBeTruthy()
+    expect(screen.getByText(NAME)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /Supprimer quand même/ }))
+    await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
+  })
+
   it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
     render(<Admin onSignedOut={signedOut} />)

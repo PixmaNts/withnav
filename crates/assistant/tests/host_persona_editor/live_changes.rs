@@ -6,6 +6,33 @@ use super::*;
 const MCP: &str = "/api/v1/admin/mcp";
 
 impl Host {
+    /// A host holding the secret `name`, whose `persona-mcp.json` is then `declarations`.
+    async fn with_secret(declarations: Value, name: &str, value: &str) -> Self {
+        let host = Self::new().await;
+        store_secret(&host.dirs, name, value);
+        std::fs::write(
+            host.dirs.config_dir.join("persona-mcp.json"),
+            declarations.to_string(),
+        )
+        .unwrap();
+        host
+    }
+
+    /// The MCP servers `persona`'s service holds, in name order.
+    fn inventory(&self, persona: &str) -> Vec<String> {
+        let found = self.personas.roster().persona(persona).cloned().unwrap();
+        let mut ids: Vec<String> = self
+            .personas
+            .service(&found)
+            .unwrap()
+            .mcp_statuses()
+            .into_iter()
+            .map(|status| status.server_id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
     async fn wait_ready(&self, persona: &str) {
         let found = self.personas.roster().persona(persona).cloned().unwrap();
         self.personas.service(&found).unwrap().wait_for_mcp().await;
@@ -467,4 +494,116 @@ async fn a_conversation_setting_reaches_the_open_conversation() {
     }
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     host.personas.close().await;
+}
+
+// Given two servers granted to a persona, one naming a stored secret
+// When the owner deletes the secret, then confirms
+// Then the deletion is first refused naming the server, then only that server leaves service,
+//   and the next restart check and start go through
+#[tokio::test]
+async fn deleting_a_secret_in_use_is_confirmed_and_withdraws_only_its_server() {
+    let keyed = fixture(&[support::SEARCH]).await;
+    let plain = fixture(&[support::SIBLING]).await;
+    let declared = json!({
+        "keyed": {"withnav": {"type": "http", "url": format!("{}/mcp", keyed.uri()),
+            "headers": {"Authorization": "Bearer {secret:search_token}"}}},
+        "plain": {"type": "http", "url": format!("{}/mcp", plain.uri())},
+    });
+    let host = Host::with_secret(declared, "search_token", "good").await;
+    let view = host.definition_of("budget").await;
+    let grants = json!([
+        {"server": "keyed", "tools": [support::SEARCH]},
+        {"server": "plain", "tools": [support::SIBLING]},
+    ]);
+    host.save("budget", &with_mcp(&view, grants)).await;
+    host.wait_ready("budget").await;
+    let secret = "/api/v1/admin/secrets/search_token";
+
+    let refused = host.owner("DELETE", secret, &Value::Null).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = json_body(refused).await;
+    assert_eq!(refused["code"], "secret_in_use", "{refused}");
+    assert!(refused.to_string().contains("keyed"), "{refused}");
+    assert_eq!(host.inventory("budget"), ["keyed", "plain"]);
+
+    let confirmed = format!("{secret}?confirm=true");
+    let deleted = host.owner("DELETE", &confirmed, &Value::Null).await;
+    assert!(deleted.status().is_success());
+    assert_eq!(host.inventory("budget"), ["plain"]);
+    let state = host.mcp_state().await;
+    assert_eq!(
+        state["servers"][0]["unresolved"]["code"], "secret_missing",
+        "{state}"
+    );
+    PersonaHost::start(&host.dirs, None, &host.engine, Presence::Owner)
+        .map(drop)
+        .expect("a missing secret does not keep Bosco from starting");
+}
+
+// Given a server in service with a stored secret
+// When the owner stores a value the server refuses
+// Then the answer says the server keeps its former connection
+#[tokio::test]
+async fn a_refused_new_secret_is_told_in_the_answer() {
+    let keyed = fixture(&[support::SEARCH]).await;
+    Mock::given(wiremock::matchers::header("authorization", "Bearer bad"))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(1)
+        .mount(&keyed)
+        .await;
+    let declared = json!({"keyed": {"withnav": {"type": "http", "url": format!("{}/mcp", keyed.uri()),
+        "headers": {"Authorization": "Bearer {secret:search_token}"}}}});
+    let host = Host::with_secret(declared, "search_token", "good").await;
+    let view = host.definition_of("budget").await;
+    host.save(
+        "budget",
+        &with_mcp(
+            &view,
+            json!([{"server": "keyed", "tools": [support::SEARCH]}]),
+        ),
+    )
+    .await;
+    host.wait_ready("budget").await;
+
+    let stored = host
+        .owner(
+            "PUT",
+            "/api/v1/admin/secrets/search_token",
+            &json!({"value": "bad"}),
+        )
+        .await;
+    assert_eq!(stored.status(), StatusCode::OK);
+    let stored = json_body(stored).await;
+    assert_eq!(stored["not_in_service"][0]["server"], "keyed", "{stored}");
+    assert_eq!(stored["not_in_service"][0]["kept_former"], true, "{stored}");
+    assert_eq!(host.inventory("budget"), ["keyed"]);
+}
+
+// Given a server that never answers, being granted to a persona
+// When the owner saves another persona meanwhile
+// Then that save is not held back for the silent server's start timeout
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_server_does_not_hold_back_other_saves() {
+    let silent = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
+        .mount(&silent)
+        .await;
+    let host = Host::new().await;
+    host.declare("silent", &format!("{}/mcp", silent.uri()))
+        .await;
+    let granted = with_mcp(
+        &host.definition_of("budget").await,
+        json!([{"server": "silent", "tools": ["search"]}]),
+    );
+    let other = with_mcp(&host.definition_of("ops").await, json!([]));
+    let meanwhile = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let before = std::time::Instant::now();
+        host.save("ops", &other).await;
+        before.elapsed()
+    };
+    let (_, held) = tokio::join!(host.save("budget", &granted), meanwhile);
+    // The editor itself waits 3 s for a catalogue; the silent server's start takes 11 s.
+    assert!(held < std::time::Duration::from_secs(6), "{held:?}");
 }

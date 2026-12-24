@@ -930,15 +930,18 @@ async fn mcp_a_server_with_an_unresolved_reference_can_be_withdrawn() {
             ["well", null]
         ])
     );
-    assert!(assistant::persona_mcp::catalog_scope(dir.path()).is_err());
+    let offered = || {
+        let (scope, _) = assistant::persona_mcp::catalog_scope(dir.path()).unwrap();
+        let mut ids: Vec<String> = scope.ids().into_iter().map(str::to_owned).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(offered(), ["well"]);
     let before = std::fs::read(&file).unwrap();
     for (method, id, body) in [
         ("PATCH", "gone", json!({"enabled": true})),
         ("PUT", "gone", json!({"call_timeout_ms": 5})),
         ("PUT", "gone", json!({"enabled": false})),
-        ("PATCH", "well", json!({"enabled": false})),
-        ("DELETE", "well", json!({})),
-        ("PUT", "well", json!({"call_timeout_ms": 5})),
     ] {
         let path = format!("{MCP_ADMIN}/{id}");
         let (status, answer) = mcp_write(&host, &cookie, method, &path, body.clone()).await;
@@ -952,6 +955,13 @@ async fn mcp_a_server_with_an_unresolved_reference_can_be_withdrawn() {
         assert_eq!(answer["errors"][0]["path"], "/gone");
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
+    // A server that resolves is edited whatever another one lacks.
+    for enabled in [false, true] {
+        let path = format!("{MCP_ADMIN}/well");
+        let (status, answer) =
+            mcp_write(&host, &cookie, "PATCH", &path, json!({"enabled": enabled})).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
     let gone = format!("{MCP_ADMIN}/gone");
     let odd = format!("{MCP_ADMIN}/odd");
     let (status, answer) =
@@ -961,9 +971,9 @@ async fn mcp_a_server_with_an_unresolved_reference_can_be_withdrawn() {
     assert_eq!(
         answer["servers"][0]["unresolved"],
         missing("absent"),
-        "a disabled server's reference still stops the start"
+        "a disabled server's reference is still told"
     );
-    assert!(assistant::persona_mcp::catalog_scope(dir.path()).is_err());
+    assert_eq!(offered(), ["well"]);
     let (status, answer) = mcp_write(&host, &cookie, "DELETE", &gone, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, answer) = mcp_write(

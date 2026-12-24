@@ -661,6 +661,11 @@ impl Service {
         self.mcp.stage(scope).await
     }
 
+    /// Gives up servers staged and not installed.
+    pub fn discard_tool_scope(&self, staged: crate::mcp::StagedServers) {
+        self.mcp.discard(staged);
+    }
+
     /// [`Self::replace_composition`] with the staged MCP servers, in one step: no session takes
     /// up one without the other. Returns the servers that could not be replaced.
     pub fn replace_composition_and_tools(
@@ -2634,7 +2639,12 @@ impl Service {
             None
         };
         let folders = self.folders.read().await;
-        let current = |path: &Path| folders.get(path).map_or(path, PathBuf::as_path).to_path_buf();
+        let current = |path: &Path| {
+            folders
+                .get(path)
+                .map_or(path, PathBuf::as_path)
+                .to_path_buf()
+        };
         let (workspace, resume_workspace) = (&current(workspace), &current(resume_workspace));
         let prepared = self
             .prepare_session_kind(

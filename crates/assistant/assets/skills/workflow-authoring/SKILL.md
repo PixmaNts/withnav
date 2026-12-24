@@ -164,6 +164,7 @@ Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read
   {"id": "each", "loop": {"over": "think.result.tasks", "max": 3, "as": "task", "do": [
     {"id": "keep", "tool": {"server": "extension:jardin", "name": "keep", "access": "write",
       "arguments": {"title": "task.title", "why": "task.why", "source": "task.source"},
+      "takes": {"title": "string", "why": "text", "source": "string"},
       "result": {"count": {"type": "integer"}}}}]}},
   {"id": "end", "output": {"ok": "True"}}]}
 ```

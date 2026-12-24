@@ -237,7 +237,7 @@ async fn outside(
 
 fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
     ToolRequest {
-        access: None,
+        step: None,
         persona: persona.id().to_owned(),
         server: assistant_core::definitions::rights::NATIVE_SERVER.to_owned(),
         name: call.tool.clone(),

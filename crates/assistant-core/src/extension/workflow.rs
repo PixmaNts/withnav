@@ -39,6 +39,39 @@ impl Access {
     }
 }
 
+/// The type of `input` as a manifest writes it, which the step that gives it records: what the
+/// owner approved it to mean.
+fn taken(input: &Input) -> Value {
+    match &input.kind {
+        Kind::Choice(choices) => json!(choices),
+        _ => {
+            let word = input.field().kind;
+            json!(if input.optional {
+                format!("{word}?")
+            } else {
+                word
+            })
+        }
+    }
+}
+
+/// Whether what was approved as `had` still means the same as `now`: the same type, and every
+/// choice there was. Whether it may be left out does not change what a given value means.
+fn same_meaning(had: &Value, now: &Value) -> bool {
+    match (had.as_array(), now.as_array()) {
+        (Some(had), Some(now)) => had.iter().all(|choice| now.contains(choice)),
+        (None, None) => {
+            let bare = |value: &Value| {
+                value
+                    .as_str()
+                    .map(|word| word.trim_end_matches('?').to_owned())
+            };
+            bare(had) == bare(now)
+        }
+        _ => false,
+    }
+}
+
 /// The input schema a workflow's arguments are checked against, with the tool's access under
 /// `workflow`.
 pub fn schema(tool: &Tool) -> Option<Value> {
@@ -60,9 +93,14 @@ pub fn schema(tool: &Tool) -> Option<Value> {
         .filter(|input| !input.optional)
         .map(|input| input.name.as_str())
         .collect();
+    let takes: Map<String, Value> = tool
+        .input
+        .iter()
+        .map(|input| (input.name.clone(), taken(input)))
+        .collect();
     Some(json!({
         "type": "object", "additionalProperties": false, "properties": properties,
-        "required": required, "workflow": access.word(),
+        "required": required, "workflow": access.word(), "takes": takes,
     }))
 }
 
@@ -113,6 +151,16 @@ pub fn fit(manifest: Option<&Manifest>, id: &str, step: &Value) -> Result<(), St
         return Err(format!(
             "L’action « {name} » {of} demande maintenant « {} ».",
             missing.name
+        ));
+    }
+    if let Some(changed) = tool.input.iter().find(|input| {
+        step["takes"]
+            .get(&input.name)
+            .is_some_and(|had| !same_meaning(had, &taken(input)))
+    }) {
+        return Err(format!(
+            "L’action « {name} » {of} change ce qu’elle attend pour « {} ».",
+            changed.name
         ));
     }
     Ok(())

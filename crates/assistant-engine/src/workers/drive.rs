@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::ports::tools::declared_result;
 use assistant_core::definitions::rights::NATIVE_SERVER;
 use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
@@ -2504,24 +2505,6 @@ const LEASE_MARGIN_MS: i64 = 5_000;
 /// The most a step's stored result takes, serialised.
 const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;
 
-/// The declared fields of `structured`, projected recursively onto each field's declared type
-/// and nothing else; `None` when one is missing or of another type, or when the projected result
-/// takes more than `max_bytes` serialised. Decoding then encoding back drops undeclared
-/// properties at every depth before the size is measured, so outside text keeps only what the
-/// definition declared.
-fn declared_result(structured: &Value, declared: &Value, max_bytes: usize) -> Option<Value> {
-    let fields = declared.as_object()?;
-    let mut kept = Map::new();
-    for (name, field) in fields {
-        let value = structured.get(name)?;
-        let ty = schema::from_schema(field).ok()?;
-        let projected = value::Value::from_json(value, &ty).ok()?.to_json().ok()?;
-        kept.insert(name.clone(), projected);
-    }
-    let kept = Value::Object(kept);
-    (kept.to_string().len() <= max_bytes).then_some(kept)
-}
-
 /// Why an answer that came back gives the step nothing: what is recorded on its call, and the
 /// code shown in the run's path, when there is one.
 struct Unusable {
@@ -2695,7 +2678,7 @@ async fn call_tool(
         requester: token.run_id().to_owned(),
         server: server.to_owned(),
         name: name.to_owned(),
-        access: call.tool["access"].as_str().map(str::to_owned),
+        step: extension.then(|| call.tool.clone()),
         arguments,
         timeout,
     };

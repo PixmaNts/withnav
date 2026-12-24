@@ -150,6 +150,17 @@ pub(crate) enum ToolSettlement {
 }
 
 impl Store {
+    /// The tool calls begun whose result is not recorded: each may still be made again.
+    pub(crate) fn unsettled_tool_calls(&self) -> Result<Vec<String>, super::super::StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT id FROM effect WHERE state IN ('intent','dispatching') AND id LIKE 'tool:%'",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+    }
+
     /// The first commit; `Ok(Err(refusal))` when the workflow may not make this call, with
     /// nothing written.
     pub(crate) async fn begin_tool_effect(

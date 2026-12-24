@@ -1754,6 +1754,48 @@ fn tool_call(
         )),
         _ => {}
     }
+    let takes = known
+        .and_then(|t| t.input_schema)
+        .and_then(|schema| schema.get("takes")?.as_object());
+    if let Some(takes) = takes.filter(|_| extension.is_some()) {
+        let expected: serde_json::Map<String, Value> = tool["arguments"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| Some((name.clone(), takes.get(name)?.clone())))
+            .collect();
+        let expected = Value::Object(expected);
+        if tool
+            .get("takes")
+            .unwrap_or(&Value::Object(Default::default()))
+            != &expected
+        {
+            errors.push(diag(
+                "tool_takes",
+                &ptr(path, "takes"),
+                Some(id),
+                &format!(
+                    "say \"takes\": {expected}, the type of each input the step gives, as the extension's manifest says it: the owner approves these meanings"
+                ),
+            ));
+        }
+    } else if extension.is_none() && tool.get("takes").is_some() {
+        errors.push(diag(
+            "tool_takes",
+            &ptr(path, "takes"),
+            Some(id),
+            "takes is only said of an extension's tool",
+        ));
+    }
+    if extension.is_some() && tool.contains_key("text") {
+        errors.push(diag(
+            "tool_access",
+            &ptr(path, "text"),
+            Some(id),
+            "an extension's tool answers with fields: declare result",
+        ));
+        return;
+    }
     if known.is_none() && extension.is_some() {
         errors.push(diag(
             "unavailable_tool",

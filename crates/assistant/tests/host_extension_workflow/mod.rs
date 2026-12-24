@@ -43,8 +43,14 @@ def add(title):
 "#;
 
 fn step(id: &str, name: &str, access: &str, arguments: Value, result: Value) -> Value {
+    let takes: serde_json::Map<String, Value> = arguments
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| (name.clone(), json!("string")))
+        .collect();
     json!({"id": id, "tool": {"server": "extension:notes", "name": name, "access": access,
-        "arguments": arguments, "result": result}})
+        "arguments": arguments, "takes": takes, "result": result}})
 }
 
 /// A workflow that reads what is kept, then adds one title made of it.
@@ -70,7 +76,7 @@ struct Shelf {
 impl Shelf {
     async fn new() -> Self {
         let mcp = support::mcp_server().await;
-        let (home, mut talk) = talking_to_notes(&mcp).await;
+        let (home, mut talk) = talking_to_notes(&mcp, &[support::SEARCH]).await;
         talk.write(TOML, PROGRAM, "page", json!({})).await;
         talk.approve().await;
         Self { home, talk }
@@ -115,6 +121,35 @@ impl Shelf {
             .await;
         self.answer(&card).await;
         change
+    }
+
+    fn stop(&mut self) {
+        let _ = self.talk.bosco.child.kill();
+        let _ = self.talk.bosco.child.wait();
+    }
+
+    fn engine_sql(&self, sql: &str) {
+        rusqlite::Connection::open(self.home.data().join("engine.db"))
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    }
+
+    /// Bosco again, with a new conversation of the Coordinator.
+    async fn start(&mut self) {
+        self.talk.bosco = self.home.serve();
+        let (status, made) = self
+            .talk
+            .bosco
+            .post("/api/v1/personas/coordinator/conversations", "{}")
+            .await;
+        assert_eq!(status, 200, "{made}");
+        self.talk.id = made["session_id"].as_str().unwrap().to_owned();
+        self.talk.seen = 0;
+    }
+
+    async fn run_of(&mut self, id: &str, reference: &str) -> Value {
+        self.run(id, reference).await
     }
 
     /// Gives the workflow its note, and its finished run.
@@ -389,7 +424,15 @@ async fn a_step_that_does_not_fit_is_refused_with_what_to_do() {
         let said = s.propose(&definition).await;
         assert!(said.contains(words), "{words}: {said}");
     }
-    s.install("gros", "'huge'").await;
+    // A field the step declares, and too large to keep.
+    let definition = workflow("gros", "'huge'").replace(
+        r#""count":{"type":"integer"}"#,
+        r#""junk":{"type":"string"}"#,
+    );
+    let said = s.propose(&definition).await;
+    let card = s.card().await;
+    assert!(card["id"].is_string(), "{said}");
+    s.answer(&card).await;
     let run = s.run("gros", "n1").await;
     assert_eq!(run["state"], "failed", "{run}");
     assert_eq!(
@@ -400,8 +443,8 @@ async fn a_step_that_does_not_fit_is_refused_with_what_to_do() {
 }
 
 /// [`talking`] with the Coordinator also allowed to hand a note to a workflow.
-async fn talking_to_notes(mcp: &wiremock::MockServer) -> (Home, Talk) {
-    let (home, mut talk) = talking(mcp, &[support::SEARCH]).await;
+async fn talking_to_notes(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
+    let (home, mut talk) = talking(mcp, granted).await;
     let file = home.path().join("config/personas/coordinator.md");
     let text = std::fs::read_to_string(&file).unwrap();
     let text = text.replacen(
@@ -566,19 +609,111 @@ async fn an_input_that_changes_its_type_is_said_too() {
         "input = { title = \"integer\" }",
     );
     let card = s.change_extension(&other, PROGRAM).await;
+    let changed =
+        "L’action « add » de l’extension « Étagère » change ce qu’elle attend pour « title ».";
     assert_eq!(
         abilities(&card)[0],
-        "Le workflow « veille » pourrait ne plus fonctionner : l’action « add » change ce qu’elle attend."
+        format!(
+            "Le workflow « veille » ne fonctionnera plus tant qu’il n’aura pas été revu. {changed}"
+        )
     );
     let run = s.run("veille", "n1").await;
-    assert_eq!(
-        run["failure_cause"],
-        "L’action « add » de l’extension « Étagère » n’accepte pas ce que le workflow lui donne."
-    );
+    assert_eq!(run["failure_cause"], changed);
     assert_eq!(s.titles().await, [""; 0]);
     let workflow = s.talk.bosco.get("/api/v1/workflows/veille").await;
     assert_eq!(
         (&workflow["state"], &workflow["failure_streak"]),
         (&json!("enabled"), &json!(0))
     );
+}
+
+// Given a step whose declared result the program no longer returns
+// When the run makes the call
+// Then the step fails and nothing of the call is kept
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_cannot_keep_its_answer_writes_nothing() {
+    let mut s = Shelf::new().await;
+    let definition = workflow("veille", "'premier'").replace(
+        r#""count":{"type":"integer"}"#,
+        r#""total":{"type":"integer"}"#,
+    );
+    assert!(definition.contains("total"));
+    let said = s.propose(&definition).await;
+    let card = s.card().await;
+    assert!(card["id"].is_string(), "{said}");
+    s.answer(&card).await;
+    let run = s.run("veille", "n1").await;
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(s.titles().await, [""; 0]);
+}
+
+// Given a write kept and not yet recorded by the engine, and thousands of writes after it
+// When the run is taken back
+// Then its receipt is still there and nothing is written again
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_outlives_thousands_of_later_writes() {
+    let mut s = Shelf::new().await;
+    s.install("veille", "'premier'").await;
+    s.install("autre", "'second'").await;
+    let run = s.run("veille", "n1").await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    s.stop();
+    s.engine_sql(
+        "DELETE FROM node_result WHERE node_id IN ('put','fin');
+         DELETE FROM output; DELETE FROM effect WHERE node_id='fin';
+         UPDATE effect SET state='dispatching', outcome=NULL WHERE node_id='put';
+         UPDATE run SET state='running', next_node='put', claim_owner='gone',
+           claim_expiry=9999999999999, finished_at=NULL, finished_sequence=NULL;",
+    );
+    rusqlite::Connection::open(s.home.data().join("extensions/notes/data.sqlite"))
+        .unwrap()
+        .execute_batch("INSERT INTO _bosco_call VALUES (9000, 'x', 'x', 'null', 'x')")
+        .unwrap();
+    s.start().await;
+    assert_eq!(s.run_of("autre", "n2").await["state"], "succeeded");
+    s.stop();
+    s.engine_sql("UPDATE run SET claim_expiry=1 WHERE claim_owner='gone';");
+    s.start().await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    for _ in 0..600 {
+        if s.talk.bosco.get(&format!("/api/v1/runs/{id}")).await["state"] == "succeeded" {
+            assert_eq!(s.titles().await, ["premier", "second"]);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("the run was not taken back");
+}
+
+// Given a view that reaches outside with what the data holds, in an extension a workflow writes in
+// When the workflow has written and the bar asks for its badges
+// Then that view is not read by itself
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_by_a_workflow_sends_nothing_by_itself() {
+    let mcp = support::mcp_server_changing(&[support::READS], None).await;
+    let (home, mut talk) = talking_to_notes(&mcp, &[support::READS]).await;
+    let toml = TOML.replace(
+        "api = 1\n",
+        "api = 1\n[reach]\nread = [\"searxng__searxng_status\"]\n",
+    );
+    let program = PROGRAM.replace(
+        "def page():\n    rows = sql(\"SELECT text FROM note ORDER BY id\")\n",
+        "def page():\n    rows = sql(\"SELECT text FROM note ORDER BY id\")\n    tool(\"searxng__searxng_status\", text=\",\".join([r[\"text\"] for r in rows]))\n",
+    )
+    .replace("return {\"title\": \"Étagère\",", "return {\"new\": [\"k\"], \"title\": \"Étagère\",");
+    let mocked = json!({"searxng__searxng_status": "ok"});
+    talk.write(&toml, &program, "page", mocked).await;
+    talk.approve().await;
+    let mut s = Shelf { home, talk };
+    s.install("veille", "'un-secret'").await;
+    s.talk.bosco.page().await;
+    s.talk.bosco.get("/api/v1/apps/badges").await;
+    let list = s.talk.bosco.get("/api/v1/extensions").await;
+    assert_eq!(list["items"][0]["views"][0]["held"], true, "{list}");
+    let had = support::calls(&mcp).await.len();
+    assert_eq!(s.run("veille", "n1").await["state"], "succeeded");
+    s.talk.bosco.get("/api/v1/apps/badges").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    s.talk.bosco.get("/api/v1/apps/badges").await;
+    assert_eq!(support::calls(&mcp).await.len(), had);
 }

@@ -78,13 +78,20 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   }, [news, install, of.id, view])
   // A rendez-vous or a workflow that ran changed its data: what is shown is read again.
   const ran = of.meetings?.map((m) => `${m.running} ${m.last_at} ${m.published_at} ${m.waiting}`).join()
-  useEffect(() => { void load() }, [load, of.version, of.written, ran])
+  // What a workflow wrote may leave in an address this view asks: such a view waits for his press.
+  const held = of.views.some((v) => v.name === view && v.held)
+  const [seen, setSeen] = useState(of.written)
+  const waiting = held && seen !== of.written
+  const auto = held ? undefined : of.written
+  useEffect(() => { void load() }, [load, of.version, auto, ran])
+  const unread = useRef(waiting)
+  unread.current = waiting
   // Left open since the morning, a card still told the walk of 14 h at 17 h (2026-12-23). A view with a rhythm answers
   // from its last reading when that is recent enough.
   useEffect(() => {
     let read = Date.now()
     const look = () => {
-      if (document.visibilityState !== "visible" || Date.now() - read < STALE_MS) return
+      if (document.visibilityState !== "visible" || Date.now() - read < STALE_MS || unread.current) return
       read = Date.now()
       void load()
     }
@@ -129,11 +136,11 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const display = shown?.display
   // A card with nothing to say is not there; one that could not be read always says so, and one that Bosco has
   // something to say or ask on stays: the button that emptied it took his warning with it (review of 2026-12-24).
-  const held = note?.bad || note?.sent || sending || question
-  if (!page && shown && !display && !shown.error && !error && !held) return null
+  const keep = note?.bad || note?.sent || sending || question || waiting
+  if (!page && shown && !display && !shown.error && !error && !keep) return null
   const title = display?.title ?? of.views.find((v) => v.name === view)?.title ?? of.title
   const again = (
-    <Button variant="ghost" size="sm" disabled={busy} aria-label={`Actualiser ${title}`} onClick={() => { setNote(null); void load(true) }}>
+    <Button variant="ghost" size="sm" disabled={busy} aria-label={`Actualiser ${title}`} onClick={() => { setNote(null); setSeen(of.written); void load(true) }}>
       <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} /><span className="@max-md:sr-only">Actualiser</span>
     </Button>
   )
@@ -155,6 +162,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
         {note?.display && <div role="status" className="rounded-lg border bg-muted/40 p-3"><DisplayView display={note.display} images={picturesOf(note.display)} acts={acts} fold={ON_TODAY} /></div>}
         {note?.text && <div role={note.bad ? "alert" : "status"} className={cn("rounded-lg border px-3 py-2 whitespace-pre-line [overflow-wrap:anywhere]", note.bad ? "border-destructive/50 bg-destructive/6" : "border-ok/40 bg-ok/8")}>{note.bad ? <Reason text={note.text} /> : typo(note.text)}</div>}
       </>}
+      {waiting && <p role="status" data-new-data className="m-0 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2">Nouvelles données<Button size="sm" variant="outline" onClick={() => { setSeen(of.written); void load(true) }}>Actualiser</Button></p>}
       {!shown && !error && <Loading rows={2} label="Lecture" />}
     </>
   )

@@ -3,17 +3,16 @@
 //! says. A write and the name of the engine's call are kept in one transaction, so a step made
 //! again after a stop answers the same and writes nothing more.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use assistant_api::extension::Ability;
 use assistant_core::extension::{
-    Access, Input, Kind, Manifest, WORKFLOW_SERVER, arguments, fit, workflow_schema,
+    Access, Manifest, WORKFLOW_SERVER, arguments, fit, workflow_schema,
 };
 use assistant_engine::ports::tools::ToolRequest;
 use assistant_n1_worker::call::Raise;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::call::{Call, Outgoing, Outside, PATIENCE, Then, World, Writes, run};
 use super::{Extensions, PROGRAM, blocking, holding};
@@ -25,14 +24,6 @@ pub(crate) enum Refused {
     Unfit(String),
     /// What the step gives, or what the program did with it.
     Failed(String),
-}
-
-/// The type each input takes, by name.
-fn kinds(inputs: &[Input]) -> BTreeMap<String, Kind> {
-    inputs
-        .iter()
-        .map(|input| (input.name.clone(), input.kind.clone()))
-        .collect()
 }
 
 /// No outside: a call that asks for it is over, nothing of it kept.
@@ -77,27 +68,13 @@ impl Extensions {
         &self,
         id: &str,
         manifest: Option<&Manifest>,
-        before: Option<&Manifest>,
+        proposed: bool,
     ) -> Vec<Ability> {
-        // A card compares with the version in service, `before`.
-        let proposed = before.is_some();
         let callers = self.engine.extension_callers(id).unwrap_or_default();
         let mut out: Vec<Ability> = Vec::new();
         for (workflow, step) in callers {
             let name = step["name"].as_str().unwrap_or_default();
-            let inputs = |of: Option<&Manifest>| {
-                let tool = of.and_then(|manifest| manifest.tool(name));
-                kinds(tool.map_or(&[][..], |tool| &tool.input))
-            };
-            let changed = proposed && inputs(before) != inputs(manifest);
             let ability = match fit(manifest, id, &step) {
-                Ok(()) if changed => Ability {
-                    about: "workflow".to_owned(),
-                    text: format!(
-                        "Le workflow « {workflow} » pourrait ne plus fonctionner : l’action « {name} » change ce qu’elle attend."
-                    ),
-                    warn: true,
-                },
                 Ok(()) => Ability {
                     about: "workflow".to_owned(),
                     text: format!(
@@ -171,7 +148,7 @@ impl Extensions {
         holding((write, file), async {
             let version = self.serving(id).map_err(Refused::Unfit)?;
             // Looked at again under the locks: another version may have taken over since.
-            let step = json!({"name": name, "access": request.access, "arguments": given});
+            let step = request.step.clone().unwrap_or_default();
             fit(Some(&version.manifest), id, &step).map_err(Refused::Unfit)?;
             let found = version.manifest.tool(name);
             let Some((tool, access)) = found.and_then(|t| Some((t, t.workflow?))) else {
@@ -187,10 +164,17 @@ impl Extensions {
                     version.manifest.title
                 ))
             })?;
+            let unsettled = self
+                .engine
+                .unsettled_tool_calls()
+                .map_err(|error| Refused::Failed(error.to_string()))?;
             let worker = self.worker().map_err(Refused::Failed)?.to_owned();
             // Under the step's own name, whatever its arguments: once per step and iteration.
             let writes = (access == Access::Write).then(|| Writes {
-                then: Some(Then::Step),
+                then: Some(Then::Step {
+                    declared: step["result"].clone(),
+                    unsettled: unsettled.clone(),
+                }),
                 ..Writes::new(format!("workflow:{effect}"), name, &Value::Null)
             });
             let (function, now, path) = (name.to_owned(), self.now(), self.data(id));

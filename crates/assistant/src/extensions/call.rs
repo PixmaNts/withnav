@@ -146,7 +146,12 @@ pub(super) enum Then {
     },
     /// The call of a workflow's step: an answer the step could not keep is refused before the
     /// write is, or the run would fail with its rows already there.
-    Step,
+    Step {
+        /// The fields the step keeps of the answer.
+        declared: Value,
+        /// The calls the engine has not settled: their receipts stay, however old.
+        unsettled: Vec<String>,
+    },
     /// The transaction a killed process never committed.
     #[cfg(test)]
     Die,

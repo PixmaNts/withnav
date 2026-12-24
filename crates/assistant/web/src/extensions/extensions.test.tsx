@@ -647,3 +647,21 @@ describe("a page a workflow writes in", () => {
     expect(await screen.findByText("lecture 2")).toBeTruthy()
   })
 })
+
+describe("a view that reaches outside, once a workflow wrote", () => {
+  it("is not read by itself: it says there is new data and waits for his press", async () => {
+    let written = 1, views = 0
+    const items = () => [{ ...BUDGET, written, views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
+    answers["/api/v1/extensions"] = () => ({ body: { items: items() } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    expect(views).toBe(1)
+    expect(screen.getByText("Nouvelles données")).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Actualiser" })) })
+    expect(views).toBe(2)
+    expect(screen.queryByText("Nouvelles données")).toBeNull()
+  })
+})

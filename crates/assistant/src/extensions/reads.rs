@@ -23,6 +23,9 @@ impl Extensions {
                 let meetings = running
                     .as_ref()
                     .map_or_else(Vec::new, |running| self.meetings(running));
+                let source = running
+                    .as_ref()
+                    .and_then(|running| running.files.get(PROGRAM).cloned());
                 let manifest = running.map(|running| running.manifest);
                 let title = manifest
                     .as_ref()
@@ -32,7 +35,7 @@ impl Extensions {
                     .as_ref()
                     .filter(|m| m.tools.iter().any(|t| t.workflow == Some(Access::Write)))
                     .and_then(|_| Data::existing(&self.data(&known.id)).ok())
-                    .and_then(|data| u64::try_from(data.calls()).ok());
+                    .and_then(|data| u64::try_from(data.written_by_workflows()).ok());
                 ExtensionItem {
                     written,
                     meetings,
@@ -41,7 +44,17 @@ impl Extensions {
                     version: known.version.and_then(|v| u64::try_from(v).ok()),
                     reason: known.reason,
                     card_id: known.card_id,
-                    views: manifest.as_ref().map(views).unwrap_or_default(),
+                    views: manifest
+                        .as_ref()
+                        .zip(source.as_deref())
+                        .map(|(manifest, source)| {
+                            let mut all = views(manifest);
+                            for view in &mut all {
+                                view.held = held(manifest, source, &view.name);
+                            }
+                            all
+                        })
+                        .unwrap_or_default(),
                     drops: manifest.as_ref().map(drops).unwrap_or_default(),
                     title,
                 }
@@ -59,7 +72,7 @@ impl Extensions {
                 let mut all = rules::abilities(&running.manifest, &running.tools, &|persona| {
                     self.engine.persona_model(persona)
                 });
-                all.extend(self.used_by(id, Some(&running.manifest), None));
+                all.extend(self.used_by(id, Some(&running.manifest), false));
                 all
             })
             .unwrap_or_default();
@@ -165,7 +178,7 @@ impl Extensions {
                         all.insert(0, warning);
                     }
                     // What it would break comes first: he reads it before he presses.
-                    for used in self.used_by(&proposed.id, Some(manifest), old.as_ref()) {
+                    for used in self.used_by(&proposed.id, Some(manifest), true) {
                         if used.warn {
                             all.insert(0, used);
                         } else {
@@ -176,7 +189,7 @@ impl Extensions {
                 })
                 .unwrap_or_else(|| {
                     if proposed.files.is_none() {
-                        self.used_by(&proposed.id, None, old.as_ref())
+                        self.used_by(&proposed.id, None, true)
                     } else {
                         Vec::new()
                     }
@@ -344,6 +357,7 @@ fn views(manifest: &Manifest) -> Vec<ViewItem> {
         .iter()
         .filter_map(|view| {
             Some(ViewItem {
+                held: false,
                 name: view.name.clone(),
                 title: view.title.clone().unwrap_or_else(|| manifest.title.clone()),
                 place: match view.place? {
@@ -370,4 +384,15 @@ fn drops(manifest: &Manifest) -> Vec<ToolItem> {
             fields: tool.input.iter().map(rules::Input::field).collect(),
         })
         .collect()
+}
+
+/// Whether the view `name` is not read by itself after a workflow wrote: an extension a workflow
+/// writes in, and a view that can reach outside, by its code or by the pictures Bosco fetches for
+/// it. What a step kept could leave in an address with nobody acting.
+pub(super) fn held(manifest: &Manifest, source: &str, name: &str) -> bool {
+    manifest
+        .tools
+        .iter()
+        .any(|tool| tool.workflow == Some(Access::Write))
+        && (!manifest.reach.fetch.is_empty() || rules::reaches_outside(source, name).is_some())
 }

@@ -120,6 +120,38 @@ fn a_tool_open_to_workflows_never_reaches_outside() {
 fn a_step_fits_the_tool_it_was_written_for() {
     let manifest = read(TOML, PROGRAM).unwrap();
     let step = |name: &str, access: &str, arguments: serde_json::Value| json!({"server": "extension:shelf", "name": name, "access": access, "arguments": arguments});
+    let taking = |toml: &str, takes: serde_json::Value| {
+        let manifest = read(toml, PROGRAM).unwrap();
+        let step = json!({"name": "add", "access": "write", "takes": takes,
+            "arguments": {"title": "'a'", "pages": "1"}});
+        fit(Some(&manifest), "shelf", &step)
+    };
+    let approved = json!({"title": "string", "pages": "integer"});
+    assert_eq!(taking(TOML, approved.clone()), Ok(()));
+    for (old, new, name) in [
+        ("pages = \"integer\"", "pages = \"money\"", "pages"),
+        (
+            "title = \"string\", pages",
+            "title = [\"a\", \"b\"], pages",
+            "title",
+        ),
+    ] {
+        let said = taking(&TOML.replace(old, new), approved.clone()).unwrap_err();
+        assert!(
+            said.contains(&format!("change ce qu’elle attend pour « {name} »")),
+            "{said}"
+        );
+    }
+    // A choice more, a new input he may leave out and another label change nothing of its meaning.
+    let chosen = TOML.replace("title = \"string\", pages", "title = [\"'a'\"], pages");
+    let wider = chosen.replace("[\"'a'\"]", "[\"'a'\", \"b\"]");
+    let takes = json!({"title": ["'a'"], "pages": "integer"});
+    assert_eq!(taking(&wider, takes.clone()), Ok(()));
+    assert!(taking(&chosen.replace("[\"'a'\"]", "[\"b\"]"), takes).is_err());
+    let more = TOML
+        .replace("day = \"date?\" }", "day = \"date?\", note = \"string?\" }")
+        .replace("day = \"Jour\" }", "day = \"Date\", note = \"Note\" }");
+    assert_eq!(taking(&more, approved), Ok(()));
     let good = step("add", "write", json!({"title": "'a'", "pages": "1"}));
     assert_eq!(fit(Some(&manifest), "shelf", &good), Ok(()));
     let said = |step| fit(Some(&manifest), "shelf", &step).unwrap_err();

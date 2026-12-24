@@ -628,7 +628,12 @@ impl Extensions {
             .view(name)
             .ok_or_else(|| format!("elle n’a pas de vue « {name} »"))?;
         let args = arguments(&view.input, with).map_err(|faults| faults.join(" ; "))?;
-        let stamp = json!([version.version, Data::existing(&self.data(id))?.calls()]);
+        let data = Data::existing(&self.data(id))?;
+        let (stamp, by_workflows) = (
+            json!([version.version, data.calls()]),
+            data.written_by_workflows(),
+        );
+        drop(data);
         let key = format!("{name} {args}");
         let path = self.dir(id).join("shown.json");
         let had = shown_before(&path)[&key].clone();
@@ -651,10 +656,10 @@ impl Extensions {
             let entry = match shown {
                 Ok((display, new)) => {
                     let news = named || new.is_some();
-                    json!({"display": display, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "error": null})
+                    json!({"display": display, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": null})
                 }
                 Err(why) => {
-                    json!({"display": had["display"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "error": why})
+                    json!({"display": had["display"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": why})
                 }
             };
             keep_shown(&path, &key, &entry);

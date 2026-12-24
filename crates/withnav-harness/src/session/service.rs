@@ -680,8 +680,7 @@ impl Service {
             // the former number would take them up without the rest of the composition.
             self.compositions
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            let refused = self.mcp.install(staged);
-            refused
+            self.mcp.install(staged)
         };
         self.mcp.announce();
         refused

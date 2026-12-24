@@ -128,10 +128,10 @@ pub(crate) fn tell(
         });
     }
     let mut data = note(&tools);
-    if let Some(warned) = note(&[("warnings", warnings.to_vec())]).as_object() {
-        if let Some(data) = data.as_object_mut() {
-            data.extend(warned.clone());
-        }
+    if let Some(warned) = note(&[("warnings", warnings.to_vec())]).as_object()
+        && let Some(data) = data.as_object_mut()
+    {
+        data.extend(warned.clone());
     }
     if data.as_object().is_some_and(|data| !data.is_empty()) {
         let _ = sequencer.publish(Candidate::new(

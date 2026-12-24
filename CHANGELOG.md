@@ -14,6 +14,11 @@ requests land in `develop`.
   Réglages, « Conversations » and the Telegram channel. A
   turn under way ends with what it had; a permission you remove is refused at once. The conversation
   says in one line which tools changed. A server that does not answer keeps its former connection.
+- Deleting a secret something still names asks first, saying what. A server whose secret is missing
+  is out of service alone, with its reason, and no longer keeps Bosco from starting. A refused new
+  secret or Telegram token leaves the former connection running and says so.
+- The model and the conversation are told each change of tools once, changed inputs included. The
+  page names tools and « Toujours autoriser » in French.
 - Bosco: « Redémarrer Bosco » for what still needs it (public address, trusted proxies): it says which turns are under way, waits or restarts anyway, and the page comes back.
 - Bosco: reading its own personas, models, MCP servers and missions no longer asks for a
   permission. A written `deny` still refuses it.

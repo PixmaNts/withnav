@@ -57,7 +57,8 @@ function stored(key: string): Thread | null {
  * conversation was chosen for him and he has not touched it, in which case another screen shows the page's again.
  */
 export type Slot = 0 | 1
-type State = { page: Thread; side: Thread | null; pageSlot: Slot; auto: boolean }
+/** `visits`: how many times the Conversation screen's address opened another conversation. */
+type State = { page: Thread; side: Thread | null; pageSlot: Slot; auto: boolean; visits: number }
 
 let state: State | null = null
 /** Whether a chat is kept beside: only then must the two differ. */
@@ -68,7 +69,7 @@ const listeners = new Set<() => void>()
 function current(): State {
   if (state) return state
   const r = typeof location !== "undefined" ? parseConversation(location.hash) : null
-  state = { page: r ? { persona: r.persona, id: r.id } : stored(KEY) ?? { persona: DEFAULT_PERSONA, id: null }, side: stored(SIDE_KEY), pageSlot: 0, auto: false }
+  state = { page: r ? { persona: r.persona, id: r.id } : stored(KEY) ?? { persona: DEFAULT_PERSONA, id: null }, side: stored(SIDE_KEY), pageSlot: 0, auto: false, visits: 0 }
   note(state.page)
   return state
 }
@@ -106,6 +107,7 @@ function set(next: Partial<State>) {
 function openPage(t: Thread, arriving: boolean) {
   const { page, side, pageSlot, auto } = current()
   const unchanged = held(page, t) && page.message === t.message
+  if (!unchanged) set({ visits: current().visits + 1, auto })
   if (!beside) { if (!unchanged) set({ page: t, side: held(page, t) ? side : null }); return }
   if (side && same(side, t)) return set({ page: t, side: same(page, t) ? elsewhere(t) : page, pageSlot: swapped(pageSlot) })
   // The chat beside was the page's own: it stays beside with what it holds.

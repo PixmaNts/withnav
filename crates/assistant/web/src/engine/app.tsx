@@ -150,12 +150,12 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const dockOn = beside && (!fullChat || two)
   // With room for one, which of the two the Conversation screen shows; the page's again whenever its address changes.
   const [asideShown, setAsideShown] = useState(false)
-  useEffect(() => setAsideShown(false), [chats.page.persona, chats.page.id, chats.pageSlot, beside, fullChat])
+  // Not when the chat beside takes the page's conversation and the two exchange places: what he picked stays in view.
+  useEffect(() => setAsideShown(false), [chats.visits, beside, fullChat])
   const visible: Slot[] = fullChat ? (two ? [chats.pageSlot, sideSlot] : [beside && asideShown ? sideSlot : chats.pageSlot]) : beside ? [sideSlot] : []
-  // A chat once shown stays while one is kept beside, out of sight, with what was typed in it.
+  // A chat once shown stays while one is kept beside, out of sight, scrolled where it was.
   const seen = useRef(new Set<Slot>())
-  // A window narrowed under two chats keeps both; a phone never had two.
-  if (!layout.dock || (!beside && seen.current.size < 2)) seen.current.clear()
+  if (!beside) seen.current.clear()
   for (const slot of visible) seen.current.add(slot)
   const mounted = ([0, 1] as const).filter((slot) => visible.includes(slot) || (seen.current.has(slot) && (chats.side !== null || slot === chats.pageSlot)))
   // Which of the two places the owner is in: the page's until he touches the other.
@@ -203,7 +203,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         const side = fullChat ? slot !== chats.pageSlot : slot === sideSlot
         const away = !visible.includes(slot)
         return <ChatPane key={slot} slot={slot} side={side} away={away} docked={side && dockOn}
-          plain={side && fullChat} focused={!away && (!two || side === inSide)} onTouch={() => { setInSide(side); if (side) sideUsed() }}
+          plain={side && fullChat} two={two} focused={!away && (!two || side === inSide)} onTouch={() => { setInSide(side); if (side) sideUsed() }}
           other={fullChat && beside && !two ? { label: side ? "Conversation de la page" : "Chat à côté", count: waiting[side ? chats.pageSlot : sideSlot], show: () => { setAsideShown(!side); if (!side) sideUsed() } } : null}
           beside={label} work={work} reread={refresh} onSignedOut={onSignedOut} onWaitingChange={counts[slot]} />
       })}
@@ -315,7 +315,7 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
 }
 
 type PaneProps = {
-  slot: Slot; side: boolean; away: boolean; docked: boolean; plain: boolean; focused: boolean; onTouch: () => void
+  slot: Slot; side: boolean; away: boolean; docked: boolean; two: boolean; plain: boolean; focused: boolean; onTouch: () => void
   other: { label: string; count: number; show: () => void } | null
   beside: string; work: Data | null; reread: () => void; onSignedOut: () => void; onWaitingChange: (count: number) => void
 }
@@ -325,9 +325,9 @@ type PaneProps = {
  * thread the owner is in there; picking or starting a thread in it never moves the screen shown, and « Plein écran »
  * makes it the Conversation screen's. `docked`: in the column of the frame. `away`: kept but out of sight.
  */
-function ChatPane({ slot, side, away, docked, plain, focused, onTouch, other, beside, work, reread, onSignedOut, onWaitingChange }: PaneProps) {
+function ChatPane({ slot, side, away, docked, two, plain, focused, onTouch, other, beside, work, reread, onSignedOut, onWaitingChange }: PaneProps) {
   return (
-    <ChatContainer docked={docked || away} inert={away} aria-hidden={away || undefined} onPointerDownCapture={onTouch} onFocusCapture={onTouch}
+    <ChatContainer docked={docked || away} two={two} inert={away} aria-hidden={away || undefined} onPointerDownCapture={onTouch} onFocusCapture={onTouch}
       aria-label={side ? "Conversation à côté" : "Conversation"} data-section={side ? "chat-dock" : "chat-full"}
       data-chat-pane="" data-away={away || undefined}
       className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", away ? "wn-away flex" : docked ? "wn-dock border-l [[data-nav=right]:not([data-two])>&]:border-r [[data-nav=right]:not([data-two])>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
@@ -431,9 +431,10 @@ function DockEdge({ two }: { two: boolean }) {
   )
 }
 
-// Keep the chat subtree intact when it moves between the workspace and the dock.
-function ChatContainer({ docked, ...props }: ComponentProps<"main"> & { docked: boolean }) {
-  return <main {...props} id={docked ? undefined : "contenu"} role={docked ? "complementary" : undefined} tabIndex={docked ? undefined : -1} />
+// Keep the chat subtree intact when it moves between the workspace and the dock. Beside another chat it takes no
+// tabindex: under `reading-flow`, a grid item with `-1` leaves all it holds out of the Tab order.
+function ChatContainer({ docked, two, ...props }: ComponentProps<"main"> & { docked: boolean; two: boolean }) {
+  return <main {...props} id={docked ? undefined : "contenu"} role={docked ? "complementary" : undefined} tabIndex={docked || two ? undefined : -1} />
 }
 
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {

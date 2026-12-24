@@ -19,6 +19,7 @@ import { setLayout, useLayout } from "./layout"
 import { aboutNow, forgetConversation, goThread, setAbout, threadNow, useAbout, useThread, type Slot, type Thread } from "./chat-route"
 import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
+import { adoptDraft, composerDrafts, dropDraft, useDraftKey } from "./drafts"
 import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
 import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
@@ -180,10 +181,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   // What the message being written carries besides text, and the image shown full size.
   const [files, setFiles] = useState<File[]>([])
   const images = usePreparedImages()
-  // What a draft carries belongs to one conversation. One not created yet has a name of its own, which the
-  // conversation its first message creates keeps; the next new conversation starts under another.
-  const draftKeys = useRef({ next: 1, of: new Map<string, string>() })
-  const draft = id ? draftKeys.current.of.get(id) ?? id : `draft:${draftKeys.current.next}`
+  const draft = useDraftKey(persona, id)
   const [image, setImage] = useState<ShownImage | null>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [sheet, setSheet] = useState<SheetSide>(null)
@@ -199,7 +197,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const inDock = useRef(docked)
   inDock.current = docked
   const onCreated = useCallback((created: string) => {
-    draftKeys.current.of.set(created, `draft:${draftKeys.current.next++}`)
+    adoptDraft(persona, created)
     listChanged(qc, `assistant:${persona}`)
     if (!current.current) return
     const thread = threadNow(slot)
@@ -272,6 +270,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     qc.removeQueries({ queryKey: keys.session(row.id), exact: true })
     await qc.invalidateQueries({ queryKey: keys.sessions(client.scope) })
     stored.forget((s) => s.conversation === row.id)
+    dropDraft(persona, row.id)
     listChanged(qc, client.scope!)
     forgetConversation(persona, row.id)
   }
@@ -427,6 +426,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 notice={attachments.notice}
                 blocked={attachments.blocked}
                 scope={draft}
+                drafts={composerDrafts}
                 prepareFiles={images.prepare}
                 onAttachments={setFiles}
                 error={toSize !== null && chat.error?.includes(`« ${toSize} »`)

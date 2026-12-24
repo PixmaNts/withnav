@@ -11,6 +11,7 @@ let calls: Call[] = []
 let asking = new Set<string>()
 let deleted = new Set<string>()
 let running = new Set<string>()
+let held: Promise<void> | null = null
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-12T08:00:00Z", payload })}\n\n`
 const events = (id: string) => [
@@ -39,6 +40,7 @@ function host() {
     const [, persona, rest] = m
     if (rest === "conversations" && c.method === "GET") return json(200, { sessions: ["c1", "c2"].filter((id) => !deleted.has(id)).map((id) => ({ id, title: `Fil ${id}`, live: true, agent: persona, created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, model: "mock/mock-model", variant: null, read_only: false, resume_disabled_reason: null })) })
     if (/^conversations\/\w+\/stop$/.test(rest)) return json(202, {})
+    if (held && rest.endsWith("/messages")) await held
     const sent = rest.match(/^conversations\/(\w+)\/messages$/)
     if (sent) return json(202, { command_id: "m", actor_state: "running" })
     const stream = rest.match(/^conversations\/(\w+)\/events$/)
@@ -108,6 +110,7 @@ beforeEach(() => {
   asking = new Set()
   deleted = new Set()
   running = new Set()
+  held = null
   Element.prototype.getAnimations ??= () => []
   Element.prototype.scrollIntoView ??= () => {}
   media()
@@ -207,6 +210,13 @@ describe("two chats on the Conversation screen", () => {
     vi.restoreAllMocks()
   })
 
+  it("keeps both chats in the Tab order, which a grid item out of it would not", async () => {
+    beside("c2")
+    host()
+    await open("conversation/coordinator/c1")
+    expect(shown().map((p) => p.getAttribute("tabindex"))).toEqual([null, null])
+  })
+
   it("shows one alone where both would not stay readable, the other a press away", async () => {
     width = 1024
     localStorage.setItem("assistant.layout", JSON.stringify({ nav: "left", dock: true }))
@@ -302,5 +312,95 @@ describe("two chats on the Conversation screen", () => {
     await open("conversation/coordinator/c1")
     const badge = () => within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).textContent
     await waitFor(() => expect(badge()).toContain("2 pour vous"))
+  })
+})
+
+/** What he types belongs to the conversation he types it in, wherever that one is shown. */
+describe("a conversation's draft", () => {
+  const two = async () => {
+    beside("c2")
+    host()
+    await open("conversation/coordinator/c1")
+    await type(left(), "one")
+    await type(right(), "two")
+  }
+  const posted = () => calls.filter((c) => c.method === "POST").map((c) => [c.path.split("/")[6], JSON.parse(c.body!).content[0].text])
+
+  it("is shown and sent with its own conversation on a narrowed window", async () => {
+    await two()
+    await resize(390)
+    await go("conversation/coordinator/c2")
+    expect(area(shown()[0]).value).toBe("two")
+    await act(async () => { fireEvent.keyDown(area(shown()[0]), { key: "Enter" }) })
+    await settle()
+    expect(posted()).toEqual([["c2", "two"]])
+    await resize(1600)
+    expect([area(left()).value, area(right()).value]).toEqual(["", "one"])
+  })
+
+  it("stays in view when the one chat shown beside picks the page's conversation", async () => {
+    width = 1024
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "left", dock: true }))
+    beside("c2")
+    host()
+    await open("conversation/coordinator/c1")
+    await type(shown()[0], "one")
+    fireEvent.click(within(shown()[0]).getByRole("button", { name: "Chat à côté" }))
+    await settle()
+    await type(shown()[0], "two")
+    await pickRight("Fil c1")
+    expect([text(shown()[0]).includes("marker-c1"), area(shown()[0]).value]).toEqual([true, "one"])
+    fireEvent.click(within(shown()[0]).getByRole("button", { name: "Conversation de la page" }))
+    await settle()
+    expect(area(shown()[0]).value).toBe("two")
+  })
+
+  it("is there again when the chat beside is closed and reopened", async () => {
+    await two()
+    fireEvent.click(within(right()).getByRole("button", { name: "Masquer le chat" }))
+    await settle()
+    fireEvent.click(screen.getByRole("button", { name: /Chat à côté/ }))
+    await settle()
+    expect([area(left()).value, area(right()).value]).toEqual(["one", "two"])
+  })
+
+  it("goes with its conversation when that one is deleted", async () => {
+    await two()
+    fireEvent.click(within(left()).getAllByRole("button", { name: "Supprimer la conversation Fil c2" })[0])
+    const confirm = await waitFor(() => within(root(left()).querySelector<HTMLElement>(".wn-chat")!).getByRole("button", { name: "Supprimer la conversation" }))
+    await act(async () => { confirm.click() })
+    await settle()
+    expect([text(right()).includes("Nouvelle conversation"), area(right()).value, area(left()).value]).toEqual([true, "", "one"])
+  })
+
+  it("does not follow him to another conversation with one chat only, and waits for him", async () => {
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: false }))
+    host()
+    await open("conversation/coordinator/c1")
+    await type(left(), "one")
+    await go("conversation/coordinator/c2")
+    expect(area(left()).value).toBe("")
+    await go("taches")
+    await go("conversation/coordinator/c1")
+    expect(area(left()).value).toBe("one")
+  })
+
+  it("is not sent twice by leaving the page while it is on its way", async () => {
+    // One chat only: leaving the page takes its composer away.
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: false }))
+    host()
+    await open("conversation/coordinator/c1")
+    await type(left(), "one")
+    let release = () => {}
+    held = new Promise((done) => { release = done })
+    await act(async () => { fireEvent.keyDown(area(left()), { key: "Enter" }) })
+    await settle()
+    await go("taches")
+    await go("conversation/coordinator/c1")
+    await act(async () => { fireEvent.keyDown(area(left()), { key: "Enter" }) })
+    await act(async () => { release() })
+    await settle()
+    expect(posted()).toEqual([["c1", "one"]])
+    expect(area(left()).value).toBe("")
   })
 })

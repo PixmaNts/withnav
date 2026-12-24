@@ -4,7 +4,7 @@
 
 A workflow can stop to ask you for a choice. The **« Étape à confirmer »** (step to confirm) card appears in **« Aujourd’hui »** (today) and, if you set it up, on Telegram.
 
-1. Read the data shown.
+1. Read the data shown, under **« Données de l’exécution »** (data from the run). It comes from the workflow, sometimes from a message you received: it is not Bosco speaking. **« Les données exactes »** (the exact data) shows it as it is.
 2. Click the answer you want, or **« Refuser »** (refuse).
 
 The run resumes at once. Without an answer within the hour, the question counts as refused and the workflow follows the path planned for a refusal. At night, the hour is counted from the end of quiet hours, except for a question the workflow marked as urgent.
@@ -61,4 +61,4 @@ Ask the Coordinator, for example: `limit this workflow to 5 runs per day`. The c
 
 Bosco erases the details of a run 30 days after it ends. The line stays in the list. To change this duration: **« Administration »** (administration), **« Réglages »** (settings), **« Conservation des exécutions »** (run retention).
 
-Next: [follow tasks](tasks.md).
+Next: [add a page of your own](extensions.md).

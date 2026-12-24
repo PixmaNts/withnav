@@ -10,7 +10,8 @@
 //! (`schedule:owner`, never the owner's own words nor the Coordinator's): the owner wrote it
 //! when scheduling. The task is the owner's, assigned to the persona, category `mission`, with
 //! `mission:<id>` and the conversation in its evidence. No worker of its own: the loop runs in
-//! `bosco serve`, on the engine's clock.
+//! `bosco serve`, on the engine's clock. A mission that asks a kept display again
+//! ([`crate::displays::refresh`]) is claimed and closed the same way, without a conversation.
 
 use std::sync::{Arc, Weak};
 
@@ -67,6 +68,21 @@ pub(crate) async fn run_missions(host: Weak<HostCore>, engine: Engine) {
 /// Runs one claimed firing and closes its task with the turn's outcome.
 async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
     let mission = &claimed.mission;
+    if let Some((extension, name)) = &claimed.meeting {
+        let evidence = vec![
+            format!("mission:{}", mission.id),
+            format!("extension:{extension}"),
+        ];
+        let end = match host.extensions.fired(extension, name).await {
+            Ok(answer) => DelegationEnd::Done { answer, evidence },
+            Err(reason) => DelegationEnd::Failed { reason, evidence },
+        };
+        return close(&engine, &claimed, end).await;
+    }
+    if let Some(display) = &mission.display_id {
+        let end = crate::displays::refresh::fire(&host, &claimed, display).await;
+        return close(&engine, &claimed, end).await;
+    }
     let evidence = vec![format!("mission:{}", mission.id)];
     let target = host.live.current().persona(&mission.persona).cloned();
     let cancel = CancellationToken::new();
@@ -104,6 +120,10 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
             Err(OpenTaskError::Failed(reason)) => DelegationEnd::Failed { reason, evidence },
         },
     };
+    close(&engine, &claimed, end).await;
+}
+
+async fn close(engine: &Engine, claimed: &ClaimedMission, end: DelegationEnd) {
     match engine
         .close_delegated_task(&claimed.task_id, &claimed.lock, claimed.generation, end)
         .await

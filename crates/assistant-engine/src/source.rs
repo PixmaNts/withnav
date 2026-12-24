@@ -2,11 +2,12 @@
 //! built by the server from the declared object payload schema, and the `http_input` source row
 //! whose active version and generation each approval writes.
 //!
-//! The definition stays in `definition_version` under `target_kind='extension'` and the
+//! The definition stays in `definition_version` under `target_kind='source'` and the
 //! namespaced target id `source.<id>`; the source row carries the current active version, the
 //! generation (advanced on every approval) and whether the owner stopped it. Health lives in the
 //! existing `source` columns and is never touched by an approval.
 
+use crate::engine::reading::quoted;
 use assistant_api::web::SourceItem;
 use assistant_core::time::cron::Schedule;
 use serde_json::{Value, json};
@@ -16,7 +17,7 @@ use crate::store::demo::StoredDefinition;
 /// The kind of a source definition document, as `assistant-core` validates it.
 pub(crate) const KIND: &str = "source";
 /// The `definition_version` and `definition_change` target kind a source is stored under.
-pub(crate) const TARGET_KIND: &str = "extension";
+pub(crate) const TARGET_KIND: &str = "source";
 /// The `source.kind` of an installed HTTP input.
 pub(crate) const SOURCE_KIND: &str = "http_input";
 /// The one version of a source's event kind: `source.<id>@1`.
@@ -118,7 +119,33 @@ pub(crate) fn sentence(definition: &Value) -> String {
         .and_then(|(expression, timezone)| Schedule::parse(expression, timezone, None).ok())
         .map(|schedule| crate::cron::sentence(&schedule))
         .unwrap_or_default();
-    format!("{description} : GET {url} ({when})")
+    assistant_core::display::visible(&format!("{description} : GET {url} ({when})"))
+}
+
+/// When the source reads and what it does, each in one sentence of its card.
+pub(crate) fn reading(definition: &Value) -> (String, String) {
+    let host = definition["fetch"]["url"]
+        .as_str()
+        .and_then(|url| url.split("://").nth(1))
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or("?");
+    let description = definition["description"].as_str().unwrap_or_default();
+    (
+        capitalised(&schedule_sentence(definition).unwrap_or_default()),
+        assistant_core::display::visible(&format!(
+            "Lit {host} et prévient les workflows qui l’attendent : {}.",
+            quoted(description.trim_end_matches('.'))
+        )),
+    )
+}
+
+/// `text` with its first letter in capitals.
+pub(crate) fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// Whether the source admits events.

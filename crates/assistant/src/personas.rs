@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 13] = [
+pub const TOOL_GROUPS: [ToolGroup; 15] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -216,6 +216,14 @@ pub const TOOL_GROUPS: [ToolGroup; 13] = [
         id: "memory",
         members: &crate::memory_tool::TOOLS,
         whole: false,
+        coordinator_only: false,
+    },
+    // Answers drawn in the conversation, and the box in which the owner keeps one: nothing is
+    // changed outside it.
+    ToolGroup {
+        id: "displays",
+        members: &crate::displays::tool::TOOLS,
+        whole: true,
         coordinator_only: false,
     },
     // The engine's task board: any persona may be granted it, none is by default.
@@ -252,6 +260,13 @@ pub const TOOL_GROUPS: [ToolGroup; 13] = [
         id: "missions",
         members: &crate::mission_tools::TOOLS,
         whole: false,
+        coordinator_only: true,
+    },
+    // Writes, tries and proposes extensions; only the owner's card puts one in service.
+    ToolGroup {
+        id: "extensions",
+        members: &crate::extensions::TOOLS,
+        whole: true,
         coordinator_only: true,
     },
     // Runs one approved workflow on one note of the owner's: granted by name only.
@@ -321,13 +336,17 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
     }
-    if crate::memory_tool::TOOLS.contains(&name) {
+    if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;
     }
     if crate::note_runs::TOOLS.contains(&name) {
         return (!persona.is_coordinator()).then(|| {
             format!("{name} runs the owner's workflows, granted to the Coordinator only")
         });
+    }
+    if crate::extensions::TOOLS.contains(&name) {
+        return (!persona.is_coordinator())
+            .then(|| format!("{name} makes extensions, granted to the Coordinator only"));
     }
     if crate::mission_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator()).then(|| {
@@ -435,7 +454,7 @@ pub(crate) fn invalid_server(server: &str) -> Option<String> {
 /// (`<persona_roots>/<id>` when absent). Nothing else reaches its sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
-    /// The persona's agent, as its file defines it, with the decision protocol as its prompt.
+    /// The persona's agent, as its file defines it, with [`BLOCKED_ACTION_RULE`] as its prompt.
     pub agent: AgentDefinition,
     /// The name the owner reads instead of the id, from `name`; nothing but display uses it.
     pub name: Option<String>,
@@ -451,8 +470,8 @@ pub struct Definition {
     pub mcp_servers: Vec<String>,
     pub root: Option<PathBuf>,
     /// Whether the persona's new sessions read the facts the owner asked it to remember
-    /// ([`crate::persona_memory`]); off unless the header says `memory: true`. Off keeps the
-    /// facts.
+    /// ([`crate::persona_memory`]) and what Bosco learned of him; as the header's `memory` says,
+    /// on without it for a built-in persona and off for one the owner added. Off keeps the facts.
     pub memory: bool,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
     /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
@@ -850,6 +869,25 @@ pub(crate) fn deletion_marker(personas_dir: &Path, id: &str) -> PathBuf {
     personas_dir.join(format!("{id}.deleted"))
 }
 
+/// How many personas of the owner's own the folder holds, served or not yet, those whose deletion
+/// is not settled included: what the next start would count.
+pub(crate) fn own_personas(personas_dir: &Path) -> std::io::Result<usize> {
+    let mut ids = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(personas_dir)? {
+        let path = entry?.path();
+        let kind = path.extension().and_then(|e| e.to_str());
+        if let (Some("md" | "deleted"), Some(stem)) = (kind, path.file_stem()) {
+            // `<id>.md.deleted` is the definition a deletion set aside.
+            let id = stem.to_string_lossy();
+            let id = id.strip_suffix(".md").unwrap_or(&id);
+            if Persona::conversational(id).is_none() {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(ids.len())
+}
+
 /// Whether the owner deleted `persona`. Never the Coordinator, whatever files are there.
 fn is_deleted(personas_dir: &Path, persona: &Persona) -> bool {
     !persona.is_coordinator()
@@ -938,7 +976,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| refused("memory", e.to_string()))?
-        .unwrap_or(false);
+        .unwrap_or_else(|| memory_by_default(persona));
     let auto_tasks: bool = extra
         .remove("auto_tasks")
         .map(serde_json::from_value)
@@ -969,7 +1007,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
                 .into(),
         ));
     }
-    let contract = std::mem::replace(&mut agent.prompt, DECISION_PROTOCOL.to_owned());
+    let contract = std::mem::replace(&mut agent.prompt, BLOCKED_ACTION_RULE.to_owned());
     if contract.trim().is_empty() {
         return Err(refused(
             "body",
@@ -1080,6 +1118,12 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     })
 }
 
+/// Whether `persona` reads the owner's memory when its definition does not say: the built-in ones
+/// do, so that what Bosco learns is told at once in a home nobody configured.
+pub(crate) fn memory_by_default(persona: &Persona) -> bool {
+    Persona::conversational(persona.id()).is_some()
+}
+
 /// The optional positive automatic-task bound `key` in a persona header: absent or blank
 /// inherits the shared default; any other value must be an integer from 1 to
 /// [`crate::dirs::AUTO_TASK_BOUND_MAX`] and is refused naming `key`.
@@ -1110,16 +1154,13 @@ fn persona_auto_task_limit(
     Ok(Some(value))
 }
 
-/// How a conversational persona reports an action it may not take. Every persona of this
-/// version can use an optional search tool, but consequential actions beyond its ceiling need
-/// the owner: the runtime turns this line into a decision and does not perform the action.
-pub const DECISION_PROTOCOL: &str = "Use only your available tools. If the owner's request needs an action \
-(paying, ordering, sending, deleting, changing a service \
-or an account), say what you would do, never claim it is done, and end your answer with exactly \
-one line `NEEDS_DECISION: <the action, in one short sentence>`. Otherwise do not write that line.";
-
-/// The prefix of the line that carries a blocked action, see [`DECISION_PROTOCOL`].
-pub const DECISION_MARKER: &str = "NEEDS_DECISION:";
+/// What a conversational persona says of an action its tools do not allow. It says it to the owner
+/// and to nobody else: until 2026-12-23 it had to end with a marker line for a runtime that was
+/// removed on 2026-12-10, and the owner read that raw line, with nothing waiting for him behind it.
+pub const BLOCKED_ACTION_RULE: &str = "Use only your available tools. If the owner's request needs an \
+action they do not allow (paying, ordering, sending, deleting, changing a service or an account), \
+never claim it is done or that someone will do it: say plainly, in the owner's language, what you \
+cannot do and what the owner can do himself.";
 
 #[cfg(test)]
 mod tests {
@@ -1153,8 +1194,11 @@ mod tests {
                     "workflow_propose",
                     "workflow_test",
                     "source_propose",
+                    "display",
+                    "display_keep",
                 ]
                 .into_iter()
+                .chain(crate::extensions::TOOLS)
                 .chain(files)
                 .collect()
             } else {
@@ -1164,7 +1208,7 @@ mod tests {
             sorted.sort_unstable();
             assert_eq!(definition.tools, sorted, "{persona:?}");
             assert_eq!(definition.agent.mode, AgentMode::Primary);
-            assert_eq!(definition.agent.prompt, DECISION_PROTOCOL);
+            assert_eq!(definition.agent.prompt, BLOCKED_ACTION_RULE);
             assert_eq!(definition.root, None, "{persona:?}");
             let search: &[&str] = if persona == Persona::Shopper {
                 &["mcp__searxng__searxng_web_search"]
@@ -1572,7 +1616,9 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
+                    .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
+                    .chain(crate::extensions::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

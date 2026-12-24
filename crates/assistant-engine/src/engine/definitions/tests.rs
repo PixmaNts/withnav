@@ -225,10 +225,14 @@ fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
         ("matin", 2, Some(1))
     );
     assert!(
-        change.sentence.contains("dates.hour(now) < 11"),
+        change.definition.contains("dates.hour(now) < 11"),
         "{}",
-        change.sentence
+        change.definition
     );
+    // Only an expression changed: the card can say that the sentence did not.
+    assert_eq!(change.does, "Note le résultat morning.");
+    assert_eq!(change.starts, "Quand un événement demo.reading@1 arrive");
+    assert_eq!(change.base_sentence.as_ref(), Some(&change.sentence));
     assert_eq!(
         card2.request["base_hash"],
         json!(base_hash),
@@ -821,7 +825,7 @@ fn versions_are_listed_newest_first_with_their_base_and_card_state() {
         versions[2]
             .sentence
             .as_deref()
-            .is_some_and(|s| s.contains("dates.hour(now) < 10")),
+            .is_some_and(|s| s.contains("note le résultat morning")),
         "{:?}",
         versions[2].sentence
     );
@@ -1213,7 +1217,7 @@ fn a_source_proposal_approves_into_its_event_kind_and_source_row() {
     assert_eq!(version, 1);
     assert_eq!(card.state, "pending");
     let change = card.change.as_ref().expect("a rendered change");
-    assert_eq!(change.target_kind, "extension");
+    assert_eq!(change.target_kind, "source");
     assert_eq!(change.target_id, "source.prices");
     assert_eq!(
         change.rights_delta,

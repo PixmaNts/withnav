@@ -7,6 +7,7 @@
 //! - [`public_access`]: the address browsers open, the proxies in front of the host and the client
 //!   they name.
 //! - [`demo_home`]: demonstration data for a home made for it.
+//! - `apps`: the owner's bar of pages, kept for all his devices.
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
 //! - [`service`]: write the systemd user unit and private env template.
@@ -21,6 +22,7 @@
 //!   the persona's grants.
 
 pub mod admin;
+pub(crate) mod apps;
 pub mod assets;
 pub mod auth;
 pub mod auto_backup;
@@ -31,12 +33,15 @@ pub mod delegation;
 pub mod demo_home;
 pub mod dirs;
 pub mod disk;
+pub mod displays;
 pub mod engine_tools;
+pub mod extensions;
 pub mod grants;
 pub mod health;
 pub mod host;
 pub mod introspection;
 pub mod journal;
+pub mod learning;
 pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;

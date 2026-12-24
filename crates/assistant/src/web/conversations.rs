@@ -38,6 +38,7 @@ use super::{Caller, HostState, problem};
 use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
+use crate::persona_memory::DeletionError;
 use crate::personas::Persona;
 
 /// The personas this host serves, each with its session service and the one workspace its
@@ -47,7 +48,7 @@ pub struct Conversations {
     pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
     pub(super) chats: std::sync::Arc<[Chat]>,
     editor: PersonaEditor,
-    memory: crate::persona_memory::PersonaMemory,
+    pub(super) memory: crate::persona_memory::PersonaMemory,
     /// The files each conversation stored since this host started, by their path: the only ones
     /// the page may remove. Held while one is removed and while a message that names one is
     /// accepted, so a file is never removed under a message.
@@ -98,6 +99,11 @@ pub(super) struct Chat {
 }
 
 impl Conversations {
+    /// The extensions of the host these conversations run on.
+    pub(super) fn extensions(&self) -> std::sync::Arc<crate::extensions::Extensions> {
+        std::sync::Arc::clone(&self.host.extensions)
+    }
+
     /// Every conversational persona `host` started, in roster order.
     pub fn from_host(host: &PersonaHost) -> Self {
         let roster = host.roster();
@@ -641,7 +647,8 @@ pub(super) async fn get(State(state): State<HostState>, raw: Params<(String, Str
 }
 
 /// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
-/// children; `204`.
+/// children; `204`. What was learned in it stays known, without its words nor the link; `503
+/// memory_text_remains` when it is gone and they are not yet.
 pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -652,15 +659,21 @@ pub(super) async fn delete(
     let (persona, raw) = try_response!(params(raw));
     let chat = try_response!(chat(&state, &persona));
     try_response!(empty_body(request));
-    let result = async {
-        let id = chat.reachable(raw).await?;
-        chat.service.delete(id).await
-    }
-    .await;
-    match result {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => session_problem(error),
-    }
+    let id = match chat.reachable(raw).await {
+        Ok(id) => id,
+        Err(error) => return session_problem(error),
+    };
+    let memory = try_response!(conversations(&state)).memory.clone();
+    let chat = chat.clone();
+    super::persona_lifecycle::to_the_end(async move {
+        let deleted = memory.delete_conversation(&chat.persona, &chat.service, id);
+        match deleted.await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(DeletionError::Conversation(error)) => session_problem(error),
+            Err(DeletionError::Memory(error)) => super::persona_memory::memory_problem(error),
+        }
+    })
+    .await
 }
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/messages` body: `nav`'s message without a target, which
@@ -1051,6 +1064,7 @@ fn once_only(tool: &str) -> bool {
         || matches!(tool, "write" | "edit")
         || crate::personas::OUTSIDE_TOOLS.contains(&tool)
         || crate::note_runs::TOOLS.contains(&tool)
+        || crate::extensions::OWNER_ASKED.contains(&tool)
 }
 
 fn lasting(decision: DecisionKind) -> bool {

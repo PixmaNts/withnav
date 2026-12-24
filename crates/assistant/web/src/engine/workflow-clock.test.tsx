@@ -72,7 +72,7 @@ describe("a workflow started once by the clock, before activation", () => {
 
 it("says that a new version of a retired workflow starts nothing", async () => {
   const retired = cardOf(definition)
-  retired.change!.sentence += " Ce workflow est retiré : approuver cette version ne le remet pas en service."
+  retired.change!.retired = true
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...retired, state: "approved" }), { status: 200, headers: { "content-type": "application/json" } })))
   const outcome = await answerAndDescribe(retired, "approve", () => {})
   expect(outcome).toMatchObject({ bad: false, workflow: "clock-out" })
@@ -126,7 +126,7 @@ describe("a workflow's daily cap on the approval card", () => {
   it("shows the cap when the definition sets one and shows nothing new when absent", () => {
     const capped = { ...definition, limits: { ...definition.limits, runs_per_day: 3 } }
     render(<CardView card={cardOf(capped)} onAnswer={async () => {}} />)
-    expect(document.querySelector("[data-run-cap]")!.textContent).toBe("au plus 3 exécutions par jour")
+    expect(document.querySelector("[data-run-cap]")!.textContent).toBe("Tourne au plus 3 exécutions par jour.")
     cleanup()
     render(<CardView card={cardOf(definition)} onAnswer={async () => {}} />)
     expect(document.querySelector("[data-run-cap]")).toBeNull()

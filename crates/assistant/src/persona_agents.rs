@@ -7,6 +7,7 @@
 
 use std::sync::{Arc, Weak};
 
+use assistant_core::extension::ModelNow;
 use assistant_engine::ports::agents::{
     AgentFailure, AgentFuture, AgentRequest, BoundedAgentRequest, PersonaAgents,
 };
@@ -59,6 +60,29 @@ fn failure(error: OneShotError) -> AgentFailure {
 impl PersonaAgents for HostAgents {
     fn serves(&self, persona: &str) -> bool {
         self.core.upgrade().is_some_and(|core| core.serves(persona))
+    }
+
+    fn model(&self, persona: &str) -> Option<ModelNow> {
+        let core = self.core.upgrade()?;
+        let persona = core.live.current().persona(persona)?.clone();
+        let alias = crate::introspection::model_of(&core, &persona)?;
+        let resolved = withnav_harness::provider::config::load_models(
+            Some(&core.dirs.models_path()),
+            core.roots.get(&persona)?,
+            &core.dirs.config_dir,
+        )
+        .ok()
+        .and_then(|(catalog, _)| catalog.resolve(&alias).ok());
+        Some(match resolved {
+            Some(resolved) => ModelNow {
+                model: resolved.model.model,
+                provider: Some(resolved.provider_name),
+            },
+            None => ModelNow {
+                model: alias,
+                provider: None,
+            },
+        })
     }
 
     fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {

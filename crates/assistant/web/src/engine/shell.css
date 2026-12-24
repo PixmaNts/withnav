@@ -1,9 +1,14 @@
 /* The engine page's frame: a grid whose areas follow the
-   nav's position, with the conversation docked opposite the nav (400 px, 680 px on an ultrawide screen). Below 761 px
+   nav's position, with the conversation docked opposite the nav (400 px, 680 px on an ultrawide screen,
+   or the width the owner drags it to, which always leaves 416 px to the screen beside it). Below 761 px
    the frame is a column: the narrow header, the screen, the bottom tabs; no dock. */
 .wn-shell {
   --dock-w: 400px;
   --side-w: 14rem;
+  /* The bar of the owner's applications: what it takes beside, or above, the screen. */
+  --apps-w: 0px;
+  --apps-h: 0px;
+  --dock: clamp(320px, var(--dock-w), calc(100vw - 416px - var(--apps-w)));
   position: relative;
   display: flex;
   flex-direction: column;
@@ -11,6 +16,7 @@
   overflow: hidden;
 }
 .wn-shell > .wn-nav,
+.wn-shell > .wn-apps,
 .wn-shell > .wn-dock {
   display: none;
 }
@@ -51,6 +57,30 @@
     min-height: 0;
   }
   .wn-shell > [data-section="nav-bar"] { min-height: 52px; }
+  /* The applications share the screen's own grid area, and the screen leaves them their room: the areas of every
+     position of the nav and of the chat stay as they are. */
+  .wn-shell[data-apps="left"] { --apps-w: 13rem; }
+  .wn-shell[data-apps="folded"] { --apps-w: 3.5rem; }
+  .wn-shell[data-apps="top"] { --apps-h: 3rem; }
+  .wn-shell > .wn-apps {
+    display: flex;
+    grid-area: main;
+    justify-self: start;
+    width: var(--apps-w);
+    min-width: 0;
+    min-height: 0;
+  }
+  .wn-shell > [data-section="apps-top"] {
+    justify-self: stretch;
+    align-self: start;
+    width: auto;
+    height: var(--apps-h);
+  }
+  .wn-shell > main:not(.wn-dock),
+  .wn-shell > .wn-chat-full {
+    margin-inline-start: var(--apps-w);
+    margin-block-start: var(--apps-h);
+  }
   .wn-shell > main,
   .wn-shell > .wn-chat-full {
     grid-area: main;
@@ -64,7 +94,7 @@
     grid-template-areas: "nav" "main";
   }
   .wn-shell[data-nav="top"][data-dock="on"] {
-    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) var(--dock-w);
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) var(--dock);
     grid-template-areas: "nav nav" "main dock";
   }
   .wn-shell[data-nav="bottom"] {
@@ -72,15 +102,16 @@
     grid-template-areas: "main" "nav";
   }
   .wn-shell[data-nav="bottom"][data-dock="on"] {
-    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) var(--dock-w);
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) var(--dock);
     grid-template-areas: "main dock" "nav nav";
   }
+  .wn-shell:is([data-nav="left"], [data-nav="right"]) { --dock: clamp(320px, var(--dock-w), calc(100vw - 416px - var(--side-w) - var(--apps-w))); }
   .wn-shell[data-nav="left"] {
     grid-template: minmax(0, 1fr) / var(--side-w) minmax(0, 1fr);
     grid-template-areas: "nav main";
   }
   .wn-shell[data-nav="left"][data-dock="on"] {
-    grid-template: minmax(0, 1fr) / var(--side-w) minmax(0, 1fr) var(--dock-w);
+    grid-template: minmax(0, 1fr) / var(--side-w) minmax(0, 1fr) var(--dock);
     grid-template-areas: "nav main dock";
   }
   .wn-shell[data-nav="right"] {
@@ -88,10 +119,34 @@
     grid-template-areas: "main nav";
   }
   .wn-shell[data-nav="right"][data-dock="on"] {
-    grid-template: minmax(0, 1fr) / var(--dock-w) minmax(0, 1fr) var(--side-w);
+    grid-template: minmax(0, 1fr) / var(--dock) minmax(0, 1fr) var(--side-w);
     grid-template-areas: "dock main nav";
   }
 }
+/* The edge between the screen and the docked chat: dragged, or moved with the arrow keys. */
+.wn-dock { position: relative; }
+.wn-dock-edge {
+  position: absolute;
+  z-index: 10;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+[data-nav="right"] .wn-dock-edge { inset-inline: auto 0; }
+.wn-dock-edge::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 3px;
+  background: var(--primary);
+  opacity: 0;
+}
+[data-nav="right"] .wn-dock-edge::after { inset-inline: auto 0; }
+.wn-dock-edge:is(:hover, :focus-visible, [data-dragging])::after { opacity: 1; }
+.wn-dock-edge:focus-visible { outline: none; }
 /* While authentication is off, its notice stays above the frame, or above the page that takes the frame's place. */
 .wn-open {
   display: flex;
@@ -112,4 +167,12 @@
   .wn-shell:has(> main:focus-within, > .wn-chat-full:focus-within) > .wn-tabs {
     display: none;
   }
+}
+/* Tiles in two or three columns, each placed by lanes.tsx; one column is a plain list. 4 px rows, as there. */
+.wn-lanes:is([data-lanes="2"], [data-lanes="3"]) {
+  display: grid;
+  grid-template-columns: repeat(var(--lanes), minmax(0, 1fr));
+  grid-auto-rows: 4px;
+  gap: 0 1.5rem;
+  align-items: start;
 }

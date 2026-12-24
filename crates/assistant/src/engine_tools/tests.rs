@@ -441,7 +441,7 @@ async fn source_propose_returns_the_pending_card_with_its_network_right() {
     assert_eq!(body["version"], 1);
     assert_eq!(body["binding_short"], &card.binding[..8]);
     let change = card.change.as_ref().unwrap();
-    assert_eq!(change.target_kind, "extension");
+    assert_eq!(change.target_kind, "source");
     assert_eq!(change.target_id, "source.prices");
     assert_eq!(
         change.rights_delta,
@@ -658,6 +658,8 @@ async fn a_large_card_still_shows_its_decision() {
         let listed = items.iter().find(|c| c["id"] == id.as_str()).unwrap();
         for card in [listed, &alone["result"]] {
             assert_eq!(card["change"]["target_id"], name, "{card}");
+            // What is laid out for the page is not told to the model a second time.
+            assert!(card["change"].get("does").is_none(), "{card}");
             assert_eq!(card["change"]["version"], 1, "{card}");
             assert!(card["change"].get("definition").is_none(), "{card}");
             assert!(card["change"]["definition_omitted"].is_string(), "{card}");

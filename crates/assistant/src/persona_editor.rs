@@ -43,7 +43,7 @@ use crate::personas::{
 };
 
 /// What the role is, for the owner: the persona's contract, the first system message of each
-/// of its sessions. The decision protocol the host adds is not part of it.
+/// of its sessions. The rule the host adds is not part of it.
 const ROLE_NOTE: &str = "The persona's contract: the first system message of its new \
 conversations. The host's own rules (asking the owner before a consequential action) are added \
 apart and are not edited here.";
@@ -322,6 +322,11 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
+    /// The tools of every server that is ready now.
+    pub(crate) fn tools(&self) -> Vec<withnav_harness::mcp::McpTool> {
+        self.manager.snapshot()
+    }
+
     pub(crate) async fn close(self) {
         self.manager.shutdown().await;
     }
@@ -747,12 +752,17 @@ impl PersonaEditor {
         {
             return Err(EditError::Exists);
         }
-        if self.core.live.current().personas().count() >= crate::personas::MAX_PERSONAS {
+        // Counted as the next start counts, the personas Bosco comes with included even when they
+        // are not added: accepted here and refused there, one too many kept Bosco from starting.
+        let room = crate::personas::MAX_PERSONAS - crate::personas::CONVERSATIONAL.len();
+        let own = crate::personas::own_personas(&self.core.dirs.personas_dir)
+            .map_err(|e| EditError::Io(e.to_string()))?;
+        if own >= room {
             return Err(EditError::invalid(
                 "persona",
                 format!(
-                    "Bosco runs at most {} personas",
-                    crate::personas::MAX_PERSONAS
+                    "Bosco runs at most {room} personas of your own beside the {} it comes with",
+                    crate::personas::CONVERSATIONAL.len()
                 ),
             ));
         }
@@ -979,8 +989,13 @@ impl PersonaEditor {
             };
             line(&mut header, "root", root);
         }
-        if edit.memory.unwrap_or(before.memory) {
-            header.push_str("memory: true\n");
+        // Off is written where it is not the default, or the next reading would turn it on again.
+        match edit.memory.unwrap_or(before.memory) {
+            true => header.push_str("memory: true\n"),
+            false if crate::personas::memory_by_default(persona) => {
+                header.push_str("memory: false\n");
+            }
+            false => {}
         }
         if auto_tasks {
             header.push_str("auto_tasks: true\n");

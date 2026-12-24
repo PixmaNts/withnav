@@ -636,7 +636,7 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(
         shown,
-        json!({"persona": "notes", "builtin": false, "conversations": 1, "facts": 2,
+        json!({"persona": "notes", "builtin": false, "conversations": 1, "facts": 1,
             "folder": {"path": host.folder("notes"), "files": 2, "bytes": 8, "links": 1},
             "kept": [], "open_tasks": 1, "blockers": []})
     );
@@ -747,6 +747,9 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
         .list(&RuleFilter::default())
         .unwrap()
         .into_iter()
+        .filter(|rule| !rule.action.starts_with("extension_"))
+        // Bosco's own, for the drawings of any persona.
+        .filter(|rule| rule.action != "display*")
         .map(|rule| format!("{:?}", rule.scope))
         .collect();
     assert_eq!(left.len(), 2, "{left:?}");

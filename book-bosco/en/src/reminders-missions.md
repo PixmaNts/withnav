@@ -28,6 +28,8 @@ On each run, a task keeps the answer. **« voir la tâche »** (see the task) op
 
 **« Arrêter les prochains »** (stop the next ones) ends a repeated mission. **« Annuler »** (cancel) removes a single mission.
 
+An answer you kept as **« Redemandée »** (asked again) is in this list too: stopping it here ends the question, and the answer stays.
+
 ## Mission or workflow?
 
 Take a mission for a simple, open request, where each answer may differ. Take a [workflow](first-workflow.md) for a fixed time every day, or for precise steps: it does the same thing each time, and only pays for the model if a step uses it.

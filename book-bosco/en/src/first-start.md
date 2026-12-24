@@ -25,7 +25,7 @@ This step means “choose a model”.
 3. If the **« Taille du contexte »** (size of the context) field appears, fill it in, for example `128000`.
 4. Click **« Continuer »**.
 
-The **size of the context** is all the model can read at once, counted in tokens. Your provider does not always give it: with OpenAI, Google Gemini, Ollama, LM Studio and sometimes LiteLLM, Bosco asks you for it.
+The **size of the context** is all the model can read at once, counted in tokens. Your provider does not always give it: with OpenAI, Google Gemini, Ollama, LM Studio and sometimes LiteLLM, Bosco asks you for it. When a proxy such as OmniRoute states it, the field is already filled in. If your proxy can send your requests to several models, put the size of the smallest one.
 
 - For an online service, look for it on the model’s page.
 - For a server of your own, it is the one you started it with: `OLLAMA_CONTEXT_LENGTH` for Ollama, `--ctx-size` for llama.cpp.
@@ -33,7 +33,7 @@ The **size of the context** is all the model can read at once, counted in tokens
 
 Below `8192`, the Coordinator cannot answer: start your server again with a larger context.
 
-You can correct it in **« Administration »**, **« Modèles »** (models), **« Contexte »** (context) field.
+You can correct it in **« Administration »**, **« Modèles »** (models), **« Contexte »** (context) field. An open conversation takes the new size at your next message.
 
 One model is enough. Take a model that can use tools: Bosco needs them to create tasks and propose workflows.
 

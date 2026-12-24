@@ -216,12 +216,16 @@ impl Home {
             .count()
     }
 
+    /// The rules an answer saved, excluding Bosco's defaults for extensions and drawings.
     fn rules(&self) -> usize {
         PermissionStore::open(&self.dirs.data_dir)
             .unwrap()
             .list(&Default::default())
             .unwrap()
-            .len()
+            .iter()
+            .filter(|rule| !crate::extensions::TOOLS.contains(&rule.action.as_str()))
+            .filter(|rule| rule.action != "display*")
+            .count()
     }
 
     #[cfg(unix)]

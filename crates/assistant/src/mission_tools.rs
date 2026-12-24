@@ -120,6 +120,12 @@ impl Tool for MissionTool {
     }
 }
 
+/// What `missions_read` answers to `args` now, outside a conversation; `None` for an error.
+pub(crate) fn read_again(engine: &Engine, args: Value) -> Option<String> {
+    let read = read(engine, args);
+    (read.status == withnav_harness::tools::ToolStatus::Ok).then_some(read.output)
+}
+
 fn read(engine: &Engine, args: Value) -> ToolResult {
     let active = match serde_json::from_value::<Read>(args) {
         Ok(Read { state: None }) => true,

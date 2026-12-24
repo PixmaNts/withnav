@@ -1,3 +1,5 @@
+import { answerOf, type Answer } from "../display/read"
+import { displayOf, type DisplayData } from "../display/read"
 import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
 import { noteRefusal } from "./origin-refused-store"
@@ -94,6 +96,13 @@ export type CardChange = {
   /** The other workflows in service this change affects, as they stand now; null when they could not be read. */
   affected_readers: string[] | null
   sentence: string
+  /** The two halves of the sentence: what the version does and when it starts. */
+  does?: string
+  starts?: string
+  /** For a modification, the sentence of the active version. */
+  base_sentence?: string
+  /** Approving a version does not bring a retired workflow back. */
+  retired?: boolean
   /** For a source change, its schedule in plain French; absent for a workflow. */
   schedule?: string
   definition: string
@@ -131,6 +140,8 @@ export type EngineCard = {
   created_at: string
   expires_at: string
   change?: CardChange
+  /** For an `ask` step, its context laid out by the engine: data of the run, never words of Bosco. */
+  display?: DisplayData
 }
 
 /** One event's outcome in an offline preview of a pending workflow modification. */
@@ -257,6 +268,8 @@ export async function listSources(): Promise<EngineSource[]> {
 export type EngineOutages = {
   workflows: { workflow_id: string; step?: string; since?: string }[]
   sources: { source_id: string; reason: string; since?: string }[]
+  /** Why the owner's finished conversations cannot be read for what they teach, while it lasts. */
+  learning?: { reason: string; since?: string }
 }
 
 /** What does not answer now, from `GET /api/v1/outages`. */
@@ -269,6 +282,7 @@ export async function listOutages(): Promise<EngineOutages> {
       ? [{ workflow_id: raw.workflow_id, step: str(raw.step), since: str(raw.since) }] : []),
     sources: body.sources.flatMap((raw) => isObject(raw) && typeof raw.source_id === "string" && typeof raw.reason === "string"
       ? [{ source_id: raw.source_id, reason: raw.reason, since: str(raw.since) }] : []),
+    learning: isObject(body.learning) && typeof body.learning.reason === "string" ? { reason: body.learning.reason, since: str(body.learning.since) } : undefined,
   }
 }
 
@@ -303,6 +317,8 @@ export class EngineError extends Error {
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
+  /** Why an approval changed nothing, in the words the server wrote for the owner. */
+  told?: string
   /** For a try refused for now, the seconds the server asks to wait. */
   retryAfter?: number
   /** For a refused invoice, each field out of bounds. */
@@ -546,7 +562,7 @@ function change(v: unknown): CardChange | undefined {
   return {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
-    affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
+    affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", does: str(v.does), starts: str(v.starts), base_sentence: str(v.base_sentence), retired: v.retired === true, schedule: str(v.schedule), definition: v.definition,
     base_definition: str(v.base_definition), test_report: testReport(v.test_report),
   }
 }
@@ -556,7 +572,7 @@ function cardOf(v: unknown): EngineCard | null {
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
-    urgent: v.urgent === true, binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change),
+    urgent: v.urgent === true, binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change), display: displayOf(v.display),
     answer: str(v.answer), surface: str(v.surface), replaced_by: str(v.replaced_by), withdrawal: str(v.withdrawal),
   }
 }
@@ -611,6 +627,8 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
   if (answered) return answered
   const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
   error.card = (problem && cardOf(problem.card)) ?? undefined
+  const first: unknown = problem?.code === "change_rejected" && Array.isArray(problem.errors) ? problem.errors[0] : undefined
+  if (isObject(first) && first.code === "extension_data") error.told = str(first.message)
   // A success the page cannot read, or a gateway's own error page, says nothing of whether the answer was recorded.
   error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
   throw error
@@ -1189,7 +1207,7 @@ function sourceOrigin(raw: string): string | null {
 
 /** The source a change card would install, or null when its definition is outside the source shape. */
 export function sourceCard(change: CardChange): SourceDefinition | null {
-  if (change.target_kind !== "extension") return null
+  if (change.target_kind !== "source") return null
   let parsed: unknown
   try { parsed = JSON.parse(change.definition) } catch { return null }
   if (!isObject(parsed) || parsed.kind !== "source" || typeof parsed.id !== "string" || !parsed.id.trim()) return null
@@ -1341,7 +1359,7 @@ export function callableCheck(c: EngineCard): CallableCheck {
  */
 export const activatable = (c: EngineCard) => {
   if (c.state !== "pending" || c.subject.kind !== "change" || c.change === undefined || !c.options.includes("approve") || !/^[0-9a-f]{64}$/.test(c.binding)) return false
-  if (c.change.target_kind === "extension") return sourceCard(c.change) !== null && sourceRightsCheck(c).kind === "ok"
+  if (c.change.target_kind === "source") return sourceCard(c.change) !== null && sourceRightsCheck(c).kind === "ok"
   return c.change.target_kind === "workflow"
     && ["none", "tools"].includes(rightsCheck(c).kind) && callableCheck(c).kind === "ok" && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 }
@@ -1357,12 +1375,6 @@ export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "
 
 /** A terminal task state: done, failure or cancelled. */
 export const closed = (t: EngineTask) => t.state === "done" || t.state === "failure" || t.state === "cancelled"
-
-/** What a card shows: its request's "shown" sentence, else the request as JSON text. */
-export function shown(c: EngineCard): string {
-  if (isObject(c.request) && typeof c.request.shown === "string") return c.request.shown
-  return JSON.stringify(c.request)
-}
 
 export type KindRef = { kind: string; version: number }
 export type WorkflowItem = {
@@ -1804,7 +1816,7 @@ export const listNotices = async () => (await getList("/api/v1/notices?state=unr
 /** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
 export type NewTimer = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
 
-async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" = "POST"): Promise<T> {
+async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" | "PATCH" = "POST"): Promise<T> {
   const headers: Record<string, string> = { "x-assistant-request": "1" }
   if (body !== undefined) headers["content-type"] = "application/json"
   let response: Response
@@ -1967,6 +1979,8 @@ export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIC
  * fired, stopped); how a firing went is its task's state in `last_task`.
  */
 export type EngineMission = {
+  /** The kept answer this mission asks again, instead of running a persona's turn. */
+  display_id?: string
   id: string
   persona: string
   title: string
@@ -1985,11 +1999,77 @@ function missionOf(v: unknown): EngineMission | null {
   return {
     id: v.id, persona: v.persona, title: str(v.title) ?? v.goal.split("\n")[0], goal: v.goal, kind: str(v.kind) ?? "once",
     every_minutes: num(v.every_minutes), next_due_at: str(v.next_due_at), state: str(v.state) ?? "active",
-    created_at: str(v.created_at) ?? "", last_fired_at: str(v.last_fired_at), last_task: last,
+    created_at: str(v.created_at) ?? "", last_fired_at: str(v.last_fired_at), last_task: last, display_id: str(v.display_id),
   }
 }
 /** Every mission, active, done and stopped, newest first. A read: nothing is scheduled or stopped. */
 export const listMissions = async () => (await getList("/api/v1/missions?state=all", "missions")).map(missionOf).filter((m): m is EngineMission => m !== null)
+
+/** A drawn answer of a conversation: the call that drew it. */
+export type AnswerRef = { persona: string; conversation: string; call: string }
+export type KeepMode = "as_is" | "recomputed" | "asked"
+export type KeepPlace = "today" | "page"
+/** `day` from `sunday` to `saturday`, `at` as `HH:MM`, both on the owner's clock. */
+export type Rhythm = { every: "hour" | "day" | "week"; at?: string; day?: string }
+/** A drawn answer the owner keeps (crates/assistant/src/web/displays.rs). */
+export type KeptDisplay = {
+  id: string; name: string; place: KeepPlace; mode: KeepMode; answer: Answer; read_at: string; created_at: string; source: AnswerRef
+  /** Its stored answer is damaged: it is named, shows nothing, and can be removed. */
+  unreadable: boolean
+  mission?: EngineMission; failure?: { at: string; reason: string }; refreshing: boolean
+}
+/** One way to keep an answer: the name it would get, and what is read again each time. */
+type KeepWay = { possible: boolean; why?: string; name: string; reads: { tool: string; arguments: string; dated: boolean }[] }
+/** How an answer can be kept, before the owner chooses; saying it reads nothing again. */
+export type KeepOffer = {
+  name: string; question: string; best: KeepMode; recomputed: KeepWay; asked: KeepWay; gone: string[]; preview?: Answer
+  /** The most calls to the model one new answer takes. */
+  model_calls: number
+}
+
+const modeOf = (v: unknown): KeepMode => (v === "recomputed" || v === "asked" ? v : "as_is")
+function keptDisplayOf(v: unknown): KeptDisplay | null {
+  if (!isObject(v) || typeof v.id !== "string") return null
+  const answer = answerOf(v.answer)
+  const source = objectValue(v.source) ?? {}, failure = objectValue(v.failure)
+  return {
+    id: v.id, name: str(v.name) ?? "", place: v.place === "page" ? "page" : "today", mode: modeOf(v.mode), read_at: str(v.read_at) ?? "", created_at: str(v.created_at) ?? "",
+    unreadable: v.unreadable === true || !answer, answer: answer ?? { display: { title: "", summary: "", blocks: [] }, reads: [], author: "", model: "", at: "" },
+    source: { persona: str(source.persona) ?? "", conversation: str(source.conversation) ?? "", call: str(source.call) ?? "" },
+    mission: missionOf(v.mission) ?? undefined, refreshing: v.refreshing === true,
+    failure: failure ? { at: str(failure.at) ?? "", reason: str(failure.reason) ?? "" } : undefined,
+  }
+}
+/** Every kept answer, in the order they were kept. */
+export const listKept = async () => (await getList("/api/v1/displays", "displays")).map(keptDisplayOf).filter((k): k is KeptDisplay => k !== null)
+
+const wayOf = (v: unknown): KeepWay => {
+  const way = objectValue(v) ?? {}
+  const reads = Array.isArray(way.reads) ? way.reads.filter(isObject) : []
+  return {
+    possible: way.possible === true, why: str(way.why), name: str(way.name) ?? "",
+    reads: reads.map((r) => ({ tool: str(r.tool) ?? "", arguments: str(r.arguments) ?? "", dated: r.dated === true })),
+  }
+}
+export async function getKeepOffer(source: AnswerRef): Promise<KeepOffer | null> {
+  const v = await getOne(`/api/v1/displays/offer?${new URLSearchParams(source)}`)
+  if (!v) return null
+  const list = (value: unknown) => (Array.isArray(value) ? value : [])
+  return {
+    name: str(v.name) ?? "", question: str(v.question) ?? "", best: modeOf(v.best), recomputed: wayOf(v.recomputed), asked: wayOf(v.asked),
+    gone: list(v.gone).filter((line): line is string => typeof line === "string"), preview: answerOf(v.preview),
+    model_calls: typeof v.model_calls === "number" ? v.model_calls : 5,
+  }
+}
+/** Keeps an answer; 422 `invalid` names what is refused, 404 when its conversation is gone. */
+export const keepAnswer = (keep: { source: AnswerRef; name: string; place: KeepPlace; mode: KeepMode; question?: string; rhythm?: Rhythm }) => ownerPost("/api/v1/displays", keep, keptDisplayOf)
+const keptPath = (id: string) => `/api/v1/displays/${encodeURIComponent(id)}`
+export const changeKept = (id: string, change: { name?: string; place?: KeepPlace }) => ownerPost(keptPath(id), change, keptDisplayOf, "PATCH")
+/** Starts reading it again; the list then says what came of it. */
+export const refreshKept = (id: string) => ownerPost(`${keptPath(id)}/refresh`, undefined, keptDisplayOf)
+/** Removes it; its question is no longer asked. A 204 has no body. */
+export const removeKept = (id: string) => ownerPost(keptPath(id), undefined, () => true as const, "DELETE")
+
 /** What the owner schedules: a persona's turn on `goal`, timed as a reminder. */
 export type NewMission = { persona: string; goal: string; title?: string; in_minutes?: number; at?: string; every_minutes?: number }
 /** Schedules a mission; 201 with it, 422 `invalid` with each refused field (persona, goal, title, timing, too many active). */

@@ -474,7 +474,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
                     <Pill>{items.length}</Pill>
                   </button>
                   {isOpen && visible.map((model) => (
-                    <button key={model.id} type="button" role="radio" aria-checked={picked === model.id} data-model={model.id} onClick={() => { if (picked !== model.id) setSize(""); setPicked(model.id) }}
+                    <button key={model.id} type="button" role="radio" aria-checked={picked === model.id} data-model={model.id} onClick={() => { if (picked !== model.id) setSize(model.proxy_context_window === undefined ? "" : thousands(model.proxy_context_window)); setPicked(model.id) }}
                       className={cn("flex min-h-9 w-full cursor-pointer flex-wrap items-center gap-x-2.5 gap-y-0.5 border-0 border-t bg-transparent py-1.5 pr-3.5 pl-4 text-left hover:bg-muted/50 @sm:pl-9 pointer-coarse:min-h-11", picked === model.id && "bg-tint hover:bg-tint")}>
                       <span aria-hidden className={cn("size-3.75 shrink-0 rounded-full border-[1.5px]", picked === model.id && "border-[4.5px] border-primary")} />
                       <span className="min-w-0 flex-1 font-mono">{model.id}</span>
@@ -499,8 +499,14 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
               onChange={(event: { target: { value: string } }) => setSize(event.target.value)} />
           </Field>
           <div id="first-run-size-help" className="flex flex-col gap-1 text-meta text-muted-foreground">
-            <p className="m-0">Ce fournisseur ne la donne pas, et Bosco en a besoin. {CONTEXT_HELP.what}</p>
-            <p className="m-0">{CONTEXT_HELP.where}</p>
+            {announced.proxy_context_window !== undefined ? (
+              <p className="m-0">Votre proxy annonce {thousands(announced.proxy_context_window)} jetons. S’il peut envoyer vos demandes à plusieurs modèles, mettez celle du plus petit. {CONTEXT_HELP.what}</p>
+            ) : (
+              <>
+                <p className="m-0">Ce fournisseur ne la donne pas, et Bosco en a besoin. {CONTEXT_HELP.what}</p>
+                <p className="m-0">{CONTEXT_HELP.where}</p>
+              </>
+            )}
             <p className="m-0">{CONTEXT_HELP.doubt}</p>
           </div>
         </section>

@@ -2,7 +2,7 @@ import { ownerZone, dayOf } from "./owner-zone"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
-import { ArrowRightIcon, FlowArrowIcon, ListIcon, PlusIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
+import { ArrowRightIcon, FlowArrowIcon, ListIcon, PlusIcon, PuzzlePieceIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import {
   ChatLabelsContext, CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, ImageProvider, keys, ModelPicker, PermissionHoldContext, SessionClientContext,
@@ -15,7 +15,8 @@ import bridgeStyles from "./conversation.css?inline"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { goThread, threadNow, useThread, type Thread } from "./chat-route"
+import { setLayout, useLayout } from "./layout"
+import { aboutNow, goThread, setAbout, threadNow, useAbout, useThread, type Thread } from "./chat-route"
 import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
 import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
@@ -29,10 +30,13 @@ import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
+import { Drawings, placed } from "./drawn"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
+import { unsentIn, withUnsentImages, type UnsentReport } from "./unsent-images"
 import { CHAT_WORDS_FR } from "./chat-words"
+import { LearnedLine, LearnedSheet, useLearned } from "./learned"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
@@ -105,8 +109,9 @@ function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "clie
 /**
  * Renders its children in a shadow root holding nav's stylesheet and the token bridge, so nav's rules and this page's
  * Tailwind base never meet. React context crosses the portal: the chat's hooks still find this persona's client.
+ * `outside` keeps this page's own styles: the root shows it where it has a slot for it.
  */
-function ShadowScope({ children, style, host }: { children: ReactNode; style?: CSSProperties; host: RefObject<HTMLDivElement | null> }) {
+function ShadowScope({ children, outside, style, host }: { children: ReactNode; outside: ReactNode; style?: CSSProperties; host: RefObject<HTMLDivElement | null> }) {
   const [root, setRoot] = useState<ShadowRoot | null>(null)
   useLayoutEffect(() => {
     const element = host.current!
@@ -118,7 +123,7 @@ function ShadowScope({ children, style, host }: { children: ReactNode; style?: C
     }
     setRoot(shadow)
   }, [])
-  return <div ref={host} data-chat-host="" style={style} className="flex min-h-0 flex-1 flex-col">{root && createPortal(children, root)}</div>
+  return <div ref={host} data-chat-host="" style={style} className="flex min-h-0 flex-1 flex-col">{outside}{root && createPortal(children, root)}</div>
 }
 
 /** The chat's words for a persona and its conversations. */
@@ -181,16 +186,26 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     if (!current.current) return
     const docked = inDock.current
     const thread = threadNow(docked)
-    if (thread.persona === persona && thread.id === null) goThread({ persona, id: created }, { docked, replace: true })
+    if (thread.persona === persona && thread.id === null) {
+      const about = aboutNow()
+      if (about && persona === DEFAULT_PERSONA && about.thread === null) setAbout({ ...about, thread: created })
+      goThread({ persona, id: created }, { docked, replace: true })
+    }
   }, [persona])
   // What the open conversation offers its model changes with an applied MCP refresh, an agent or model switch, a start
   // or a stop: each bumps the revision the context panel reads the tools again on.
   const [toolsRevision, setToolsRevision] = useState(0)
+  // The pictures the open conversation's model was not shown, told in the thread.
+  const [unsent, setUnsent] = useState<UnsentReport[]>([])
+  useLayoutEffect(() => setUnsent([]), [id])
   const onEnvelope = useCallback((envelope: Envelope) => {
     const payload = envelope.payload as { name?: unknown } | null
     if (OFFER_KINDS.has(envelope.kind) || (envelope.kind === "command.result" && payload?.name === "mcp_tools")) setToolsRevision((n) => n + 1)
+    const report = unsentIn(envelope)
+    if (report) setUnsent((all) => (all.some((r) => r.seq === report.seq) ? all : [...all, report]))
   }, [])
   const chat = useSessionChat(client, id, onCreated, { onEnvelope })
+  const thread = useMemo(() => placed(withUnsentImages(chat.view, unsent)), [chat.view, unsent])
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)
@@ -278,6 +293,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
   const waiting = pendingPermissions(chat.view)
 
+  const learned = useLearned(persona, id, work, onUnauthorized)
+
   const openFound = (thread: Thread) => goThread(thread, { docked })
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
     search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
@@ -296,15 +313,30 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
   const context = <Context missionDrafts={missionDrafts} missionOutcome={missionOutcome} onOpenMissionDraft={(call) => { setSheet(null); setMissionDraftOpen(call) }} delegations={delegations} tasks={work?.tasks ?? null} drafts={id ? drafts : []} draftOutcome={(d) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)} onOpenDraft={(call) => { setSheet(null); setDraftOpen(call) }} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const about = useAbout()
+  const mention = about && persona === DEFAULT_PERSONA && id === about.thread ? about : null
+  // Gone to another conversation, the line is not kept for a later one.
+  useEffect(() => {
+    const kept = aboutNow()
+    if (kept && !(persona === DEFAULT_PERSONA && id === kept.thread)) setAbout(null)
+  }, [persona, id])
+  const layout = useLayout()
+  // Hidden to leave the room to the conversation, in the dock and on its own screen apart.
+  const listShown = !(docked ? layout.hideDockList : layout.hideFullList)
   const identity = { "--persona-col": colorOf(persona), "--persona-initial": JSON.stringify(nameOf(persona).charAt(0).toUpperCase()), "--persona-name": JSON.stringify(nameOf(persona)) } as CSSProperties
 
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1" data-chat-mode={docked ? "dock" : "full"}>
-      <div className={cn("hidden shrink-0 flex-col border-r bg-sidebar/60 @min-[40rem]:flex", docked ? "w-52" : "w-60")}>{threads}</div>
+      {listShown && <div className={cn("hidden shrink-0 flex-col border-r bg-sidebar/60 @min-[40rem]:flex", docked ? "w-52" : "w-60")}>{threads}</div>}
       <section aria-label={`Conversation avec ${nameOf(persona)}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex min-h-14 shrink-0 items-center gap-2.5 border-b px-4 py-2 @max-[40rem]:px-2">
           <Button variant="ghost" size="icon" className="@min-[40rem]:hidden" aria-label="Conversations" aria-expanded={sheet === "threads"} onClick={() => setSheet("threads")}>
             <ListIcon aria-hidden />
+          </Button>
+          <Button variant="ghost" size="icon" className="hidden @min-[40rem]:inline-flex" aria-label="Personas et conversations" aria-expanded={listShown} data-action="threads-toggle"
+            title={listShown ? "Masquer les personas et les conversations" : "Afficher les personas et les conversations"}
+            onClick={() => setLayout(docked ? { hideDockList: listShown } : { hideFullList: listShown })}>
+            <SidebarSimpleIcon aria-hidden />
           </Button>
           <PersonaAvatar persona={persona} />
           <div className="min-w-0 flex-1">
@@ -326,14 +358,21 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
           </Button>
         </header>
         {workflow && <WorkflowPrompt key={`${workflow}:${id ?? ""}`} workflow={workflow} composer={composer} host={host} />}
-        <ShadowScope style={identity} host={host}>
+        {mention && (
+          <div role="status" data-section="about-extension" className="flex shrink-0 items-center gap-2 border-b bg-tint/60 px-4 py-2 text-meta @max-[40rem]:px-2">
+            <PuzzlePieceIcon aria-hidden className="size-4 shrink-0 text-accent-text" />
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">À propos de l’extension « {mention.title} » : votre message le dira au Coordinateur.</span>
+            <Button size="icon-sm" variant="ghost" aria-label="Retirer la mention de l’extension" className="pointer-coarse:size-11" onClick={() => setAbout(null)}><XIcon aria-hidden /></Button>
+          </div>
+        )}
+        <ShadowScope style={identity} host={host} outside={id && <Drawings view={chat.view} host={host} persona={persona} conversation={id} />}>
           <div className="wn-chat">
             {/* The page's own <main> holds this tab: one main landmark. */}
             <div className="main">
               <PermissionHoldContext.Provider value={chat.holdCard}>
                 <ImageProvider sessionId={id} open={setImage}>
                 <Transcript
-                  view={chat.view}
+                  view={thread}
                   focus={message}
                   agent={chat.summary?.agent}
                   onAnswer={chat.answerCard}
@@ -343,6 +382,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 />
                 </ImageProvider>
               </PermissionHoldContext.Provider>
+              <LearnedLine learned={learned} />
               <Composer
                 ref={composer}
                 agent={chat.agentId}
@@ -364,7 +404,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
                 onToggleAgent={() => {}}
                 onSend={async (content, carried = []) => {
-                  const ok = await chat.send(content, carried)
+                  const ok = await chat.send(mention ? mentioned(mention, content) : content, carried)
+                  if (ok && mention) setAbout(null)
                   stored.sent(carried, ok)
                   return ok
                 }}
@@ -389,6 +430,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
       {openMissionDraft && id && (
         <MissionDraftSheet key={`${id}:${openMissionDraft.call}`} draft={openMissionDraft} conversation={id} personas={personas} onClose={() => setMissionDraftOpen(null)} onSignedOut={onUnauthorized} />
       )}
+      <LearnedSheet learned={learned} />
       {cardOpen && <CardSheet id={cardOpen} onClose={() => setCardOpen(null)} reread={reread} onSignedOut={onUnauthorized} />}
       <Sheet open={sheet !== null} onOpenChange={(open) => { if (!open) setSheet(null) }}>
         <SheetContent side={sheet === "threads" ? "left" : "right"} showCloseButton={false} className="w-[min(20rem,88vw)] gap-0 bg-sidebar p-0">
@@ -404,6 +446,20 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
       </Sheet>
     </div>
   )
+}
+
+const EXTENSION_ID = /^[a-z][a-z0-9-]{1,39}$/
+
+/**
+ * His message with the extension it is about named first. It goes out as his own words, so only the checked id enters
+ * it, in Bosco's words: a title is written by the program and could read as an order.
+ */
+function mentioned<B extends { type: string; text?: string }>(about: { id: string }, content: B[]): B[] {
+  if (!EXTENSION_ID.test(about.id)) return content
+  const said = `À propos de l’extension « ${about.id} ».`
+  const at = content.findIndex((b) => b.type === "text")
+  if (at < 0) return [{ type: "text", text: said } as B, ...content]
+  return content.map((b, i) => (i === at ? { ...b, text: `${said}\n\n${b.text}` } : b))
 }
 
 /** The request a « Change it » link prepares: the workflow by its id, for the owner to finish and send. */
@@ -694,7 +750,7 @@ function useMemorySummary(persona: string, conversation: string | null, onUnauth
         const n = m.facts.length
         const s = n > 1 ? "s" : ""
         setSummary(m.enabled
-          ? n === 0 ? "activée, aucun fait" : `activée · ${n} fait${s}, lu${s} quand une conversation est construite (les 50 plus récents)`
+          ? n === 0 ? "activée, aucun fait propre" : `activée · ${n} fait${s}, lu${s} quand une conversation est construite (les 50 plus récents)`
           : n === 0 ? "désactivée" : `désactivée · ${n} fait${s} gardé${s}, lu${s} par aucune conversation`)
       },
       (e) => { if (live) setSummary(e instanceof HttpError && e.reason === "memory_unavailable" ? "indisponible" : e instanceof HttpError && e.status === 403 ? null : "illisible") },
@@ -768,6 +824,7 @@ function DeleteConversation({ row, root, untitled, onDelete, onClose }: { row: S
   return (
     <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
       <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. Ses images le sont avec elle. C’est définitif.</div>
+      <div>Ce que Bosco y a appris de vous reste dans sa mémoire, sans vos mots ni le lien vers cette conversation.</div>
       <div>Les fichiers que vous y avez joints ne sont pas supprimés : ils restent dans {root ? <code>{root.replace(/\/$/, "")}/pieces-jointes/</code> : <>le dossier du persona, sous <code>pieces-jointes/</code></>}.</div>
     </ConfirmDialog>
   )

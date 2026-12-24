@@ -3,7 +3,11 @@
 //! their own blocks).
 
 use assistant_api::web::{Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration};
+use assistant_core::display;
 use serde_json::Value;
+
+use super::reading::{clip, condition, literal, minutes, names, quoted, text_of, title};
+use crate::source::capitalised;
 
 /// The graph's trigger node. `event` is a reserved step id, so no step can take it.
 const TRIGGER: &str = "event";
@@ -109,8 +113,8 @@ fn label(step: &Value, persona: &str) -> String {
     }
     if let Some(create) = step.pointer("/task/create") {
         return format!(
-            "tâche « {} » ({})",
-            create["title"].as_str().unwrap_or("?"),
+            "tâche {} ({})",
+            title(&create["title"]),
             create["category"].as_str().unwrap_or("?")
         );
     }
@@ -214,15 +218,6 @@ fn cron(definition: &Value) -> Option<String> {
         .map(|schedule| crate::cron::sentence(&schedule))
 }
 
-/// `text` with its first letter in capitals.
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
 /// The task and revision of the definition's one owner-completion subscription.
 fn owner_done(definition: &Value) -> Option<(String, u64)> {
     assistant_core::definitions::validator::owner_done_binding(definition)
@@ -319,64 +314,229 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
     graph
 }
 
-/// A block's steps in order, a branch with what each of its arms does.
-fn steps_sentence(block: &Value, persona: &str) -> String {
+/// What a branch does, or nothing when it does nothing.
+fn arm(when: &str, body: &Value) -> Option<String> {
+    let text = steps_sentence(body);
+    (!text.is_empty()).then(|| format!("{when}, {text}"))
+}
+
+/// `head`, then each branch that does something.
+fn branches(head: String, arms: impl IntoIterator<Item = Option<String>>) -> String {
+    let arms: Vec<String> = arms.into_iter().flatten().collect();
+    if arms.is_empty() {
+        head
+    } else {
+        format!("{head} : {}", arms.join(" ; "))
+    }
+}
+
+/// Whether what `step` does depends on a choice or a list, so that its reading has an end to tell.
+fn branching(step: &Value) -> bool {
+    matches!(
+        executor(step),
+        "if" | "loop" | "decide" | "ask" | "find_tasks"
+    )
+}
+
+/// The steps of a branch, in order. A step that branches again stands in brackets: without them
+/// « si a, si b, x ; sinon, y » does not say whose « sinon » it is, nor where the inner one ends.
+fn steps_sentence(block: &Value) -> String {
     let steps: Vec<String> = block
         .as_array()
         .into_iter()
         .flatten()
-        .map(|step| match executor(step) {
-            "output" => format!("écrit {}", label(step, persona)),
-            "task" => format!("vous crée une {}", label(step, persona)),
-            "tool" => format!("appelle l’{}", label(step, persona)),
-            "agent" => format!("demande au {}", label(step, persona)),
-            "transform" => format!(
-                "transforme les données {} (programme N1)",
-                transform_arguments(&step["transform"])
-            ),
-            "seen" => format!(
-                "mémoire « {} » ({})",
-                step["seen"]["set"].as_str().unwrap_or("?"),
-                step["seen"]["mode"].as_str().unwrap_or("?")
-            ),
-            "decide" => {
-                let branches = named(&step["decide"]["answers"]).into_iter().map(|(name, body)| {
-                    let text = steps_sentence(body, persona);
-                    format!("{name} : {}", if text.is_empty() { "rien" } else { &text })
-                }).collect::<Vec<_>>().join(" ; ");
-                let model = step["model"].as_str().unwrap_or("?");
-                let arguments = step["decide"]["arguments"].as_object().map(|args| args.iter().map(|(name, value)| format!("{name} = {}", value.as_str().unwrap_or("?"))).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()).unwrap_or_else(|| "aucune".into());
-                format!("décision « {} » par {model} (données : {arguments} ; prix et coût indisponibles) : {branches}", step["decide"]["question"].as_str().unwrap_or("?"))
-            }
-            "loop" => format!(
-                "répète sur {} (maximum {} éléments) : {}",
-                step["loop"]["over"].as_str().unwrap_or("?"),
-                step["loop"]["max"],
-                steps_sentence(&step["loop"]["do"], persona)
-            ),
-            "if" => {
-                let arm = |name: &str| match steps_sentence(&step[name], persona) {
-                    text if text.is_empty() => "rien".to_owned(),
-                    text => text,
-                };
-                format!(
-                    "{} : {} ; sinon : {}",
-                    label(step, persona),
-                    arm("then"),
-                    arm("else")
-                )
-            }
-            other => format!("étape {other} « {} »", id(step)),
+        .map(|step| {
+            let text = step_sentence(step);
+            let acts = arms(step)
+                .iter()
+                .any(|(_, body)| body.as_array().is_some_and(|steps| !steps.is_empty()));
+            if acts { format!("({text})") } else { text }
         })
         .collect();
     steps.join(", puis ")
 }
 
-/// The definition in one sentence: what starts it, then each step in order, a branch with both
-/// of its arms.
-pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
-    let trigger = if let Some(at) = clock(definition) {
-        format!("Une fois, à {at}")
+/// The steps of the workflow itself, as the owner reads them: what happens, never an expression.
+/// A step that branches ends its sentence, and the next one says that it always follows.
+fn whole_sentence(definition: &Value) -> String {
+    let mut out = String::new();
+    let mut before: Option<&Value> = None;
+    for step in definition["steps"].as_array().into_iter().flatten() {
+        out.push_str(match before {
+            None => "",
+            Some(before) if executor(before) == "loop" => {
+                ". Ensuite, une fois tous les éléments passés, "
+            }
+            Some(before) if branching(before) => ". Ensuite, dans tous les cas, ",
+            Some(_) => ", puis ",
+        });
+        out.push_str(&step_sentence(step));
+        before = Some(step);
+    }
+    out
+}
+
+fn step_sentence(step: &Value) -> String {
+    match executor(step) {
+        "output" => {
+            let written: Vec<String> = step["output"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, expression)| match literal(expression) {
+                    Some(value) => format!("{name} : {value}"),
+                    None => format!("le résultat {name}"),
+                })
+                .collect();
+            if written.len() > 4 {
+                return format!("note {} résultats", written.len());
+            }
+            format!("note {}", names(&written, "et"))
+        }
+        "task" => task_sentence(&step["task"]),
+        "tool" => match step["tool"]["native"].as_str() {
+            Some(name) => format!("lit avec l’outil {name}"),
+            None => format!(
+                "appelle l’outil {} de {}",
+                step["tool"]["name"].as_str().unwrap_or("?"),
+                step["tool"]["server"].as_str().unwrap_or("?")
+            ),
+        },
+        "agent" => format!(
+            "demande à son persona {}",
+            quoted(clip(step["agent"]["goal"].as_str().unwrap_or("?"), 160).trim_end_matches('.'))
+        ),
+        "transform" => "fait un calcul".to_owned(),
+        "seen" => if step["seen"]["mode"] == "add" {
+            "retient ce qu’il a vu"
+        } else {
+            "vérifie s’il l’a déjà vu"
+        }
+        .to_owned(),
+        "decide" => branches(
+            format!(
+                "demande à un modèle {}",
+                quoted(step["decide"]["question"].as_str().unwrap_or("?"))
+            ),
+            named(&step["decide"]["answers"])
+                .into_iter()
+                .map(|(name, body)| arm(&format!("si {name}"), body)),
+        ),
+        "ask" => {
+            let options: Vec<String> = step["ask"]["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| option.as_str().map(str::to_owned))
+                .collect();
+            branches(
+                format!("vous demande de choisir ({})", names(&options, "ou")),
+                named(&step["ask"]["on_answer"])
+                    .into_iter()
+                    .map(|(name, body)| arm(&format!("si {name}"), body))
+                    .chain([arm(
+                        "si vous refusez ou ne répondez pas",
+                        &step["ask"]["on_refused"],
+                    )]),
+            )
+        }
+        "find_tasks" => branches(
+            "cherche une tâche".to_owned(),
+            [
+                arm("si aucune ne correspond", &step["find_tasks"]["none"]),
+                arm("si une seule correspond", &step["find_tasks"]["one"]),
+                arm("si plusieurs correspondent", &step["find_tasks"]["several"]),
+            ],
+        ),
+        "loop" => branches(
+            format!("pour chaque élément ({} au plus)", step["loop"]["max"]),
+            [Some(steps_sentence(&step["loop"]["do"]))],
+        ),
+        "if" => {
+            let when = condition(&step["if"]);
+            let (yes, no) = (steps_sentence(&step["then"]), steps_sentence(&step["else"]));
+            match (yes.is_empty(), no.is_empty()) {
+                (false, false) => format!("{when}, {yes} ; sinon, {no}"),
+                (false, true) => format!("{when}, {yes}"),
+                (true, false) => format!("{when}, rien ; sinon, {no}"),
+                (true, true) => format!("{when}, rien"),
+            }
+        }
+        _ => {
+            if let Some(workflow) = step["call"]["workflow"].as_str() {
+                return format!("lance le workflow {workflow}");
+            }
+            if let Some(length) = step["schedule"]["in_minutes"].as_u64() {
+                return format!("attend {}", minutes(length));
+            }
+            if let Some(at) = step["schedule"].get("at") {
+                return match text_of(at).and_then(|at| dated(&at)) {
+                    Some(at) => format!("attend jusqu’au {at}"),
+                    None => "attend jusqu’à une date connue à ce moment-là".to_owned(),
+                };
+            }
+            format!("étape {}", id(step))
+        }
+    }
+}
+
+fn task_sentence(task: &Value) -> String {
+    if let Some(create) = task.get("create") {
+        let waits = create["waiting_for"]
+            .as_object()
+            .is_some_and(|keys| !keys.is_empty());
+        let title = title(&create["title"]) + if waits { ", en attente" } else { "" };
+        return match create["assignee"]
+            .as_str()
+            .and_then(|a| a.strip_prefix("persona:"))
+        {
+            Some(persona) => format!("confie à {} la tâche {title}", capitalised(persona)),
+            None => format!("vous crée la tâche {title}"),
+        };
+    }
+    if task.get("update").is_some() {
+        let state = task["state"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_matches('\'');
+        let state = match state {
+            "todo" => "« À faire »",
+            "running" => "« En cours »",
+            "waiting" => "« En attente »",
+            "blocked" => "« Bloquée »",
+            "failure" => "« Échouée »",
+            "done" => "« Terminée »",
+            "cancelled" => "« Annulée »",
+            _ => "un autre état",
+        };
+        return format!("passe une tâche à {state}");
+    }
+    "cherche une tâche".to_owned()
+}
+
+/// An instant as written, on its own clock: « 22 décembre 2026 à 09:00 (UTC+01:00) ».
+fn dated(at: &str) -> Option<String> {
+    let instant =
+        ::time::OffsetDateTime::parse(at, &::time::format_description::well_known::Rfc3339).ok()?;
+    let zone = match instant.offset().whole_minutes() {
+        0 => String::new(),
+        minutes => format!(
+            "{}{:02}:{:02}",
+            if minutes < 0 { '-' } else { '+' },
+            minutes.abs() / 60,
+            minutes.abs() % 60
+        ),
+    };
+    Some(format!("{} (UTC{zone})", display::instant(instant)))
+}
+
+/// What starts the definition, in one sentence without its full stop.
+fn trigger(definition: &Value, subscriptions: &[KindRef]) -> String {
+    if let Some(at) = clock(definition) {
+        match dated(&at) {
+            Some(at) => format!("Une fois, le {at}"),
+            None => format!("Une fois, à {at}"),
+        }
     } else if let Some(schedule) = cron(definition) {
         capitalised(&schedule)
     } else if let Some((task, revision)) = owner_done(definition) {
@@ -388,14 +548,24 @@ pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String 
             .unwrap_or_else(|| "Quand un autre workflow l’appelle".to_owned())
     } else {
         format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))
-    };
-    format!(
-        "{trigger} : {}.",
-        steps_sentence(
-            &definition["steps"],
-            definition["persona"].as_str().unwrap_or("?")
-        )
+    }
+}
+
+/// When the definition starts and what it does, each as a sentence of its card.
+pub(super) fn reading(definition: &Value, subscriptions: &[KindRef]) -> (String, String) {
+    (
+        display::visible(&trigger(definition, subscriptions)),
+        display::visible(&format!("{}.", capitalised(&whole_sentence(definition)))),
     )
+}
+
+/// The definition in one sentence: what starts it, then each step in order.
+pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
+    display::visible(&format!(
+        "{} : {}.",
+        trigger(definition, subscriptions),
+        whole_sentence(definition)
+    ))
 }
 
 /// The outputs the definition declares, by name.
@@ -452,13 +622,10 @@ mod tests {
         }}}]});
         let drawn = graph(&definition, &subscriptions);
         assert_eq!(drawn.nodes[1].kind, "task");
-        assert_eq!(
-            drawn.nodes[1].label,
-            "tâche « event.payload.subject » (factures)"
-        );
+        assert_eq!(drawn.nodes[1].label, "tâche « [subject] » (factures)");
         assert_eq!(
             sentence(&definition, &subscriptions),
-            "Quand un événement demo.invoice@1 arrive : vous crée une tâche « event.payload.subject » (factures)."
+            "Quand un événement demo.invoice@1 arrive : vous crée la tâche « [subject] »."
         );
     }
 
@@ -470,7 +637,7 @@ mod tests {
         assert_eq!(graph(&definition, &[]).nodes[1].label, "outil natif read");
         assert_eq!(
             sentence(&definition, &[]),
-            "Quand un autre workflow l’appelle : appelle l’outil natif read."
+            "Quand un autre workflow l’appelle : lit avec l’outil read."
         );
     }
 
@@ -505,7 +672,7 @@ mod tests {
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Quand un autre workflow l’appelle : si 'urgent' in event.payload.text : écrit urgent = True ; sinon : rien, puis écrit done = True."
+            "Quand un autre workflow l’appelle : si text contient « urgent », note urgent : vrai. Ensuite, dans tous les cas, note done : vrai."
         );
     }
 
@@ -538,7 +705,194 @@ mod tests {
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Quand un autre workflow l’appelle : décision « q » par ? (données : aucune ; prix et coût indisponibles) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
+            "Quand un autre workflow l’appelle : demande à un modèle « q » : si yes, note matched : vrai. Ensuite, dans tous les cas, note done : vrai."
+        );
+    }
+
+    /// Each kind of step, with the words that must be read for it wherever it stands.
+    fn kinds_of_step() -> Vec<(Value, &'static str)> {
+        let create = |more: Value| {
+            let mut create =
+                json!({"assignee": "owner", "title": "'Payer'", "category": "c", "data": {}});
+            create
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            json!({"id": "k", "task": {"create": create}})
+        };
+        let step = |kind: &str, value: Value| json!({"id": "k", kind: value});
+        vec![
+            (
+                step("output", json!({"n": "e.x + 1", "ok": "False"})),
+                "note le résultat n et ok : faux",
+            ),
+            (create(json!({})), "vous crée la tâche « Payer »"),
+            (
+                create(json!({"assignee": "persona:shopper"})),
+                "confie à Shopper la tâche « Payer »",
+            ),
+            (
+                create(json!({"waiting_for": {"ref": "'42'"}})),
+                "vous crée la tâche « Payer », en attente",
+            ),
+            (
+                step("task", json!({"update": "a.task_id", "state": "'done'"})),
+                "passe une tâche à « Terminée »",
+            ),
+            (step("task", json!({"find": {}})), "cherche une tâche"),
+            (
+                step("tool", json!({"server": "banque", "name": "lire"})),
+                "appelle l’outil lire de banque",
+            ),
+            (
+                step("tool", json!({"native": "read"})),
+                "lit avec l’outil read",
+            ),
+            (
+                step("agent", json!({"goal": "Résume."})),
+                "demande à son persona « Résume »",
+            ),
+            (step("transform", json!({})), "fait un calcul"),
+            (
+                step("seen", json!({"mode": "add"})),
+                "retient ce qu’il a vu",
+            ),
+            (
+                step("seen", json!({"mode": "check"})),
+                "vérifie s’il l’a déjà vu",
+            ),
+            (
+                step("call", json!({"workflow": "tri"})),
+                "lance le workflow tri",
+            ),
+            (
+                step("schedule", json!({"in_minutes": 15})),
+                "attend 15 minutes",
+            ),
+            (
+                step("schedule", json!({"in_minutes": 1530})),
+                "attend 1 jour, 1 heure et 30 minutes",
+            ),
+            (
+                step("schedule", json!({"at": "'2026-12-22T09:00:00+01:00'"})),
+                "attend jusqu’au 22 décembre 2026 à 09:00 (UTC+01:00)",
+            ),
+            (
+                step("schedule", json!({"at": "e.when"})),
+                "attend jusqu’à une date connue à ce moment-là",
+            ),
+            (
+                step(
+                    "ask",
+                    json!({"options": ["oui", "non"], "on_answer": {"oui": [], "non": []}, "on_refused": []}),
+                ),
+                "vous demande de choisir (oui ou non)",
+            ),
+            (
+                step(
+                    "decide",
+                    json!({"question": "Urgent ?", "answers": {"oui": [], "unsure": []}}),
+                ),
+                "demande à un modèle « Urgent ? »",
+            ),
+            (
+                step("find_tasks", json!({"none": [], "one": [], "several": []})),
+                "cherche une tâche",
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_kind_of_step_reads_in_every_place_and_where_the_place_ends() {
+        let end = json!({"id": "end", "output": {"fin": "True"}});
+        for (step, words) in kinds_of_step() {
+            let one = json!([step]);
+            for (place, before, after) in [
+                (
+                    json!({"if": "e.x", "then": one, "else": []}),
+                    "Si x est vrai, ",
+                    ". Ensuite, dans tous les cas, note fin : vrai.",
+                ),
+                (
+                    json!({"if": "e.x", "then": [], "else": one}),
+                    "Si x est vrai, rien ; sinon, ",
+                    ". Ensuite, dans tous les cas, note fin : vrai.",
+                ),
+                (
+                    json!({"decide": {"question": "q", "answers": {"a": one, "unsure": []}}}),
+                    "Demande à un modèle « q » : si a, ",
+                    ". Ensuite, dans tous les cas, note fin : vrai.",
+                ),
+                (
+                    json!({"ask": {"options": ["a"], "on_answer": {"a": one}, "on_refused": []}}),
+                    "Vous demande de choisir (a) : si a, ",
+                    ". Ensuite, dans tous les cas, note fin : vrai.",
+                ),
+                (
+                    json!({"ask": {"options": ["a"], "on_answer": {"a": []}, "on_refused": one}}),
+                    "Vous demande de choisir (a) : si vous refusez ou ne répondez pas, ",
+                    ". Ensuite, dans tous les cas, note fin : vrai.",
+                ),
+                (
+                    json!({"find_tasks": {"none": [], "one": [], "several": one}}),
+                    "Cherche une tâche : si plusieurs correspondent, ",
+                    ". Ensuite, dans tous les cas, note fin : vrai.",
+                ),
+                (
+                    json!({"loop": {"max": 20, "do": one}}),
+                    "Pour chaque élément (20 au plus) : ",
+                    ". Ensuite, une fois tous les éléments passés, note fin : vrai.",
+                ),
+            ] {
+                let definition = json!({"steps": [place, end]});
+                let (_, does) = reading(&definition, &[]);
+                assert!(does.starts_with(before), "{does}");
+                assert!(
+                    does[before.len()..]
+                        .trim_start_matches('(')
+                        .starts_with(words),
+                    "{does}"
+                );
+                assert!(does.ends_with(after), "{does}");
+            }
+            let callable = json!({"callable": {"allow": ["budget"]}, "steps": one});
+            let (starts, does) = reading(&callable, &[]);
+            assert_eq!(starts, "Appelable par budget");
+            assert_eq!(does, format!("{}.", capitalised(words)));
+        }
+    }
+
+    #[test]
+    fn a_branch_inside_a_branch_stands_in_brackets() {
+        let note = |name: &str| json!({"id": name, "output": {name: "True"}});
+        let inner = json!({"id": "i", "if": "e.y", "then": [note("a")], "else": [note("b")]});
+        let definition = json!({"steps": [
+            {"id": "o", "if": "e.x", "then": [inner, note("c")], "else": [note("d")]}, note("fin")]});
+        assert_eq!(
+            reading(&definition, &[]).1,
+            "Si x est vrai, (si y est vrai, note a : vrai ; sinon, note b : vrai), puis note c : vrai ; \
+             sinon, note d : vrai. Ensuite, dans tous les cas, note fin : vrai."
+        );
+    }
+
+    #[test]
+    fn a_choice_that_leads_to_nothing_needs_no_brackets() {
+        let pick = |q: &str| json!({"id": q, "decide": {"question": q, "answers": {"oui": [], "unsure": []}}});
+        let definition =
+            json!({"steps": [{"id": "l", "loop": {"max": 2, "do": [pick("a"), pick("b")]}}]});
+        assert_eq!(
+            reading(&definition, &[]).1,
+            "Pour chaque élément (2 au plus) : demande à un modèle « a », puis demande à un modèle « b »."
+        );
+    }
+
+    #[test]
+    fn a_character_that_reorders_a_sentence_is_written_out() {
+        let definition = json!({"steps": [{"id": "a", "task": {"create": {
+            "assignee": "owner", "title": "'Payer \u{202e}tnatnom\u{200b}'"}}}]});
+        assert_eq!(
+            sentence(&definition, &[]),
+            "Quand un autre workflow l’appelle : vous crée la tâche « Payer ⟨U+202E⟩tnatnom⟨U+200B⟩ »."
         );
     }
 
@@ -561,13 +915,13 @@ mod tests {
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Appelable par coordinator, budget (épinglé pour coordinator) : écrit done = True."
+            "Appelable par coordinator, budget (épinglé pour coordinator) : note done : vrai."
         );
         // Without callable, an empty subscription keeps its existing wording.
         let plain = json!({"steps": [{"id": "s", "output": {"done": "True"}}]});
         assert_eq!(
             sentence(&plain, &[]),
-            "Quand un autre workflow l’appelle : écrit done = True."
+            "Quand un autre workflow l’appelle : note done : vrai."
         );
     }
 
@@ -586,7 +940,7 @@ mod tests {
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Quand un autre workflow l’appelle : transforme les données text (programme N1)."
+            "Quand un autre workflow l’appelle : fait un calcul."
         );
         // A program without arguments reads as importing nothing.
         let bare = json!({"steps": [{"id": "s", "transform": {
@@ -594,7 +948,7 @@ mod tests {
         }}]});
         assert_eq!(
             sentence(&bare, &[]),
-            "Quand un autre workflow l’appelle : transforme les données aucune (programme N1)."
+            "Quand un autre workflow l’appelle : fait un calcul."
         );
     }
 }

@@ -989,11 +989,13 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "web",
             "shell",
             "memory",
+            "displays",
             "tasks",
             "reminders",
             "introspection",
             "delegation",
             "missions",
+            "extensions",
             "workflow_notes",
             "workflows",
             "system"
@@ -2111,7 +2113,7 @@ impl Host {
 }
 
 // Given Budget and Shopper, and a fact the owner asks Budget to remember
-// When the owner turns Budget's memory on, starts conversations, restarts, searches, turns it off
+// When the owner turns Budget's memory off, then on, starts conversations, restarts, searches, turns it off
 //   and on, makes an unrelated edit, and removes the fact, through Shopper's route first
 // Then the fact reaches a new Budget conversation's request only while the memory is on, never
 //   Shopper's; it survives the restart; search finds it; off keeps it listed; an edit without
@@ -2121,6 +2123,8 @@ impl Host {
 async fn the_owner_tells_a_persona_what_to_remember() {
     const FACT: &str = "Le plafond des courses est de 412 euros par mois";
     let host = Host::new().await;
+    assert_eq!(host.definition().await["memory"], true, "on as installed");
+    host.set_memory("budget", false).await;
     assert_eq!(host.definition().await["memory"], false);
     let added = host
         .owner(
@@ -2165,7 +2169,7 @@ async fn the_owner_tells_a_persona_what_to_remember() {
     }
     assert!(
         !host.system_of_new("budget").await.contains("412"),
-        "memory is off by default"
+        "memory is off"
     );
 
     let saved = host.set_memory("budget", true).await;
@@ -4388,6 +4392,7 @@ async fn a_persona_remembers_what_the_owner_asks_in_its_conversation() {
 
     let mut edit = edit_of(&host.definition().await);
     set_group(&mut edit, "memory", false, &["memory_remember"]);
+    edit["memory"] = json!(false);
     host.save("budget", &edit).await;
     let id = host.create("budget").await;
     let (result, request) = remember(&host, "budget", &id, FACT).await;
@@ -4892,6 +4897,34 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
             .is_some()
     );
     assert_eq!(bot.requests().await, 0);
+    host.personas.close().await;
+}
+
+// Given a paired owner on Telegram
+// When the Coordinator draws its answer
+// Then he reads who composed it, the drawing as text and who gave its figures, then what the
+//   Coordinator says
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drawn_answer_is_read_as_text_on_telegram() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    std::fs::write(
+        host.dirs.config_dir.join("telegram.json"),
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    let drawing = json!({"title": "Courses", "summary": "Stables.", "blocks": [{"type": "chart", "kind": "bar", "unit": "€",
+        "x": ["octobre", "novembre"], "series": [{"name": "Courses", "y": [412.3, 398]}]}]});
+    bot.queue(vec![owners(1, &format!("call display {drawing}"))]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let text = sent[0].replace(['\u{a0}', '\u{202f}'], " ");
+    assert_eq!(
+        text,
+        "Réponse composée par Coordinateur, mock/mock-model\n\nCourses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(donné par le modèle, non vérifié par Bosco)\n\ndone"
+    );
     host.personas.close().await;
 }
 
@@ -8467,7 +8500,7 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
             .as_ref()
             .unwrap()
             .sentence
-            .contains("persona shopper"),
+            .contains("demande à son persona « Name the item"),
         "{:?}",
         card.change
     );

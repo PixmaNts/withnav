@@ -132,7 +132,7 @@ async fn a_transform_step_needs_an_available_worker_and_a_valid_scope() {
             .as_ref()
             .unwrap()
             .sentence
-            .contains("transforme les données text (programme N1)")
+            .contains("fait un calcul")
     );
 
     transforms.set_unavailable(Some("no worker binary at that path".into()));

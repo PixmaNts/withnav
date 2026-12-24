@@ -8,6 +8,8 @@ TOOL = "mcp__shop__search_offers"
 ORDER = "mcp__orders__place_order"
 QUERY = "lampe de bureau"
 LINK = "https://bosco.example/#taches/"
+# The owner's first message to Budget: a request, and a taste that will outlive it.
+SEARCH_ONCE = "Cherche une fois. J’aime le laiton."
 ANSWER = "La lampe de laiton est retenue.\nPrix vérifié : 39 euros."
 
 
@@ -124,8 +126,9 @@ def run(report, world):
     def runs(state):
         return assistant.items(f"runs?workflow={WORKFLOW}&state={state}&limit=100")
 
-    # What the owner sets up once: Budget may search; Shopper may order, once the owner agrees to
+    # What the owner sets up once: he adds Budget and Shopper; Budget may search; Shopper may order, once the owner agrees to
     # each order, and takes its tasks by itself.
+    assistant.add_personas("budget", "shopper")
     assistant.grant("budget", mcp=("shop", "search_offers"))
     assistant.grant("shopper", mcp=("orders", "place_order"), auto_tasks=True)
     assistant.stop()
@@ -135,7 +138,13 @@ def run(report, world):
 
     # A workflow's tool runs unattended, so it needs the rule an « always » answer saves.
     model.replies["Cherche une fois."] = Call(TOOL, {"query": QUERY})
-    asked, results = assistant.say("budget", "Cherche une fois.", decision="allow_always")
+    # Read later for what it teaches: one lesson quotes the owner, the other what the shop answered.
+    taught = {"kind": "preference", "for": "everyone", "replaces": None}
+    model.lessons["Cherche une fois."] = [
+        {**taught, "text": "Aime le laiton.", "quote": "J'aime le laiton"},
+        {**taught, "text": "Veut une lampe en chêne.", "quote": OAK["title"]},
+    ]
+    asked, results = assistant.say("budget", SEARCH_ONCE, decision="allow_always")
     report.require(
         "a persona asks before it calls a new tool, and calls it once allowed",
         asked == [TOOL] and results[TOOL]["status"] == "ok" and len(shop.calls) == 1,
@@ -263,4 +272,29 @@ def run(report, world):
     )
     report.equal("still nothing was ordered", orders.calls, [])
     report.equal("no run failed", runs("failed") + runs("stopped") + runs("timed_out"), [])
+    # The workflow's runs, and the two tasks Shopper did by itself, are nobody's words to learn from.
+    report.wait(
+        "Bosco reads the owner's conversations once they are over",
+        lambda: len(model.readings) >= 2,
+        seconds=90,
+    )
+    typed = [[m["text"] for m in r["messages"] if m["who"] == "owner"] for r in model.readings]
+    report.equal(
+        "each conversation in which he typed is read once, and nothing else is",
+        sorted(typed),
+        sorted([[SEARCH_ONCE], [f"Propose le workflow {WORKFLOW}."]]),
+    )
+    given = str([r["messages"] for r in model.readings])
+    outside = [*titles, GLASS["title"], "shop.example", ANSWER.split("\n")[0]]
+    report.equal(
+        "no tool's result, run or task was given to that reading",
+        [text for text in outside if text in given],
+        [],
+    )
+    known = report.wait("what he said is kept", lambda: assistant.get("memory")["lessons"])
+    report.equal(
+        "only the lesson in his own words is, with them",
+        [(lesson["text"], lesson["quote"], lesson["source"]) for lesson in known],
+        [("Aime le laiton.", "J'aime le laiton", "learned")],
+    )
     report.equal("the fakes got only expected requests", world.unexpected(), [])

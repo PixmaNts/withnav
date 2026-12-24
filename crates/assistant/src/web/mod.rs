@@ -25,6 +25,7 @@
 //! own names ([`no_authentication`]). The other checks above stay.
 
 mod admin;
+mod apps;
 mod auto_tasks;
 mod backups;
 mod browser;
@@ -33,8 +34,11 @@ mod conversation_attachments;
 mod conversation_search;
 mod conversations;
 mod devices;
+mod displays;
 mod events;
+mod extensions;
 mod handlers;
+mod known;
 mod limit;
 mod mcp;
 mod missions;
@@ -129,6 +133,10 @@ const PERSONA_RESTORE: &str = "/api/v1/personas/{persona}/restore";
 const PERSONA_CHANGES: &str = "/api/v1/persona-changes";
 const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
+const KNOWN: &str = "/api/v1/memory";
+const KNOWN_ENTRY: &str = "/api/v1/memory/{id}";
+const LESSONS: &str = "/api/v1/personas/{persona}/conversations/{id}/lessons";
+const ADMIN_MEMORY: &str = "/api/v1/admin/memory";
 const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
 const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
@@ -192,8 +200,28 @@ const RIGHTS: &str = "/api/v1/admin/rights";
 const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
 const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
+const DISPLAYS: &str = "/api/v1/displays";
+const DISPLAY_OFFER: &str = "/api/v1/displays/offer";
+const DISPLAY: &str = "/api/v1/displays/{id}";
+const DISPLAY_REFRESH: &str = "/api/v1/displays/{id}/refresh";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
+const APPS: &str = "/api/v1/apps";
+const APPS_BADGES: &str = "/api/v1/apps/badges";
+const APPS_SEEN: &str = "/api/v1/apps/seen";
+const CARD_EXTENSION: &str = "/api/v1/cards/{id}/extension";
+const EXTENSIONS: &str = "/api/v1/extensions";
+const EXTENSION: &str = "/api/v1/extensions/{id}";
+const EXTENSION_VIEW: &str = "/api/v1/extensions/{id}/view";
+const EXTENSION_PRESS: &str = "/api/v1/extensions/{id}/press";
+const EXTENSION_RETRY: &str = "/api/v1/extensions/{id}/retry";
+const EXTENSION_MEETING: &str = "/api/v1/extensions/{id}/meeting";
+const EXTENSION_BACK: &str = "/api/v1/extensions/{id}/back";
+const EXTENSION_REMOVAL: &str = "/api/v1/extensions/{id}/removal";
+const EXTENSION_EXPORT: &str = "/api/v1/extensions/{id}/export";
+const EXTENSION_TABLE: &str = "/api/v1/extensions/{id}/export/{table}";
+const EXTENSION_FILES: &str = "/api/v1/extension-files";
+const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -231,6 +259,12 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/missions", Class::Read),
     route("POST", "/api/v1/missions", Class::Owner),
     route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
+    route("GET", DISPLAYS, Class::Read),
+    route("POST", DISPLAYS, Class::Owner),
+    route("GET", DISPLAY_OFFER, Class::Owner),
+    route("PATCH", DISPLAY, Class::Owner),
+    route("DELETE", DISPLAY, Class::Owner),
+    route("POST", DISPLAY_REFRESH, Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -314,6 +348,23 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/sources/webhook", Class::Read),
     route("POST", "/api/v1/sources/webhook", Class::Owner),
     route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
+    route("GET", APPS, Class::Owner),
+    route("PUT", APPS, Class::Owner),
+    route("GET", APPS_BADGES, Class::Owner),
+    route("POST", APPS_SEEN, Class::Owner),
+    route("GET", CARD_EXTENSION, Class::Owner),
+    route("GET", EXTENSIONS, Class::Owner),
+    route("GET", EXTENSION, Class::Owner),
+    route("POST", EXTENSION_VIEW, Class::Owner),
+    route("POST", EXTENSION_PRESS, Class::Owner),
+    route("POST", EXTENSION_RETRY, Class::Owner),
+    route("POST", EXTENSION_MEETING, Class::Owner),
+    route("POST", EXTENSION_BACK, Class::Owner),
+    route("POST", EXTENSION_REMOVAL, Class::Owner),
+    route("GET", EXTENSION_EXPORT, Class::Owner),
+    route("GET", EXTENSION_TABLE, Class::Owner),
+    route("POST", EXTENSION_FILES, Class::Owner),
+    route("GET", EXTENSION_MEDIA, Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", WORKFLOW_TOOLS, Class::Owner),
@@ -330,6 +381,12 @@ pub const ROUTES: &[Route] = &[
     route("GET", MEMORY, Class::Owner),
     route("POST", MEMORY, Class::Owner),
     route("DELETE", FACT, Class::Owner),
+    route("GET", KNOWN, Class::Owner),
+    route("POST", KNOWN, Class::Owner),
+    route("PUT", KNOWN_ENTRY, Class::Owner),
+    route("DELETE", KNOWN_ENTRY, Class::Owner),
+    route("GET", LESSONS, Class::Owner),
+    route("PUT", ADMIN_MEMORY, Class::Owner),
     route("GET", PERSONA_FILES, Class::Owner),
     route("GET", SEARCH, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
@@ -665,6 +722,12 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/missions") => get(missions::list),
         ("POST", "/api/v1/missions") => post(missions::create),
         ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),
+        ("GET", DISPLAYS) => get(displays::list),
+        ("POST", DISPLAYS) => post(displays::create),
+        ("GET", DISPLAY_OFFER) => get(displays::offered),
+        ("PATCH", DISPLAY) => patch(displays::change),
+        ("DELETE", DISPLAY) => delete(displays::remove),
+        ("POST", DISPLAY_REFRESH) => post(displays::refresh),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
@@ -760,6 +823,27 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/sources/webhook") => get(events::status),
         ("POST", "/api/v1/sources/webhook") => post(webhook::create),
         ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
+        ("GET", APPS) => get(apps::get),
+        ("PUT", APPS) => put(apps::put),
+        ("GET", APPS_BADGES) => get(apps::badges),
+        ("POST", APPS_SEEN) => post(apps::seen),
+        ("GET", CARD_EXTENSION) => get(extensions::card),
+        ("GET", EXTENSIONS) => get(extensions::list),
+        ("GET", EXTENSION) => get(extensions::detail),
+        ("POST", EXTENSION_VIEW) => post(extensions::view),
+        ("POST", EXTENSION_PRESS) => post(extensions::press),
+        ("POST", EXTENSION_RETRY) => post(extensions::retry),
+        ("POST", EXTENSION_MEETING) => post(extensions::meeting),
+        ("POST", EXTENSION_BACK) => post(extensions::back),
+        ("POST", EXTENSION_REMOVAL) => post(extensions::removal),
+        ("GET", EXTENSION_EXPORT) => get(extensions::export),
+        ("GET", EXTENSION_TABLE) => get(extensions::export_table),
+        ("POST", EXTENSION_FILES) => {
+            // Room past the limit, so that the refusal names the file.
+            let limit = crate::extensions::MAX_BINARY + (1 << 20);
+            post(extensions::file).layer(DefaultBodyLimit::max(limit))
+        }
+        ("GET", EXTENSION_MEDIA) => get(extensions::media),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
         ("GET", WORKFLOW_TOOLS) => get(conversations::workflow_tools),
@@ -776,6 +860,12 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", MEMORY) => get(persona_memory::list),
         ("POST", MEMORY) => post(persona_memory::add),
         ("DELETE", FACT) => delete(persona_memory::remove),
+        ("GET", KNOWN) => get(known::list),
+        ("POST", KNOWN) => post(known::add),
+        ("PUT", KNOWN_ENTRY) => put(known::correct),
+        ("DELETE", KNOWN_ENTRY) => delete(known::forget),
+        ("GET", LESSONS) => get(known::learned),
+        ("PUT", ADMIN_MEMORY) => put(known::put_settings),
         ("GET", CONVERSATIONS) => get(conversations::list),
         ("POST", CONVERSATIONS) => post(conversations::create),
         ("GET", CONVERSATION) => get(conversations::get),

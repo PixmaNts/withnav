@@ -749,14 +749,14 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
     let _ = initial.kill();
     let _ = initial.wait();
 
-    let budget = config.join("personas/budget.md");
-    let text = std::fs::read_to_string(&budget).unwrap();
+    let definition = config.join("personas/coordinator.md");
+    let text = std::fs::read_to_string(&definition).unwrap();
     let mut parts = text.splitn(3, "---");
     let _ = parts.next();
     let header = parts.next().unwrap().to_owned();
     let body = parts.next().unwrap_or("");
     std::fs::write(
-        &budget,
+        &definition,
         format!("---{header}mcp:\n  - server: plain\n    tool: browse\n---{body}"),
     )
     .unwrap();

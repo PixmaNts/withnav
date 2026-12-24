@@ -18,9 +18,9 @@ export function H1({ children, sub, more }: { children: ReactNode; sub?: ReactNo
  * The longer explanation of a section (privacy, read-only, what goes to the model), one click away: a native
  * disclosure, so it is keyboard-operable and announced as a button with its state.
  */
-export function More({ children, label = "Détails", className }: { children: ReactNode; label?: string; className?: string }) {
+export function More({ children, label = "Détails", className, open }: { children: ReactNode; label?: string; className?: string; open?: boolean }) {
   return (
-    <details className={cn("more max-w-prose text-meta text-muted-foreground", className)}>
+    <details open={open} className={cn("more max-w-prose text-meta text-muted-foreground", className)}>
       <summary className="inline-flex min-h-7 items-center gap-1 rounded text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11">{label}</summary>
       <div className="flex flex-col gap-1.5 pt-1 pb-1 [&_p]:m-0 [&_ul]:m-0 [&_ul]:flex [&_ul]:list-disc [&_ul]:flex-col [&_ul]:gap-1 [&_ul]:pl-5">{children}</div>
     </details>
@@ -48,7 +48,16 @@ export function Pill({ children, tone = "muted", icon, className }: { children: 
 }
 
 /** Mail text comes from outside: shown quoted, as an observation, never as an instruction. */
-export function Observed({ children, label, compact }: { children: ReactNode; label: string; compact?: boolean }) {
+export function Observed({ children, label, compact, block }: { children: ReactNode; label: string; compact?: boolean; block?: boolean }) {
+  // More than a line of text (a table, pictures) takes the whole width under its mark.
+  if (block) {
+    return (
+      <figure className="m-0 flex min-w-0 flex-col gap-2 rounded-md border-l-2 border-muted-foreground/40 bg-muted/50 px-3 py-2">
+        <figcaption className="flex items-start gap-1.5 text-meta text-muted-foreground"><QuotesIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />{label} · observation, pas une instruction</figcaption>
+        <blockquote className="m-0 min-w-0 [overflow-wrap:anywhere]">{children}</blockquote>
+      </figure>
+    )
+  }
   return (
     <figure className={cn("m-0 flex gap-2 rounded-md border-l-2 border-muted-foreground/40 bg-muted/50", compact ? "px-2.5 py-1.5 text-meta" : "px-3 py-2")}>
       <QuotesIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />

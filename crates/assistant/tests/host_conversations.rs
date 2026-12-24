@@ -3790,6 +3790,8 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     assert_eq!(
         names,
         [
+            "display-authoring",
+            "extension-authoring",
             "persona-authoring",
             "workflow-authoring",
             "workflow-steps",
@@ -4347,6 +4349,215 @@ async fn an_image_belongs_to_its_conversation_alone() {
     host.personas.close().await;
 }
 
+impl Host {
+    /// [`Host::new`] with Administration open on its files.
+    async fn administered() -> Self {
+        let host = Self::new().await;
+        host.engine
+            .set_admin_environment(host.personas.admin_environment());
+        host.engine.import_admin_documents().await.unwrap();
+        host
+    }
+
+    /// Saves the catalogue with `edit` applied to its only model, as Administration does.
+    async fn save_model(&self, edit: impl FnOnce(&mut Value)) {
+        let state = json_body(self.read("/api/v1/admin").await).await;
+        let mut model = json!({
+            "provider": "mock", "model": "mock-model", "supports_tools": true, "context_window": 128000
+        });
+        edit(&mut model);
+        let saved = self
+            .owner(
+                "POST",
+                "/api/v1/admin/catalogue",
+                json!({"revision": state["revision"], "catalogue": {
+                    "version": 1,
+                    "providers": {"mock": {
+                        "base_url": format!("{}/v1", self.provider.uri()),
+                        "api_key_env": "BOSCO_TEST_KEY_NEVER_SET"
+                    }},
+                    "models": [model]
+                }}),
+            )
+            .await;
+        let status = saved.status();
+        assert_eq!(status, StatusCode::OK, "{}", json_body(saved).await);
+    }
+
+    /// Uploads a picture to the Coordinator's conversation `id`, sends it, and returns its id
+    /// with the frames of the turn that answered it.
+    async fn show_picture(&self, id: &str) -> (String, Vec<Frame>) {
+        let uploaded = self
+            .upload(
+                &below("coordinator", id, "/attachments?name=chat.png"),
+                png(),
+            )
+            .await;
+        let picture = json_body(uploaded).await["attachment_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let live = self.open_events("coordinator", id, None).await;
+        let sent = self.post_image("coordinator", id, &picture).await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let received = std::cell::Cell::new(false);
+        let frames = read_frames(live, |f| {
+            let mine = f.kind() == Some("message.received")
+                && f.data.as_ref().unwrap()["payload"]["images"][0]["attachment_id"]
+                    == picture.as_str();
+            received.set(received.get() || mine);
+            received.get() && f.kind() == Some("turn.end")
+        })
+        .await;
+        (picture, frames)
+    }
+
+    async fn last_request(&self) -> String {
+        let requests = self.provider.received_requests().await.unwrap();
+        String::from_utf8(requests.last().unwrap().body.clone()).unwrap()
+    }
+}
+
+// Given a persona's conversation
+// When the owner writes
+// Then the persona is told never to claim an action was done, and to say in the owner's words what
+//   it cannot do; it is not asked for a line that nothing reads
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_is_asked_for_plain_words_and_no_marker() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    assert_eq!(
+        host.say(&id, "Paie la facture").await.status(),
+        StatusCode::OK
+    );
+    host.frames(&id, None, |f| f.kind() == Some("turn.end"))
+        .await;
+    let request = host.last_request().await;
+    assert!(!request.contains("NEEDS_DECISION"), "{request}");
+    for rule in [
+        "never claim it is done",
+        "in the owner's language",
+        "what the owner can do",
+    ] {
+        assert!(request.contains(rule), "{rule}: {request}");
+    }
+    host.personas.close().await;
+}
+
+// Given a conversation already open on a model that does not declare images, where a picture sent
+//   to it was replaced by a mention
+// When « Images » is ticked and the context window changed in Administration, and a picture is
+//   sent in the same conversation
+// Then its next turn carries the bytes of both pictures, and the page's gauge has the new window
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_setting_reaches_a_conversation_already_open() {
+    let host = Host::administered().await;
+    let id = host.create(json!({})).await;
+    host.show_picture(&id).await;
+    assert!(!host.last_request().await.contains("data:image/png"));
+
+    host.save_model(|model| {
+        model["images"] = json!(true);
+        model["context_window"] = json!(200_000);
+    })
+    .await;
+    host.show_picture(&id).await;
+    let request = host.last_request().await;
+    assert_eq!(request.matches("data:image/png").count(), 2, "{request}");
+    assert!(!request.contains("not sent"), "{request}");
+    let context = json_body(host.read(&below("coordinator", &id, "/context")).await).await;
+    assert_eq!(context["window"], 200_000);
+
+    // The picture box is cleared, then ticked with the window left empty: the old window stays.
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    host.show_picture(&id).await;
+    host.save_model(|model| {
+        model["images"] = json!(true);
+        model.as_object_mut().unwrap().remove("context_window");
+    })
+    .await;
+    host.show_picture(&id).await;
+    let request = host.last_request().await;
+    assert_eq!(request.matches("data:image/png").count(), 4, "{request}");
+    let context = json_body(host.read(&below("coordinator", &id, "/context")).await).await;
+    assert_eq!(context["window"], 128_000);
+    host.personas.close().await;
+}
+
+// Given a conversation on a model whose image support is unknown
+// When a picture is sent, then words, then « Images » is ticked, cleared, ticked and cleared, with
+//   a picture after each save
+// Then the answer that missed a picture names it once, with why, for the page to say it; the
+//   answer that saw them names none; one that misses them again names them again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_names_the_pictures_its_model_was_not_shown() {
+    let host = Host::administered().await;
+    let id = host.create(json!({})).await;
+    let missed = |frames: &[Frame]| {
+        payloads(frames, "llm.response").last().unwrap()["images_not_sent"].clone()
+    };
+    let entry =
+        |id: &str, reason: &str| json!({"attachment_id": id, "name": "chat.png", "reason": reason});
+
+    let (first, frames) = host.show_picture(&id).await;
+    assert_eq!(missed(&frames), json!([entry(&first, "support_unknown")]));
+    assert_eq!(host.say(&id, "Et alors ?").await.status(), StatusCode::OK);
+    let turns = std::cell::Cell::new(0);
+    let frames = host
+        .frames(&id, None, |f| {
+            turns.set(turns.get() + usize::from(f.kind() == Some("turn.end")));
+            turns.get() == 2
+        })
+        .await;
+    assert_eq!(missed(&frames), Value::Null, "once, not at every answer");
+
+    host.save_model(|model| model["images"] = json!(true)).await;
+    let (second, frames) = host.show_picture(&id).await;
+    assert_eq!(missed(&frames), Value::Null);
+
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    let (third, frames) = host.show_picture(&id).await;
+    assert_eq!(
+        missed(&frames),
+        json!([&first, &second, &third].map(|id| entry(id, "model_cannot_see")))
+    );
+
+    host.save_model(|model| model["images"] = json!(true)).await;
+    let (fourth, _) = host.show_picture(&id).await;
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    let (fifth, frames) = host.show_picture(&id).await;
+    assert_eq!(
+        missed(&frames),
+        json!([&first, &second, &third, &fourth, &fifth].map(|id| entry(id, "model_cannot_see")))
+    );
+
+    // Once more after a resume, which the page knows by the event that precedes it.
+    let stopped = host
+        .owner("POST", &below("coordinator", &id, "/stop"), json!({}))
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    assert_eq!(host.create(json!({"resume": id})).await, id);
+    host.show_picture(&id).await;
+    let turns = std::cell::Cell::new(0);
+    let frames = host
+        .frames(&id, None, |f| {
+            turns.set(turns.get() + usize::from(f.kind() == Some("turn.end")));
+            turns.get() == 7
+        })
+        .await;
+    assert_eq!(missed(&frames).as_array().map(Vec::len), Some(6));
+    let at = |kind: &str| frames.iter().rposition(|f| f.kind() == Some(kind)).unwrap();
+    assert_eq!(
+        payloads(&frames, "session.bypass").last().unwrap()["by"],
+        "system:resume"
+    );
+    assert!(at("session.bypass") < at("llm.response"));
+    host.personas.close().await;
+}
+
 // Given a persona's conversation
 // When an upload lacks the owner's cookie, CSRF header or Origin
 // Then it is refused as every other owner write, and nothing is stored
@@ -4576,6 +4787,7 @@ impl Host {
     }
 
     /// An upload whose bytes arrive as `body` gives them.
+    #[cfg(unix)]
     async fn stream(&self, path: &str, body: Body) -> Response {
         let request = Request::post(path)
             .header("cookie", &self.cookie)
@@ -5889,10 +6101,20 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 }
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
-/// tools and the engine's four reads and two writes.
-const COORDINATOR_OFFERED: [&str; 14] = [
+/// tools, the engine tools, the display tools and the eight extension tools.
+const COORDINATOR_OFFERED: [&str; 24] = [
     "cards_read",
+    "display",
+    "display_keep",
     "edit",
+    "extension_allow",
+    "extension_look",
+    "extension_propose",
+    "extension_read",
+    "extension_sources",
+    "extension_try",
+    "extension_use",
+    "extension_write",
     "glob",
     "grep",
     "read",
@@ -6336,7 +6558,7 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
     host.personas.close().await;
 }
 
-/// Every permission rule of the shared store, revoked ones included.
+/// Saved rules, including revoked ones, excluding Bosco's defaults for extensions and drawings.
 fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
     withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
         .unwrap()
@@ -6345,6 +6567,10 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
             scope: None,
         })
         .unwrap()
+        .into_iter()
+        .filter(|rule| !rule.action.starts_with("extension_"))
+        .filter(|rule| rule.action != "display*")
+        .collect()
 }
 
 impl Host {
@@ -6358,6 +6584,142 @@ impl Host {
         )
         .await
     }
+}
+
+// Given a permission flow whose judge finds no call requested or read-only
+// When the Coordinator's model looks at what exists, writes a faulty draft, then asks for an
+//   address of the home network and the owner answers Always
+// Then the first two run without a question and the draft's fault is told, the third waits for the
+//   owner, and Always is refused for it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let sources = single_result(
+        &host
+            .turn("coordinator", &id, "call extension_sources {}")
+            .await,
+    );
+    assert!(sources.to_string().contains("not_available"), "{sources}");
+    let draft = json!({"id": "notes", "files": {
+        "extension.toml": "id = \"notes\"\ntitle = \"Notes\"\napi = 1\n[views.page]\nplace = \"bar\"\n",
+        "main.py": "def other():\n    pass\n"
+    }});
+    let written = host
+        .turn("coordinator", &id, &format!("call extension_write {draft}"))
+        .await;
+    let said = single_result(&written).to_string();
+    assert!(said.contains("main.py has no function"), "{said}");
+    let home = json!({"id": "notes", "origin": "http://192.168.1.4"});
+    let frames = host
+        .turn("coordinator", &id, &format!("call extension_allow {home}"))
+        .await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    assert_eq!(asked["tool"], "extension_allow");
+    let response = host.answer(&id, &asked, "allow_always").await;
+    assert_eq!(json_body(response).await["code"], "permission_once_only");
+    host.personas.close().await;
+}
+
+// Given an MCP server with a tool it declares read-only and one it does not, and a file the owner
+//   attached beside one the Coordinator wrote
+// When the Coordinator looks at each, then asks for the second tool with words of its own, then
+//   with Bosco's
+// Then only the read-only tool is called and only the owner's file is read; the question he reads
+//   names the server, the tool and that it may act, and nothing is allowed under other words
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_never_acts_and_a_file_is_the_owners() {
+    let mcp = support::mcp_server_changing(&[support::READS, support::SEARCH], None).await;
+    let model = support::scripted_model_judging(Some(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    }))
+    .await;
+    let base = model.uri();
+    let declared = Some(support::declaration(&mcp));
+    let host = Host::serving(model, &base, &[Persona::Coordinator], declared, None, true).await;
+    // A look reads only what the Coordinator is granted.
+    let editor = host.personas.editor();
+    let coordinator = host
+        .personas
+        .roster()
+        .persona("coordinator")
+        .cloned()
+        .unwrap();
+    let mut edit = editor.view(&coordinator).await.unwrap().as_edit();
+    edit.mcp = vec![assistant::persona_editor::ServerEdit {
+        server: "searxng".into(),
+        whole: Some(false),
+        tools: vec![support::READS.into()],
+    }];
+    editor.save(&coordinator, edit).await.unwrap();
+    drop(editor);
+    let host = host.restart(&[Persona::Coordinator]).await;
+    let id = host.create_for("coordinator").await;
+    let (reads, acts) = (
+        format!("searxng__{}", support::READS),
+        format!("searxng__{}", support::SEARCH),
+    );
+    let look = async |args: Value| {
+        let frames = host
+            .turn("coordinator", &id, &format!("call extension_look {args}"))
+            .await;
+        single_result(&frames).to_string()
+    };
+    let said = look(json!({"tool": reads, "args": {"text": "lamp"}})).await;
+    assert!(said.contains("found"), "{said}");
+    let said = look(json!({"tool": acts, "args": {"text": "lamp"}})).await;
+    assert!(said.contains("may act outside"), "{said}");
+    assert_eq!(support::calls(&mcp).await, [support::READS]);
+
+    let stored = host
+        .upload(
+            &below("coordinator", &id, "/files?name=releve.csv"),
+            b"jour;montant\n".to_vec(),
+        )
+        .await;
+    let path = json_body(stored).await["path"].as_str().unwrap().to_owned();
+    assert!(look(json!({"file": path})).await.contains("jour;montant"));
+    let written = path.replace("releve", "invente");
+    let root = host.personas.workspace(Persona::Coordinator);
+    std::fs::write(root.join(&written), "jour;montant\n").unwrap();
+    let said = look(json!({"file": written})).await;
+    assert!(said.contains("received no file"), "{said}");
+
+    let ask = async |question: &str| {
+        let args = json!({"id": "notes", "tool": acts, "question": question});
+        let frames = host
+            .turn("coordinator", &id, &format!("call extension_allow {args}"))
+            .await;
+        let asked = payloads(&frames, "permission.requested")[0].clone();
+        assert!(asked.to_string().contains(question), "{asked}");
+        let answered = host.answer(&id, &asked, "allow_once").await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        let rest = host
+            .frames(&id, frames.last().unwrap().id, |f| {
+                f.kind() == Some("turn.end")
+                    && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+            })
+            .await;
+        payloads(&rest, "tool.post_call")[0].to_string()
+    };
+    let trial = host.dirs.data_dir.join("extension-drafts/notes/trial.json");
+    let said = ask("Puis-je lire la météo ?").await;
+    assert!(said.contains("nothing is allowed"), "{said}");
+    assert!(!trial.exists());
+    let question = format!(
+        "L’outil « {} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.",
+        support::SEARCH
+    );
+    let said = ask(&question).await;
+    assert!(said.contains("He agreed"), "{said}");
+    let kept: Value = serde_json::from_slice(&std::fs::read(&trial).unwrap()).unwrap();
+    assert_eq!(kept["acts"][&acts].as_str().unwrap().len(), 64);
+    host.personas.close().await;
 }
 
 // Given a permission flow whose judge finds no call requested or read-only
@@ -6743,7 +7105,7 @@ async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_righ
     )
     .await;
     assert_eq!(card["state"], "pending", "{card}");
-    assert_eq!(card["change"]["target_kind"], "extension", "{card}");
+    assert_eq!(card["change"]["target_kind"], "source", "{card}");
     assert_eq!(card["change"]["target_id"], "source.prices", "{card}");
     assert_eq!(
         card["change"]["rights_delta"],
@@ -6798,7 +7160,7 @@ async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tas
         card["change"]["sentence"]
             .as_str()
             .unwrap()
-            .contains("vous crée une tâche"),
+            .contains("vous crée la tâche"),
         "{card}"
     );
     let answered = host
@@ -9513,9 +9875,17 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
     );
 
     let listed = host.rights().await;
-    let rules = listed["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 1, "{listed}");
-    let rule = &rules[0];
+    // Beside the host's own rules for the extension tools, which he sees and withdraws there too.
+    let rules: Vec<&Value> = listed["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .collect();
+    // Newest first; the last one is Bosco's own, for its drawings.
+    assert_eq!(rules.len(), 2, "{listed}");
+    assert_eq!(rules[1]["action"], "display*");
+    let rule = rules[0];
     assert_eq!(rule["action"], "write");
     assert!(
         rule["pattern"].as_str().unwrap().contains("note.md"),
@@ -9551,7 +9921,15 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         host.withdraw_rule(rule).await.status(),
         StatusCode::NOT_FOUND
     );
-    assert_eq!(host.rights().await["rules"], json!([]));
+    let left = host.rights().await;
+    let left: Vec<&Value> = left["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["action"], "display*");
     let again = host.turn("coordinator", &id, &said).await;
     assert_eq!(
         payloads(&again, "permission.requested").len(),
@@ -9701,7 +10079,7 @@ async fn a_withdrawn_native_right_comes_back_only_by_a_card_that_names_it() {
         card["change"]["sentence"]
             .as_str()
             .unwrap()
-            .contains("appelle l’outil natif read"),
+            .contains("lit avec l’outil read"),
         "{card}"
     );
     assert_eq!(host.activate(&workflow).await, Vec::<String>::new());

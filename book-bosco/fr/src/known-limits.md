@@ -1,6 +1,6 @@
 # Limites connues
 
-Ce qui peut surprendre dans la version 0.12.1, et quoi faire à la place.
+Ce qui peut surprendre dans la version 0.13.0, et quoi faire à la place.
 
 ## Workflows
 
@@ -25,10 +25,24 @@ Ce qui peut surprendre dans la version 0.12.1, et quoi faire à la place.
 **Une étape de décision demande un modèle spécial.** Sans modèle de type « Décision » dans « Rôles », la proposition est refusée.\
 → Demandez au Coordinateur une condition simple, ou une étape confiée au persona.
 
+## Extensions
+
+**Une extension ne surveille rien au fil de l’eau.** Elle ne part seule qu’aux heures de ses rendez-vous, et aucun workflow ni autre persona ne peut s’en servir.\
+→ Pour réagir à un événement, demandez un workflow.
+
+**Une extension ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte.**\
+→ Accordez au Coordinateur un outil MCP en lecture seule qui le lit, puis demandez une extension qui s’en sert, ou donnez le CSV du même relevé.
+
 ## Personas
 
 **Les personas ont peu de droits au départ.** Ils ne lisent pas le web et ne lisent pas les PDF. Le Coordinateur ne sait ni ajouter un modèle, ni préparer un persona, ni poser un rappel, même si certains écrans le laissent croire.\
 → [Cochez les droits utiles](personas.md#donner-un-droit). Pour un PDF, joignez son texte.
+
+**Bosco n’additionne pas à votre place.** Il recopie les chiffres d’une lecture ; un total que le modèle calcule est marqué « Donné par le modèle, non vérifié par Bosco » et disparaît d’une réponse recalculée.\
+→ Demandez un outil ou un workflow qui donne déjà les totaux.
+
+**L’heure d’une réponse redemandée ne se change pas.**\
+→ Retirez-la, puis gardez de nouveau la réponse depuis sa conversation.
 
 ## Rappels et Telegram
 

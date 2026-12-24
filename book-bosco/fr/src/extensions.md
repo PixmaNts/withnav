@@ -1,0 +1,133 @@
+# Ajouter une page à vous : les extensions
+
+Une extension ajoute à Bosco une page, une carte sur Aujourd’hui, ou les deux : un budget tiré de vos relevés, une liste de plantes, un suivi. Vous la décrivez avec vos mots, le Coordinateur l’écrit et l’essaie, vous l’approuvez.
+
+## Demander
+
+1. Ouvrez une conversation avec le Coordinateur.
+2. Dites ce que vous voulez voir et avec quoi. Joignez un vrai fichier s’il en faut un :
+
+   > Je voudrais une page budget. Chaque mois je te donne le relevé de mon compte, et je vois mes dépenses par catégorie. Voici novembre.
+
+3. Répondez à ses questions, s’il en a.
+
+Il regarde vos fichiers et les sites utiles, écrit l’extension, puis l’essaie. Cela peut prendre quelques minutes. **Rien n’est en service pendant ce temps.**
+
+Avant votre accord, il doit vous demander, à chaque fois :
+
+- pour joindre un appareil de votre réseau ;
+- pour présenter un de vos secrets ;
+- pour mettre dans l’extension un outil MCP qui peut agir. La question nomme le serveur, l’outil et l’extension. Aucun essai ne s’en sert.
+
+Un essai qui contient vos données ne joint que ce que vous avez déjà approuvé. Une adresse nouvelle est essayée à part, sur une page vide. Dès qu’un bouton essayé a lu quelque chose de privé (avec un de vos secrets, par un outil MCP ou sur une machine), l’essai compte comme contenant vos données, jusqu’à ce qu’il reparte de zéro.
+
+## Lire la carte et approuver
+
+La carte s’affiche sur Aujourd’hui et sur Telegram. Si vos données pourraient sortir de chez vous, elle le dit en premier. Elle montre ensuite :
+
+- ce que vous verrez, calculé avec vos vraies données. Si une adresse n’est pas encore approuvée, une seconde page la montre, sans vos données ;
+- un chiffre à comparer avec ce que vous savez déjà, comme le total de votre banque. Le Coordinateur choisit la ligne, Bosco vérifie que la page l’affiche à ce montant exact ;
+- ce que l’extension peut faire, en phrases écrites par Bosco. Tout le reste lui est refusé.
+
+**Comparez le chiffre avant d’approuver.** S’il est faux, dites-le au Coordinateur : une nouvelle carte remplace la première.
+
+Trois réponses sont possibles la première fois :
+
+- « Approuver, avec les données déjà lues » : vous ne redonnez pas vos fichiers. La carte vous prévient si le Coordinateur a saisi lui-même une partie de ces données ;
+- « Approuver, sans les données déjà lues » : la page commence sans rien de ce que les essais ont lu ;
+- « Refuser » : rien ne change.
+
+Un programme peut apporter lui-même des lignes de départ, comme une liste de catégories. La carte dit alors combien, table par table.
+
+La carte attend sept jours. Sur Telegram, quand elle est trop longue pour un message, vous pouvez seulement refuser : approuvez-la sur la page.
+
+## S’en servir
+
+La page est parmi vos applications, à gauche, ou sous l’onglet « Apps » sur un téléphone.
+
+- **Touchez** un mois, une barre ou une ligne en couleur pour en voir le détail. « Retour » ramène à la page.
+- **Déposez** un fichier n’importe où sur la page si elle en lit. Seul un fichier que vous donnez vous-même est lu comme un fichier. Le même fichier donné deux fois ne doit pas compter double : c’est au Coordinateur d’y veiller, et la carte montre ses essais.
+- **Cliquez** sur un bouton : si une information manque, Bosco vous la demande. « Ajouter à mes tâches » vous montre le titre et l’échéance avant de créer la tâche.
+
+Si l’extension a changé depuis que vous avez ouvert la page, le bouton ne fait rien et Bosco affiche « La page a changé ».
+
+Bosco ne garde pas le fichier déposé sur la page. Il garde ce que l’extension en range dans ses données, et les réponses de ses boutons : les unes et les autres peuvent reprendre du texte du fichier.
+
+Vous pouvez aussi donner le fichier au Coordinateur, ou lui poser une question : il ouvre l’extension pour répondre.
+
+## Vos applications
+
+Vos pages sont rassemblées dans une colonne à gauche, que le bouton en haut de la colonne replie à ses icônes. Le bouton du thème peut les mettre plutôt dans une seconde barre en haut.
+
+« Organiser » crée des dossiers, les renomme, les vide ou les supprime, range une page dans un dossier ou l’en sort, et change l’ordre : en glissant les lignes, ou avec leurs boutons. Supprimer un dossier ne supprime aucune page. Chaque page et chaque dossier a son icône et sa couleur : votre choix l’emporte sur celui de l’extension, même après une nouvelle version ; « D’origine » le retire.
+
+Bosco garde ce classement : le même sur votre ordinateur et sur votre téléphone, et dans les sauvegardes. Si deux appareils le changent en même temps, le second en est averti et recommence sur l’état à jour. Une page retirée ne laisse pas de trou ; si elle revient, elle retrouve sa place.
+
+Une pastille compte ce que la page appelle nouveau depuis votre dernière visite, et un dossier additionne les siennes, jusqu’à « 99+ ». Une page qui ne dit rien de nouveau n’en a pas. La lire n’appelle aucun modèle. Elle est à part de ce qui vous attend sur Aujourd’hui.
+
+## La changer
+
+Sur la page d’une extension, « Modifier avec le Coordinateur » ouvre une conversation à côté quand l’écran est assez large, en plein écran sinon (sur un téléphone), qui nomme l’extension au-dessus de votre message. Vous pouvez retirer cette mention ; rien n’est envoyé avant que vous écriviez.
+
+Dites au Coordinateur ce qui ne va pas : « mets les restaurants à part ». Une carte montre la différence, et les droits en plus s’il y en a.
+
+Si l’installation de la nouvelle version touche à vos données, la carte le dit table par table : les lignes retirées d’abord, avec les premières d’entre elles, puis les lignes modifiées et ajoutées. **Lisez les lignes retirées avant d’approuver.** Ce bilan concerne l’installation, pas les actions de l’extension par la suite. Rien n’est touché avant votre réponse, et une copie des données d’avant est gardée.
+
+Si vos données ont changé depuis la carte et qu’elle n’est plus exacte, Bosco refuse l’approbation et ne fait rien. Demandez une nouvelle carte.
+
+## Revenir, retirer, réparer
+
+En bas de sa page, ouvrez « Gérer cette extension ».
+
+- **Y revenir** prépare une carte pour une version d’avant. Si cette version ne connaît pas la forme actuelle des données, la carte dit ce que vous perdriez de vue. Les données d’aujourd’hui sont mises de côté, pas effacées.
+- **Retirer cette extension** prépare une carte qui vous demande si les données sont gardées de côté ou effacées, et dit dans quel dossier elles vont.
+- **Ses données** se téléchargent en SQLite, ou table par table en CSV.
+
+Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. Le reste de Bosco continue. Cliquez sur « Regarder de nouveau » une fois la cause réparée, ou demandez au Coordinateur.
+
+## Un PDF ou un autre fichier
+
+Bosco ne lit aucun format. Une extension peut lire un PDF ou un tableur, de 10 Mo au plus, en le confiant à un outil d’un serveur MCP qui le lit, déclaré en lecture seule et accordé au Coordinateur. La carte le dit : « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Avant la carte, le Coordinateur vous demande, pour ses essais, si vos fichiers et les données que l’extension garde peuvent être confiés à cet outil. Le Coordinateur peut se servir pour cela de tous les fichiers que vous lui avez donnés, quelle que soit la conversation. Sans un tel outil, Bosco refuse le fichier et dit qu’il en faut un.
+
+## Les rendez-vous : ce qui part tout seul
+
+Une extension peut collecter quelque chose à une heure donnée, chaque jour, chaque semaine ou toutes les quelques heures, à votre heure : une veille du matin, un bilan de la semaine. Demandez-le au Coordinateur avec vos mots.
+
+La carte dit alors, en phrases écrites par Bosco, quand elle part, si un modèle lit ce qu’elle a collecté, lequel, et au plus combien d’appels par jour. Ce modèle n’a aucun outil. Un outil qui agit n’est jamais utilisé par un rendez-vous. Une nouvelle version qui en ajoute ou en change un le montre comme un droit en plus. Le Coordinateur peut le lancer une fois pendant qu’il l’écrit ; la carte dit ce qu’il en est sorti.
+
+Sur la page de l’extension, **Rendez-vous** montre pour chacun son dernier passage, le prochain et ce qui n’a pas marché :
+
+- « Lancer maintenant » le lance tout de suite. Pendant qu’il tourne, la page montre ce qui est déjà enregistré : ce qui vient d’être collecté apparaît sans attendre le modèle ;
+- « Mettre en pause » et « Reprendre ». Rien de ce qui a été manqué pendant la pause n’est rattrapé.
+
+S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. Si Bosco dormait, un seul passage rattrape, pas un par jour manqué. Si le modèle ne répond pas ou si une source se tait, la page le dit, et ce qui a été collecté est proposé de nouveau au modèle au passage prévu suivant, même sans rien de neuf, dans la limite du jour. Quatorze collectes au plus attendent ; au-delà, la plus ancienne part et la page le dit.
+
+Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois par jour au plus ; la carte dit combien d’essais et d’appels ont été faits. La carte et la page nomment le modèle qui lit et son fournisseur, tels qu’ils sont réglés aujourd’hui : changer le modèle d’un persona ne demande pas de nouvelle carte. Si une nouvelle version change le programme qu’un rendez-vous lance, la carte le dit. Une pause vaut aussi pour un passage qu’un arrêt a laissé en route ; seul « Lancer maintenant » passe outre.
+
+## Ce qu’elle ne fait pas encore
+
+- Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.
+- Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
+- Elle n’apporte ni persona, ni page écrite en HTML.
+- Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessus).
+- Une fois l’extension retirée, Bosco ne sait ni montrer ni remettre en service les données gardées de côté. Téléchargez-les avant, dans « Ses données ».
+
+## Écrire la vôtre
+
+Une extension est un dossier : `extension.toml`, `main.py`, `schema.sql` si elle garde des données, et des essais dans `tests/`. Le guide que suit le Coordinateur, avec un exemple entier, est dans la configuration de Bosco : `personas/coordinator/.agents/skills/extension-authoring/SKILL.md`.
+
+Vérifiez votre dossier :
+
+```sh
+bosco ext check ~/jardin
+```
+
+Puis proposez-le au Bosco qui tourne. La même carte vous attend :
+
+```sh
+bosco ext propose ~/jardin --sentence "Suit mes plantes."
+```
+
+Ajoutez `--home` et le dossier de Bosco après `bosco` si vous l’avez installé ailleurs que par défaut.
+
+Suite : [suivre les tâches](tasks.md).

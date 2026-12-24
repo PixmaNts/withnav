@@ -1,5 +1,5 @@
 //! Provider-safe definitions and the bounded, cancellable tool-call boundary.
-use super::Server;
+use super::{Server, config::ServerConfig};
 use crate::{
     error::ToolError,
     tools::{DEFAULT_MAX_OUTPUT_BYTES, Tool, ToolContext, ToolErrorObj, ToolResult, ToolStatus},
@@ -22,6 +22,42 @@ pub struct McpTool {
     pub(super) ui_resource_uri: Option<String>,
     pub(super) ui_url: Option<String>,
     pub(super) kind: Kind,
+    pub(crate) declared: Declared,
+}
+
+/// What the server says of a tool beyond what the model is given: nothing here is sent to it, and
+/// no permission is decided from it. A host that would call a tool again by itself reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Declared {
+    /// The server says the tool changes nothing (`readOnlyHint: true`). Its word, not a proof;
+    /// without the hint a tool counts as one that may act, as the protocol has it.
+    pub(crate) read_only: bool,
+    /// SHA-256 of the whole declaration as received, with the id of its server and how it is
+    /// configured: command or address, environment and headers. Another one means the tool may be
+    /// another.
+    pub(crate) digest: String,
+}
+
+impl Declared {
+    fn of(id: &str, server: &ServerConfig, definition: &Value) -> Self {
+        let mut said = vec![
+            json!(id),
+            json!(server.command),
+            json!(server.url),
+            definition.clone(),
+        ];
+        // The environment and the headers choose the account a server reads: without them an
+        // approval given for one account served another (2026-12-23). They are digested as
+        // written, so a secret held by reference gives its name and never its value. A server
+        // that declares neither keeps the digest it had.
+        if !server.env.is_empty() || !server.headers.is_empty() {
+            said.extend([json!(server.env), json!(server.headers)]);
+        }
+        Self {
+            read_only: definition["annotations"]["readOnlyHint"] == Value::Bool(true),
+            digest: hex::encode(Sha256::digest(Value::Array(said).to_string())),
+        }
+    }
 }
 
 /// What a registry tool of a server does: call one of the server's own tools, or reach its
@@ -875,6 +911,7 @@ impl McpTool {
             .map_err(|e| format!("{original}: {e}"))?;
         let parameters = super::redaction::redact_value(&parameters, &secrets);
         let wire = wire_name(&server.id, &original);
+        let declared = Declared::of(&server.id, &server.config, &raw_def);
         let description =
             super::redaction::redact(definition.description.as_deref().unwrap_or(""), &secrets);
         let schema = json!({"description": format!("[mcp:{}] {description}", server.id), "parameters": parameters});
@@ -886,6 +923,7 @@ impl McpTool {
             ui_resource_uri,
             ui_url,
             kind: Kind::Call,
+            declared,
         })
     }
 
@@ -907,6 +945,7 @@ impl McpTool {
             ui_resource_uri: None,
             ui_url: None,
             kind,
+            declared: Declared::default(),
         }
     }
 
@@ -1038,10 +1077,39 @@ pub enum UnknownOutcome {
 }
 
 impl McpTool {
+    /// The server that offers this tool, the tool's own name there and what it says of itself;
+    /// `None` for the two resource tools WithNav adds.
+    pub fn described(&self) -> Option<(&str, &str, &Value)> {
+        (self.kind == Kind::Call).then(|| {
+            (
+                self.server.id.as_str(),
+                self.original.as_str(),
+                &self.schema,
+            )
+        })
+    }
+
+    /// Whether its server declares that this tool changes nothing, and the digest of that server
+    /// and of the whole declaration: a host that calls it by itself compares both.
+    pub fn declared(&self) -> (bool, &str) {
+        (self.declared.read_only, &self.declared.digest)
+    }
+
+    /// Whether its server is a command the host starts itself: only such a server can read a
+    /// path of this machine.
+    pub fn runs_locally(&self) -> bool {
+        !self.server.config.command.is_empty() && self.server.config.url.is_empty()
+    }
+
+    /// The provider-facing name of this tool.
+    pub fn wire(&self) -> &str {
+        self.name()
+    }
+
     /// Calls this server tool once with `arguments`, outside any conversation, under the
     /// server's call timeout and `cancel`: the same request, deadline and cancellation a
     /// session's call sends. Deciding whether the call may run is the caller's.
-    pub(crate) async fn call_direct(
+    pub async fn call_direct(
         &self,
         arguments: serde_json::Map<String, Value>,
         cancel: &CancellationToken,
@@ -2359,5 +2427,97 @@ mod tests {
         assert_eq!(outcome, DirectOutcome::Unknown(UnknownOutcome::Timeout));
         cancel.cancel();
         http.shutdown().await;
+    }
+
+    // Given declarations of one tool that differ by their hint, their text or their schema
+    // When each is read
+    // Then only `readOnlyHint: true` counts as read-only, and any difference changes the digest
+    #[test]
+    fn a_tool_is_read_only_only_when_its_server_says_so() {
+        let server = |command: &str| {
+            serde_json::from_value::<ServerConfig>(json!({"command": [command]})).unwrap()
+        };
+        let (server, other) = (server("budget"), server("other"));
+        let declared = |hint: Value, description: &str, kind: &str| {
+            Declared::of(
+                "budget",
+                &server,
+                &json!({"name": "totals", "description": description, "annotations": hint,
+                "inputSchema": {"type": "object", "properties": {"months": {"type": kind}}}}),
+            )
+        };
+        let reads = declared(json!({"readOnlyHint": true}), "Totals.", "integer");
+        assert!(reads.read_only);
+        assert_eq!(reads.digest.len(), 64);
+        assert_eq!(
+            reads,
+            declared(json!({"readOnlyHint": true}), "Totals.", "integer")
+        );
+        for silent in [
+            json!(null),
+            json!({}),
+            json!({"readOnlyHint": false}),
+            json!({"readOnlyHint": "true"}),
+            json!({"idempotentHint": true}),
+        ] {
+            assert!(
+                !declared(silent.clone(), "Totals.", "integer").read_only,
+                "{silent}"
+            );
+        }
+        for other in [
+            declared(
+                json!({"readOnlyHint": true, "openWorldHint": true}),
+                "Totals.",
+                "integer",
+            ),
+            declared(json!({"readOnlyHint": true}), "Totals and mail.", "integer"),
+            declared(json!({"readOnlyHint": true}), "Totals.", "string"),
+        ] {
+            assert_ne!(other.digest, reads.digest);
+        }
+        let plain = json!({"name": "totals"});
+        let of = |id, server| Declared::of(id, server, &plain).digest;
+        assert_ne!(of("budget", &server), of("budget", &other));
+        assert_ne!(of("budget", &server), of("bank", &server));
+    }
+
+    // Given one server whose environment or headers are written otherwise: another account, another
+    //   reference, one entry more
+    // When a tool of each is read
+    // Then every one has its own digest, and the value a reference stands for changes nothing
+    #[test]
+    fn a_server_pointed_elsewhere_by_its_environment_or_headers_is_another_one() {
+        let of = |declaration: Value| {
+            let server = serde_json::from_value::<ServerConfig>(declaration).unwrap();
+            Declared::of("bank", &server, &json!({"name": "totals"})).digest
+        };
+        let stdio = |env: Value| of(json!({"command": ["bank"], "env": env}));
+        let http = |headers: Value| {
+            of(json!({"type": "http", "url": "https://bank.invalid/mcp", "headers": headers}))
+        };
+        let digests = [
+            stdio(json!({})),
+            stdio(json!({"ACCOUNT": "mine"})),
+            stdio(json!({"ACCOUNT": "other"})),
+            stdio(json!({"OTHER": "mine"})),
+            stdio(json!({"ACCOUNT": "{env:MINE}"})),
+            stdio(json!({"ACCOUNT": "{env:PATH}"})),
+            http(json!({})),
+            http(json!({"X-Account": "mine"})),
+            http(json!({"X-Account": "other"})),
+            http(json!({"Authorization": "Bearer {env:MINE}"})),
+            http(json!({"Authorization": "Bearer {env:PATH}"})),
+        ];
+        let distinct: std::collections::BTreeSet<&String> = digests.iter().collect();
+        assert_eq!(distinct.len(), digests.len(), "{digests:?}");
+        // `PATH` is set here: its value is not part of what is digested, its name is.
+        assert_eq!(
+            digests[5],
+            hex::encode(Sha256::digest(
+                json!(["bank", ["bank"], "", {"name": "totals"}, {"ACCOUNT": "{env:PATH}"}, {}])
+                    .to_string()
+            ))
+        );
     }
 }

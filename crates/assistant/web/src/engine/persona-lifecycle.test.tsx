@@ -280,6 +280,17 @@ describe("Supprimer un persona", () => {
 })
 
 describe("Restaurer un persona fourni", () => {
+  it("offers each built-in persona that was never added, without calling it deleted or restored", async () => {
+    host({ personas: [{ id: "coordinator" }], changes: ["budget", "ops", "shopper"].map((persona) => ({ persona, builtin: true, state: "available" })) })
+    await open("personas")
+    const offered = await screen.findByRole("group", { name: "Ajouter un persona fourni : Budget, Ops, Shopper" })
+    expect(screen.queryByRole("region", { name: "Changements en attente" })).toBeNull()
+    expect(offered.textContent).not.toMatch(/supprim|rétabli|restaur/i)
+    expect(offered.textContent).toContain("Raisonne sur les chiffres que vous lui donnez.")
+    await click(within(offered).getByRole("button", { name: "Ajouter Budget" }))
+    expect(calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/v1/personas/budget/restore"])
+  })
+
   it("offers to restore a deleted built-in one, and tells a deletion that failed", async () => {
     host({ personas: [{ id: "coordinator" }], changes: [{ persona: "shopper", builtin: true, state: "deleted" }, { persona: "ops", builtin: true, state: "failed", error: "/x: Permission denied" }] })
     await open("#personas/coordinator")

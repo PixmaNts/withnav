@@ -176,6 +176,13 @@ fn personas(host: &Arc<HostCore>) -> Value {
     json!({"personas": list})
 }
 
+/// The model a turn of `persona` runs with now, as the owner named it.
+pub(crate) fn model_of(host: &Arc<HostCore>, persona: &Persona) -> Option<String> {
+    let live = host.live.current();
+    let definition = live.definition(persona)?;
+    editor(host).model_view(persona, definition).effective
+}
+
 async fn models(host: &Arc<HostCore>, session: SessionId) -> Value {
     let editor = editor(host);
     let live = host.live.current();

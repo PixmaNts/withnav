@@ -743,7 +743,11 @@ async fn discovery_and_a_connection_test_report_without_storing() {
     assert!(!discovery.models[1].declared);
     assert!(discovery.models[0].effort_tiers.is_empty());
     assert_eq!(discovery.models[0].prefix, "combo");
+    // A proxy may send one alias to several models: its size is a claim the owner confirms, never
+    // the connection's word. Dropped in silence, the first run said the size was not given.
     assert_eq!(discovery.models[0].context_window, None);
+    assert_eq!(discovery.models[0].proxy_context_window, Some(1_000_000));
+    assert_eq!(discovery.models[1].proxy_context_window, None);
 
     let tested = engine.test_connection("omniroute").await.unwrap();
     assert!(tested.ok);

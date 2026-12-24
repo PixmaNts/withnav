@@ -38,9 +38,12 @@ const overflow = (page) => page.evaluate(() => {
   return wide
 })
 
+/** An open conversation keeps its stream: there the network is never idle. */
+const painted = (page) => page.evaluate(() => document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))))
+
 async function settled(page) {
   await page.waitForLoadState("networkidle")
-  await page.evaluate(() => document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))))
+  await painted(page)
 }
 
 async function firstStart(page, errors) {
@@ -99,6 +102,57 @@ async function mainScreens(page, errors) {
   await page.goto(`${url}/#workflows`)
   await page.getByText("demo-releve-matin").first().waitFor()
   check("Workflows shows a seeded workflow", true)
+}
+
+/**
+ * The answer stands in a slot of the thread's shadow root and its box in the browser's top layer: neither exists in the
+ * page's own tests, and a box nobody could see passed them all on 2026-12-23.
+ */
+async function keptAnswer(page, errors) {
+  await page.goto(link)
+  await page.locator("[data-section=shell]").waitFor()
+  await page.goto(`${url}/#conversation/coordinator/${input.conversation}`)
+  const answer = page.getByRole("article", { name: "Réponse dessinée : Mes tâches" })
+  await answer.waitFor()
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 800 })
+    await painted(page)
+    await answer.scrollIntoViewIfNeeded()
+    const wide = await overflow(page)
+    const seen = await answer.getByText("Acheter du pain").isVisible()
+    await page.getByRole("button", { name: "Garde ça" }).click()
+    const box = page.locator("[data-section=keep-sheet]")
+    await box.getByRole("radio", { name: "Recalculée" }).waitFor()
+    await painted(page)
+    await page.screenshot({ path: `${shots}/keep-${width}.png` })
+    const sheet = await box.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)
+    check(`the answer and the box to keep it show at ${width} px`, seen && sheet && wide.length === 0, wide.join(", "))
+    await box.getByRole("button", { name: "Fermer" }).click()
+    await box.waitFor({ state: "hidden" })
+  }
+  await page.getByRole("button", { name: "Garde ça" }).click()
+  await page.getByRole("radio", { name: "Recalculée" }).check()
+  await page.getByLabel("Nom", { exact: true }).fill("Mes tâches du jour")
+  await press(page, "Garder")
+  await page.locator("[data-section=keep-sheet]").waitFor({ state: "hidden" })
+  await page.goto(`${url}/#aujourdhui`)
+  const kept = page.getByRole("article", { name: "Mes tâches du jour" })
+  await kept.waitFor()
+  const before = await kept.innerText()
+  check("kept, it shows what was read, without the model's sentence", before.includes("Acheter du pain") && !before.includes("rien ne presse"), before)
+  await kept.getByRole("button", { name: "Actualiser Mes tâches du jour" }).click()
+  await kept.getByText("Rendre les livres").waitFor()
+  check("« Actualiser » reads what changed since", true)
+  await kept.getByRole("button", { name: "Donner une page à Mes tâches du jour" }).click()
+  await page.locator("[data-section=apps-column] a").click()
+  await page.getByRole("heading", { level: 1, name: "Mes tâches du jour" }).waitFor()
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.getByRole("link", { name: "Apps" }).click()
+  await page.locator("[data-section=apps-grid] a").first().waitFor()
+  const grid = await page.locator("[data-section=apps-grid] a").allInnerTexts()
+  const gear = await page.getByRole("link", { name: "Administration", exact: true }).isVisible()
+  check("on a phone its page is under « Apps » and Administration in the header", grid.join() === "Mes tâches du jour" && gear, `${grid} ${gear}`)
+  check("the page logs no console error", errors.length === 0, errors.join(" | "))
 }
 
 const contextOptions = () => ({
@@ -411,7 +465,7 @@ async function main() {
     page.setDefaultTimeout(20_000)
     const errors = listen(page)
     try {
-      await { pictures, firstStart, mainScreens, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
+      await { pictures, firstStart, mainScreens, keptAnswer, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
     } catch (error) {
       await page.screenshot({ path: `${shots}/failure.png` }).catch(() => {})
       check("the page answers the journey", false, `${error.message} | ${errors.join(" | ")}`)

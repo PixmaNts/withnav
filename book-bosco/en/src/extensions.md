@@ -1,0 +1,133 @@
+# Add a page of your own: extensions
+
+An extension adds a page to Bosco, a card on Aujourd’hui (Today), or both: a budget from your statements, a list of plants, a follow-up. You describe it in your own words, the Coordinateur (Coordinator) writes and tries it, you approve it.
+
+## Ask
+
+1. Open a conversation with the Coordinateur.
+2. Say what you want to see and from what. Attach a real file if one is needed:
+
+   > I would like a budget page. Every month I give you my account statement, and I see my spending by category. Here is November.
+
+3. Answer its questions, if it has any.
+
+It looks at your files and at the useful sites, writes the extension, then tries it. This may take a few minutes. **Nothing is in service during that time.**
+
+Before you approve, it has to ask you, each time:
+
+- to reach a device of your network;
+- to present one of your secrets;
+- to put into the extension an MCP tool that may act. The question names the server, the tool and the extension. No trial uses it.
+
+A trial that holds your data reaches only what you already approved. A new address is tried apart, on an empty page. As soon as a tried button read something private (with one of your secrets, through an MCP tool or on a machine), the trial counts as holding your data, until it is begun again.
+
+## Read the card and approve
+
+The card shows on Aujourd’hui and on Telegram. If your data could leave your home, it says so first. Then it holds:
+
+- what you will see, computed from your real data. If an address is not approved yet, a second page shows it, without your data;
+- a figure to compare with what you already know, such as your bank’s own total. The Coordinateur chooses the line, Bosco checks that the page shows it with exactly this amount;
+- what the extension may do, in sentences written by Bosco. Everything else is refused to it.
+
+**Compare the figure before you approve.** If it is wrong, tell the Coordinateur: a new card replaces the first.
+
+Three answers are possible the first time:
+
+- « Approuver, avec les données déjà lues » (approve, with the data already read): you need not give your files again. The card warns you when the Coordinateur typed a part of this data itself;
+- « Approuver, sans les données déjà lues » (approve, without the data already read): the page starts without anything the trials read;
+- « Refuser » (refuse): nothing changes.
+
+A program may bring starting rows of its own, such as a list of categories. The card then says how many, table by table.
+
+The card waits for seven days. On Telegram, when it is too long for one message, you can only refuse: approve it on the page.
+
+## Use it
+
+The page is among your applications, on the left, or under the « Apps » tab on a phone.
+
+- **Touch** a month, a bar or a coloured line to see its detail. « Retour » (Back) returns to the page.
+- **Drop** a file anywhere on the page if it reads any. Only a file you give yourself is read as a file. The same file given twice must not count double: the Coordinateur sees to it, and the card shows its tests.
+- **Click** a button: if something is missing, Bosco asks you for it. « Ajouter à mes tâches » (add to my tasks) shows you the title and the due date before it creates the task.
+
+If the extension changed since you opened the page, the button does nothing and Bosco shows « La page a changé » (the page has changed).
+
+Bosco does not keep the file dropped on the page. It keeps what the extension puts in its data from it, and what its buttons answered: both may hold text of the file.
+
+You may also give the file to the Coordinateur, or ask it a question: it opens the extension to answer.
+
+## Your applications
+
+Your pages are gathered in a column on the left, which the button at its top folds to its icons. The theme button can put them in a second bar at the top instead.
+
+« Organiser » (organise) makes folders, renames, empties or deletes them, moves a page into or out of one, and changes the order: by dragging the lines, or with their buttons. Deleting a folder deletes no page. Each page and folder has an icon and a colour: your choice wins over the extension’s, even after a new version; « D’origine » (original) takes it back.
+
+Bosco keeps this arrangement: the same on your computer and on your phone, and in the backups. If two devices change it at once, the second is told and starts again from the present state. A removed page leaves no hole; if it comes back, it finds its place.
+
+A badge counts what the page calls new since your last visit, and a folder adds up its pages, up to « 99+ ». A page that names nothing new has none. Reading it calls no model. It is apart from what waits for you on Aujourd’hui.
+
+## Change it
+
+On the page of an extension, « Modifier avec le Coordinateur » (change with the Coordinator) opens a conversation, on the side when the screen is wide enough, full screen otherwise (on a phone), which names the extension above your message. You can remove that line; nothing is sent before you write.
+
+Tell the Coordinateur what is wrong: “put restaurants apart”. A card shows the difference, and the added rights if there are any.
+
+If installing the new version touches your data, the card says so table by table: the removed rows first, with the first few of them, then the changed and added rows. **Read the removed rows before you approve.** This describes the installation, not what the extension may do later. Nothing is touched before you answer, and a copy of the data as it was is kept.
+
+If your data changed since the card and it is no longer exact, Bosco refuses the approval and does nothing. Ask for a new card.
+
+## Go back, remove, repair
+
+At the bottom of its page, open « Gérer cette extension » (Manage this extension).
+
+- **Y revenir** (go back to it) prepares a card for an earlier version. If that version does not know the present form of the data, the card says what you would lose sight of. Today’s data is set aside, not erased.
+- **Retirer cette extension** (remove this extension) prepares a card that asks whether the data is set aside or erased, and says which folder it goes to.
+- **Ses données** (its data) downloads as SQLite, or table by table as CSV.
+
+An extension that no longer works is suspended, and Aujourd’hui says why. The rest of Bosco goes on. Click « Regarder de nouveau » (look again) once the cause is repaired, or ask the Coordinateur.
+
+## Rendez-vous: what runs by itself
+
+An extension may collect something at an hour, each day, each week or every few hours, in your time zone: a morning digest, a weekly summary. You ask the Coordinateur in your own words.
+
+The card then says, in Bosco’s sentences, when it runs, whether a model reads what it collected, which one, and at most how many calls a day. That model has no tool. A tool that acts is never used by a rendez-vous. A new version that adds or changes one shows it as an added right. The Coordinateur may run it once while writing it; the card says what came of it.
+
+On the extension’s page, **Rendez-vous** shows for each one its last run, its next one and what went wrong:
+
+- « Lancer maintenant » (start now) runs it at once. While it runs, the page shows what is already saved: what was just collected appears without waiting for the model;
+- « Mettre en pause » (pause) and « Reprendre » (resume). Nothing missed during a pause is run.
+
+If there is nothing new and nothing waiting, no model is called. If Bosco was asleep, one run catches up, not one per missed day. If the model does not answer, or a source is silent, the page says so, and what was collected is offered to the model again at the next scheduled run, even if nothing new came, within the day’s limit. At most fourteen collections wait; past that, the oldest goes and the page says so.
+
+While it is writing the extension, the trials ask a model at most ten times a day; the card says how many trials and requests were made. The card and the page name the model that reads and its provider, as set today: changing a persona’s model asks for no new card. If a new version changes the program a rendez-vous runs, the card says so. A pause also holds for a run a stop left unfinished; only « Lancer maintenant » passes it.
+
+## A PDF or another file
+
+Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 MB, by handing it to a tool of an MCP server that reads it, declared read-only and granted to the Coordinator. The card says so, in French: « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Before the card, the Coordinator asks whether, for his trials, your files and the data the extension keeps may be handed to that tool. He can use for this every file you have given him, whatever the conversation. Without such a tool, Bosco refuses the file and says that one is needed.
+
+## What it does not do yet
+
+- It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when you press one of its buttons.
+- It watches nothing as it changes: it starts no workflow, and neither a workflow nor another persona can use it.
+- It brings no persona and no page written in HTML.
+- It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).
+- Once the extension is removed, Bosco can neither show nor bring back the data set aside. Download it first, under « Ses données » (its data).
+
+## Write your own
+
+An extension is a folder: `extension.toml`, `main.py`, `schema.sql` if it keeps data, and tests in `tests/`. The guide the Coordinateur follows, with a whole example, is in Bosco’s configuration: `personas/coordinator/.agents/skills/extension-authoring/SKILL.md`.
+
+Check your folder:
+
+```sh
+bosco ext check ~/jardin
+```
+
+Then propose it to the running Bosco. The same card waits for you:
+
+```sh
+bosco ext propose ~/jardin --sentence "Suit mes plantes."
+```
+
+Add `--home` and Bosco’s folder after `bosco` if you installed it elsewhere than by default.
+
+Next: [follow tasks](tasks.md).

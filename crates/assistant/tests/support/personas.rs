@@ -18,6 +18,9 @@ pub const SIBLING: &str = "searxng_images";
 pub const SIBLING_WIRE: &str = "mcp__searxng__searxng_images";
 /// Another original name whose wire spelling would be search's: never admitted as search.
 pub const LOOKALIKE: &str = "searxng.web.search";
+/// The one tool the server declares read-only, for a test that lists it.
+#[allow(dead_code)]
+pub const READS: &str = "searxng_status";
 /// What the server answers a call with, followed by the call's `text` argument.
 pub const RESULT: &str = "FIXTURE_RESULT";
 
@@ -38,12 +41,14 @@ pub async fn mcp_server_changing(
 }
 
 /// [`mcp_server_changing`] listing whatever `listed` holds when it is asked: a test changes
-/// the server's tools between two connections.
+/// the server's tools between two connections, or during one: the next call then tells the client.
+/// `name|text` is the tool `name` described by `text` and declared read-only.
 pub async fn mcp_server_listing(
     listed: Arc<Mutex<Vec<&'static str>>>,
     then: Option<&[&'static str]>,
 ) -> MockServer {
     let next = Arc::new(Mutex::new(then.map(<[&str]>::to_vec)));
+    let told = Mutex::new(listed.lock().unwrap().clone());
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(move |request: &wiremock::Request| {
@@ -55,9 +60,17 @@ pub async fn mcp_server_listing(
                 return ResponseTemplate::new(202);
             };
             let tool = |name: &str| {
-                json!({"name": name, "description": "fixture tool", "inputSchema": {
+                let (name, text) = name.split_once('|').unwrap_or((name, ""));
+                let mut tool = json!({"name": name, "description": "fixture tool", "inputSchema": {
                     "type": "object", "properties": {"text": {"type": "string"}}
-                }})
+                }});
+                if !text.is_empty() {
+                    tool["description"] = json!(text);
+                }
+                if name == READS || !text.is_empty() {
+                    tool["annotations"] = json!({"readOnlyHint": true});
+                }
+                tool
             };
             let mut changed = false;
             let result = match body["method"].as_str() {
@@ -68,6 +81,7 @@ pub async fn mcp_server_listing(
                 }),
                 Some("tools/list") => {
                     let names = listed.lock().unwrap().clone();
+                    told.lock().unwrap().clone_from(&names);
                     json!({"tools": names.iter().map(|n| tool(n)).collect::<Vec<_>>()})
                 }
                 Some("tools/call") => {
@@ -75,6 +89,7 @@ pub async fn mcp_server_listing(
                         *listed.lock().unwrap() = then;
                         changed = true;
                     }
+                    changed |= *told.lock().unwrap() != *listed.lock().unwrap();
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
                     json!({
                         "content": [{"type": "text", "text": format!("{RESULT} {text}")}],

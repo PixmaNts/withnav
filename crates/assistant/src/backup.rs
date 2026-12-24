@@ -1,6 +1,7 @@
 //! `bosco backup <dir>`: a consistent, private copy of a home, with its manifest.
 //!
-//! Every SQLite database is copied with `VACUUM INTO` through a read-only connection, so a
+//! Every SQLite database is copied with `VACUUM INTO` through a read-only connection (those of
+//! the extensions page by page, so that their rows keep their identity), so a
 //! backup taken while `serve` runs is transaction-consistent and never a raw copy of a live
 //! database. Everything else is copied as a file, skipping locks, migration markers and the
 //! engine's pre-migration and safety copies. The destination is a new directory; an existing
@@ -544,7 +545,7 @@ fn outside_roots(dirs: &AssistantDirs) -> Vec<NotIncluded> {
 
 /// The links under `path`, which a backup does not follow; the same names are passed over as
 /// in the copy. A folder that cannot be read is left to the copy to report.
-fn links_under(path: &Path, out: &mut Vec<NotIncluded>) {
+fn links_under(path: &Path, copies: &Path, out: &mut Vec<NotIncluded>) {
     let Ok(entries) = fs::read_dir(path) else {
         return;
     };
@@ -556,13 +557,13 @@ fn links_under(path: &Path, out: &mut Vec<NotIncluded>) {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if is_skipped(&name) {
+        if is_skipped(&name) || entry.path() == copies {
             continue;
         }
         if file_type.is_symlink() {
             out.push(left_out("link", &entry.path()));
         } else if file_type.is_dir() && !name.ends_with(".instances") {
-            links_under(&entry.path(), out);
+            links_under(&entry.path(), copies, out);
         }
     }
 }
@@ -571,7 +572,11 @@ fn links_under(path: &Path, out: &mut Vec<NotIncluded>) {
 pub fn not_included(dirs: &AssistantDirs) -> Vec<NotIncluded> {
     let mut out = outside_roots(dirs);
     for (source, _) in copied_trees(dirs) {
-        links_under(source, &mut out);
+        links_under(
+            source,
+            &dirs.data_dir.join(crate::extensions::HANDOVER),
+            &mut out,
+        );
     }
     out
 }
@@ -596,10 +601,15 @@ fn write_backup(
         databases: 0,
         links: Vec::new(),
         key_file: crate::vault::key_file_path(&dirs.config_dir),
+        dirs: dirs.clone(),
     };
+    // The engine's record of an extension's version and the data that version wrote are one: no
+    // extension commits while both are copied.
+    let held = crate::extensions::hold(dirs)?;
     for (source, place) in copied_trees(dirs) {
         writer.copy_tree(source, &target.join(place), place)?;
     }
+    drop(held);
     let mut not_included = outside_roots(dirs);
     not_included.append(&mut writer.links);
 
@@ -646,6 +656,8 @@ struct Writer {
     links: Vec<NotIncluded>,
     /// The vault key file, never copied into a backup (when it is misplaced inside the home).
     key_file: Option<PathBuf>,
+    /// The home being copied.
+    dirs: AssistantDirs,
 }
 
 impl Writer {
@@ -701,6 +713,11 @@ impl Writer {
         let file_type = entry
             .file_type()
             .with_context(|| format!("inspect {}", entry.path().display()))?;
+        // Copies of the owner's files made for one call of a tool. This folder alone: an extension
+        // may bear its name, and its data was once left out with it (review of 2026-12-23).
+        if relative == format!("data/{}", crate::extensions::HANDOVER) {
+            return Ok(());
+        }
         // Both tell of this home alone: a restored one has its own mark and no backup yet.
         if [crate::auto_backup::STATE_FILE, crate::restored::MARK_FILE]
             .iter()
@@ -723,7 +740,11 @@ impl Writer {
                 return Ok(());
             }
             if has_sqlite_header(&entry.path())? {
-                copy_sqlite(&entry.path(), destination)?;
+                if crate::extensions::owns(&self.dirs, &entry.path()) {
+                    copy_extension_data(&entry.path(), destination)?;
+                } else {
+                    copy_sqlite(&entry.path(), destination)?;
+                }
                 self.databases += 1;
             } else {
                 copy_file(&entry.path(), destination)?;
@@ -824,6 +845,17 @@ fn copy_sqlite(source: &Path, destination: &Path) -> anyhow::Result<()> {
     // when the source file was group- or world-readable.
     set_file_mode(destination, 0o600)?;
     Ok(())
+}
+
+/// A database an extension wrote, page by page: `VACUUM INTO` may renumber the rows its program
+/// kept.
+fn copy_extension_data(source: &Path, destination: &Path) -> anyhow::Result<()> {
+    ensure_parent(destination)?;
+    crate::extensions::copy_data(source, destination)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("copy {}", source.display()))?;
+    File::open(destination)?.sync_all()?;
+    set_file_mode(destination, 0o600)
 }
 
 fn ensure_parent(path: &Path) -> anyhow::Result<()> {

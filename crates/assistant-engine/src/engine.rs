@@ -41,9 +41,12 @@ mod clock_wake;
 mod cron_wake;
 mod definitions;
 mod delegation;
+mod displays;
+mod extensions;
 mod missions;
 mod owner_done_wake;
 mod persona;
+pub(crate) mod reading;
 mod restored;
 mod retention;
 mod retire;
@@ -67,6 +70,7 @@ pub use delegation::{
     AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits, AutoTaskWaitReason, DelegatedTask,
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
+pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use restored::{RestoreSettled, RestoredHome, restored_position};
@@ -176,6 +180,8 @@ pub struct Engine {
     /// The host's N1 transform worker ([`Engine::set_transform_runner`]); none until the host
     /// gives one, so a workflow with a `transform` step is refused until then.
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
+    /// The host's side of extensions, where their data is.
+    extensions: Arc<RwLock<Option<Arc<dyn crate::ports::extensions::ExtensionHost>>>>,
     /// Woken when a card is answered, so the clock worker reads the instants waiting again.
     clocks: Arc<tokio::sync::Notify>,
     /// Woken when a card is answered, so the recurring clock worker reads the schedules again.
@@ -294,6 +300,7 @@ impl Engine {
             admin_saves: Arc::new(tokio::sync::Mutex::new(())),
             replacement_undos: Default::default(),
             transforms: Arc::new(RwLock::new(None)),
+            extensions: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             crons: Arc::new(tokio::sync::Notify::new()),
             cron_drive: Arc::new(tokio::sync::Notify::new()),
@@ -318,6 +325,16 @@ impl Engine {
         self.owner_zone.get()
     }
 
+    /// The model `persona` answers with now; `None` when the host cannot tell.
+    pub fn persona_model(&self, persona: &str) -> Option<assistant_core::extension::ModelNow> {
+        let agents = self
+            .agents
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        agents?.model(persona)
+    }
+
     /// Change the owner's zone, at once for every clone. It is also kept in `engine.db`, where
     /// the transactions that count a day's runs read it.
     pub async fn set_owner_zone(&self, name: &str) -> Result<(), EngineError> {
@@ -329,8 +346,10 @@ impl Engine {
                 message: assistant_core::time::cron::CronError::Zone(name.to_owned()).to_string(),
             }]));
         };
-        self.store.save_owner_zone(name).await?;
+        let now = missions::millis(self.clock.now());
+        self.store.save_owner_zone(name, now).await?;
         self.owner_zone.set(name);
+        self.missions.notify_one();
         Ok(())
     }
 

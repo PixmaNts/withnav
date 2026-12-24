@@ -62,6 +62,8 @@ pub async fn serve(
     // without the file), parsed before the engine opens so every card it creates follows them.
     let quiet =
         crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    // Before the engine opens: its file is what tells a used home from a new one.
+    crate::persona_lifecycle::begin_new_home(&dirs).map_err(anyhow::Error::msg)?;
     let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
     // bosco.json is what the owner chose; engine.db follows it before anything reads a day.
     let (zone, _) =
@@ -241,7 +243,17 @@ pub async fn serve(
     // whatever started it: resumed as soon as its question is answered or the workflow it called
     // ends. Overdue questions expire on the same tick.
     let events = tokio::spawn(engine.clone().run_event_runs());
+    // A broken extension is suspended there, after the start: it never holds Bosco up.
+    let extensions = std::sync::Arc::clone(&personas.core().extensions);
+    let extensions = tokio::spawn(async move {
+        std::sync::Arc::clone(&extensions).start().await;
+        tokio::spawn(std::sync::Arc::clone(&extensions).take_up_meetings());
+        extensions.watch_inbox().await;
+    });
     let missions = tokio::spawn(personas.run_missions(engine));
+    // What the owner's finished conversations teach about him; its own task, so a slow model
+    // delays nothing else.
+    let learning = tokio::spawn(personas.run_learning());
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
@@ -271,6 +283,7 @@ pub async fn serve(
     let stop_webhook = webhook.abort_handle();
     let stop_events = events.abort_handle();
     let stop_auto_tasks = auto_tasks.abort_handle();
+    let stop_learning = learning.abort_handle();
     let shutdown_state = state.clone();
     let url = config
         .public_origin
@@ -300,6 +313,7 @@ pub async fn serve(
         stop_webhook.abort();
         stop_events.abort();
         stop_auto_tasks.abort();
+        stop_learning.abort();
         shutdown_state.stop_auto_tasks().await;
         // An open event stream ends only with its session: closing them first lets the
         // listener drain instead of waiting on the browsers.
@@ -308,6 +322,7 @@ pub async fn serve(
     .await?;
     timers.abort();
     missions.abort();
+    extensions.abort();
     update_check.abort();
     if let Some(backups) = backups {
         backups.abort();

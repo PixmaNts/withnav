@@ -160,7 +160,7 @@ def labels(question):
 
 
 class Call:
-    """A model's answer that calls one tool, then says `then` once the tool answered."""
+    """A model's answer that calls one tool; `then` follows once it answered: a text, or a `Call`."""
 
     def __init__(self, name, arguments, then="Terminé."):
         self.name = name
@@ -175,7 +175,14 @@ class Model(Fake):
     the model says « Terminé. ». `decide` answers a workflow's decision from the state it is given.
     The questions of the permission flow are answered « acts outside », so a call is asked about;
     with `permission = "requested"` they are answered « the owner asked for it », so it is not.
+
+    Bosco also has a finished conversation read for what it teaches about the owner: `readings`
+    keeps what each such call was given, and `lessons` maps a piece of the owner's messages to the
+    lessons to answer, none without it.
     """
+
+    # What only the instructions of that reading say.
+    READER = "worth remembering"
 
     KEY = "synthetic-acceptance-provider-key"
 
@@ -185,6 +192,8 @@ class Model(Fake):
         self.decide = decide
         self.decisions = []
         self.prompts = []
+        self.readings = []
+        self.lessons = {}
         super().__init__()
 
     def answer(self, path, headers, body):
@@ -217,6 +226,8 @@ class Model(Fake):
 
     def _chat(self, body):
         messages = body["messages"]
+        if self.READER in str(messages[0]["content"]):
+            return self._read(body)
         last = max(i for i, m in enumerate(messages) if m["role"] == "user")
         content = messages[last]["content"]
         if not isinstance(content, str):
@@ -224,9 +235,11 @@ class Model(Fake):
         prompt = content
         with self.changed:
             self.prompts.append(prompt)
+        called = 1
         reply = next((r for piece, r in self.replies.items() if piece in prompt), None)
-        if any(m["role"] == "tool" for m in messages[last + 1 :]):
+        for number in range(sum(m["role"] == "tool" for m in messages[last + 1 :])):
             reply = reply.then if isinstance(reply, Call) else "Terminé."
+            called = number + 2
         if reply is None:
             raise ValueError(f"no scripted reply for: {prompt[:300]}")
         if isinstance(reply, Call):
@@ -234,10 +247,23 @@ class Model(Fake):
             if reply.name not in offered:
                 raise ValueError(f"{reply.name} was not offered to the model: {offered}")
             function = {"name": reply.name, "arguments": json.dumps(reply.arguments)}
-            call = {"index": 0, "id": "call-1", "type": "function", "function": function}
+            call = {"index": 0, "id": f"call-{called}", "type": "function", "function": function}
             delta, finish = {"tool_calls": [call]}, "tool_calls"
         else:
             delta, finish = {"content": reply}, "stop"
+        return self._stream(delta, finish)
+
+    def _read(self, body):
+        if body.get("tools"):
+            raise ValueError("the reading of a conversation was offered tools")
+        given = json.loads(body["messages"][-1]["content"])
+        with self.changed:
+            self.readings.append(given)
+        typed = " ".join(m["text"] for m in given["messages"] if m["who"] == "owner")
+        lessons = next((found for piece, found in self.lessons.items() if piece in typed), [])
+        return self._stream({"content": json.dumps({"done": True, "lessons": lessons})}, "stop")
+
+    def _stream(self, delta, finish):
         chunk = {"choices": [{"index": 0, "finish_reason": finish, "delta": delta}]}
         return 200, "text/event-stream", f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
 

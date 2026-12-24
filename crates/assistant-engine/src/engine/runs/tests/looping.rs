@@ -225,9 +225,10 @@ async fn loop_approval_sentence_names_bound_and_body() {
         panic!("{proposal:?}")
     };
     let sentence = &card.change.as_ref().unwrap().sentence;
-    assert!(sentence.contains("event.payload.items"));
-    assert!(sentence.contains("maximum 3"));
-    assert!(sentence.contains("tâche"));
+    assert!(
+        sentence.contains("pour chaque élément (3 au plus) : vous crée la tâche"),
+        "{sentence}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

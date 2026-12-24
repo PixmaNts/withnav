@@ -18,6 +18,7 @@
 - [Créer votre premier workflow](first-workflow.md)
 - [Choisir ce qui lance un workflow](triggers.md)
 - [Répondre, corriger, arrêter un workflow](control-workflows.md)
+- [Ajouter une page à vous](extensions.md)
 - [Suivre les tâches](tasks.md)
 - [Poser un rappel ou une mission](reminders-missions.md)
 - [Utiliser Telegram](telegram.md)
@@ -25,6 +26,7 @@
 # Régler et entretenir
 
 - [Régler les personas et leurs droits](personas.md)
+- [Ce que Bosco retient de vous](memory.md)
 - [Sauvegarder, restaurer, mettre à jour](backup-update.md)
 - [Limites connues](known-limits.md)
 - [Résoudre un problème](troubleshooting.md)

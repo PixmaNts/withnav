@@ -477,9 +477,9 @@ async fn an_agent_answer_picks_the_branch_and_the_output() {
     let change = card.change.as_ref().unwrap();
     assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
     assert!(
-        change.sentence.contains(
-            "demande au persona budget : « Classify this note. Answer urgent or ordinary. » (64 jetons max, 15 s, sans outil)"
-        ),
+        change
+            .sentence
+            .contains("demande à son persona « Classify this note. Answer urgent or ordinary »"),
         "{}",
         change.sentence
     );

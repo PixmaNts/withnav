@@ -55,6 +55,7 @@ def run(report, world):
     def create(assistant, title):
         assistant.request("POST", "tasks", {"title": title, "category": "essai"})
 
+    source.add_personas("budget")
     source.grant("budget", mcp=("mail", "send"))
     source.grant("coordinator", tool_group=("workflow_notes", "workflow_run_note"))
     source.stop()

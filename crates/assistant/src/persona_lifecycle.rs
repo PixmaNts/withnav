@@ -82,6 +82,9 @@ struct Marker {
     /// Why the last attempt to erase stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// A built-in persona this home never had: offered to be added, not to be restored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    never: bool,
 }
 
 impl Marker {
@@ -94,6 +97,7 @@ impl Marker {
             skills: BTreeMap::new(),
             kept,
             error: None,
+            never: false,
         }
     }
 }
@@ -125,6 +129,36 @@ fn matches(engine: &Engine, known: &BTreeMap<String, String>, id: &str, marker: 
         && known.get(id).is_some_and(|known| {
             record(engine, &marker.deletion).is_ok_and(|expected| *known == expected)
         })
+}
+
+/// Gives a home that was never used the Coordinator alone: the other built-in personas are set
+/// aside as deleted ones are, so that the same button brings each of them. A home is used once it
+/// has an engine, so this is called before the engine is opened; stopped halfway, the next start
+/// finishes. A definition the owner wrote, and a persona he already talked to, stay.
+pub(crate) fn begin_new_home(dirs: &AssistantDirs) -> Result<(), String> {
+    if is_there(&dirs.engine_db()) {
+        return Ok(());
+    }
+    for (persona, text) in crate::personas::BUILTIN {
+        let id = persona.id();
+        let definition = definition_file(&dirs.personas_dir, &persona);
+        // Bosco's own text may be there already: installing the service reads the definitions.
+        let his = is_there(&definition)
+            && std::fs::read(&definition).ok().as_deref() != Some(text.as_bytes());
+        if persona.is_coordinator()
+            || his
+            || is_there(&history(dirs, id))
+            || is_there(&deletion_marker(&dirs.personas_dir, id))
+        {
+            continue;
+        }
+        let marker = Marker {
+            never: true,
+            ..Marker::erased(Vec::new())
+        };
+        write_marker(&dirs.personas_dir, id, &marker)?;
+    }
+    Ok(())
 }
 
 /// Where the definition of a deleted persona waits, out of reach of any release.
@@ -714,6 +748,7 @@ pub(crate) async fn request(
         skills: installed_skills(core, persona),
         kept: Vec::new(),
         error: None,
+        never: false,
     };
     write_marker(personas_dir, id, &marker).map_err(DeleteError::Failed)?;
     // From here no route, task, mission, workflow or delegation finds the persona: what could
@@ -780,6 +815,7 @@ pub(crate) fn changes(core: &HostCore) -> Result<Vec<Change>, String> {
         .map(|(id, marker)| {
             let builtin = Persona::conversational(id).is_some();
             let (state, kept, error) = match marker {
+                Ok(marker) if marker.never && builtin => ("available", Vec::new(), None),
                 Ok(marker) if marker.stage == Stage::Erased => match marker.kept.is_empty() {
                     _ if builtin => ("deleted", marker.kept.clone(), None),
                     false => ("kept", marker.kept.clone(), None),
@@ -927,6 +963,8 @@ fn erase_data(
     }
     drop(permissions);
     crate::persona_memory::erase_all(&dirs.data_dir, persona).map_err(|e| e.to_string())?;
+    // What every persona reads stays, without the words of the conversations erased here.
+    crate::persona_memory::forget_sources(&dirs.data_dir, &sessions).map_err(|e| e.to_string())?;
     let mut kept = Vec::new();
     // The database first: a journal without its database is never read again, and is erased by the
     // next attempt if this one stops here.

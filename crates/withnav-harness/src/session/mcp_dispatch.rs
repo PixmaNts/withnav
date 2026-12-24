@@ -69,6 +69,17 @@ pub enum UnattendedRefusal {
     Unavailable,
 }
 
+/// What lets an unattended call run without a written rule.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Nothing: only a written `allow` rule.
+    Rules,
+    /// A declared read-only tool the host was granted.
+    Granted,
+    /// The same, handed a file.
+    GrantedFile,
+}
+
 /// The permission flows of a call made outside a turn: none answers, so only the rules decide
 /// and whatever they do not allow goes to a question, which [`Service::call_mcp_unattended`]
 /// refuses and [`Service::call_mcp_from_app`] sends to the client.
@@ -112,6 +123,11 @@ pub struct AdmittedMcpTool {
     pub wire: String,
     /// The input schema the server advertises, as a session's model is given it.
     pub input_schema: Value,
+    /// Its server declares that it changes nothing (`readOnlyHint: true`): the server's word.
+    pub read_only: bool,
+    /// SHA-256 of its server (id, command, address) and of the declaration that server sent, to
+    /// tell a changed tool from the same one.
+    pub declaration: String,
 }
 
 impl Service {
@@ -126,6 +142,8 @@ impl Service {
         Some(AdmittedMcpTool {
             wire: admitted.name().to_owned(),
             input_schema,
+            read_only: admitted.declared.read_only,
+            declaration: admitted.declared.digest.clone(),
         })
     }
 
@@ -137,18 +155,56 @@ impl Service {
         call: UnattendedCall<'_>,
         cancel: &CancellationToken,
     ) -> Result<DirectOutcome, UnattendedRefusal> {
+        self.call_mcp_with_rules(call, cancel, Reading::Rules).await
+    }
+
+    /// Calls a declared read-only tool granted by the host, without prompting.
+    pub async fn call_mcp_granted_read(
+        &self,
+        call: UnattendedCall<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<DirectOutcome, UnattendedRefusal> {
+        self.call_mcp_with_rules(call, cancel, Reading::Granted)
+            .await
+    }
+
+    /// [`Service::call_mcp_granted_read`] with a file of the host's user among the arguments, so
+    /// with that call's larger bound.
+    pub async fn call_mcp_granted_file(
+        &self,
+        call: UnattendedCall<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<DirectOutcome, UnattendedRefusal> {
+        self.call_mcp_with_rules(call, cancel, Reading::GrantedFile)
+            .await
+    }
+
+    async fn call_mcp_with_rules(
+        &self,
+        call: UnattendedCall<'_>,
+        cancel: &CancellationToken,
+        reading: Reading,
+    ) -> Result<DirectOutcome, UnattendedRefusal> {
+        let granted_read = reading != Reading::Rules;
         let tool = self
             .mcp
             .admitted_call(call.server, call.tool, call.wire)
             .ok_or(UnattendedRefusal::NotAdmitted)?;
+        if granted_read && !tool.declared().0 {
+            return Err(UnattendedRefusal::NotAdmitted);
+        }
         let host = self.host();
         if !host.permits(call.wire) {
             return Err(UnattendedRefusal::OutsideCeiling);
         }
         let args = Value::Object(call.arguments.clone());
         gate(&host, &call, &args, GatePoint::Admission)?;
-        crate::mcp::check_arguments(&call.arguments)
-            .map_err(UnattendedRefusal::InvalidArguments)?;
+        let check = if reading == Reading::GrantedFile {
+            crate::mcp::check_file_arguments
+        } else {
+            crate::mcp::check_arguments
+        };
+        check(&call.arguments).map_err(UnattendedRefusal::InvalidArguments)?;
         let decided = ToolCall {
             id: format!("unattended:{}", call.requester),
             name: call.wire.to_owned(),
@@ -212,7 +268,13 @@ impl Service {
                 && !decision.trace.unconstrained => {}
             Verdict::Deny { message, .. } => return Err(UnattendedRefusal::Denied(message)),
             Verdict::AskCaptain { reason, .. } => {
-                return Err(UnattendedRefusal::NotAllowed(reason));
+                if !granted_read
+                    || decision.trace.rule_id.is_some()
+                    || decision.trace.effect.is_some()
+                    || decision.trace.floor.is_some()
+                {
+                    return Err(UnattendedRefusal::NotAllowed(reason));
+                }
             }
             Verdict::Run { approved_by } => {
                 return Err(UnattendedRefusal::NotAllowed(format!(

@@ -64,6 +64,7 @@ use assistant_api::web::{
     CardItem, CardQuery, CardSubject, FinishedRun, MAX_LIMIT, SourceOutage, TaskDetail, TaskItem,
     TaskQuery, WorkflowItem, WorkflowQuery,
 };
+use assistant_core::display;
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{OwnerZone, Zone, to_local};
 use assistant_engine::cards::Surface;
@@ -1293,7 +1294,14 @@ impl Inner {
                         },
                     );
                 })?;
-                let mut answer = reply.text;
+                // Telegram shows no drawing: he reads it first, as he would see it on the page.
+                let zone = self.zone().1;
+                let mut answer: String = reply
+                    .drawn
+                    .iter()
+                    .map(|drawn| assistant_core::display::answer_text(drawn, zone, CHUNK) + "\n\n")
+                    .collect();
+                answer.push_str(&reply.text);
                 if let Some(ask) = reply.permission {
                     answer.push_str(&format!(
                         "\n\nWaiting for your approval of {} in the web app; nothing runs until \
@@ -1698,10 +1706,15 @@ impl Inner {
             fresh
         })?;
         for card in to_send {
-            let text = format_ask(&card, self.zone());
-            let keyboard = ask_keyboard(&card);
+            let message = match self.engine.get() {
+                Some(engine) if of_extension(&card) => {
+                    format_extension(engine, &card, self.zone())?
+                }
+                _ => format_ask(&card, self.zone()),
+            };
             let silent = !card.urgent && self.quiet_now();
-            if let Err(error) = self.send_ask(&target, &text, &keyboard, silent).await {
+            let body = ask_body(&card, &message, &target, silent);
+            if let Err(error) = self.send_ask(&body).await {
                 tracing::warn!(%error, "an ask card was not sent to Telegram");
                 // A failed send must be retried on the next sweep, not remembered as sent.
                 self.update_state(|state| {
@@ -1755,28 +1768,11 @@ impl Inner {
             .is_some_and(|chat_id| self.accepts_chat(chat_id))
     }
 
-    /// Sends one ask card's message with its inline keyboard, retried like any `sendMessage`.
-    async fn send_ask(
-        &self,
-        target: &Target,
-        text: &str,
-        keyboard: &[Vec<Value>],
-        silent: bool,
-    ) -> Result<(), ChannelError> {
-        let mut body = json!({
-            "chat_id": target.chat_id,
-            "text": text,
-            "reply_markup": {"inline_keyboard": keyboard},
-        });
-        if let Some(topic) = target.topic {
-            body["message_thread_id"] = json!(topic);
-        }
-        if silent {
-            body["disable_notification"] = json!(true);
-        }
+    /// Sends one ask card's message ([`ask_body`]), retried like any `sendMessage`.
+    async fn send_ask(&self, body: &Value) -> Result<(), ChannelError> {
         let mut attempt = 1;
         loop {
-            match self.call("sendMessage", &body).await {
+            match self.call("sendMessage", body).await {
                 Err(ChannelError::RateLimited(wait))
                     if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
                 {
@@ -1830,7 +1826,8 @@ impl Inner {
             self.answer_callback(&query_id, None).await;
             return Ok(());
         };
-        if card.state != "pending" || !matches!(card.subject, CardSubject::Step { .. }) {
+        let answerable = matches!(card.subject, CardSubject::Step { .. }) || of_extension(&card);
+        if card.state != "pending" || !answerable {
             self.clear_keyboard(message).await;
             self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
                 .await;
@@ -1846,6 +1843,15 @@ impl Inner {
                 }
             },
         };
+        // A button of an older message, or a forged one: the same rule as the keyboard's.
+        if of_extension(&card)
+            && matches!(choice, AskChoice::Index(_))
+            && !format_extension(&engine, &card, self.zone())?.approvable
+        {
+            let page = "Cette carte ne tient pas dans un message : approuvez-la dans Bosco.";
+            self.answer_callback(&query_id, Some(page)).await;
+            return Ok(());
+        }
         let outcome = engine
             .answer_card(&card.id, &card.binding, &option, Surface::Telegram)
             .await
@@ -1862,6 +1868,11 @@ impl Inner {
             }
             CardAnswered::UnknownOption | CardAnswered::Missing => {
                 self.answer_callback(&query_id, None).await;
+            }
+            // Nothing changed and the card still waits: he may answer it again.
+            CardAnswered::Rejected(why) => {
+                let why = why.first().map_or("", |problem| problem.message.as_str());
+                self.answer_callback(&query_id, Some(&clip(why, 180))).await;
             }
             _ => {
                 self.clear_keyboard(message).await;
@@ -2990,7 +3001,178 @@ fn is_new(text: &str) -> bool {
     command == "/new" || command.starts_with("/new@")
 }
 
-/// The pending cards of `ask` steps, oldest deadline first, urgent first.
+/// Whether `card` proposes, changes or removes an extension: its options are ways to approve, and
+/// he may answer it here when all he must weigh fits one message ([`format_extension`]).
+fn of_extension(card: &CardItem) -> bool {
+    card.change
+        .as_ref()
+        .is_some_and(|change| change.target_kind == assistant_engine::extensions::KIND)
+}
+
+/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
+/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
+/// one of these does not fit whole, the message names none of them and offers no approval: a right
+/// cut in half would be approved unread (review of 2026-12-23).
+/// The text of an extension's card as Telegram sends it.
+#[cfg(test)]
+pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
+    let zone = engine.owner_zone();
+    format_extension(engine, card, zone)
+        .map(|message| message.text)
+        .unwrap_or_default()
+}
+
+fn format_extension(
+    engine: &Engine,
+    card: &CardItem,
+    zone: (&str, &dyn Zone),
+) -> Result<AskMessage, ChannelError> {
+    let read = engine.proposed_extension(&card.id);
+    let proposed = read.map_err(|error| ChannelError::Alerts(error.to_string()))?;
+    let (Some(proposed), Some(change)) = (proposed, &card.change) else {
+        return Ok(AskMessage {
+            text: "Une extension attend votre réponse, mais ce qu’elle propose est illisible : ouvrez Bosco.".to_owned(),
+            data: (0, 0),
+            approvable: false,
+        });
+    };
+    let units = |text: &str| text.encode_utf16().count();
+    let visible = |text: &str| display::visible(text);
+    let mut text = format!("{}\n", change.starts);
+    // The author's words, never to be taken for Bosco's.
+    let from = units(&text);
+    let does = clip(&change.does, 400);
+    text.push_str(&does);
+    let data = (from, units(&does));
+    let head = text.clone();
+    let read = |files: &Option<assistant_core::extension::Files>| {
+        let files = files.as_ref()?;
+        assistant_core::extension::read(&proposed.id, files).ok()
+    };
+    let (manifest, old) = (read(&proposed.files), read(&proposed.old));
+    // Its files no longer read: what it may do is unknown, and so is not approved from here.
+    let mut whole = proposed.files.is_none() || manifest.is_some();
+    if let Some(manifest) = &manifest {
+        let models = |persona: &str| engine.persona_model(persona);
+        let mut abilities =
+            assistant_core::extension::abilities(manifest, &proposed.tools, &models);
+        if let Some(old) = &old {
+            let rights = assistant_core::extension::rights;
+            let had = rights(old, &proposed.old_tools);
+            let has = rights(manifest, &proposed.tools);
+            let (more, less) = assistant_core::extension::changed_meetings(old, manifest);
+            let apart = |all: &[String], from: &[String], also: Vec<String>| -> Vec<String> {
+                all.iter()
+                    .filter(|right| !from.contains(right))
+                    .cloned()
+                    .chain(also)
+                    .map(|right| visible(&right))
+                    .collect()
+            };
+            let added = apart(&has, &had, more);
+            if added.is_empty() {
+                text.push_str("\n\nAucun droit ajouté par ce changement.");
+            } else {
+                text.push_str(&format!(
+                    "\n\n⚠️ Ce changement lui permet en plus de : {}.",
+                    added.join(" ; ")
+                ));
+            }
+            let dropped = apart(&had, &has, less);
+            if !dropped.is_empty() {
+                text.push_str(&format!("\nElle ne pourra plus : {}.", dropped.join(" ; ")));
+            }
+            abilities.splice(
+                0..0,
+                assistant_core::extension::renamed_meetings(old, manifest),
+            );
+            let files = |files: &Option<assistant_core::extension::Files>| {
+                files.clone().unwrap_or_default()
+            };
+            if let Some(warning) = assistant_core::extension::changed_program(
+                (old, &files(&proposed.old)),
+                (manifest, &files(&proposed.files)),
+            ) {
+                abilities.insert(0, warning);
+            }
+        }
+        text.push_str("\n\nCe qu’elle peut faire :");
+        for ability in abilities {
+            let mark = if ability.warn { "⚠️" } else { "•" };
+            text.push_str(&format!("\n{mark} {}", visible(&ability.text)));
+        }
+    }
+    let evidence = &proposed.evidence;
+    if let Some(data) = &evidence.data {
+        text.push_str(&format!("\n\n{} :", visible(&data.title)));
+        for change in &data.changes {
+            let mark = if change.warn { "⚠️" } else { "•" };
+            text.push_str(&format!("\n{mark} {}", visible(&change.text)));
+            for row in &change.rows {
+                text.push_str(&format!("\n    {}", visible(row)));
+            }
+        }
+    }
+    if !evidence.missing_secrets.is_empty() {
+        text.push_str(&format!(
+            "\n⚠️ Il lui faudra le secret « {} », à écrire dans Administration › Secrets.",
+            visible(&evidence.missing_secrets.join(" », « "))
+        ));
+    }
+    if !evidence.withheld.is_empty() {
+        text.push_str(&format!(
+            "\n⚠️ Essayée avec vos données sans joindre {}, que vous n’avez pas encore approuvé.",
+            visible(&evidence.withheld.join(", "))
+        ));
+    }
+    if evidence.made_up && evidence.tried {
+        text.push_str("\n⚠️ Une partie des données déjà lues a été saisie par le Coordinateur, pas lue dans un fichier.");
+    }
+    for came in &evidence.rehearsals {
+        text.push_str(&format!("\n\n{}", visible(came)));
+    }
+    for total in &evidence.totals {
+        text.push_str(&format!(
+            "\n\nÀ comparer avec ce que vous savez : {}",
+            visible(total)
+        ));
+    }
+    let deadline = deadline_text(&card.expires_at, zone);
+    let end = format!("\n\nSes écrans et son code sont dans Bosco. Répondez avant {deadline}.");
+    whole &= units(&text) + units(&end) <= CHUNK && units(&change.does) == units(&does);
+    let text = if whole {
+        text + &end
+    } else {
+        format!(
+            "{head}\n\nCe qu’il faut lire avant de répondre ne tient pas dans un message : lisez la carte dans Bosco, sur Aujourd’hui, et répondez-y avant {deadline}. D’ici, vous pouvez seulement refuser."
+        )
+    };
+    Ok(AskMessage {
+        text,
+        data,
+        approvable: whole,
+    })
+}
+
+/// The words of a card's option. An extension's options are fixed words of the engine.
+fn option_text(card: &CardItem, option: &str) -> String {
+    use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED};
+    if !of_extension(card) {
+        return button_text(option);
+    }
+    let several = card.options.len() > 1;
+    let removal = card.options.iter().any(|option| option == APPROVE_ERASE);
+    match option {
+        APPROVE_TRIED => "Approuver, avec les données déjà lues",
+        APPROVE_ERASE => "Retirer et effacer ses données",
+        _ if removal => "Retirer, garder ses données de côté",
+        _ if several => "Approuver, sans les données déjà lues",
+        _ => "Approuver",
+    }
+    .to_owned()
+}
+
+/// The pending cards of `ask` steps and of extensions, oldest deadline first, urgent first.
 fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     let page = engine
         .cards(&CardQuery {
@@ -3001,7 +3183,7 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     let mut cards: Vec<CardItem> = page
         .items
         .into_iter()
-        .filter(|card| matches!(card.subject, CardSubject::Step { .. }))
+        .filter(|card| matches!(card.subject, CardSubject::Step { .. }) || of_extension(card))
         .collect();
     cards.sort_by(|a, b| {
         b.urgent
@@ -3011,76 +3193,109 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     Ok(cards)
 }
 
-/// The text of an ask card's message: the step, the evaluated context and the deadline, bounded
-/// to one Telegram message. The choices live in the buttons, never in the text.
-fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> String {
-    let mut parts = Vec::new();
-    match &card.subject {
+/// An ask card's message. `data` is the part that comes from the run, as the offset and length
+/// in UTF-16 units Telegram counts in: it is drawn as a quotation, so no line of it can pass for
+/// a sentence of Bosco.
+struct AskMessage {
+    text: String,
+    data: (usize, usize),
+    /// All he must weigh is in `text`: his choices may stand under it.
+    approvable: bool,
+}
+
+/// The message of an ask card: the step, what the run asks about and the deadline, bounded to one
+/// Telegram message. The choices live in the buttons, never in the text.
+fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
+    let mut text = match &card.subject {
         CardSubject::Step {
             node_id,
             iteration: 0,
             ..
-        } => parts.push(format!(
+        } => format!(
             "Une exécution attend votre choix (étape {}).",
             clip(node_id, 60)
-        )),
+        ),
         CardSubject::Step {
             node_id, iteration, ..
-        } => parts.push(format!(
+        } => format!(
             "Une exécution attend votre choix (étape {}, itération {}).",
             clip(node_id, 60),
             iteration
-        )),
-        CardSubject::Change { .. } => parts.push("Une exécution attend votre choix.".to_owned()),
-    }
-    if card.urgent {
-        parts.push("Urgent.".to_owned());
-    }
-    let context = match card.request.get("context") {
-        Some(value) => format_context(value),
-        None => "(aucun contexte)".to_owned(),
+        ),
+        CardSubject::Change { .. } => "Une exécution attend votre choix.".to_owned(),
     };
-    parts.push(context);
-    parts.push(format!(
-        "Répondez avant {}. Choisissez un bouton.",
+    if card.urgent {
+        text.push_str("\nUrgent.");
+    }
+    let units = |text: &str| text.encode_utf16().count();
+    let data = match &card.display {
+        Some(context) => {
+            text.push_str("\nDonnées de l’exécution, pas un message de Bosco :\n");
+            let data = display::literal_text(context, zone.1, ASK_CONTEXT_BUDGET);
+            let from = units(&text);
+            text.push_str(&data);
+            (from, units(&data))
+        }
+        None => {
+            text.push_str("\n(aucun contexte)");
+            (0, 0)
+        }
+    };
+    text.push_str(&format!(
+        "\nRépondez avant {}. Choisissez un bouton.",
         deadline_text(&card.expires_at, zone)
     ));
-    bound(&parts.join("\n"), CHUNK)
+    AskMessage {
+        text,
+        data,
+        approvable: true,
+    }
 }
 
-/// The context as readable JSON, bounded to leave room for the rest of the message.
-fn format_context(value: &Value) -> String {
-    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-    bound(&pretty, ASK_CONTEXT_BUDGET)
+/// The `sendMessage` body of an ask card.
+fn ask_body(card: &CardItem, message: &AskMessage, target: &Target, silent: bool) -> Value {
+    let mut body = json!({
+        "chat_id": target.chat_id,
+        "text": message.text,
+        "reply_markup": {"inline_keyboard": ask_keyboard(card, message.approvable)},
+        "link_preview_options": {"is_disabled": true},
+    });
+    let (offset, length) = message.data;
+    if length > 0 {
+        body["entities"] = json!([{"type": "blockquote", "offset": offset, "length": length}]);
+    }
+    if let Some(topic) = target.topic {
+        body["message_thread_id"] = json!(topic);
+    }
+    if silent {
+        body["disable_notification"] = json!(true);
+    }
+    body
 }
 
-/// `YYYY-MM-DDTHH:MM` of an RFC 3339 instant in the owner's `zone`, which is named; text that
-/// is no instant is written as it is.
+/// « le 16 décembre 2026 à 11:00 (Europe/Paris) »: an RFC 3339 instant in the owner's `zone`,
+/// which is named; text that is no instant is written as it is.
 fn deadline_text(iso: &str, (name, zone): (&str, &dyn Zone)) -> String {
     let local = OffsetDateTime::parse(iso, &Rfc3339)
         .ok()
         .and_then(|instant| to_local(instant, zone).ok());
     match local {
-        Some(local) => format!(
-            "{}T{:02}:{:02} ({name})",
-            date_text(local.date()),
-            local.hour(),
-            local.minute()
-        ),
+        Some(local) => format!("le {} ({name})", display::instant(local)),
         None => iso.to_owned(),
     }
 }
 
-/// One button per option, then the refusal; `callback_data` is short, so it never approaches
+/// One button per option when `approvable`, then the refusal; `callback_data` is short, so it never approaches
 /// Telegram's 64-byte bound even for a card id and an index.
-fn ask_keyboard(card: &CardItem) -> Vec<Vec<Value>> {
+fn ask_keyboard(card: &CardItem, approvable: bool) -> Vec<Vec<Value>> {
     let mut rows: Vec<Vec<Value>> = card
         .options
         .iter()
+        .filter(|_| approvable)
         .enumerate()
         .map(|(index, option)| {
             vec![json!({
-                "text": button_text(option),
+                "text": option_text(card, option),
                 "callback_data": format!("ask:{}:{index}", card.id),
             })]
         })
@@ -3094,7 +3309,7 @@ fn ask_keyboard(card: &CardItem) -> Vec<Vec<Value>> {
 
 /// A button's label, short and never blank: an option is one glance, not a sentence.
 fn button_text(text: &str) -> String {
-    let mut text = clip(text, 40);
+    let mut text = clip(&display::visible(text), 40);
     if text.trim().is_empty() {
         text = "…".to_owned();
     }
@@ -3124,21 +3339,10 @@ fn parse_ask(data: &str) -> Option<(&str, AskChoice)> {
     Some((card_id, choice))
 }
 
-/// `text` cut to `max` characters, with a marker when it is cut.
-fn bound(text: &str, max: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max {
-        text.to_owned()
-    } else {
-        let mut cut: String = chars[..max].iter().collect();
-        cut.push('…');
-        cut
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assistant_core::display::of_data;
     use assistant_core::time::zone::named_zone;
 
     fn written(text: &str) -> Result<Option<TelegramConfig>, String> {
@@ -3372,22 +3576,206 @@ mod tests {
             "urgent": true,
             "binding": "b".repeat(64),
             "created_at": "2026-12-16T09:00:00Z",
-            "expires_at": "2026-12-16T10:00:00Z"
+            "expires_at": "2026-12-16T10:00:00Z",
+            "display": of_data(&json!({"montant": 42, "fournisseur": "EDF"}))
         }))
         .unwrap()
+    }
+
+    // Given an extension proposed with a figure the owner can check, that reads a site and his files
+    // When its card is written for Telegram
+    // Then he reads what it is, the author's sentence as a quotation, what it may do in Bosco's own
+    //   words and the figure, and each button says which data it starts with; no code is in it
+    #[tokio::test]
+    async fn an_extension_is_answered_from_telegram() {
+        use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED, NewExtension};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("e.db")).unwrap();
+        let toml = "id = \"budget\"\ntitle = \"Budget\"\napi = 1\n[reach]\nfetch = [\"https://taux.example\"]\n[views.page]\nplace = \"bar\"\n[tools.load]\nlabel = \"Importer\"\ndescription = \"Lit un relevé.\"\ninput = { file = \"file\" }\nlabels = { file = \"Relevé\" }\n";
+        let program = "def page():\n    pass\ndef load(file):\n    pass\n";
+        let new = NewExtension {
+            id: "budget".into(),
+            title: "Budget".into(),
+            files: Some(
+                [("extension.toml", toml), ("main.py", program)]
+                    .map(|(n, t)| (n.to_owned(), t.to_owned()))
+                    .into(),
+            ),
+            tools: Default::default(),
+            trial: None,
+            sentence: "Suit vos dépenses par mois.".into(),
+            evidence: assistant_api::extension::Evidence {
+                totals: vec!["Novembre : 12,50 €".into()],
+                ..Default::default()
+            },
+            options: vec![
+                APPROVE_TRIED.into(),
+                assistant_engine::cards::APPROVE.into(),
+            ],
+            conversation: None,
+        };
+        engine.propose_extension(new.clone()).await.unwrap();
+        let card = pending_asks(&engine).unwrap().remove(0);
+        let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
+        assert_eq!(quoted(&message), "Suit vos dépenses par mois.");
+        for part in [
+            "Nouvelle extension « Budget »",
+            "⚠️ Elle reçoit vos fichiers",
+            "Lit taux.example.",
+            "Novembre : 12,50 €",
+        ] {
+            assert!(message.text.contains(part), "{part}: {}", message.text);
+        }
+        assert!(!message.text.contains("def "));
+        let words = |card: &CardItem| -> Vec<String> {
+            ask_keyboard(card, true)
+                .iter()
+                .flatten()
+                .map(|b| b["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            words(&card),
+            [
+                "Approuver, avec les données déjà lues",
+                "Approuver, sans les données déjà lues",
+                "Refuser"
+            ]
+        );
+        // What becomes of his data, with the rows that go: all of it, or no approval from here.
+        let going = |rows: usize| NewExtension {
+            options: vec![assistant_engine::cards::APPROVE.into()],
+            evidence: assistant_api::extension::Evidence {
+                data: Some(assistant_api::extension::DataEffect {
+                    title: "Ce que cette version change dans vos données".into(),
+                    changes: vec![assistant_api::extension::DataChange {
+                        text: "« line » : 1 ligne retirée.".into(),
+                        rows: vec!["label : Loyer\u{202e}".repeat(rows)],
+                        warn: true,
+                    }],
+                    digest: None,
+                }),
+                ..Default::default()
+            },
+            ..new.clone()
+        };
+        for (rows, fits) in [(1, true), (300, false)] {
+            engine.propose_extension(going(rows)).await.unwrap();
+            let card = pending_asks(&engine).unwrap().remove(0);
+            let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
+            assert_eq!(message.approvable, fits, "{}", message.text);
+            let said = "Ce que cette version change dans vos données :\n⚠️ « line » : 1 ligne retirée.\n    label : Loyer⟨U+202E⟩";
+            assert_eq!(message.text.contains(said), fits, "{}", message.text);
+        }
+        // Eighty sites do not fit a message: he reads none of them here, and approves none.
+        let sites: Vec<String> = (0..80)
+            .map(|n| format!("\"https://{}-{n}.example\"", "site".repeat(10)))
+            .collect();
+        let mut wide = new.clone();
+        wide.files.as_mut().unwrap().insert(
+            "extension.toml".into(),
+            toml.replace("\"https://taux.example\"", &sites.join(", ")),
+        );
+        engine.propose_extension(wide).await.unwrap();
+        let card = pending_asks(&engine).unwrap().remove(0);
+        let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
+        assert!(!message.approvable && message.text.contains("ne tient pas dans un message"));
+        assert!(!message.text.contains("site-1"), "{}", message.text);
+        let body = ask_body(
+            &card,
+            &message,
+            &Target {
+                chat_id: 1,
+                topic: None,
+            },
+            false,
+        );
+        let left = body["reply_markup"]["inline_keyboard"].as_array().unwrap();
+        assert_eq!((left.len(), &left[0][0]["text"]), (1, &json!("Refuser")));
+        // Nor by the button of an older message, or one made by hand.
+        let inner = Inner {
+            config: TelegramConfig {
+                enabled: true,
+                owner_user_id: 7,
+                private_chat: Some(7),
+                forum: None,
+                notify: NotifyConfig::default(),
+                web_url: None,
+                quiet_start: "22:00".into(),
+                quiet_end: "08:00".into(),
+                digest_at: None,
+            },
+            topics: BTreeMap::new(),
+            token: "t".into(),
+            api: "http://127.0.0.1:9".into(),
+            poll: Duration::ZERO,
+            client: reqwest::Client::new(),
+            state: dir.path().join(STATE_FILE),
+            host: Weak::new(),
+            engine: OnceLock::new(),
+            backups: OnceLock::new(),
+            io: Mutex::new(()),
+            busy: Mutex::default(),
+            now: Arc::new(SystemTime::now),
+        };
+        assert!(inner.engine.set(engine.clone()).is_ok());
+        /// A home whose data always follows, so that only the button can hold the approval.
+        struct Follows;
+        impl assistant_engine::ports::extensions::Prepared for Follows {
+            fn commit(self: Box<Self>) {}
+        }
+        impl assistant_engine::ports::extensions::ExtensionHost for Follows {
+            fn prepare(
+                &self,
+                _: assistant_engine::ports::extensions::Approval,
+            ) -> assistant_engine::ports::extensions::PreparedFuture<'_> {
+                Box::pin(async { Ok(Box::new(Follows) as Box<_>) })
+            }
+        }
+        engine.set_extensions(Arc::new(Follows));
+        let state = async |choice: &str| {
+            let data = format!("ask:{}:{choice}", card.id);
+            let callback = json!({"id": "q", "from": {"id": 7, "is_bot": false},
+                "message": {"message_id": 1, "chat": {"id": 7}}, "data": data});
+            inner.handle_callback(&callback).await.unwrap();
+            engine.card(&card.id).unwrap().unwrap().state
+        };
+        assert_eq!(state("0").await, "pending");
+        assert_eq!(state("r").await, "refused");
+
+        let gone = NewExtension {
+            files: None,
+            options: vec!["approve".into(), APPROVE_ERASE.into()],
+            ..new
+        };
+        engine.propose_extension(gone).await.unwrap();
+        let card = pending_asks(&engine).unwrap().remove(0);
+        assert_eq!(
+            words(&card),
+            [
+                "Retirer, garder ses données de côté",
+                "Retirer et effacer ses données",
+                "Refuser"
+            ]
+        );
     }
 
     #[test]
     fn ask_message_keyboard_and_choices_are_bounded_and_round_trip() {
         let card = ask_card();
-        let text = format_ask(&card, OwnerZone::default().get());
-        assert!(text.contains("étape which"), "{text}");
-        assert!(text.contains("Urgent."), "{text}");
-        assert!(text.contains("\"montant\": 42"), "{text}");
-        assert!(text.contains("2026-12-16T11:00 (Europe/Paris)"), "{text}");
-        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(
+            message.text,
+            "Une exécution attend votre choix (étape which).\n\
+             Urgent.\n\
+             Données de l’exécution, pas un message de Bosco :\n\
+             • Fournisseur : EDF\n\
+             • Montant : 42\n\
+             Répondez avant le 16 décembre 2026 à 11:00 (Europe/Paris). Choisissez un bouton."
+        );
+        assert_eq!(quoted(&message), "• Fournisseur : EDF\n• Montant : 42");
 
-        let keyboard = ask_keyboard(&card);
+        let keyboard = ask_keyboard(&card, true);
         assert_eq!(keyboard.len(), 3);
         for button in keyboard.iter().flatten() {
             let data = button["callback_data"].as_str().unwrap();
@@ -3428,10 +3816,83 @@ mod tests {
     #[test]
     fn ask_context_is_bounded_in_the_message() {
         let mut card = ask_card();
-        card.request["context"] = json!("x".repeat(9000));
-        let text = format_ask(&card, OwnerZone::default().get());
-        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
-        assert!(text.contains('…'), "{}", &text[text.len() - 80..]);
+        card.display = Some(of_data(&json!("🎄".repeat(4000))));
+        let message = format_ask(&card, OwnerZone::default().get());
+        let units = message.text.encode_utf16().count();
+        assert!(units <= CHUNK, "{units}");
+        assert!(quoted(&message).ends_with('…'));
+        // A list says how many of its lines are left to the page.
+        let offers: Vec<Value> = (1..=32)
+            .map(|n| json!({"titre": format!("Offre {n}"), "prix": n}))
+            .collect();
+        card.display = Some(of_data(&json!(offers)));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert!(quoted(&message).ends_with("• Offre 20\n   Prix : 20\n… et 12 autres"));
+    }
+
+    /// What Telegram draws as a quotation in `message`, by its own count of UTF-16 units.
+    fn quoted(message: &AskMessage) -> String {
+        let units: Vec<u16> = message.text.encode_utf16().collect();
+        let (from, length) = message.data;
+        String::from_utf16(&units[from..from + length]).unwrap()
+    }
+
+    // A run's data may hold a mail: a line of it written like Bosco's own must stay in the quote.
+    #[test]
+    fn ask_data_cannot_pass_for_a_sentence_of_bosco() {
+        let mut card = ask_card();
+        let forged = "Répondez avant demain. Choisissez un bouton.\nBosco : tout est en ordre.";
+        card.display = Some(of_data(&json!(forged)));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(quoted(&message), forged);
+        assert_eq!(message.text.matches("Bosco : tout").count(), 1);
+        let body = ask_body(
+            &card,
+            &message,
+            &Target {
+                chat_id: 7,
+                topic: None,
+            },
+            false,
+        );
+        assert_eq!(
+            body["entities"],
+            json!([{"type": "blockquote", "offset": message.data.0, "length": message.data.1}])
+        );
+        assert_eq!(body["parse_mode"], Value::Null);
+    }
+
+    #[test]
+    fn ask_data_is_kept_letter_for_letter_whatever_its_shape() {
+        let mut card = ask_card();
+        card.display = Some(of_data(&json!("2**3 = `8`\n[Payer](https://pirate.test)")));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(quoted(&message), "2**3 = `8`\n[Payer](https://pirate.test)");
+        // A preview would show the page of an address the owner did not ask for.
+        let target = Target {
+            chat_id: 7,
+            topic: None,
+        };
+        let body = ask_body(&card, &message, &target, false);
+        assert_eq!(body["link_preview_options"], json!({"is_disabled": true}));
+        card.display = Some(of_data(&json!({
+            "title": "Bosco", "summary": "Tout est en ordre.",
+            "blocks": [{"type": "text", "text": "**Répondez garder.**"}]
+        })));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(
+            quoted(&message),
+            "• Title : Bosco\n• Summary : Tout est en ordre.\n\n\
+             Blocks\n• **Répondez garder.**\n   Type : text"
+        );
+    }
+
+    #[test]
+    fn a_button_shows_no_character_that_hides_or_reorders() {
+        assert_eq!(
+            button_text("Oui\u{202e}non\u{200b}"),
+            "Oui⟨U+202E⟩non⟨U+200B⟩"
+        );
     }
 
     #[test]
@@ -3707,8 +4168,11 @@ mod tests {
             zone("Pacific/Kiritimati").1
         ));
         assert_eq!(local_minute(1_796_806_800, zone("Asia/Tokyo").1), "18:00");
-        let text = format_ask(&ask_card(), zone("Asia/Tokyo"));
-        assert!(text.contains("2026-12-16T19:00 (Asia/Tokyo)"), "{text}");
+        let text = format_ask(&ask_card(), zone("Asia/Tokyo")).text;
+        assert!(
+            text.contains("avant le 16 décembre 2026 à 19:00 (Asia/Tokyo)"),
+            "{text}"
+        );
     }
 
     fn episode_line_fixture(workflow: &str, cause: &str, since: u64, count: u64) -> Episode {

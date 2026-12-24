@@ -81,9 +81,9 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `assistant` | Bosco, the personal assistant: the `bosco` program, whose `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, Bosco's configuration, definitions or data, WithNav's directories or the earlier `bosco` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
 | `assistant-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
-| `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, guard; no I/O | `assistant-api` |
+| `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, guard, displays, extensions; no I/O | `assistant-api` |
 | `assistant-engine` | Bosco's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
-| `bosco-n1-worker` | the process that runs one small transform program under limits, and the supervisor that starts and stops it | `assistant-api` |
+| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an extension), and the supervisor that starts and stops it | `assistant-api` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
@@ -826,7 +826,7 @@ kind it does not know.
 | `~/.local/share/withnav/flows/runs/<workspace hash>/` `runs.jsonl`, `scores.jsonl`, `health.json` | flow run captures (7 days, 1000 records); one score line per live run (90 days, 16 MiB: ids, model, flow digest, projection version, answers, actions; no state, input or argument); 24 hours of per-flow counters, refusals and timeouts apart | `flows/records.rs` (`Records`, written by its capture thread) |
 | `~/.local/share/withnav/instinct-calls.jsonl` | the Instinct calls of the watchdogs and the compaction judge, one line per call: caller, session, model, state size and SHA-256 (never the state), question names, answers, latency, error kind | `layers/recorded.rs` |
 | `withnav.db` tables `permission_rules`, `permission_decisions`, `validations` | permission rules (revoked, never deleted), the history of the permission decisions that were made — not of undecided calls (arguments redacted and bounded), skill and flow validations bound to a content hash | `permission/` (the agent loop, `nav permissions`, the Studio and flow store) |
-| `withnav.db` tables `memory_items`, `memory_versions`, `projects`, `project_aliases`, `memory_groups`, `project_groups`, `session_projects`, `membership_changes` | the memory register: items with every dated version (triggers refuse to update or delete a version), projects and their aliases (canonical git common dir or folder), groups (retired, never deleted), the session↔project and project↔group links, and the append-only history of their changes | `memory/` (`MemoryStore`) |
+| `withnav.db` tables `memory_items`, `memory_versions`, `projects`, `project_aliases`, `memory_groups`, `project_groups`, `session_projects`, `membership_changes` | the memory register: items with every dated version (triggers refuse to update or delete a version, except for `forget_source`, which erases the quote and the link of a deleted conversation, and `erase`, which drops an item with its versions and refuses any that was ever outside the assistant's own scopes, `assistant-…`), projects and their aliases (canonical git common dir or folder), groups (retired, never deleted), the session↔project and project↔group links, and the append-only history of their changes | `memory/` (`MemoryStore`) |
 | `~/.config/withnav/flows/`, `<workspace>/.withnav/flows/` | global and workspace flow definitions; they load only once validated at their current content | the Captain, the Studio |
 | `~/.config/withnav/config.json` key `mcp` | stdio and HTTP MCP server declarations | the Captain |
 | `~/.local/share/withnav/withnav.db.owner.lock` | the owner lock: held by the one `nav serve` for its whole life, never deleted; its identity follows the database's real path, so a symlinked data dir finds the same owner | `server/owner.rs` (`OwnerLock`) |
@@ -994,6 +994,47 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `store/restored.rs` before any worker starts: anything new that acts by itself must be stopped
   there too, or a restore repeats what the source home already did.
 
+- Extensions: the format is `assistant-core::extension` (manifest, inputs, rights in words, schema steps)
+  and only grows; versions, cards and approvals are the engine's (`store/extensions.rs`,
+  `engine/extensions.rs`), their data and calls the host's (`crates/assistant/src/extensions/`: `data.rs`
+  one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
+  `reach.rs` the requests, `given.rs` the owner's files, `handover.rs` a file that is no text handed to an MCP tool (Bosco reads no format), `check.rs` and `story.rs` the checks and the tests,
+  `proposal.rs` and `total.rs` a draft's card, `changes.rs` what an answer does to the data, read by
+  comparing two files, `approval.rs` what follows an answer, `tools.rs` the
+  Coordinator's tools). An approval crosses the two through
+  `ports/extensions.rs`: the host prepares the next data file on a copy, the host
+  writes down what it will do (`approval::Unfinished`), the engine records the answer, the host puts the file
+  in place, and finishes that at the next use or start if it was stopped. A new function
+  for programs goes in `call.rs` and in `assistant-n1-worker`'s `call.rs`; a new thing in the manifest
+  goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
+  a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
+  backup sees one moment.
+
+- Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
+  functions, the model step and its closed form). The clock is the missions': the transaction that records
+  an approval writes one mission per rendez-vous (`mission_meeting`, migration 35), so claim, coalescing of
+  missed hours, pause and the task of each firing are not written twice. A run is
+  `extensions/meetings.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
+  same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
+  `after`. Where a run stands and what waits for it are
+  in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the
+  program's rows; a collection leaves only when `after` published it with a model that answered, or with
+  none declared; until then it is offered again at the next scheduled run. At most fourteen wait, then the
+  oldest goes and the page says so. A run is
+  tied to the version and the installation (`_bosco_install`) it began with: another one in service ends it
+  without `after`. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
+  in the transaction that keeps it.
+- A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
+  before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
+  that builds a host itself keeps the four.
+
+- A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
+  of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the bar of applications
+  reads. That bar (`web/src/apps/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
+  in `data/apps.json` and `data/apps-seen.json` (`crates/assistant/src/apps.rs`); its badges are
+  `extensions/news.rs`. The icons and colours are closed sets (`assistant-core` `extension/look.rs`,
+  drawn by `web/src/apps/looks.tsx`).
+
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
   holds a run's content must be added to it, and to the rows its ADR says are kept
   (`docs/adr/0035-run-retention.md`).
@@ -1009,16 +1050,59 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   host. Text that came from outside keeps its mark through `assistant-core`'s
   `definitions/origin.rs` (`docs/adr/0037-workflow-native-tools-and-text.md`).
 
+- Information shown to the owner as data is a display: its shapes are `assistant-api`'s
+  `display.rs`; `assistant-core`'s `display/` reads one an author made (`read`, with the bounds in
+  `limits` and what a drawing may hold in `drawing.rs`), makes one of any JSON value (`of_data`),
+  writes its Telegram text (`text`) and gives an author its schema (`schema`). The page draws it with
+  one component, `crates/assistant/web/src/display/display.tsx`, wherever it stands. A new field goes
+  in all of them. `values.json` holds the figures and dates both sides must write alike. Data of a run is never read as a display: it stays inside the page's `Observed` mark, drawn with `literal`, and Telegram's quotation (`literal_text`).
+
+- A drawn answer: `crates/assistant/src/displays/tool.rs` holds the persona's two tools,
+  `displays/mod.rs` reads a turn back from its conversation's events and says how it can be kept,
+  `displays/reads.rs` is the one place that decides which answers may fill a figure and what may be
+  read again without the owner, and
+  `displays/refresh.rs` reads or asks again. Figures taken from a read go through
+  `assistant-core`'s `display/from.rs`, which computes nothing. The kept ones are `assistant-engine`'s
+  (`engine/displays.rs`, `store/displays.rs`). Whether an MCP tool only reads, and its fingerprint,
+  come from the harness's `AdmittedMcpTool`. One asked again on a rhythm is a mission, never a
+  scheduler of its own. Who gave a block is written by `origin`, in `words.rs` and in the page's
+  `values.ts`, on the same cases of `values.json`. On the page, `display/display.tsx`'s `AnswerView`
+  signs an answer,
+  `engine/drawn.tsx` puts it in the thread, `engine/kept-views.tsx` shows a kept one, and
+  `engine/pages.tsx` holds the one list of the owner's own pages the bar of applications reads: whatever
+  adds a page joins `useOwnPages`.
+
+- A card's sentences come from `assistant-engine`'s `engine/workflows.rs` and `engine/reading.rs`
+  (what a definition does, without an expression) and from the page's `engine/card-abilities.tsx`
+  (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `card-reading.test.tsx` and `workflows.rs` check in every place a step can stand; what the page cannot read is the `alert` part of each request in `engine/cards.tsx`.
+
 - What the owner attaches to a conversation: images follow nav's attachment store, other files go
   to the persona's folder unopened (`persona_files.rs`, `web/conversation_attachments.rs`). The
   search across personas (`web/conversation_search.rs`) asks each service's own store
   (`session/store/search.rs`).
 
-- A persona's remembered facts: `crates/assistant/src/persona_memory.rs` over WithNav's
-  `memory::MemoryStore` (scope `Session("assistant-persona:<id>")`, owner-written only), routes in
-  `web/persona_memory.rs`, switch `memory:` in the definition. `HostCore::composition` appends the
-  bounded `<owner_memory>` block to the contract when the switch is on; every change refreshes the
-  persona service's composition for its next sessions.
+- What Bosco knows of its owner: `crates/assistant/src/persona_memory.rs` over WithNav's
+  `memory::MemoryStore`, whoever wrote it (the owner, a persona's `memory_remember`, the learning).
+  Its `Audience` is the scope: every persona (`Session("assistant-shared")`), one
+  (`assistant-persona:<id>`), and a place for one mini-app (`assistant-app:<id>`) nothing uses yet.
+  Routes in `web/persona_memory.rs` (one persona) and `web/known.rs` (all of it, one conversation's
+  lessons, the switches). `HostCore::composition` appends the bounded `<owner_memory>` block to the
+  contract when the definition's `memory:` and the global switch (`settings::MemorySettings`) are on;
+  every change refreshes the services' compositions for their next sessions. It never enters a
+  permission decision.
+
+- What a finished conversation teaches: `learning.rs` (when one is read, held, kept, tried again),
+  `learning/reading.rs` (what the model is given and asked, what the host accepts),
+  `learning/model.rs` (the one call, on `layers.learning` or the persona's model) and
+  `learning/ledger.rs` (how far each conversation was read, what the calls cost, the current fault:
+  `learning_*` tables of `withnav.db`). Only the owner's typed messages teach; a new kind of event is
+  a source only if `reading::said` says so. It writes through `PersonaMemory::learn` alone. All that
+  is written of the owner is written under one lock, `HostCore::memory_writes`, which says what may be
+  awaited under it; a look takes it before each write and checks again there (`Look::hold`) the
+  settings, that the conversation exists and is not being deleted, and what the ledger holds. A
+  conversation is deleted by `PersonaMemory::delete_conversation` alone, which notes it first;
+  `finish_erasing` ends what a stop cut short, at the head of each look. Erasing ends with
+  `Ledger::wipe`.
 
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,
@@ -1117,10 +1201,16 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Wire source fields belong with selection summaries/events, never in provider credentials.
 - A chat model's context window (models.json, else the provider's model list, cached in
   `<data dir>/model-catalog/`): `withnav-provider`'s `catalog.rs` (`resolve_chat`); the session service calls it
-  before building an actor and refuses a model with no window. The result is saved once in
+  before building an actor and refuses a model with no window. The result is saved in
   `sessions.model_resolution` (`session/store.rs`, versioned JSON, no credentials): a resume reads it
-  back instead of resolving again, so a live or resumed conversation keeps its bounds; changed
-  gateway/upstream/API identity is `ServerError::ModelIdentityChanged`, never a silent move.
+  back instead of resolving again, so what the provider's list reported stays for a live or resumed
+  conversation; changed gateway/upstream/API identity is `ServerError::ModelIdentityChanged`, never a
+  silent move. What `models.json` sets for the same model (images, window, input, output and message
+  limits) is read again at a resume, before its budget is judged (`resolve_for_spawn`), and at each turn
+  start (`Service::reread_settings`, called by
+  `refresh_settings` in `bus/runtime/model.rs`; no watcher, no provider call): a held call that goes on
+  keeps its turn's settings, a subagent those of the turn that started it, a smaller window goes
+  through the turn's compaction, one with no room for input ends the turn in error.
   The metacognition resolves through the same function in `navigator/bootstrap.rs`.
   The fetch is single-flight per endpoint, bounded (3 s, 2 MB, 10 000 entries), never follows a
   cross-origin redirect (`ClientCache::get_same_origin`) and keeps stale values on failure; `GET /v1/models`

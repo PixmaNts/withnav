@@ -7,7 +7,7 @@ use assistant_api::web::{
     CallableWorkflowItem, CardChange, CardItem, CardSubject, Diagnostic, KindRef, SourceItem,
     WithdrawnRight, WorkflowCallable, WorkflowVersionItem,
 };
-use assistant_core::definitions;
+use assistant_core::{definitions, display};
 use serde_json::Value;
 
 use super::{Engine, EngineError, fresh_id, workflows};
@@ -368,10 +368,35 @@ impl Engine {
             answer,
             surface,
         };
-        let AnswerResult { answered, card } = self
-            .store
-            .answer_restoring(answering, restores, self.clock.clone(), self.host())
-            .await?;
+        // An extension's data is tried first, and held until the answer is recorded.
+        let prepared = match self.prepare_extension(card_id, binding, option).await? {
+            Ok(prepared) => prepared,
+            Err(message) => {
+                return Ok(CardAnswered::Rejected(vec![Diagnostic {
+                    code: "extension_data".into(),
+                    path: String::new(),
+                    step_id: None,
+                    message,
+                }]));
+            }
+        };
+        let (store, clock, host) = (self.store.clone(), self.clock.clone(), self.host());
+        let recorded = async move {
+            let result = store
+                .answer_restoring(answering, restores, clock, host)
+                .await?;
+            if let (Some(prepared), Answered::Card(AnswerOutcome::Accepted(_))) =
+                (prepared, &result.answered)
+            {
+                prepared.commit();
+            }
+            Ok::<_, EngineError>(result)
+        };
+        // On its own: the page that asked may go away at any moment, and an extension's data must
+        // then still follow the answer that was recorded.
+        let AnswerResult { answered, card } = tokio::spawn(recorded)
+            .await
+            .map_err(|_| EngineError::Store("the answer stopped before its end".into()))??;
         // Committed: a workflow activated now may wait for a clock instant the worker does not
         // know yet.
         self.clocks.notify_one();
@@ -416,7 +441,7 @@ impl Engine {
     }
 }
 
-fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
+pub(super) fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
     match proposed {
         Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
         Proposed::Card {
@@ -453,6 +478,9 @@ fn subscriptions(value: &Value) -> Vec<KindRef> {
 pub(super) fn render(record: CardRecord) -> CardItem {
     let CardRecord { mut item, change } = record;
     item.change = change.and_then(|change| change_view(&item, change));
+    if matches!(item.subject, CardSubject::Step { .. }) {
+        item.display = item.request.get("context").map(display::of_data);
+    }
     item
 }
 
@@ -463,29 +491,46 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
     {
         return None;
     }
-    let base_definition = change
+    if change.target_kind == crate::extensions::KIND {
+        return extension_view(item, change, &value);
+    }
+    let base = change
         .base_definition
         .as_deref()
         .and_then(|text| definitions::parse(text.as_bytes()).ok())
-        .and_then(|(base, _)| serde_json::to_string_pretty(&base).ok());
-    let (sentence, schedule) = match (change.target_kind.as_str(), value["kind"].as_str()) {
+        .map(|(base, _)| base);
+    let read = |value: &Value| match (change.target_kind.as_str(), value["kind"].as_str()) {
         ("workflow", Some("workflow")) => {
-            (workflows::sentence(&value, &subscriptions(&value)), None)
+            let (starts, does) = workflows::reading(value, &subscriptions(value));
+            Some((
+                workflows::sentence(value, &subscriptions(value)),
+                starts,
+                does,
+            ))
         }
-        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => (
-            crate::source::sentence(&value),
-            crate::source::schedule_sentence(&value),
-        ),
-        _ => return None,
+        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => {
+            let (starts, does) = crate::source::reading(value);
+            Some((crate::source::sentence(value), starts, does))
+        }
+        _ => None,
     };
+    let (sentence, starts, does) = read(&value)?;
     // Approving a version does not bring a retired workflow back.
-    let sentence = if change.target_retired && item.state == "pending" {
+    let retired = change.target_retired && item.state == "pending";
+    let sentence = if retired {
         format!(
             "{sentence} Ce workflow est retiré : approuver cette version ne le remet pas en service."
         )
     } else {
         sentence
     };
+    let base_sentence = base
+        .as_ref()
+        .and_then(read)
+        .map(|(sentence, _, _)| sentence);
+    let schedule = (change.target_kind == crate::source::TARGET_KIND)
+        .then(|| crate::source::schedule_sentence(&value))
+        .flatten();
     Some(CardChange {
         target_kind: change.target_kind,
         target_id: change.target_id,
@@ -499,10 +544,50 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
             .unwrap_or(Value::Null),
         affected_readers: None,
         sentence,
+        does,
+        starts,
+        base_sentence,
+        retired,
         schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,
         withdrawn_rights: Vec::new(),
-        base_definition,
+        base_definition: base.and_then(|base| serde_json::to_string_pretty(&base).ok()),
+        test_report: None,
+    })
+}
+
+/// An extension's change in a list of cards: its sentence. Its files, its rights and its displays
+/// are read apart ([`Engine::proposed_extension`]): they weigh up to a quarter of a megabyte.
+fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Option<CardChange> {
+    let title = value["title"].as_str().unwrap_or_default();
+    let does = display::visible(item.request["sentence"].as_str().unwrap_or_default());
+    let removed = value["removed"] == true;
+    let starts = match (removed, change.base_version) {
+        (true, _) => format!("Retire l’extension « {} ».", display::visible(title)),
+        (_, None) => format!("Nouvelle extension « {} ».", display::visible(title)),
+        (_, Some(base)) => format!(
+            "Extension « {} », version {} à la place de la {base}.",
+            display::visible(title),
+            change.version
+        ),
+    };
+    Some(CardChange {
+        target_kind: change.target_kind,
+        target_id: change.target_id,
+        version: u64::try_from(change.version).ok()?,
+        base_version: change.base_version.and_then(|v| u64::try_from(v).ok()),
+        proposed_hash: change.proposed_hash,
+        rights_delta: Value::Null,
+        affected_readers: None,
+        sentence: format!("{starts} {does}"),
+        does,
+        starts,
+        base_sentence: None,
+        retired: false,
+        schedule: None,
+        definition: serde_json::to_string_pretty(value).ok()?,
+        withdrawn_rights: Vec::new(),
+        base_definition: None,
         test_report: None,
     })
 }

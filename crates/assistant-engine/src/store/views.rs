@@ -422,6 +422,7 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
         replaced_by: row.get(16)?,
         withdrawal: row.get(17)?,
         change: None,
+        display: None,
     };
     Ok(CardRecord { item, change })
 }

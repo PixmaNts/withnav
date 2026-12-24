@@ -55,6 +55,13 @@ impl HostTransform {
     fn unlocated() -> Self {
         Self { supervisor: None }
     }
+
+    /// The worker's path when it is there, or why it is not.
+    pub(crate) fn worker(&self) -> Result<PathBuf, String> {
+        self.available()?;
+        let supervisor = self.supervisor.as_ref().ok_or(UNLOCATED)?;
+        Ok(supervisor.worker().to_owned())
+    }
 }
 
 impl TransformRunner for HostTransform {

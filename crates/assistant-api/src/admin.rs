@@ -188,6 +188,9 @@ pub struct AdminDiscoveredModel {
     pub prefix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// What a proxy states instead: one alias may reach several models, so the owner confirms it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     pub supports_tools: bool,
@@ -489,6 +492,17 @@ pub struct AdminTimeZone {
 pub struct AdminTimeZoneWrite {
     pub revision: String,
     pub timezone: String,
+}
+
+/// The two switches of the owner's memory at the revision read; they apply at once.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminMemoryWrite {
+    pub revision: String,
+    /// Read a conversation once it is over and keep what it teaches about the owner.
+    pub learn: bool,
+    /// Tell the new conversations what is known of the owner.
+    pub read: bool,
 }
 
 /// The public address and the trusted proxies, as saved and as the running host uses them.

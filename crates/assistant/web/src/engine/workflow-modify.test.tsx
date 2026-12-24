@@ -45,7 +45,7 @@ describe("a modification card", () => {
     expect(screen.getByText("modification de fixture-note · version 2 (remplace la version 1)")).toBeTruthy()
     expect(document.querySelector('[data-diff="remove"]')).toBeTruthy()
     expect(document.querySelector('[data-diff="add"]')).toBeTruthy()
-    expect(document.querySelector('[data-rights-removed]')?.textContent).toContain("mcp:fixture/lookup")
+    expect(document.querySelector('[data-rights-removed]')?.textContent).toBe("Retire : fixture/lookup")
     expect(screen.getByText("Droits demandés : retire mcp:fixture/lookup")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Activer fixture-note version 2" }))
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-mod" }), "approve")

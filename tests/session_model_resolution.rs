@@ -397,7 +397,7 @@ async fn a_lost_endpoint_completion_is_an_error() {
     ours.endpoint = base(&server);
     let err = service
         .history()
-        .fill_resolution_endpoint(id, &read_by_this_service, &ours)
+        .replace_model_resolution(id, &read_by_this_service, &ours)
         .await
         .expect_err("a lost compare-and-set is not a success");
     assert!(err.contains("changed"), "{err}");

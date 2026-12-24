@@ -83,6 +83,8 @@ export type AdminDiscoveredModel = {
   /** The group the engine sorts the id into: before the first `/`, else before the first `-`, else the whole id. */
   prefix: string
   context_window?: number
+  /** What a proxy states instead: one alias may reach several models, so the owner confirms it. */
+  proxy_context_window?: number
   max_output_tokens?: number
   supports_tools: boolean
   effort_tiers?: string[]
@@ -315,7 +317,7 @@ export function adminDiscovery(v: unknown): AdminDiscovery | null {
     const m = objectValue(entry)
     if (!m || typeof m.id !== "string") continue
     models.push({
-      id: m.id, prefix: str(m.prefix) ?? m.id, context_window: num(m.context_window), max_output_tokens: num(m.max_output_tokens),
+      id: m.id, prefix: str(m.prefix) ?? m.id, context_window: num(m.context_window), proxy_context_window: num(m.proxy_context_window), max_output_tokens: num(m.max_output_tokens),
       supports_tools: m.supports_tools === true, effort_tiers: strings(m.effort_tiers), declared: m.declared === true,
     })
   }

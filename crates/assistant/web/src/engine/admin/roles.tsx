@@ -138,14 +138,14 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
     return reason ? <Pill tone="bad" icon={<WarningIcon aria-hidden className="size-3" />}>{reason}</Pill> : null
   }
 
-  const layerRow = (role: string, what: string, sub: ReactNode) => {
+  const layerRow = (role: string, what: string, sub: ReactNode, absent = "Non configurée : le rôle par défaut s’applique.") => {
     const index = layers.findIndex((layer) => layer.role === role)
     const layer = layers[index]
     const options = layerAliases[role] ?? aliases
     if (!layer) {
       return (
         <Row key={role} data-layer-absent={role} what={what} sub={sub}
-          pick={<p className="m-0 self-center text-meta text-muted-foreground">Non configurée : le rôle par défaut s’applique.</p>}
+          pick={<p className="m-0 self-center text-meta text-muted-foreground">{absent}</p>}
           note={<>
             <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full shrink whitespace-normal" disabled={!options.length}
               onClick={() => replaceLayers([...layers, { role, model: options[0] }])}>
@@ -257,6 +257,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
 
       <Group title="Arrière-plan" help="Facultatif." data-section="admin-layer-background">
         {layerRow("metacognition", "Réflexion d’arrière-plan", "Facultatif : sans cette couche, le rôle par défaut s’applique.")}
+        {layerRow("learning", "Apprentissage", <>Relit une fois chaque conversation terminée et en garde <a href="#memoire" className="text-info no-underline hover:underline">ce qui vaut la peine de vous connaître mieux</a>.</>, "Non configurée : le modèle du persona de la conversation est utilisé.")}
       </Group>
 
       <p className="m-0 text-meta text-muted-foreground">

@@ -319,7 +319,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 32);
+    assert_eq!(latest, 35);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -1137,5 +1137,132 @@ fn version_24_adds_an_empty_dependency_table_and_keeps_every_earlier_row() {
                 [],
             )
             .is_err()
+    );
+}
+
+// Given a home of the release before extensions, with an approved HTTP source, its event kind and
+//   the card that approved it
+// When it is upgraded
+// Then the source keeps its versions, its change and its card under its own kind, every reference
+//   still finds its row, and foreign keys are enforced again
+#[test]
+fn a_source_takes_its_own_kind_and_leaves_the_word_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    super::migrate_to_for_test(&mut db, &path, 32);
+    let hash = "a".repeat(64);
+    db.execute_batch(&format!(
+        "INSERT INTO definition_version VALUES ('extension','source.prices',1,'{hash}','{{}}');
+         INSERT INTO definition_version VALUES ('workflow','w',1,'{hash}','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('w','parallel','enabled',1);
+         INSERT INTO definition_change VALUES ('c','extension','source.prices',NULL,1,'{hash}');
+         INSERT INTO card(id,request_id,change_id,binding,request,options,urgent,state,created_at,expires_at)
+           VALUES ('k','r','c','{hash}','{{}}','[]',0,'pending',1,2);"
+    ))
+    .unwrap();
+    super::migrate(&mut db, &path).unwrap();
+    let kinds: String = db
+        .query_row(
+            "SELECT v.target_kind || ' ' || d.target_kind || ' ' || k.id FROM card k
+             JOIN definition_change d ON d.id=k.change_id
+             JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kinds, "source source k");
+    let active: i64 = db
+        .query_row("SELECT active_version FROM workflow", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(active, 1);
+    assert!(
+        db.execute("DELETE FROM definition_version WHERE target_id='w'", [])
+            .is_err(),
+        "foreign keys are enforced again"
+    );
+}
+
+// Given a database of schema 33, as the previous release left it, whose definitions other rows
+//   refer to
+// When it is upgraded, the tables that hold them being rebuilt
+// Then every row is kept and foreign keys are enforced again
+#[test]
+fn a_populated_version_33_database_upgrades_and_keeps_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    super::migrate_to_for_test(&mut db, &path, 33);
+    let hash = "a".repeat(64);
+    db.execute_batch(&format!(
+        "INSERT INTO definition_version VALUES ('workflow','w',1,'{hash}','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('w','parallel','enabled',1);
+         INSERT INTO definition_change VALUES ('c','workflow','w',NULL,1,'{hash}');
+         INSERT INTO card(id,request_id,change_id,binding,request,options,urgent,state,created_at,expires_at)
+           VALUES ('k','r','c','{hash}','{{}}','[]',0,'pending',1,2);"
+    ))
+    .unwrap();
+    super::migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 35);
+    let kept: String = db
+        .query_row(
+            "SELECT v.target_id || ' ' || d.id || ' ' || k.id || ' ' || w.id FROM card k
+             JOIN definition_change d ON d.id=k.change_id
+             JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id
+             JOIN workflow w ON w.id=v.target_id AND w.active_version=v.version",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "w c k w");
+    assert!(
+        db.execute("DELETE FROM definition_version", []).is_err(),
+        "foreign keys are enforced again"
+    );
+}
+
+// Given a database of schema 34 with missions of the owner's and of a kept display
+// When it is upgraded
+// Then every mission is kept and a rendez-vous can be tied to a mission of its own
+#[test]
+fn a_populated_version_34_database_upgrades_and_keeps_its_missions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    super::migrate_to_for_test(&mut db, &path, 34);
+    db.execute_batch(
+        "INSERT INTO mission(id,persona,title,goal,interval_ms,next_due,state,created_at)
+           VALUES ('m','coordinator','T','G',3600000,5,'active',1),
+                  ('d','coordinator','D','G',86400000,9,'active',1);
+         INSERT INTO mission_display VALUES ('d','kept','0 7 * * *','Europe/Paris');",
+    )
+    .unwrap();
+    super::migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 35);
+    let kept: String = db
+        .query_row(
+            "SELECT group_concat(m.id || ':' || m.next_due || ':' || coalesce(d.display_id,'-'), ' ')
+             FROM (SELECT * FROM mission ORDER BY id) m
+             LEFT JOIN mission_display d ON d.mission_id=m.id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "d:9:kept m:5:-");
+    db.execute(
+        "INSERT INTO mission_meeting VALUES ('m','garden','digest','30 7 * * *',0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        db.execute(
+            "INSERT INTO mission_meeting VALUES ('x','garden','other','30 7 * * *',0)",
+            []
+        )
+        .is_err(),
+        "a rendez-vous has a mission"
     );
 }

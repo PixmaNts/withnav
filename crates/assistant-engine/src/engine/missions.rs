@@ -58,6 +58,8 @@ pub enum StopMission {
 /// it with the turn's outcome.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClaimedMission {
+    /// The extension and the rendez-vous this firing is for.
+    pub meeting: Option<(String, String)>,
     /// The mission as the claim left it (advanced, its last task this one).
     pub mission: MissionItem,
     pub task_id: String,
@@ -74,7 +76,7 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
     }
 }
 
-fn millis(at: SystemTime) -> i64 {
+pub(super) fn millis(at: SystemTime) -> i64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
@@ -169,6 +171,7 @@ impl Engine {
                     interval_ms: checked.interval_ms,
                     first_due: checked.first_due_ms,
                     created_at: checked.now_ms,
+                    display: None,
                 },
                 MAX_ACTIVE_MISSIONS,
             )
@@ -192,6 +195,27 @@ impl Engine {
             (Stopped::Refused, Some(mission)) => StopMission::NotActive(mission),
             _ => StopMission::Missing,
         })
+    }
+
+    /// The rendez-vous of extension `id`: name, paused, next due in milliseconds.
+    pub fn meetings_of(&self, id: &str) -> Result<Vec<(String, bool, Option<i64>)>, EngineError> {
+        Ok(self.store.meetings_of(id.to_owned())?)
+    }
+
+    /// Pauses or resumes a rendez-vous; `false` when there is none of that name.
+    pub async fn pause_meeting(
+        &self,
+        id: &str,
+        name: &str,
+        paused: bool,
+    ) -> Result<bool, EngineError> {
+        let now = millis(self.clock.now());
+        let found = self
+            .store
+            .pause_meeting(id.to_owned(), name.to_owned(), paused, now)
+            .await?;
+        self.missions.notify_one();
+        Ok(found)
     }
 
     /// Missions, newest first (at most 200): the active ones, or all.
@@ -226,6 +250,7 @@ impl Engine {
             claimed => claimed?,
         };
         Ok(claimed.map(|row| ClaimedMission {
+            meeting: row.meeting,
             mission: row.mission,
             task_id: row.task_id,
             lock,

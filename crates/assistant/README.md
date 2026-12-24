@@ -20,7 +20,7 @@ copy the configuration whole, so the key is beside it and never in it.
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; Bosco's own, never WithNav's. |
-| `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
+| `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups`, `memory` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
@@ -306,7 +306,7 @@ task (`task_create`, recorded as created by the Coordinator), propose a new work
 an existing one (`workflow_propose`, which only stores a version and a card the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
 (`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
-only; the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
+only, and write extensions there too (the eight `extension_*` tools, see Extensions); the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 mail extraction, a reserved id that is not served, has none. Nothing but a definition can grant a tool. The task
 board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
 any persona; a task it creates records that persona as creator, and `task_create` is installed
@@ -619,7 +619,7 @@ Deleting a persona is refused while a turn or task of it runs, or while an appro
 active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
 its open tasks become the owner's. Its data is erased at the next start, before any persona is
 served, because its conversation database stays open until the process ends: conversations,
-remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
+remembered facts (those removed before 0.13, which stayed, included), its « Toujours » rules, its model in the administration's
 assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills
 Bosco installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
 is never erased: any other `root`, a `persona_roots` moved in `bosco.json`, a symbolic link, a
@@ -654,6 +654,30 @@ draft is the error `invalid_mission` whose text is `{"saved": false, "errors": [
 Only the owner's `POST` of that body schedules the mission, which stays the owner's.
 `missions_read {state?: "active"|"all"}` returns `{"missions": [MissionItem]}`; neither tool stops
 or changes a mission.
+
+The `displays` group (`display`, `display_keep`) may be granted to any persona; the Coordinator holds
+it by default. `display` draws an answer in the owner's conversation from the five blocks of
+`assistant_core::display`. A list, a table or a chart may name, in `from`, an answer read since the
+owner's last message and the path of its values: Bosco takes them itself (`display::fill`) and each
+block says who gave it, one origin per block: a goal, a state or a remark of the model beside figures
+read by Bosco is refused. Only the engine's reads, the native reads and the MCP tools whose server
+declares `readOnlyHint: true` can be named: any other call may act, and its answer only repeats what
+the model sent. Words from outside are drawn as a quotation. A fault is returned with its place and
+nothing is drawn. The drawing is the call's
+own result (`metadata.display`, with in `metadata.seals` the fingerprint of each MCP tool read), so
+the conversation holds it. `display_keep` prepares the box in
+which the owner keeps one; only `POST /api/v1/displays` keeps. Both run only in the owner's own
+conversations and without a question, by an allow rule (`display*`) written at the first start; one
+he withdraws in Administration stays withdrawn.
+
+A kept display is read again only through those same reads, each under the unattended decision of the
+permission rules, checked when the ways are offered and at every reading (`displays/reads.rs`): a
+written `allow` rule, also for the engine's. An MCP tool is not called again once the fingerprint of
+its server and declaration changed. Asking again also checks `display` itself before any call to the
+model. A recomputed display keeps no word of the model: its names are those of the data, and a unit
+of measure it keeps is marked as the model's. One asked again on a rhythm is a mission (`mission_display`): the same worker, one task per firing, put off
+while its persona is paused and skipped after a restore. A refresh replaces the whole answer or
+leaves it, with its date and the reason. A row whose answer is damaged is listed as `unreadable`.
 
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 
@@ -769,6 +793,68 @@ It works on a paused, retired or invalidated workflow and under a paused persona
 counts for no failure streak, sends no failure alert and opens no incident of its own. The tasks it
 created stay. Its history says that the owner cancelled it and when it ended.
 
+## Extensions: pages and cards written for the owner
+
+An **extension** is a small program (a subset of Python, run by Monty) that adds pages, cards on
+Aujourd'hui and buttons, with a SQLite file of its own. The Coordinator writes it from the owner's
+request (the `extensions` tools and the `extension-authoring` skill), or the owner does in his editor:
+
+```sh
+bosco ext check <folder>                         # manifest, schema, views, tests; needs no running Bosco
+bosco ext propose <folder> --sentence "…"        # the same check, then a card in the Bosco serving this home
+```
+
+- **The folder**: `extension.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
+  `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
+  author's guide is `assets/skills/extension-authoring/SKILL.md`; its example runs in Bosco's tests.
+- **Approval**: one version, one hash, one card, on the page or on Telegram. The card is bound to the
+  digest of the files, the sentence, what it shows, the MCP tools as their servers declare them that
+  day, with each server's configuration as written (address or command, environment and headers), and the trials' data he may start with. It waits for seven days. Nothing runs on the owner's
+  data before. On Telegram, a card whose rights and warnings do not fit one message has no approval
+  button.
+- **A call** is a process of its own (`bosco-n1-worker call`): 2 s of computing, 256 MiB, no file, no
+  socket. Where the kernel offers them, Landlock and seccomp hold it to that; otherwise the log says
+  that the interpreter alone does. It asks Bosco for `sql`, `fetch`, `tool` and `now`; Bosco refuses
+  what the approved `[reach]` does not name, follows no redirect out of it and adds the secrets, which
+  no program sees. SQL has neither date functions nor chance. A whole call lasts 3 minutes at most, its
+  queries and its waits included, and 6 run at once.
+- **Data**: `data/extensions/<id>/data.sqlite`. A call is one transaction, kept with its name in a
+  register, so the same press sent twice counts once. A change of version is made on a copy that takes
+  the place of the file once the approval is recorded; the last five copies are in `copies/`. What is to
+  be done with the files is written first (`.unfinished-<id>.json`): after a stop or a full disk, the next
+  use or the next start finishes it, and nothing runs on that extension before. The register keeps, for
+  the last 2,000 calls, a digest of what each was given and, as it is, what it returned, which may hold
+  text of an imported file. A backup
+  holds every extension still while it copies the engine's database and their files, or fails saying so.
+- **Trials** run on their own data in `data/extension-drafts/<id>/`. Without
+  anything of the owner's they read the public web. Once they hold a copy of his data or read a file he
+  gave, or once a tool of the draft read something private (an MCP tool, an address shown a secret, a
+  machine), blank tables included and until they are begun again, they reach only the addresses and tools of the version in service; `blank` tries the others on
+  empty tables. An address of the home network, a secret, or an MCP tool that may act needs the owner's
+  answer to `extension_allow` each time.
+- **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other
+  only from a tool of the extension, never from a view or by `extension_look`, and only when the owner
+  allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the
+  calls are refused and say so.
+- **Files**: only one the page received from the owner, or that he attached to a conversation of the
+  Coordinator (`data/received-files.json` holds its digest). Text the model types is never a file.
+- **A file that is no text** (10 MB at most) reaches a program as `{name, size, type, ref}`. Bosco reads
+  no format: `tool("server__tool", data={"file": file["ref"], "as": "base64"})` hands the bytes to an MCP
+  tool, or `"as": "path"` a private copy in `data/extension-handover/`, only for a server Bosco starts as a
+  command, erased when the call ends or at the next start. The tool is declared read-only, granted to the
+  Coordinator and listed under `files` in `[reach]`, which the card says; a trial hands it a file only once
+  the owner allowed it with `extension_allow`, which covers the data the extension keeps too. A call hands
+  over at most four files and 10 MB. The reference is good for one call, and the register keeps
+  neither it nor the content.
+- **Rules**: at the first start Bosco writes an allow rule for the other extension tools, for the
+  Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
+- **Faults**: at the start, and with the tests after an update of Bosco, each extension is looked at; a
+  broken one is suspended with its reason and Bosco goes on.
+
+Not yet: anything at an hour (rendez-vous), sources it would watch and their events (`poll`), a workflow or
+another persona that uses an extension, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
+`page.html`. The manifest refuses them in plain words.
+
 ## Sources: a public feed read on a schedule
 
 A **source** is a built-in HTTP input with an owner-approved N1 data transform. The Coordinator
@@ -843,7 +929,10 @@ end. See [`API.md`](API.md) for the routes, bodies and status codes.
 
 ## Personas
 
-The Coordinator, Budget, Ops and Shopper, and every persona the owner adds, each run in their own
+A new home has the Coordinator alone: Budget, Ops and Shopper are set apart at its first `serve` (a
+`<id>.deleted` marker with `never`, before `engine.db` exists), and the owner adds each in Personas.
+A definition he wrote before that start stays. The Coordinator, those built-ins and every persona
+the owner adds each run in their own
 session service, over their own conversation database `data/personas/<persona>.db`, with their own
 contract and tool ceiling.
 
@@ -878,7 +967,7 @@ Help compare shopping choices using available information; ...
 
 The body is the persona's contract, its sessions' first system message. `description`, `model`,
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
-tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `tasks`, `reminders`, and
+tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `displays`, `tasks`, `reminders`, and
 for the Coordinator alone `workflows` and `introspection`), including tools a later version adds to it, while the
 `tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `memory`, `system`, and
 the Coordinator's `delegation`, `missions` and `workflow_notes` are never granted whole, only by name;
@@ -895,7 +984,8 @@ persona's root, or whose written or resolved path lies under a folder holding a 
 Mail extraction is not configurable: it is compiled and has no tool.
 
 The owner can attach images and files to a message. An image is kept with the conversation and
-shown to the model, which must declare `images`. Any other file (text, PDF, spreadsheet) is written
+shown to the model, which must declare `images`; the thread says which pictures an answer was given
+without, and why. Any other file (text, PDF, spreadsheet) is written
 in the persona's root under `pieces-jointes/<UTC date>/`, 20 MB at most, never replacing one, and
 the message names its path: the persona reads it with its own file tools, so it needs `read`, and
 opens only what those tools can read: `read` shows plain text and images, and the page says when a
@@ -943,14 +1033,45 @@ once, without a restart (see the board's two ways of running a task above). The 
 Omitting a field in a `PUT` keeps its value; sending `null` restores inheritance.
 
 The view's `memory` and a `PUT`'s optional `memory` (absent keeps it) are the persona's memory
-switch, written `memory: true` in its file and off when absent. On, the persona's new
-conversations (and resumed ones, and children) read the facts the owner asked it to remember
-(`/api/v1/personas/<persona>/memory`, see `API.md`) at the end of their first system message, in
-an `<owner_memory>` block of at most 50 facts and 8000 characters marked as the owner's
-information; a conversation already running keeps what it started with. Off, the facts stay and
-nothing reads them. Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope
-of the persona's own, keyed by its id, never by its folder; nothing is gathered from
-conversations in the background, and no other persona or nav session reads them.
+switch, `memory:` in its file; when absent it is on for the four built-in personas and off for one
+the owner added. On, the persona's new conversations (and resumed ones, and children) read its own
+facts and the shared ones at the end of their first system message, in an `<owner_memory>` block
+of at most 50 facts and 8000 characters, the owner's own entries first, then the latest; a
+conversation already running keeps what it started with. The block is marked as information, never
+a permission, and no permission decision reads it. Off, the facts stay and nothing reads them.
+Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope of their audience
+(`assistant-persona:<id>`, or `assistant-shared` for every persona), never of a folder; no nav
+session reads them.
+
+Bosco also learns by itself. Every 30 seconds the host looks for a conversation whose last message
+is 2 minutes old and holds words of the owner it has not read. One call of a model (the `learning`
+layer's, else the persona's; no tool, at most 4000 tokens of answer) is given the owner's messages
+and the persona's answers shortened, never a tool's result, and answers whether he is done and up to
+three lessons, each quoting him. The host drops a lesson whose quote is in none of his messages
+(spaces apart), or that looks like a key, a password, a card or an account number (11 digits or more,
+or 8 beside « numéro de compte »); health, amounts and pasted texts rest on the model's instructions
+alone. It keeps the others at once when he is done, else once the conversation has rested for 20
+minutes, without another call, unless what is known changed since the call: the reading is then made
+again, once. A lesson replaces only one for the same audience, and never an entry the owner wrote; one
+that names an entry for another audience is refused whole, since it holds what that entry says.
+Anything said meanwhile drops the held lessons and is read with the rest. Messages whose
+lessons were kept are never read again (`learning_*` tables of `data/withnav.db`, copied by
+backups). A failed reading is tried again after 5 minutes, 30 minutes and 2 hours, then given up;
+`GET /api/v1/outages` lists it meanwhile. What was said before the first look, or while the learning
+is off, is never read: switching it off ends the reading under way and drops what waited, and
+switching it on notes the last event of each conversation, to read from there. The owner sees, corrects and forgets each lesson in the
+conversation and on « Ce que Bosco sait de vous » (`#memoire`). Forgetting erases it with its quote and
+its versions, so nothing of it is given to a model and, said again, it may be learned again; an older
+backup still holds it. It also drops every lesson that waits, and what a reading under way brings if
+its model was shown the entry: those conversations are read anew. Deleting a conversation keeps its
+lessons and erases its quotes, in every version, and its links; it is noted before the history goes,
+so a deletion cut short is finished at the next start, before any reading. The host says an erasing is
+done only once the database is written anew and its journal emptied; else it answers `503`, and tries
+again at each look.
+`config/bosco.json`'s `memory` key, `{"learn", "read", "rest_minutes"}` (true, true and 20), holds
+the two switches of that page, applied at once; `rest_minutes`, 1 to 1440, is set by hand and
+followed at the next look. A release older than this one refuses to start on that key, which is
+there only while a value differs from its default.
 
 A persona granted `memory_remember {text}` (the `memory` group, by name only; no persona holds it
 by default) writes one fact itself when the owner asks it to remember something in the owner's
@@ -1174,7 +1295,8 @@ each role runs on.
   revision, and materialised into `config/models.json` and `config/config.json` — the files the
   sessions already read. The database is the source of truth: an edit made by hand to one of those
   files is reported on the screen (`files_in_sync: false`) and replaced by the next save, never
-  silently kept. Bosco's keys in `config.json` are replaced; every other key of that shared
+  silently kept. A model's images, context window and limits reach the conversations already open on it
+  at their next turn. Bosco's keys in `config.json` are replaced; every other key of that shared
   file is written back untouched.
 - **First start adopts what exists.** A home configured by hand keeps every connection and every
   alias: the first `serve` reads both files, converts them, and stores them as the first revision.
@@ -1363,7 +1485,8 @@ ignored without an answer. Text only.
 
 A question of a workflow (an `ask` step) is sent to the private chat, or to General without one, with one
 button per option and « Refuser ». It is answered once, on Telegram or on the page, and only the owner's
-press counts. A workflow or source proposal and a persona's permission card are answered on the page only.
+press counts. What the step asks about is drawn as a quotation, as text, named facts or a table, never as
+Bosco's own words. A workflow or source proposal and a persona's permission card are answered on the page only.
 
 The owner's message goes to the persona of the place it was written in (the Coordinator in the
 private chat and in General, the topic's persona in a topic) exactly as from the web app: same

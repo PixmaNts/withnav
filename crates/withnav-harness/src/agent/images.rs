@@ -44,10 +44,29 @@ pub trait AttachmentLoader: Send + Sync {
 /// A loader handle as the actor holds it.
 pub type SharedLoader = Arc<dyn AttachmentLoader>;
 
+/// Why the model was not shown an image of the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotSent {
+    ModelCannotSee,
+    SupportUnknown,
+    RequestLimit,
+    /// Its bytes could not be read.
+    Unavailable,
+}
+
+/// An image the model got a mention of instead of the picture, as `llm.response` names it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnsentImage {
+    pub attachment_id: String,
+    pub name: String,
+    pub reason: NotSent,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdict {
     Send,
-    Placeholder(String),
+    Placeholder(NotSent, String),
 }
 
 /// What happens to every image occurrence of one history, computed by [`plan`].
@@ -83,25 +102,31 @@ pub fn plan(history: &[ChatMessage], accepts_images: Option<bool>) -> Plan {
         let mut verdicts = vec![Verdict::Send; images.len()];
         for (slot, image) in images.iter().enumerate().rev() {
             verdicts[slot] = if accepts_images == Some(false) {
-                Verdict::Placeholder(format!(
-                    "[image {}: this model cannot see images]",
-                    image.label()
-                ))
+                Verdict::Placeholder(
+                    NotSent::ModelCannotSee,
+                    format!("[image {}: this model cannot see images]", image.label()),
+                )
             } else if accepts_images.is_none() {
                 // Sending an image to a text-only model fails the whole request, so an
                 // unknown model gets the text and the Captain a way to say otherwise.
-                Verdict::Placeholder(format!(
-                    "[image {}: not sent, this model's image support is unknown (set \"images\": true in models.json to send it)]",
-                    image.label()
-                ))
+                Verdict::Placeholder(
+                    NotSent::SupportUnknown,
+                    format!(
+                        "[image {}: not sent, this model's image support is unknown (set \"images\": true in models.json to send it)]",
+                        image.label()
+                    ),
+                )
             } else {
                 let next = base64 + base64_len(image.size);
                 if cut || sent + 1 > MAX_REQUEST_IMAGES || next > MAX_REQUEST_IMAGE_BASE64 {
                     cut = true;
-                    Verdict::Placeholder(format!(
-                        "[image {} not included in this request (size limit); attach it again or call the tool again if needed]",
-                        image.label()
-                    ))
+                    Verdict::Placeholder(
+                        NotSent::RequestLimit,
+                        format!(
+                            "[image {} not included in this request (size limit); attach it again or call the tool again if needed]",
+                            image.label()
+                        ),
+                    )
                 } else {
                     sent += 1;
                     base64 = next;
@@ -139,7 +164,7 @@ fn settle(
                 kept.push(image.clone());
                 None
             }
-            Verdict::Placeholder(text) => Some(text.clone()),
+            Verdict::Placeholder(_, text) => Some(text.clone()),
         };
         if let Some(placeholder) = placeholder {
             if !text.is_empty() {
@@ -166,16 +191,56 @@ impl Plan {
         ids
     }
 
-    /// Whether any image is sent as a picture.
     /// How many image occurrences this plan replaces with a placeholder.
     pub fn placeholders(&self) -> usize {
         self.messages
             .iter()
             .flatten()
-            .filter(|v| matches!(v, Verdict::Placeholder(_)))
+            .filter(|v| matches!(v, Verdict::Placeholder(..)))
             .count()
     }
 
+    /// The images of `history` the model is not shown, one entry each; `loaded` says whether the
+    /// bytes of one the plan sends were read. An image sent at another place of the history is
+    /// not one of them, nor is a tool's image past the request limit: a session that keeps taking
+    /// screenshots cuts one more at every step, and the tool can be called again.
+    pub fn unsent(
+        &self,
+        history: &[ChatMessage],
+        loaded: impl Fn(&str) -> bool,
+    ) -> Vec<UnsentImage> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut unsent = Vec::new();
+        for (message, verdicts) in history.iter().zip(&self.messages) {
+            for (image, verdict) in images_of(message).iter().zip(verdicts) {
+                if *verdict == Verdict::Send && loaded(&image.attachment_id) {
+                    seen.insert(&image.attachment_id);
+                }
+            }
+        }
+        for (message, verdicts) in history.iter().zip(&self.messages) {
+            for (image, verdict) in images_of(message).iter().zip(verdicts) {
+                let reason = match verdict {
+                    Verdict::Send => NotSent::Unavailable,
+                    Verdict::Placeholder(reason, _) => *reason,
+                };
+                let from_tool = matches!(message, ChatMessage::Tool { .. });
+                if (from_tool && reason == NotSent::RequestLimit)
+                    || !seen.insert(&image.attachment_id)
+                {
+                    continue;
+                }
+                unsent.push(UnsentImage {
+                    attachment_id: image.attachment_id.clone(),
+                    name: image.name.clone(),
+                    reason,
+                });
+            }
+        }
+        unsent
+    }
+
+    /// Whether any image is sent as a picture.
     pub fn sends_any(&self) -> bool {
         self.messages.iter().flatten().any(|v| *v == Verdict::Send)
     }
@@ -257,6 +322,42 @@ mod tests {
             provenance: UserProvenance::Captain,
             images,
         }
+    }
+
+    // Given the Captain's images and a tool's, one of them shown twice
+    // When some are past the request limit and the bytes of one cannot be read
+    // Then the Captain's lost ones are named once each with the reason; a tool's image past the
+    //   limit, and an image still sent at another place, are not
+    #[test]
+    fn unsent_images_are_named_once_with_their_reason() {
+        let tool = ChatMessage::Tool {
+            tool_call_id: "c".into(),
+            content: "shot".into(),
+            answered_by: None,
+            images: vec![image("shot", 1)],
+        };
+        let recent = (1..MAX_REQUEST_IMAGES)
+            .map(|n| image(&format!("n{n}"), 1))
+            .collect();
+        let history = [
+            user("old", vec![image("old", 1), image("again", 1)]),
+            tool,
+            user("new", recent),
+            user("last", vec![image("again", 1)]),
+        ];
+        let entry = |id: &str, reason| UnsentImage {
+            attachment_id: id.into(),
+            name: format!("{id}.png"),
+            reason,
+        };
+        let plan = plan(&history, Some(true));
+        assert_eq!(
+            plan.unsent(&history, |id| id != "n3"),
+            [
+                entry("old", NotSent::RequestLimit),
+                entry("n3", NotSent::Unavailable)
+            ]
+        );
     }
 
     fn sent_ids(history: &[ChatMessage]) -> Vec<String> {

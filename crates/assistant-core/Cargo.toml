@@ -9,9 +9,13 @@ publish = false
 [dependencies]
 assistant-api = { path = "../assistant-api" }
 jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# Reads a drawing an author wrote: a strict XML reader without entities or DTD, already in Cargo.lock.
+roxmltree = "0.21"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde_json_canonicalizer = "0.3"
 sha2 = { workspace = true }
+# The order the author wrote is the order the owner reads: fields of a dialog, pages of the bar.
+toml = { workspace = true, features = ["preserve_order"] }
 time = { workspace = true, features = ["parsing"] }
 url = "2"

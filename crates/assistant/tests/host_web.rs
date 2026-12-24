@@ -1095,6 +1095,12 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/missions", Class::Read),
         ("POST", "/api/v1/missions", Class::Owner),
         ("POST", "/api/v1/missions/{id}/stop", Class::Owner),
+        ("GET", "/api/v1/displays", Class::Read),
+        ("POST", "/api/v1/displays", Class::Owner),
+        ("GET", "/api/v1/displays/offer", Class::Owner),
+        ("PATCH", "/api/v1/displays/{id}", Class::Owner),
+        ("DELETE", "/api/v1/displays/{id}", Class::Owner),
+        ("POST", "/api/v1/displays/{id}/refresh", Class::Owner),
         ("GET", "/api/v1/workflows", Class::Read),
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -1210,6 +1216,27 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/sources/webhook", Class::Read),
         ("POST", "/api/v1/sources/webhook", Class::Owner),
         ("POST", "/api/v1/sources/webhook/stop", Class::Owner),
+        ("GET", "/api/v1/apps", Class::Owner),
+        ("PUT", "/api/v1/apps", Class::Owner),
+        ("GET", "/api/v1/apps/badges", Class::Owner),
+        ("POST", "/api/v1/apps/seen", Class::Owner),
+        ("GET", "/api/v1/cards/{id}/extension", Class::Owner),
+        ("GET", "/api/v1/extensions", Class::Owner),
+        ("GET", "/api/v1/extensions/{id}", Class::Owner),
+        ("POST", "/api/v1/extensions/{id}/view", Class::Owner),
+        ("POST", "/api/v1/extensions/{id}/press", Class::Owner),
+        ("POST", "/api/v1/extensions/{id}/retry", Class::Owner),
+        ("POST", "/api/v1/extensions/{id}/meeting", Class::Owner),
+        ("POST", "/api/v1/extensions/{id}/back", Class::Owner),
+        ("POST", "/api/v1/extensions/{id}/removal", Class::Owner),
+        ("GET", "/api/v1/extensions/{id}/export", Class::Owner),
+        (
+            "GET",
+            "/api/v1/extensions/{id}/export/{table}",
+            Class::Owner,
+        ),
+        ("POST", "/api/v1/extension-files", Class::Owner),
+        ("GET", "/api/v1/extension-media/{key}", Class::Owner),
         ("GET", "/api/v1/personas", Class::Read),
         ("GET", "/api/v1/personas/{persona}/tools", Class::Read),
         (
@@ -1242,6 +1269,16 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/personas/{persona}/memory/{id}",
             Class::Owner,
         ),
+        ("GET", "/api/v1/memory", Class::Owner),
+        ("POST", "/api/v1/memory", Class::Owner),
+        ("PUT", "/api/v1/memory/{id}", Class::Owner),
+        ("DELETE", "/api/v1/memory/{id}", Class::Owner),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/lessons",
+            Class::Owner,
+        ),
+        ("PUT", "/api/v1/admin/memory", Class::Owner),
         ("GET", "/api/v1/personas/{persona}/files", Class::Owner),
         ("GET", "/api/v1/conversations/search", Class::Owner),
         (
@@ -1776,7 +1813,7 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
         assert_eq!(list["watermark"], 0);
         assert_eq!(
             list["items"][1]["sentence"],
-            "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
+            "Quand un événement demo.reading@1 arrive : note le résultat morning."
         );
         assert_eq!(detail["id"], "demo-releve-matin");
         assert_eq!(detail["active_version"], 1);
@@ -1971,7 +2008,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     assert!(detail["subscriptions"].as_array().unwrap().is_empty());
     assert_eq!(
         detail["sentence"],
-        "Appelable par coordinator, budget (épinglé pour coordinator) : écrit matched = True."
+        "Appelable par coordinator, budget (épinglé pour coordinator) : note matched : vrai."
     );
     let stored = json_body(
         host.get("/api/v1/workflows/classeur/definition", &with)
@@ -2098,7 +2135,7 @@ async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
         assert_eq!(items[0]["base_version"], 1);
         assert!(items[1].get("base_version").is_none(), "{}", items[1]);
         assert_eq!(items[0]["hash"].as_str().unwrap().len(), 64);
-        assert!(items[0]["sentence"].as_str().unwrap().contains("< 11"));
+        assert!(items[0]["sentence"].as_str().unwrap().contains("morning"));
         assert!(items[0]["card_id"].is_string() && items[0]["created_at"].is_string());
         assert!(!body.to_string().contains("\"steps\""), "{body}");
     }

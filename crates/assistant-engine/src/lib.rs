@@ -11,6 +11,7 @@ pub mod cron;
 pub mod demo;
 pub mod effects;
 mod engine;
+pub mod extensions;
 mod guard;
 pub mod history;
 pub mod kanban;
@@ -27,18 +28,19 @@ pub mod workers;
 
 pub use engine::{
     ALREADY_ACTIVE, AdminKeyOutcome, AdminWrite, AttemptCallOutcome, AutoTaskCounts,
-    AutoTaskLimits, AutoTaskWaitReason, CancelTimer, CardAnswered, CatalogueConsent,
+    AutoTaskLimits, AutoTaskWaitReason, CancelTimer, CardAnswered, CatalogueConsent, ChangeKept,
     CheckedMission, ClaimedMission, ClockConfirmed, DelegatedTask, DelegationEnd, Edit, Engine,
-    EngineError, Finish, ImportOutcome, InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS,
-    MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NOT_FOUND, NamedUse, NewMission, NewTask, NewTimer,
-    NoteRun, NoteSubmitted, PersonaAutoTaskCounts, PersonaAutoTaskLimits, PersonaResumed,
-    PersonaRetired, PersonaUse, Proposal, ReplacementWrite, ReplayEventOutcome, ReplayEventReport,
-    ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
-    ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits,
-    RestoreSettled, RestoredHome, RetentionSaved, RunCancelOutcome, StopMission, TaskEdit,
-    TestCasesOutcome, TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop,
-    WorkflowCall, WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome,
-    WorkflowRetirementAction, WorkflowRetirementOutcome, local_today, restored_position,
+    EngineError, Finish, ImportOutcome, InvoiceSubmitted, KeepDisplay, MAX_ACTIVE_MISSIONS,
+    MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_KEPT, MAX_TIMER_MINUTES, NOT_FOUND, NamedUse,
+    NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, PersonaAutoTaskCounts,
+    PersonaAutoTaskLimits, PersonaResumed, PersonaRetired, PersonaUse, Proposal, ReplacementWrite,
+    ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
+    ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,
+    ReplayTaskEffectKind, ResolvedAutoTaskLimits, RestoreSettled, RestoredHome, RetentionSaved,
+    Rhythm, RunCancelOutcome, StopMission, TaskEdit, TestCasesOutcome, TimerCreator,
+    UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
+    WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, WorkflowRetirementAction,
+    WorkflowRetirementOutcome, local_today, restored_position,
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};

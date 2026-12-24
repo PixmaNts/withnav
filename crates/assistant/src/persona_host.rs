@@ -74,6 +74,19 @@ impl BoundedCallObserver for WorkflowObserver<'_> {
     }
 }
 
+/// A turn whose tools touch nothing outside it: there is nothing to record.
+struct Unrecorded;
+
+impl BoundedCallObserver for Unrecorded {
+    fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+        Box::pin(std::future::ready(true))
+    }
+
+    fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: ToolStatus) -> CallRecord<'a> {
+        Box::pin(std::future::ready(true))
+    }
+}
+
 /// Text the owner wrote, received over an authenticated channel. Only this crate builds one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerText(String);
@@ -92,7 +105,7 @@ impl OwnerText {
 }
 
 /// One persona's answer to the owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PersonaReply {
     /// The persona's conversation, to continue next time.
     pub session_id: SessionId,
@@ -102,6 +115,8 @@ pub struct PersonaReply {
     pub permission: Option<PermissionAsk>,
     /// The tools the turn started calling; see [`crate::host::TurnEnd::tools_started`].
     pub tools_started: Vec<String>,
+    /// The answers it drew; see [`crate::host::TurnEnd::drawn`].
+    pub drawn: Vec<assistant_api::display::Answer>,
 }
 
 /// The definitions in effect: what the persona services' gates read at each action and what
@@ -144,6 +159,18 @@ pub(crate) const LIVE: Option<GrantsOf> = None;
 
 /// Makes a persona service's grants of the roster it starts with.
 type GrantsOf = fn(Arc<Roster>) -> Arc<dyn PersonaGrants>;
+
+/// How a call outside any conversation may be approved
+/// ([`PersonaHost::call_mcp_with_rules`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Sent {
+    /// By a written `allow` rule alone.
+    ByRule,
+    /// As a granted read-only tool.
+    Read,
+    /// The same, with a file of the owner's among the arguments.
+    File,
+}
 
 /// An MCP tool as a persona is granted it: its server, its name on that server and its wire
 /// name (`mcp__<server>__<tool>`). All three must name the same admitted tool.
@@ -197,9 +224,39 @@ pub(crate) struct HostCore {
     /// WithNav's memory register (`data/withnav.db`), where the owner's facts for each persona
     /// are kept; `None` when it could not be opened.
     pub(crate) memory: Option<Arc<withnav_harness::memory::MemoryStore>>,
-    /// Each persona's active remembered facts, newest first, as its next sessions read them
-    /// when its memory is on. Refreshed by every change made through [`crate::persona_memory`].
+    /// What each persona's next sessions read when its memory is on, its own entries and the
+    /// shared ones. Refreshed by every change made through [`crate::persona_memory`].
     pub(crate) facts: std::sync::RwLock<BTreeMap<Persona, Vec<String>>>,
+    /// The extensions the Coordinator writes and the owner approves.
+    pub(crate) extensions: Arc<crate::extensions::Extensions>,
+    /// Whether any persona's next sessions read them: the owner's switch for all, over each
+    /// persona's own.
+    pub(crate) memory_read: std::sync::atomic::AtomicBool,
+    /// The one lock over all that is written of the owner: an entry, its erasing, a lesson that waits
+    /// or is published, the switch of the learning, the note of a conversation's deletion and the
+    /// erasing of its words. What a writer checked under it still holds when it writes.
+    ///
+    /// Order: after [`Self::deletions`], and the last one taken, SQLite's own locks aside. Nothing is awaited under it that may
+    /// itself wait for it: neither a model, nor `Service::delete`, which stops a turn that may be
+    /// waiting here to remember something.
+    pub(crate) memory_writes: tokio::sync::Mutex<()>,
+    /// Where a test stops the owner's deletion once it failed, before its note is cleared: nothing
+    /// seen from outside happens there.
+    #[cfg(test)]
+    pub(crate) failed_deletion: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
+    /// Serializes the attempts to delete a conversation, all conversations together: the owner's,
+    /// from its note to its end, and a look's finishing of one still noted once it holds this. A
+    /// look that had listed the notes while an attempt was under way deleted the conversation after
+    /// that attempt failed and the owner was told it was still there (found by reading on
+    /// 2026-12-23).
+    ///
+    /// Order: before [`Self::memory_writes`], never under it. `Service::delete` is awaited under it,
+    /// and the turn it stops never takes it.
+    pub(crate) deletions: tokio::sync::Mutex<()>,
+    /// Counts the times the learning was switched off; a reading under way ends at the next.
+    pub(crate) learning_stops: tokio::sync::watch::Sender<u64>,
+    /// The kept displays being read again now.
+    pub(crate) refreshing: crate::displays::refresh::Running,
 }
 
 impl PersonaHost {
@@ -295,6 +352,11 @@ impl PersonaHost {
         let history = dirs.data_dir.join("personas");
         crate::dirs::create_private(&history)?;
         install_skills(dirs, &roster, &roots)?;
+        allow_extension_tools(dirs)?;
+        // A home that cannot keep the rule still starts: each drawing then asks the owner.
+        if let Err(error) = crate::displays::tool::allow(&dirs.data_dir) {
+            tracing::warn!(%error, "drawing an answer will ask for permission");
+        }
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
         // Filled once the host exists: the Coordinator's introspection tools read it through a
@@ -379,6 +441,13 @@ impl PersonaHost {
                 (persona.clone(), facts)
             })
             .collect();
+        let (memory_settings, _) =
+            crate::settings::read_memory(&dirs.config_dir).map_err(|reason| {
+                crate::dirs::DirsError::Settings {
+                    path: dirs.config_dir.join(crate::dirs::SETTINGS_FILE),
+                    reason,
+                }
+            })?;
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
             engine: engine.clone(),
@@ -395,7 +464,23 @@ impl PersonaHost {
             catalog: tokio::sync::Mutex::new(None),
             memory,
             facts: std::sync::RwLock::new(facts),
+            extensions: Arc::new(crate::extensions::Extensions::new(
+                dirs,
+                engine.clone(),
+                crate::n1::HostTransform::next_to_exe().worker(),
+            )),
+            memory_read: memory_settings.read.into(),
+            memory_writes: Default::default(),
+            deletions: Default::default(),
+            #[cfg(test)]
+            failed_deletion: Default::default(),
+            learning_stops: tokio::sync::watch::Sender::new(0),
+            refreshing: Default::default(),
         });
+        core.extensions.attach(&core);
+        engine.set_extensions(Arc::new(crate::extensions::Port(Arc::downgrade(
+            &core.extensions,
+        ))));
         let _ = introspected.set(Arc::downgrade(&core));
         // The engine's tool and agent steps run through these services from now on; the ports
         // hold the host weakly, so the engine never keeps it alive.
@@ -458,6 +543,17 @@ impl PersonaHost {
         crate::missions::fire_due(&self.core, engine).await
     }
 
+    /// Reads the owner's conversations that have come to rest, once.
+    pub async fn look_for_lessons(&self) {
+        crate::learning::look(&self.core).await;
+    }
+
+    /// Learns from the owner's conversations as they come to rest, until the host is dropped: the
+    /// loop `bosco serve` runs ([`crate::learning`]).
+    pub fn run_learning(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        crate::learning::run(Arc::downgrade(&self.core))
+    }
+
     /// The editor of this host's persona definitions.
     pub fn editor(&self) -> crate::persona_editor::PersonaEditor {
         crate::persona_editor::PersonaEditor::new(Arc::clone(&self.core))
@@ -512,6 +608,7 @@ impl PersonaHost {
             text: end.text,
             permission: end.permission,
             tools_started: end.tools_started,
+            drawn: end.drawn,
         })
     }
 
@@ -543,6 +640,7 @@ impl PersonaHost {
             text: end.text,
             permission: end.permission,
             tools_started: end.tools_started,
+            drawn: end.drawn,
         })
     }
 
@@ -559,6 +657,20 @@ impl PersonaHost {
         tool: GrantedMcpTool<'_>,
         arguments: serde_json::Map<String, serde_json::Value>,
         cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
+    {
+        self.call_mcp_with_rules(persona, requester, tool, arguments, cancel, Sent::ByRule)
+            .await
+    }
+
+    pub(crate) async fn call_mcp_with_rules(
+        &self,
+        persona: &Persona,
+        requester: &str,
+        tool: GrantedMcpTool<'_>,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        cancel: &tokio_util::sync::CancellationToken,
+        sent: Sent,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
         use withnav_harness::session::{UnattendedCall, UnattendedRefusal};
@@ -591,7 +703,11 @@ impl PersonaHost {
             wire: tool.wire,
             arguments,
         };
-        service.call_mcp_unattended(call, cancel).await
+        match sent {
+            Sent::ByRule => service.call_mcp_unattended(call, cancel).await,
+            Sent::Read => service.call_mcp_granted_read(call, cancel).await,
+            Sent::File => service.call_mcp_granted_file(call, cancel).await,
+        }
     }
 
     /// One turn of `persona` outside any conversation: its own service, agent, model and
@@ -631,6 +747,47 @@ impl PersonaHost {
             deadline: limits.deadline,
         };
         service.one_shot_turn(turn, cancel).await
+    }
+
+    /// One turn of `persona` outside any conversation, in which it holds `tools` alone, for at
+    /// most `steps` requests: [`Self::one_shot`] for an answer the model gives by a tool.
+    pub(crate) async fn answer_with(
+        &self,
+        persona: &Persona,
+        goal: &str,
+        data: &str,
+        (tools, steps): (Vec<Box<dyn withnav_harness::tools::Tool>>, usize),
+        limits: OneShotLimits,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<String, OneShotError> {
+        let (Some(service), Some(root), Some(files)) = (
+            self.service(persona),
+            self.core.roots.get(persona),
+            self.core.files.get(persona).cloned(),
+        ) else {
+            return Err(OneShotError::Unprepared);
+        };
+        let roster = self.core.live.current();
+        let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
+        Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
+        let turn = BoundedTurn {
+            turn: OneShotTurn {
+                workspace: root,
+                agent: persona.id(),
+                model: self.core.model.as_deref(),
+                host,
+                goal,
+                data,
+                max_output_tokens: limits.max_output_tokens,
+                max_answer_bytes: limits.max_answer_bytes,
+                deadline: limits.deadline,
+            },
+            native_tools: &[],
+            host_tools: tools,
+            max_turns: steps,
+            observer: &Unrecorded,
+        };
+        service.bounded_turn(turn, cancel).await
     }
 
     fn service_of(&self, persona: &Persona) -> Result<&Service, HostError> {
@@ -837,7 +994,9 @@ impl HostCore {
             Arc::clone(&self.grants),
             self.files.get(persona).cloned(),
         );
-        if !roster.definition(persona).is_some_and(|d| d.memory) {
+        if !self.memory_read.load(std::sync::atomic::Ordering::Acquire)
+            || !roster.definition(persona).is_some_and(|d| d.memory)
+        {
             return host;
         }
         let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());
@@ -888,7 +1047,7 @@ struct PersonaHooks {
     introspection: Option<crate::introspection::HostCell>,
     /// The Coordinator's: the engine its delegations' tasks are kept in.
     delegation: Option<Engine>,
-    /// The persona and where its `memory_remember` finds the host.
+    /// The persona and where its `memory_remember` and its displays find the host.
     persona: Persona,
     memory: crate::introspection::HostCell,
     /// The engine whose callable workflows the persona's workflow tools read and call.
@@ -934,12 +1093,23 @@ impl SessionHooks for PersonaHooks {
         }
         crate::memory_tool::install(&self.memory, &self.persona, session, actor);
         crate::workflow_tools::install(&self.workflows, &self.persona, session, actor);
+        crate::displays::tool::install(&self.memory, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::mission_tools::install(engine, actor);
                 crate::note_runs::install(engine, actor);
+                let owner = self.engine.as_ref().is_some_and(|hooks| {
+                    hooks
+                        .granted(session)
+                        .contains(&crate::engine_tools::WORKFLOW_PROPOSE)
+                });
+                // Where the owner is not, nobody answers a card nor a question.
+                if owner && let Some(core) = host.get().and_then(std::sync::Weak::upgrade) {
+                    let conversation = session.id.to_string();
+                    crate::extensions::install(&core.extensions, &conversation, actor);
+                }
             }
         }
         // Only a registry that already holds bash (granted, not read-only) gets it, under the
@@ -980,7 +1150,15 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
 
 /// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
 /// every start, so an upgrade replaces them and a local edit does not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 5] = [
+pub const COORDINATOR_SKILLS: [(&str, &str); 7] = [
+    (
+        "extension-authoring",
+        include_str!("../assets/skills/extension-authoring/SKILL.md"),
+    ),
+    (
+        "display-authoring",
+        include_str!("../assets/skills/display-authoring/SKILL.md"),
+    ),
     (
         "workflow-authoring",
         include_str!("../assets/skills/workflow-authoring/SKILL.md"),
@@ -1082,6 +1260,40 @@ pub(crate) fn resync_skills(
         &settings,
     );
     validate_skills(dirs, &found, &shipped_skills(persona, Some(definition)))
+}
+
+/// Lets the Coordinator look, write drafts and try without a question at each call: ten questions
+/// hid the one card that decides (trial of 2026-12-23). Each is an ordinary permission rule, seen
+/// and withdrawn in Administration › Droits; one the owner withdrew is not written again. The tool
+/// that lets a trial reach his home network or carry a secret has none: he answers it each time.
+fn allow_extension_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
+    use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
+    let failed = |e: withnav_harness::permission::store::Error| {
+        HostError::Skills(format!("the rules of the extension tools: {e}"))
+    };
+    let store = withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir)
+        .map_err(failed)?;
+    let filter = RuleFilter {
+        include_revoked: true,
+        scope: None,
+    };
+    let known = store.list(&filter).map_err(failed)?;
+    for tool in crate::extensions::TOOLS {
+        let asked = crate::extensions::OWNER_ASKED.contains(&tool);
+        if asked || known.iter().any(|rule| rule.action == tool) {
+            continue;
+        }
+        store
+            .add(
+                tool,
+                "*",
+                Effect::Allow,
+                RuleScope::Agent(Persona::Coordinator.id().to_owned()),
+                RuleOrigin::Manual,
+            )
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// Writes each persona's shipped skills ([`sync_skills`]), then checks for every
@@ -1311,6 +1523,8 @@ mod tests {
                 assert_eq!(
                     names,
                     [
+                        "display-authoring",
+                        "extension-authoring",
                         "persona-authoring",
                         "workflow-authoring",
                         "workflow-steps",
@@ -1470,6 +1684,8 @@ mod tests {
         assert_eq!(
             names,
             [
+                "display-authoring",
+                "extension-authoring",
                 "persona-authoring",
                 "workflow-authoring",
                 "workflow-steps",

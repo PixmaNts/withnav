@@ -1,6 +1,7 @@
 //! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, cards, workflows, runs,
 //! the session and RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
 
+use crate::display::Display;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -185,6 +186,131 @@ pub struct MissionItem {
     /// (`GET /api/v1/tasks/{id}`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_task: Option<MissionTask>,
+    /// The kept display this mission asks again; absent for a mission that runs a persona's turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_id: Option<String>,
+}
+
+/// A display the owner keeps (`GET /api/v1/displays`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct KeptDisplay {
+    pub id: String,
+    /// The owner's name for it.
+    pub name: String,
+    /// `today` (on Aujourd'hui) or `page` (a page of its own).
+    pub place: String,
+    /// `as_is` (a dated copy), `recomputed` (its figures read again, no model) or `asked` (the
+    /// question asked again).
+    pub mode: String,
+    pub answer: crate::display::Answer,
+    /// Its stored answer cannot be read: it is named, shows nothing, and can be removed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
+    /// When its figures were read: the date of the answer, not of the day it was kept.
+    pub read_at: String,
+    /// When the owner kept it.
+    pub created_at: String,
+    /// The answer it was kept from.
+    pub source: AnswerRef,
+    /// What asks it again, when the owner chose a rhythm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mission: Option<MissionItem>,
+    /// Why the last refresh gave nothing newer; absent once one succeeds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<RefreshFailure>,
+    /// Whether it is being read again now.
+    pub refreshing: bool,
+}
+
+/// One drawn answer of a conversation: the call that drew it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerRef {
+    pub persona: String,
+    pub conversation: String,
+    pub call: String,
+}
+
+/// How an answer can be kept (`GET /api/v1/displays/offer`), told before the owner chooses.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct KeepOffer {
+    /// The name a copy would get: the answer's own title.
+    pub name: String,
+    /// What he had asked, which he may reword before it is asked again.
+    pub question: String,
+    /// The way that fits this answer: a [`KeptDisplay::mode`].
+    pub best: String,
+    pub recomputed: KeepWay,
+    pub asked: KeepWay,
+    /// The most calls to the model one new answer takes.
+    pub model_calls: usize,
+    /// What a recomputed display leaves out, in words.
+    pub gone: Vec<String>,
+    /// What a recomputed display would show, on the figures of the answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<crate::display::Answer>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct KeepWay {
+    pub possible: bool,
+    /// Why not, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The name it would get, which judges no figure: what was read, or the owner's own question.
+    pub name: String,
+    /// What is read again each time, in order; empty when this way is closed.
+    pub reads: Vec<OfferedRead>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OfferedRead {
+    pub tool: String,
+    pub arguments: String,
+    /// Whether it names a date: the same one each time.
+    pub dated: bool,
+}
+
+/// `POST /api/v1/displays`: the owner keeps an answer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeepRequest {
+    pub source: AnswerRef,
+    pub name: String,
+    pub place: String,
+    pub mode: String,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub rhythm: Option<RhythmRequest>,
+}
+
+/// Every `hour`, every `day` at `HH:MM`, or every `week` on `day` at `HH:MM`, on his clock.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RhythmRequest {
+    pub every: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// `monday` to `sunday`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+}
+
+/// `PATCH /api/v1/displays/{id}`: a new name, a new place, or both.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptChange {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub place: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RefreshFailure {
+    pub at: String,
+    pub reason: String,
 }
 
 /// The task of a mission's last firing, as the mission list shows it.
@@ -310,6 +436,11 @@ pub struct CardItem {
     /// absent for a step card, and for a change whose stored bytes no longer match its digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<CardChange>,
+    /// For a step card, its request's `context` laid out for reading: the context itself when it
+    /// is a valid display, else its facts. Data of the run, never words of Bosco; the page and
+    /// Telegram both draw this. `request` still holds the exact value the binding covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
 }
 
 /// The structural change a card asks the owner to approve.
@@ -338,8 +469,18 @@ pub struct CardChange {
     /// source's event. Absent when they could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected_readers: Option<Vec<String>>,
-    /// The proposed definition in one sentence.
+    /// The proposed definition in one sentence: `starts`, then `does`.
     pub sentence: String,
+    /// What the proposed version does, in one sentence.
+    pub does: String,
+    /// When it starts, in one sentence.
+    pub starts: String,
+    /// The `sentence` of the active version a modification replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sentence: Option<String>,
+    /// The workflow is retired: approving this version does not bring it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
     /// For a source change, its schedule in one sentence (the cron sentence the server renders);
     /// absent for a workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]

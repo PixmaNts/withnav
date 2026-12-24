@@ -63,7 +63,7 @@ function outcomes(): Record<string, DraftOutcome> {
   return cache!
 }
 const draftKey = (conversation: string, call: string) => `${conversation}:${call}`
-function record(conversation: string, call: string, outcome: DraftOutcome) {
+export function record(conversation: string, call: string, outcome: DraftOutcome) {
   cache = { ...outcomes(), [draftKey(conversation, call)]: outcome }
   try { localStorage.setItem(KEY, JSON.stringify(cache)) } catch { /* private mode: kept for this page only */ }
   listeners.forEach((l) => l())

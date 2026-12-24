@@ -171,7 +171,8 @@ describe("backups", () => {
     expect(await screen.findByText(/Réglage enregistré/)).toBeTruthy()
     expect(writes()).toHaveLength(1)
     expect(writes()[0]).toMatchObject({ method: "PUT", path: "/api/v1/admin/backups", body: { revision: "sha256:1", enabled: false, at: "04:30", keep: 3 } })
-    expect(dirty).toHaveBeenLastCalledWith(false)
+    // The page says « enregistré » just before its effect runs: on a loaded machine the effect came later.
+    await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(false))
     expect(saved).toHaveBeenCalledTimes(1)
   })
 

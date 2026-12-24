@@ -413,6 +413,13 @@ export function adminSettingsState(v: unknown): AdminSettingsState | null {
   return { revision: o.revision, telegram, auto_tasks, applies: str(o.applies) ?? "restart" }
 }
 
+/** A success whose body cannot be read: what was asked may have been done. */
+function unreadable(status: number): EngineError {
+  const error = new EngineError(status, "réponse illisible")
+  error.unknown = true
+  return error
+}
+
 /** A refused administration write: the problem's code and one message per diagnostic. */
 function adminError(status: number, code: string | undefined, problem: Record<string, unknown> | undefined | null, body: unknown, ok: boolean): EngineError {
   const error = new EngineError(status, code ?? (ok ? "réponse illisible" : null))
@@ -456,7 +463,7 @@ async function writeAdmin(path: string, payload: unknown): Promise<AdminState> {
   if (response.ok) {
     const state = adminState(body)
     if (state) return state
-    throw new EngineError(response.status, "réponse illisible")
+    throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
@@ -714,7 +721,7 @@ export async function writeAdminSettings(
   if (response.ok) {
     const settings = adminSettingsState(body)
     if (settings) return settings
-    throw new EngineError(response.status, "réponse illisible")
+    throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
@@ -884,7 +891,7 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
   if (response.ok) {
     const saved = adminRetention(body)
     if (saved) return { saved }
-    throw new EngineError(response.status, "réponse illisible")
+    throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
   if (response.status === 409 && problem?.code === "retention_unconfirmed" && Array.isArray(problem.errors)) {
@@ -1134,7 +1141,7 @@ function conversationState(v: unknown): ConversationSettingsState {
     && typeof o.chunk_tokens === "number" && typeof o.chunk_tokens_min === "number" && objectValue(o.defaults) && Array.isArray(o.set) && Array.isArray(o.problems)) {
     return o as unknown as ConversationSettingsState
   }
-  throw new EngineError(200, "réponse illisible")
+  throw unreadable(200)
 }
 
 /** One call of an administration route: the parsed body, or the problem as an `EngineError`. */
@@ -1210,7 +1217,7 @@ export async function listBackups(): Promise<AdminBackups> {
 
 /** Save when the nightly backups are written and how many are kept, at the revision read. */
 export async function writeAutomaticBackups({ revision, enabled, at, keep }: AutomaticBackupsWrite): Promise<void> {
-  await callAdmin("PUT", "/api/v1/admin/backups", { revision, enabled, at, keep })
+  if (!objectValue(await callAdmin("PUT", "/api/v1/admin/backups", { revision, enabled, at, keep }))) throw unreadable(200)
 }
 
 export async function createBackup(): Promise<void> {

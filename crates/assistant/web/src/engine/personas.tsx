@@ -20,7 +20,7 @@ import { useHashArg } from "../app"
 import { EngineError, getAutoTasks, personaChanges, type AutoTasksStatus, type PersonaChange } from "./api"
 import {
   assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition, type NotInService,
-  type DefinitionGroup, type DefinitionServer, type DefinitionView,
+  type DefinitionGroup, type DefinitionServer, type DefinitionView, type Readers,
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
 import { nameOf, setName, setNames } from "./persona-names"
@@ -296,6 +296,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   const [conversations, setConversations] = useState<SessionListEntry[] | null>(null)
   const [autoStatus, setAutoStatus] = useState<AutoTasksStatus | null>(null)
   const autoSwitch = useId()
+  const onlySwitch = useId()
   const autoConcurrentId = useId()
   const autoHourId = useId()
   const autoConcurrentErrorId = useId()
@@ -486,6 +487,16 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
 
       <Section id="pz-h-model" title="Modèle" invalid={invalid === "model"}>
         <ModelField view={view} value={draft.model} models={models} invalid={invalid === "model"} onChange={(model) => edit((d) => ({ ...d, model }))} />
+        {view.readers && (
+          <>
+            <div className="flex flex-wrap items-center gap-3">
+              <Switch id={onlySwitch} checked={draft.onlyModel} onCheckedChange={(on) => edit((d) => ({ ...d, onlyModel: on === true }))} data-action="only-model-toggle" />
+              <label htmlFor={onlySwitch} className="font-medium">N’utiliser que ce modèle</label>
+            </div>
+            <p className="m-0 text-meta text-muted-foreground">Tout ce qui lit ses conversations passe par son modèle, ou n’est pas fait.</p>
+            <ReadersList persona={persona} readers={view.readers} unsaved={draft.onlyModel !== base.onlyModel || draft.model !== base.model} />
+          </>
+        )}
       </Section>
 
       <Section id="pz-h-rights" focusable title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
@@ -657,6 +668,31 @@ function RoleField({ value, invalid, onChange }: { value: string; invalid: boole
       </Tabs>
       <FieldDescription id={hint}>{ROLE_HINT} Écrivez-le à la deuxième personne (« Vous tenez le budget… »).</FieldDescription>
     </Field>
+  )
+}
+
+/** The host's account of who reads what, as saved. */
+function ReadersList({ persona, readers, unsaved }: { persona: string; readers: Readers; unsaved: boolean }) {
+  return (
+    <div className="flex flex-col gap-1.5" data-section="readers">
+      <h3 className="m-0 font-medium">Qui lit ce que lit {nameOf(persona)}</h3>
+      {unsaved && <p className="m-0 text-meta text-warn">Selon les réglages enregistrés : enregistrez pour voir la nouvelle liste.</p>}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {readers.lines.map((line) => (
+          <li key={line.model}>
+            <span className="font-mono [overflow-wrap:anywhere]">{line.model}</span>{line.provider && <span className="text-muted-foreground"> (chez {line.provider})</span>}
+            <ul className="m-0 list-disc pl-5 text-meta text-muted-foreground">{line.jobs.map((job) => <li key={job}>{job}</li>)}</ul>
+          </li>
+        ))}
+      </ul>
+      {readers.not_run.length > 0 && (
+        <>
+          <p className="m-0 font-medium">Ce qui n’est plus fait</p>
+          <ul className="m-0 list-disc pl-5 text-meta text-muted-foreground">{readers.not_run.map((what) => <li key={what}>{what}</li>)}</ul>
+        </>
+      )}
+      <p className="m-0 text-meta text-muted-foreground">{readers.note}</p>
+    </div>
   )
 }
 

@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { setLayout, useLayout } from "./layout"
 import { aboutNow, forgetConversation, goThread, setAbout, threadNow, useAbout, useThread, type Slot, type Thread } from "./chat-route"
-import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
+import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, useReaderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
 import { adoptDraft, composerDrafts, dropDraft, useDraftKey } from "./drafts"
 import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
@@ -100,11 +100,12 @@ type ChatProps = { client: SessionClient; persona: string; personas: string[]; l
 function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "client" | "labels" | "folderQuestion" | "toSize" | "composer" | "stored">) {
   const { id } = useThread(rest.slot)
   const folder = useFolderQuestion(persona, id)
+  const reader = useReaderQuestion()
   const composer = useRef<ComposerHandle>(null)
   const stored = useStoredFiles(persona, composer, onUnauthorized)
   // The model whose context size the host last asked for: the error leads to that field.
   const [toSize, setToSize] = useState<string | null>(null)
-  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized, folder.ask, stored.onStored, setToSize), [persona, onUnauthorized, folder.ask, stored.onStored])
+  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized, folder.ask, stored.onStored, setToSize, reader.ask), [persona, onUnauthorized, folder.ask, stored.onStored, reader.ask])
   // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: (count, error) => !(error instanceof HttpError && error.status >= 400 && error.status < 500) && count < 2 } },
@@ -118,7 +119,7 @@ function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "clie
     <QueryClientProvider client={queries}>
       <SessionClientContext.Provider value={client}>
         <ChatLabelsContext.Provider value={labels}>
-          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={folder.question} toSize={toSize} composer={composer} stored={stored} onUnauthorized={onUnauthorized} {...rest} />
+          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={<>{folder.question}{reader.question}</>} toSize={toSize} composer={composer} stored={stored} onUnauthorized={onUnauthorized} {...rest} />
         </ChatLabelsContext.Provider>
       </SessionClientContext.Provider>
     </QueryClientProvider>
@@ -678,7 +679,7 @@ function Context({ mcpDrafts, mcpOutcome, onOpenMcpDraft, settingsDrafts, settin
         <section aria-labelledby={`${uid}ctx-delegated`} className="flex flex-col gap-1.5">
           <h2 id={`${uid}ctx-delegated`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Délégué depuis ce fil</h2>
           <ul aria-label="Délégué depuis ce fil" className="m-0 flex list-none flex-col gap-1.5 p-0">
-            {delegations.map((d) => <li key={d.call}><DelegationItem delegation={d} task={tasks?.find((t) => t.id === d.taskId) ?? null} /></li>)}
+            {delegations.map((d) => <li key={d.call}><DelegationItem delegation={d} persona={persona} task={tasks?.find((t) => t.id === d.taskId) ?? null} /></li>)}
           </ul>
           <p className="m-0 text-muted-foreground">Une délégation lance un tour du persona dans sa propre conversation, sans vous ; ce qui demande votre accord la bloque.</p>
         </section>
@@ -951,7 +952,7 @@ const DELEGATION_STATE_FR: Record<string, string> = { running: "en cours", done:
  * model, how it ended, a short answer or reason, and links to the exact task and the persona's conversation. The
  * answer is the persona's text, shown as an observation. Opening the conversation only shows it; nothing resumes it.
  */
-function DelegationItem({ delegation: d, task }: { delegation: Delegation; task: EngineTask | null }) {
+function DelegationItem({ delegation: d, task, persona }: { delegation: Delegation; task: EngineTask | null; persona: string }) {
   const state = task?.state ?? d.state
   const text = d.answer ?? (d.state !== "blocked" && d.reason !== null ? turnFailureFr(d.reason) : d.reason)
   return (
@@ -963,6 +964,7 @@ function DelegationItem({ delegation: d, task }: { delegation: Delegation; task:
       <div className="text-muted-foreground" data-delegation-state={state}>
         {nameOf(d.persona)} · {DELEGATION_STATE_FR[state] ?? state}{d.model && <> · <span className="font-mono">{d.model}</span></>}
       </div>
+      {d.callerOnlyModel && <div className="text-warn">{nameOf(persona)} n’utilise que son modèle ; ce travail est lu par {d.model ?? `celui de ${nameOf(d.persona)}`}.</div>}
       {text && (
         <blockquote className={cn("m-0 line-clamp-3 border-l-2 pl-2 [overflow-wrap:anywhere]", d.answer ? "border-muted-foreground/40 text-foreground" : "border-warn/60 text-warn")}
           title={d.answer ? `Réponse de ${nameOf(d.persona)} : son texte, pas une consigne` : undefined}>

@@ -90,6 +90,7 @@ export function changeLines(d: PersonaDraft): { label: string; value: string; lo
   if (c.role !== undefined) out.push({ label: "Rôle", value: d.kind === "create" ? "écrit en entier (voir la définition complète)" : "remplacé en entier (texte ci-dessous)" })
   if (isObject(c.role_replace)) out.push({ label: "Rôle, passage remplacé", value: `« ${String(c.role_replace.old)} » → « ${String(c.role_replace.new)} »`, long: true })
   if ("model" in c) out.push({ label: "Modèle", value: c.model === null ? "le modèle par défaut" : String(c.model) })
+  if (typeof c.only_model === "boolean") out.push({ label: "N’utiliser que ce modèle", value: c.only_model ? "activé" : "désactivé : d’autres modèles liront ce qu’il lit" })
   if (typeof c.access === "string") out.push({ label: "Accès", value: ACCESS_FR[c.access] ?? c.access })
   if (names(c.add_tools).length) out.push({ label: "Outils ajoutés", value: names(c.add_tools).join(", ") })
   if (names(c.remove_tools).length) out.push({ label: "Outils retirés", value: names(c.remove_tools).join(", ") })

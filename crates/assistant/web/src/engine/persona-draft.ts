@@ -34,6 +34,7 @@ export type Draft = {
   mcp: Record<string, ServerDraft>
   memory: boolean
   autoTasks: boolean
+  onlyModel: boolean
   autoConcurrent: LimitDraft
   autoPerHour: LimitDraft
 }
@@ -79,7 +80,7 @@ export function draftOf(view: DefinitionView & Named): Draft {
   return {
     name: view.name ?? "",
     description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp,
-    memory: view.memory === true, autoTasks: view.auto_tasks === true,
+    memory: view.memory === true, autoTasks: view.auto_tasks === true, onlyModel: view.only_model === true,
     autoConcurrent: limitOf(view.auto_tasks_concurrent), autoPerHour: limitOf(view.auto_tasks_per_hour),
   }
 }
@@ -189,6 +190,7 @@ export function changed(base: Draft, d: Draft): DraftField[] {
   if (Object.keys({ ...base.mcp, ...d.mcp }).some((id) => serverChanged(base.mcp[id], d.mcp[id]))) out.push("mcp")
   if ((d.root ?? null) !== (base.root ?? null)) out.push("root")
   if (d.memory !== base.memory) out.push("memory")
+  if (d.onlyModel !== base.onlyModel) out.push("only_model")
   if (d.autoTasks !== base.autoTasks) out.push("auto_tasks")
   if (d.autoConcurrent.text !== base.autoConcurrent.text || d.autoConcurrent.invalid !== base.autoConcurrent.invalid) out.push("auto_tasks_concurrent")
   if (d.autoPerHour.text !== base.autoPerHour.text || d.autoPerHour.invalid !== base.autoPerHour.invalid) out.push("auto_tasks_per_hour")
@@ -221,6 +223,7 @@ export function editOf(view: DefinitionView & Named, d: Draft): DefinitionEdit &
     // Sent only when the owner turned it: an edit of anything else never touches the memory switch.
     ...(d.memory !== (view.memory === true) ? { memory: d.memory } : {}),
     // The same rule for automatic tasks and their per-persona limits; null clears a limit.
+    ...(d.onlyModel !== (view.only_model === true) ? { only_model: d.onlyModel } : {}),
     ...(d.autoTasks !== (view.auto_tasks === true) ? { auto_tasks: d.autoTasks } : {}),
     ...(concurrent !== (view.auto_tasks_concurrent ?? null) ? { auto_tasks_concurrent: concurrent } : {}),
     ...(perHour !== (view.auto_tasks_per_hour ?? null) ? { auto_tasks_per_hour: perHour } : {}),
@@ -230,7 +233,7 @@ export function editOf(view: DefinitionView & Named, d: Draft): DefinitionEdit &
 /** The field names as the owner reads them. */
 export const FIELD_FR: Record<DraftField, string> = {
   name: "nom affiché",
-  description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail", memory: "mémoire", auto_tasks: "tâches automatiques",
+  description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail", memory: "mémoire", auto_tasks: "tâches automatiques", only_model: "modèle unique",
   auto_tasks_concurrent: "tâches simultanées", auto_tasks_per_hour: "tâches par heure",
 }
 export const fieldsFr = (fields: DraftField[]) => fields.map((f) => FIELD_FR[f] ?? f).join(", ")

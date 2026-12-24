@@ -38,6 +38,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum DisabledReason {
     /// A build made outside the release workflow.
     DevBuild,
+    /// Built by the Nix package: the system's configuration updates it.
+    NixPackage,
     /// `release.pub` is still the placeholder: no download could be verified.
     NoReleaseKey,
     /// Not running under the systemd user unit (a terminal, tmux): restart by hand.
@@ -308,6 +310,9 @@ struct Checked {
 /// Everything the updater needs from its host.
 pub struct UpdaterConfig {
     pub current: String,
+    /// The version a package was made from (`BOSCO_PACKAGE_VERSION`), for a build that is no
+    /// release.
+    pub package: Option<String>,
     pub target: String,
     pub key_present: bool,
     pub service: ServiceProbe,
@@ -329,8 +334,19 @@ pub struct Updater {
 }
 
 impl Updater {
-    pub fn new(config: UpdaterConfig) -> Self {
-        let channel = channel(&config.current, config.key_present, &config.service);
+    pub fn new(mut config: UpdaterConfig) -> Self {
+        let mut channel = channel(&config.current, config.key_present, &config.service);
+        // The owner reads the package's version instead of « dev »; the channel stays disabled.
+        if config.current == super::DEV_RELEASE
+            && let Some(version) = config.package.clone()
+        {
+            config.current = version;
+            channel = Channel::Disabled {
+                reason: DisabledReason::NixPackage,
+                detail: "installed by a Nix package: NixOS updates it".to_owned(),
+                command: None,
+            };
+        }
         let client = reqwest::Client::builder()
             .https_only(!cfg!(debug_assertions))
             .timeout(REQUEST_TIMEOUT)
@@ -351,6 +367,7 @@ impl Updater {
     pub fn unconfigured() -> Self {
         Self::new(UpdaterConfig {
             current: super::RELEASE.to_owned(),
+            package: option_env!("BOSCO_PACKAGE_VERSION").map(str::to_owned),
             target: super::TARGET.to_owned(),
             key_present: super::signature::release_key().is_ok(),
             service: ServiceProbe::default(),
@@ -375,6 +392,7 @@ impl Updater {
         };
         Self::new(UpdaterConfig {
             current: super::RELEASE.to_owned(),
+            package: option_env!("BOSCO_PACKAGE_VERSION").map(str::to_owned),
             target: super::TARGET.to_owned(),
             key_present: super::signature::release_key().is_ok(),
             service: ServiceProbe::detect(home, listen),

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistant_core::display::Held;
+use assistant_core::display::{Held, OWN_READS as OWN};
 use assistant_engine::ports::tools::{ToolFailure, ToolRequest};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -28,15 +28,6 @@ pub(crate) const HOUSEKEEPING: [&str; 5] = [
     super::tool::DISPLAY_KEEP,
 ];
 
-/// The reads of Bosco's own engine.
-const OWN: [&str; 6] = [
-    "tasks_read",
-    "workflows_read",
-    "runs_read",
-    "cards_read",
-    "timers_read",
-    crate::mission_tools::MISSIONS_READ,
-];
 /// The native reads a workflow may also make alone.
 const NATIVE: [&str; 4] = ["read", "grep", "glob", "fetch"];
 /// How long one read may take when nobody watches.

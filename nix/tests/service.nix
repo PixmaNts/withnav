@@ -150,7 +150,8 @@
       with subtest("a build of Nix offers no update"):
           t.assertEqual(with_curl("-b /root/jar", "admin/update"), "200")
           update = json.loads(machine.succeed("cat /tmp/answer"))
-          t.assertEqual(update["channel"]["reason"], "dev_build")
+          t.assertEqual(update["channel"]["reason"], "nix_package")
+          t.assertEqual(update["current"], "${program.version}")
           t.assertFalse(update["available"])
 
       with subtest("a persona's shell does its work, and no more"):

@@ -144,6 +144,23 @@ pub const BUILTIN: [(Persona, &str); 4] = [
     ),
 ];
 
+/// The English definitions Bosco wrote up to 0.13.0 (2026-12-24). One still on disk, unchanged, is
+/// Bosco's own text: taken for the owner's, it would add its persona to a home never used.
+pub(crate) const EARLIER: [(Persona, &str); 3] = [
+    (
+        Persona::Budget,
+        include_str!("../assets/personas/earlier/budget.md"),
+    ),
+    (
+        Persona::Ops,
+        include_str!("../assets/personas/earlier/ops.md"),
+    ),
+    (
+        Persona::Shopper,
+        include_str!("../assets/personas/earlier/shopper.md"),
+    ),
+];
+
 /// Harness tools no persona definition may grant: the plain-text secret store, the editor's
 /// tools and the harness's memory register.
 pub const EXCLUDED_TOOLS: [&str; 7] = [
@@ -1244,6 +1261,32 @@ mod tests {
             assert!(!host.permits(name));
         }
         assert_eq!(host.contract.as_ref(), EXTRACTION_CONTRACT);
+    }
+
+    // The Personas page of a new home is in French: it shows each built-in description and role.
+    #[test]
+    fn built_ins_are_described_in_french() {
+        let roster = builtin();
+        let said: Vec<&str> = BUILTIN
+            .iter()
+            .map(|(p, _)| {
+                roster
+                    .definition(p.clone())
+                    .unwrap()
+                    .agent
+                    .description
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Coordonne vos demandes, les tâches du moteur et les propositions de workflows",
+                "Raisonne sur les budgets à partir des éléments fournis",
+                "Planifie le travail opérationnel",
+                "Compare des choix d’achat",
+            ]
+        );
     }
 
     // Given a fresh definitions folder

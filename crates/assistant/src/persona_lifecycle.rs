@@ -143,8 +143,11 @@ pub(crate) fn begin_new_home(dirs: &AssistantDirs) -> Result<(), String> {
         let id = persona.id();
         let definition = definition_file(&dirs.personas_dir, &persona);
         // Bosco's own text may be there already: installing the service reads the definitions.
-        let his = is_there(&definition)
-            && std::fs::read(&definition).ok().as_deref() != Some(text.as_bytes());
+        let found = std::fs::read(&definition).ok();
+        let boscos = std::iter::once(&(persona.clone(), text))
+            .chain(&crate::personas::EARLIER)
+            .any(|(of, text)| *of == persona && found.as_deref() == Some(text.as_bytes()));
+        let his = is_there(&definition) && !boscos;
         if persona.is_coordinator()
             || his
             || is_there(&history(dirs, id))

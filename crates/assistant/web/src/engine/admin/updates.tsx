@@ -88,6 +88,11 @@ function Disabled({ view }: { view: UpdateView }) {
         pour ne pas remplacer vos modifications locales. Mettez-la à jour depuis le dépôt.</span>
     </Callout>
   )
+  if (reason === "nix_package") return (
+    <Callout title="Installé par NixOS">
+      <span data-update-disabled="nix_package">La page ne propose pas de mise à jour ici : votre configuration NixOS s’en charge. Mettez-y à jour l’entrée qui fournit Bosco, puis lancez <code className="font-mono">nixos-rebuild switch</code>.</span>
+    </Callout>
+  )
   if (reason === "no_release_key") return (
     <Callout tone="warn" title="Aucune clé de publication">
       <span data-update-disabled="no_release_key">Cette version ne contient pas la clé publique qui vérifie les signatures des versions publiées :
@@ -240,7 +245,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
     }
   }
 
-  const head = <PageHead title="Mises à jour" sub={<>Version installée : <span className="font-mono" data-update-current>{view?.current ?? "…"}</span>. L’installation redémarre le service ; la page se recharge toute seule.</>} />
+  const head = <PageHead title="Mises à jour" sub={<>Version installée : <span className="font-mono" data-update-current>{view?.current ?? "…"}</span>.{view?.channel.state === "disabled" && view.channel.reason === "nix_package" ? null : " L’installation redémarre le service ; la page se recharge toute seule."}</>} />
   if (readError && !view) return <div className="flex flex-col gap-4">{head}<ReadError title="Impossible de lire les mises à jour" detail={readError} onRetry={() => void read()} /></div>
   if (!view) return <div className="flex flex-col gap-4">{head}<Loading rows={2} label="Lecture des mises à jour" /></div>
 

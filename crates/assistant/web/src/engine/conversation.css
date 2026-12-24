@@ -258,3 +258,30 @@
 .notice {
   font-family: var(--font-ui);
 }
+
+/* A narrow chat keeps « Arrêter » and « Envoyer » on one line: the first shows its square alone, its name still read,
+   and the model and the context's fill give way before the buttons do. */
+@container (max-width: 34rem) {
+  /* Only while an answer runs; named by the stop button, which also outranks the wrapping of the attachments' rules. */
+  .composer-row:has(.send.stop) {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .composer-row:has(.send.stop) .chip.model,
+  .composer-row:has(.send.stop) .ctx-meter {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-row .send {
+    flex: none;
+  }
+  .composer-row .send.stop {
+    justify-content: center;
+    min-width: 30px;
+    min-height: 27px;
+    gap: 0;
+    font-size: 0;
+  }
+}

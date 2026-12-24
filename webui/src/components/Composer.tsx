@@ -1,6 +1,6 @@
 import { Crew } from "./Crew";
 import { ArrowUp, Camera, File as FileIcon, Image as ImageIcon, Paperclip, Stop, X } from "@phosphor-icons/react";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { CommandInfo, ContextSnapshot } from "../api/types";
 import { route, type ClientCommand, type Routed } from "../lib/compose";
 import { tokens } from "../session/reducer";
@@ -59,6 +59,24 @@ export interface ComposerHandle {
 /** A draft without attachments: one array, so effects on it settle. */
 const NO_FILES: File[] = [];
 
+/** One draft a product keeps for itself: what is written, what is attached, and whether it is on its way. */
+export interface ComposerDraft {
+  text: string;
+  files: File[];
+  sending: boolean;
+}
+export const EMPTY_DRAFT: ComposerDraft = { text: "", files: NO_FILES, sending: false };
+
+/** Where a product keeps the drafts, by `scope`, so that they outlive the composer and move with their scope. */
+export interface ComposerDrafts {
+  subscribe: (listener: () => void) => () => void;
+  read: (scope: string) => ComposerDraft;
+  write: (scope: string, change: (draft: ComposerDraft) => ComposerDraft) => void;
+  /** Takes a file out of whichever draft carries it. */
+  detach: (file: File) => void;
+}
+const NOTHING_KEPT = () => () => {};
+
 interface Props {
   agent: string;
   modelLabel: string;
@@ -82,6 +100,11 @@ interface Props {
    * back with theirs. The text being written is not concerned. Absent: one draft for all.
    */
   scope?: string;
+  /**
+   * Keeps the whole draft, text included, by `scope`. Absent (nav web): the composer holds it itself, the text for
+   * every scope and the attachments by scope, for as long as it is mounted.
+   */
+  drafts?: ComposerDrafts;
   /** Turns the files just chosen into those to attach, to the draft of `scope`, before any is refused. */
   prepareFiles?: (files: File[], scope: string) => Promise<File[]>;
   /** What the message would carry now. */
@@ -124,9 +147,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const words = useAttachmentLabels();
   const chatWords = useChatWords();
   const said = chatWords.composer;
-  const [text, setText] = useState("");
+  const [ownText, setOwnText] = useState("");
   const [delegate, setDelegate] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [ownSending, setOwnSending] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -134,9 +157,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const documents = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const scope = props.scope ?? "";
+  const store = props.drafts;
+  const kept = useSyncExternalStore(store?.subscribe ?? NOTHING_KEPT, () => store?.read(scope) ?? null);
   const [drafts, setDrafts] = useState<Record<string, File[]>>({});
-  const files = drafts[scope] ?? NO_FILES;
-  const change = (of: string, next: (current: File[]) => File[]) => setDrafts((all) => ({ ...all, [of]: next(all[of] ?? NO_FILES) }));
+  const text = kept ? kept.text : ownText;
+  const sending = kept ? kept.sending : ownSending;
+  const files = (kept ? kept.files : drafts[scope]) ?? NO_FILES;
+  const setText = (value: string) => (store ? store.write(scope, (d) => ({ ...d, text: value })) : setOwnText(value));
+  const setSending = (value: boolean) => (store ? store.write(scope, (d) => ({ ...d, sending: value })) : setOwnSending(value));
+  const held = (of: string) => (store ? store.read(of).files : drafts[of] ?? NO_FILES);
+  const change = (of: string, next: (current: File[]) => File[]) =>
+    store ? store.write(of, (d) => ({ ...d, files: next(d.files) })) : setDrafts((all) => ({ ...all, [of]: next(all[of] ?? NO_FILES) }));
   const [dragging, setDragging] = useState(false);
   const { onAttachments } = props;
   useEffect(() => onAttachments?.(files), [files, onAttachments]);
@@ -155,7 +186,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
     if (tooLarge.length) notices.push(words.imageTooLarge(names(tooLarge)));
     if (tooLong.length) notices.push(words.fileTooLarge(names(tooLong)));
     if (empty.length) notices.push(words.emptyFile(names(empty)));
-    if ((drafts[to] ?? NO_FILES).length + accepted.length > MAX_IMAGES) notices.push(words.tooMany(MAX_IMAGES));
+    if (held(to).length + accepted.length > MAX_IMAGES) notices.push(words.tooMany(MAX_IMAGES));
     if (notices.length) props.onError(notices.join(" "));
     if (!accepted.length) return;
     change(to, (current) => [...current, ...accepted].slice(0, MAX_IMAGES));
@@ -179,7 +210,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
     },
     toggleDelegate: () => caps.delegate && setDelegate((d) => !d),
     attach: (more: File[]) => add(scope, more),
-    detach: (file: File) => setDrafts((all) => Object.fromEntries(Object.entries(all).map(([of, held]) => [of, held.filter((f) => f !== file)]))),
+    detach: (file: File) => (store ? store.detach(file) : setDrafts((all) => Object.fromEntries(Object.entries(all).map(([of, held]) => [of, held.filter((f) => f !== file)])))),
   }));
 
   // Grows with its content up to the CSS max-height.
@@ -228,7 +259,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
         if (await props.onSend(content, files)) {
           setText("");
-          change(scope, () => []);
+          // Kept drafts outlive the send: a file added while it was on its way stays. Nav web empties the list.
+          change(scope, (now) => (store ? now.filter((f) => !files.includes(f)) : []));
           setDelegate(false);
         }
       }

@@ -14,6 +14,9 @@ requests land in `develop`.
   server and the permissions together, or nothing. HTTP servers only, no OAuth. An installation made
   before this version ticks « Serveurs MCP » in the Coordinator's permissions first.
 - Bosco: Administration › Serveurs MCP has the same token field, and names the secret itself.
+- Bosco: with the chat kept beside, the Conversation page holds two conversations at once, the
+  page's on the left and the one beside on the right, never the same one twice. Where both would not
+  stay readable, one is shown and a button leads to the other.
 
 ## [0.14.0] - 2026-12-24
 

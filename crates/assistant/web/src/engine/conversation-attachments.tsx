@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { ConfirmDialog, HttpError, ImageView, MAX_IMAGE_BYTES, isRasterImage, type AttachmentLabels, type ComposerHandle, type ModelEntry, type ShownImage } from "@withnav/chat"
 import { folderUse, getDefinition, removeStoredFile, type DefinitionView, type FolderUse, type PersonaTools, type StoredFile } from "./conversation-client"
 import { otherReaders, readsAsGiven, readsAsIs } from "./file-reading"
@@ -78,33 +78,54 @@ const redrawn = new WeakMap<File, Redrawn>()
 /** An image this browser could not read or bring under the limit, and the draft it was chosen for. */
 type Unread = { file: File; draft: string }
 
+/** The images being redrawn and those set aside, by draft: of the page, as the drafts they belong to are. */
+type Preparing = { working: Record<string, number>; unread: Unread[] }
+let preparing: Preparing = { working: {}, unread: [] }
+const watching = new Set<() => void>()
+function prepared(next: (now: Preparing) => Preparing) {
+  preparing = next(preparing)
+  watching.forEach((l) => l())
+}
+const watch = (l: () => void) => { watching.add(l); return () => { watching.delete(l) } }
+const count = (draft: string, by: number) => prepared((p) => ({ ...p, working: { ...p.working, [draft]: (p.working[draft] ?? 0) + by } }))
+
+async function prepare(files: File[], draft: string): Promise<File[]> {
+  const heavy = files.filter((f) => f.size > 0 && looksLikeImage(f) && (!isRasterImage(f) || f.size > MAX_IMAGE_BYTES))
+  if (heavy.length === 0) return files
+  count(draft, 1)
+  const ready: File[] = []
+  // One at a time: each holds a whole decoded photo.
+  for (const file of files) {
+    if (!heavy.includes(file)) { ready.push(file); continue }
+    const made = await redraw(file, MAX_IMAGE_BYTES)
+    if (made) { redrawn.set(made.file, made.how); ready.push(made.file) } else prepared((p) => ({ ...p, unread: [...p.unread, { file, draft }] }))
+  }
+  count(draft, -1)
+  return ready
+}
+const settle = (file: File) => prepared((p) => ({ ...p, unread: p.unread.filter((u) => u.file !== file) }))
+
 /**
  * The images just chosen, made fit to send: one under the limit is left untouched, a heavier one or one in a format no
  * model takes is redrawn, and one this browser cannot read is set aside for the owner to decide.
  */
 export function usePreparedImages() {
-  const [working, setWorking] = useState<Record<string, number>>({})
-  const [unread, setUnread] = useState<Unread[]>([])
-  const prepare = useCallback(async (files: File[], draft: string): Promise<File[]> => {
-    const heavy = files.filter((f) => f.size > 0 && looksLikeImage(f) && (!isRasterImage(f) || f.size > MAX_IMAGE_BYTES))
-    if (heavy.length === 0) return files
-    const count = (by: number) => setWorking((all) => ({ ...all, [draft]: (all[draft] ?? 0) + by }))
-    count(1)
-    const ready: File[] = []
-    // One at a time: each holds a whole decoded photo.
-    for (const file of files) {
-      if (!heavy.includes(file)) { ready.push(file); continue }
-      const made = await redraw(file, MAX_IMAGE_BYTES)
-      if (made) { redrawn.set(made.file, made.how); ready.push(made.file) } else setUnread((all) => [...all, { file, draft }])
-    }
-    count(-1)
-    return ready
-  }, [])
-  const settle = useCallback((file: File) => setUnread((all) => all.filter((u) => u.file !== file)), [])
-  return { working, unread, prepare, settle }
+  const now = useSyncExternalStore(watch, () => preparing)
+  return { ...now, prepare, settle }
 }
 
-type Stored = StoredFile & { problem?: string }
+type Stored = StoredFile & { persona: string; problem?: string }
+
+/** The files stored for messages that did not go, kept with the drafts: of the page, whichever chat shows them. */
+let left: Stored[] = []
+let reached: StoredFile[] = []
+const waiting = new Set<() => void>()
+function listed(next: (now: Stored[]) => Stored[]) {
+  left = next(left)
+  waiting.forEach((l) => l())
+}
+const watchStored = (l: () => void) => { waiting.add(l); return () => { waiting.delete(l) } }
+const onStored = (file: StoredFile) => { reached.push(file) }
 
 /**
  * The files stored for messages that did not go. `onStored` hears of each file as it reaches the folder; `sent` says
@@ -112,15 +133,14 @@ type Stored = StoredFile & { problem?: string }
  * deletes or keeps them.
  */
 export function useStoredFiles(persona: string, composer: RefObject<ComposerHandle | null>, onUnauthorized: () => void) {
-  const reached = useRef<StoredFile[]>([])
-  const [stored, setStored] = useState<Stored[]>([])
-  const onStored = useCallback((file: StoredFile) => { reached.current.push(file) }, [])
+  const all = useSyncExternalStore(watchStored, () => left)
+  const stored = useMemo(() => all.filter((s) => s.persona === persona), [all, persona])
   const sent = useCallback((files: File[], ok: boolean) => {
-    const mine = reached.current.filter((s) => files.includes(s.file))
-    reached.current = reached.current.filter((s) => !files.includes(s.file))
-    setStored((all) => (ok ? all.filter((s) => !files.includes(s.file)) : [...all, ...mine]))
-  }, [])
-  const forget = useCallback((gone: (s: StoredFile) => boolean) => setStored((all) => all.filter((s) => !gone(s))), [])
+    const mine = reached.filter((s) => files.includes(s.file)).map((s) => ({ ...s, persona }))
+    reached = reached.filter((s) => !files.includes(s.file))
+    listed((now) => (ok ? now.filter((s) => !files.includes(s.file)) : [...now, ...mine]))
+  }, [persona])
+  const forget = useCallback((gone: (s: StoredFile) => boolean) => listed((now) => now.filter((s) => s.persona !== persona || !gone(s))), [persona])
   const remove = useCallback(async (of: Stored) => {
     try {
       await removeStoredFile(persona, of, onUnauthorized)
@@ -132,7 +152,7 @@ export function useStoredFiles(persona: string, composer: RefObject<ComposerHand
         : code === "file_changed" ? "Il reste dans le dossier : il a été modifié depuis."
         : code === "not_found" ? "Bosco ne peut plus le supprimer lui-même, sans doute parce qu’il a redémarré : supprimez-le dans le dossier si vous n’en voulez pas."
         : `Il n’a pas été supprimé : ${e instanceof Error ? e.message : String(e)}`
-      setStored((all) => all.map((s) => (s.path === of.path ? { ...s, problem } : s)))
+      listed((now) => now.map((s) => (s.persona === persona && s.path === of.path ? { ...s, problem } : s)))
     }
   }, [persona, composer, forget, onUnauthorized])
   return { stored, onStored, sent, forget, remove }

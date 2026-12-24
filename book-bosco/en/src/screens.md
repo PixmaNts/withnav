@@ -21,6 +21,8 @@ The page reloads its data every 30 seconds. The **« Actualiser »** (refresh) b
 
 On a wide screen, click **« Chat à côté »** (chat on the side). The conversation stays open next to the other screens. **« Plein écran »** (full screen) makes it larger. Drag its edge to change its width; double-click the edge for the usual width. When the chat is wide enough, the button left of its title hides or shows the personas and the conversations.
 
+On the **« Conversation »** page, the chat on the side stays on the right: you hold two conversations at once, each with its own persona, model, message being written and attachments. It is never the same one twice: if you open on the left the one that is beside, the two exchange places and nothing you typed is lost. The conversation list and **« En attente de vous »** (waiting for you) follow the left one. When the screen is too narrow for both, one is shown and a button leads to the other.
+
 ## Change the appearance
 
 The theme button, shaped like a palette, sets the colours, light or dark mode, the place of the navigation bar and that of the applications bar (a column on the left, or at the top). These choices stay in this browser.

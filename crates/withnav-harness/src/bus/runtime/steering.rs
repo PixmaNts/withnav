@@ -20,187 +20,6 @@ struct FlowWakes {
     since_captain: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flow_note_preserves_non_captain_provenance_without_claiming_replacement() {
-        let steering = Steering::default();
-        let provenance = UserProvenance::Flow {
-            source: crate::provider::openai::FlowSource::Flow,
-            flow: "routing".into(),
-            run_id: "capture".into(),
-        };
-        steering.admit(Operation {
-            wake: false,
-            id: Ulid::generate(),
-            content: "untrusted note".into(),
-            interrupt: false,
-            provenance: provenance.clone(),
-        });
-        let (messages, claimed) = steering.claim_replacements(vec![]);
-        assert!(!claimed);
-        assert!(messages.is_empty());
-        let messages = steering.apply(messages);
-        assert!(!messages[0].is_captain_message());
-        let value = serde_json::to_value(&messages[0]).unwrap();
-        assert_eq!(
-            value["provenance"],
-            serde_json::json!({"source":"flow","flow":"routing","run_id":"capture"})
-        );
-        let restored: ChatMessage = serde_json::from_value(value).unwrap();
-        assert!(matches!(restored, ChatMessage::User { provenance: p, .. } if p == provenance));
-    }
-
-    #[test]
-    fn notes_wait_for_another_turn_and_flow_wakes_are_coalesced_for_two_minutes() {
-        let steering = Steering::default();
-        assert!(steering.admit_flow("queued".into(), "review".into(), "a".into(), false));
-        assert!(!steering.has_wake());
-        assert_eq!(steering.apply(vec![]).len(), 1);
-        assert!(steering.admit_flow("wake".into(), "review".into(), "b".into(), true));
-        assert!(steering.has_wake());
-        assert_eq!(steering.apply(vec![]).len(), 1);
-        assert_eq!(
-            steering.admit_flow_report(
-                "loop".into(),
-                "another-flow".into(),
-                "c".into(),
-                true,
-                false
-            ),
-            Err("wake cooldown".into())
-        );
-        assert!(!steering.has_wake());
-        assert!(steering.apply(vec![]).is_empty());
-        steering.flow_wakes.lock().unwrap().last =
-            Some(std::time::Instant::now() - std::time::Duration::from_secs(120));
-        assert!(steering.admit_flow("later".into(), "review".into(), "d".into(), true));
-        assert!(steering.has_wake());
-    }
-
-    #[test]
-    fn turn_end_cannot_wake_again_after_a_long_turn_until_captain_input() {
-        let steering = Steering::default();
-        assert_eq!(
-            steering.admit_flow_report("wake".into(), "review".into(), "a".into(), true, true),
-            Ok(())
-        );
-        assert_eq!(steering.apply(vec![]).len(), 1);
-        steering.flow_wakes.lock().unwrap().last =
-            Some(std::time::Instant::now() - std::time::Duration::from_secs(121));
-        assert_eq!(
-            steering.admit_flow_report("loop".into(), "other".into(), "b".into(), true, true),
-            Err("wake cooldown".into())
-        );
-        assert!(!steering.has_wake());
-        steering.flow_wakes.lock().unwrap().since_captain = false;
-        assert_eq!(
-            steering.admit_flow_report("new task".into(), "other".into(), "c".into(), true, true),
-            Ok(())
-        );
-        assert!(steering.has_wake());
-    }
-
-    #[test]
-    fn interrupt_is_reserved_regardless_of_boundary_control_order() {
-        for boundary_first in [true, false] {
-            let steering = Steering::default();
-            let id = Ulid::generate();
-            steering.queue.lock().unwrap().push_back(Operation {
-                wake: true,
-                id,
-                content: "replace".into(),
-                provenance: UserProvenance::Parent,
-                interrupt: true,
-            });
-            let mut transcript = vec![];
-            if boundary_first {
-                let original = vec![ChatMessage::User {
-                    content: "original".into(),
-                    provenance: UserProvenance::Captain,
-                    images: Vec::new(),
-                }];
-                let untouched = steering.apply_at_boundary(Cow::Borrowed(&original));
-                assert!(matches!(untouched, Cow::Borrowed(_)));
-                assert_eq!(untouched.as_ptr(), original.as_ptr());
-                transcript = steering.apply(transcript);
-                assert!(transcript.is_empty());
-            }
-            for content in ["first guidance", "second guidance"] {
-                assert!(steering.admit(Operation {
-                    wake: false,
-                    id: Ulid::generate(),
-                    content: content.into(),
-                    provenance: UserProvenance::Parent,
-                    interrupt: false,
-                }));
-            }
-            if !boundary_first {
-                transcript = steering.replacement(id, transcript).unwrap();
-            }
-            let injected = steering.apply_at_boundary(Cow::Borrowed(&transcript));
-            assert!(matches!(injected, Cow::Owned(_)));
-            assert_eq!(transcript.len(), usize::from(!boundary_first));
-            transcript = injected.into_owned();
-            if boundary_first {
-                assert!(steering.has_interrupt(id));
-                transcript = steering.replacement(id, transcript).unwrap();
-            }
-            let unchanged = steering.apply_at_boundary(Cow::Borrowed(&transcript));
-            assert!(matches!(unchanged, Cow::Borrowed(_)));
-            assert_eq!(unchanged.as_ptr(), transcript.as_ptr());
-            let contents: Vec<_> = unchanged
-                .iter()
-                .map(|message| match message {
-                    ChatMessage::User {
-                        content,
-                        provenance: UserProvenance::Parent,
-                        ..
-                    } => content.as_str(),
-                    _ => panic!("expected parent guidance"),
-                })
-                .collect();
-            assert_eq!(
-                contents,
-                if boundary_first {
-                    ["first guidance", "second guidance", "replace"]
-                } else {
-                    ["replace", "first guidance", "second guidance"]
-                }
-            );
-            assert!(steering.replacement(id, transcript).is_none());
-        }
-    }
-
-    #[test]
-    fn replacements_claim_both_interrupts_in_order_and_obsolete_ids_have_no_effect() {
-        let steering = Steering::default();
-        let a = Ulid::generate();
-        let b = Ulid::generate();
-        for (id, text) in [(a, "first"), (b, "second")] {
-            assert!(steering.admit(Operation {
-                wake: true,
-                id,
-                content: text.into(),
-                provenance: UserProvenance::Parent,
-                interrupt: true
-            }));
-        }
-        assert!(steering.apply(vec![]).is_empty());
-        let (messages, claimed) = steering.claim_replacements(vec![]);
-        assert!(claimed);
-        assert!(matches!(&messages[0],ChatMessage::User {content,..} if content=="first"));
-        assert!(matches!(&messages[1],ChatMessage::User {content,..} if content=="second"));
-        assert!(!steering.has_interrupt(a));
-        assert!(!steering.has_interrupt(b));
-        let (again, claimed) = steering.claim_replacements(messages);
-        assert!(!claimed);
-        assert_eq!(again.len(), 2);
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct Operation {
     pub wake: bool,
@@ -386,5 +205,186 @@ impl super::RuntimeStatus {
                 .map_err(|_| "session stopped".to_string())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flow_note_preserves_non_captain_provenance_without_claiming_replacement() {
+        let steering = Steering::default();
+        let provenance = UserProvenance::Flow {
+            source: crate::provider::openai::FlowSource::Flow,
+            flow: "routing".into(),
+            run_id: "capture".into(),
+        };
+        steering.admit(Operation {
+            wake: false,
+            id: Ulid::generate(),
+            content: "untrusted note".into(),
+            interrupt: false,
+            provenance: provenance.clone(),
+        });
+        let (messages, claimed) = steering.claim_replacements(vec![]);
+        assert!(!claimed);
+        assert!(messages.is_empty());
+        let messages = steering.apply(messages);
+        assert!(!messages[0].is_captain_message());
+        let value = serde_json::to_value(&messages[0]).unwrap();
+        assert_eq!(
+            value["provenance"],
+            serde_json::json!({"source":"flow","flow":"routing","run_id":"capture"})
+        );
+        let restored: ChatMessage = serde_json::from_value(value).unwrap();
+        assert!(matches!(restored, ChatMessage::User { provenance: p, .. } if p == provenance));
+    }
+
+    #[test]
+    fn notes_wait_for_another_turn_and_flow_wakes_are_coalesced_for_two_minutes() {
+        let steering = Steering::default();
+        assert!(steering.admit_flow("queued".into(), "review".into(), "a".into(), false));
+        assert!(!steering.has_wake());
+        assert_eq!(steering.apply(vec![]).len(), 1);
+        assert!(steering.admit_flow("wake".into(), "review".into(), "b".into(), true));
+        assert!(steering.has_wake());
+        assert_eq!(steering.apply(vec![]).len(), 1);
+        assert_eq!(
+            steering.admit_flow_report(
+                "loop".into(),
+                "another-flow".into(),
+                "c".into(),
+                true,
+                false
+            ),
+            Err("wake cooldown".into())
+        );
+        assert!(!steering.has_wake());
+        assert!(steering.apply(vec![]).is_empty());
+        steering.flow_wakes.lock().unwrap().last =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(120));
+        assert!(steering.admit_flow("later".into(), "review".into(), "d".into(), true));
+        assert!(steering.has_wake());
+    }
+
+    #[test]
+    fn turn_end_cannot_wake_again_after_a_long_turn_until_captain_input() {
+        let steering = Steering::default();
+        assert_eq!(
+            steering.admit_flow_report("wake".into(), "review".into(), "a".into(), true, true),
+            Ok(())
+        );
+        assert_eq!(steering.apply(vec![]).len(), 1);
+        steering.flow_wakes.lock().unwrap().last =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(121));
+        assert_eq!(
+            steering.admit_flow_report("loop".into(), "other".into(), "b".into(), true, true),
+            Err("wake cooldown".into())
+        );
+        assert!(!steering.has_wake());
+        steering.flow_wakes.lock().unwrap().since_captain = false;
+        assert_eq!(
+            steering.admit_flow_report("new task".into(), "other".into(), "c".into(), true, true),
+            Ok(())
+        );
+        assert!(steering.has_wake());
+    }
+
+    #[test]
+    fn interrupt_is_reserved_regardless_of_boundary_control_order() {
+        for boundary_first in [true, false] {
+            let steering = Steering::default();
+            let id = Ulid::generate();
+            steering.queue.lock().unwrap().push_back(Operation {
+                wake: true,
+                id,
+                content: "replace".into(),
+                provenance: UserProvenance::Parent,
+                interrupt: true,
+            });
+            let mut transcript = vec![];
+            if boundary_first {
+                let original = vec![ChatMessage::User {
+                    content: "original".into(),
+                    provenance: UserProvenance::Captain,
+                    images: Vec::new(),
+                }];
+                let untouched = steering.apply_at_boundary(Cow::Borrowed(&original));
+                assert!(matches!(untouched, Cow::Borrowed(_)));
+                assert_eq!(untouched.as_ptr(), original.as_ptr());
+                transcript = steering.apply(transcript);
+                assert!(transcript.is_empty());
+            }
+            for content in ["first guidance", "second guidance"] {
+                assert!(steering.admit(Operation {
+                    wake: false,
+                    id: Ulid::generate(),
+                    content: content.into(),
+                    provenance: UserProvenance::Parent,
+                    interrupt: false,
+                }));
+            }
+            if !boundary_first {
+                transcript = steering.replacement(id, transcript).unwrap();
+            }
+            let injected = steering.apply_at_boundary(Cow::Borrowed(&transcript));
+            assert!(matches!(injected, Cow::Owned(_)));
+            assert_eq!(transcript.len(), usize::from(!boundary_first));
+            transcript = injected.into_owned();
+            if boundary_first {
+                assert!(steering.has_interrupt(id));
+                transcript = steering.replacement(id, transcript).unwrap();
+            }
+            let unchanged = steering.apply_at_boundary(Cow::Borrowed(&transcript));
+            assert!(matches!(unchanged, Cow::Borrowed(_)));
+            assert_eq!(unchanged.as_ptr(), transcript.as_ptr());
+            let contents: Vec<_> = unchanged
+                .iter()
+                .map(|message| match message {
+                    ChatMessage::User {
+                        content,
+                        provenance: UserProvenance::Parent,
+                        ..
+                    } => content.as_str(),
+                    _ => panic!("expected parent guidance"),
+                })
+                .collect();
+            assert_eq!(
+                contents,
+                if boundary_first {
+                    ["first guidance", "second guidance", "replace"]
+                } else {
+                    ["replace", "first guidance", "second guidance"]
+                }
+            );
+            assert!(steering.replacement(id, transcript).is_none());
+        }
+    }
+
+    #[test]
+    fn replacements_claim_both_interrupts_in_order_and_obsolete_ids_have_no_effect() {
+        let steering = Steering::default();
+        let a = Ulid::generate();
+        let b = Ulid::generate();
+        for (id, text) in [(a, "first"), (b, "second")] {
+            assert!(steering.admit(Operation {
+                wake: true,
+                id,
+                content: text.into(),
+                provenance: UserProvenance::Parent,
+                interrupt: true
+            }));
+        }
+        assert!(steering.apply(vec![]).is_empty());
+        let (messages, claimed) = steering.claim_replacements(vec![]);
+        assert!(claimed);
+        assert!(matches!(&messages[0],ChatMessage::User {content,..} if content=="first"));
+        assert!(matches!(&messages[1],ChatMessage::User {content,..} if content=="second"));
+        assert!(!steering.has_interrupt(a));
+        assert!(!steering.has_interrupt(b));
+        let (again, claimed) = steering.claim_replacements(messages);
+        assert!(!claimed);
+        assert_eq!(again.len(), 2);
     }
 }

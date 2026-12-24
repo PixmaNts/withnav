@@ -17,471 +17,6 @@ pub enum Effect {
     Deny,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Given a rule saved for one agent in one workspace, as a gated host's Always saves it
-    // When a session whose agent id is spelled like that saved scope looks the rule up without a
-    //   gate, and the agent itself does
-    // Then neither matches: only a lookup bound to that agent in that workspace does
-    #[test]
-    fn a_bound_rule_never_matches_an_agent_id_without_a_gate() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().canonicalize().unwrap();
-        let store = PermissionStore::in_memory().unwrap();
-        let bound = agent_in_workspace("budget", &workspace).unwrap();
-        store
-            .add(
-                "write",
-                "f",
-                Effect::Allow,
-                bound.clone(),
-                RuleOrigin::Always,
-            )
-            .unwrap();
-        let spelled = serde_json::to_value(&bound).unwrap().to_string();
-        let stored = bound.storage().unwrap().1;
-        let separated = format!("budget\u{1f}{}", workspace.display());
-        for agent in [
-            spelled.as_str(),
-            stored.as_str(),
-            separated.as_str(),
-            "budget",
-        ] {
-            assert!(
-                store
-                    .matching("write", "f", &workspace, agent)
-                    .unwrap()
-                    .is_none(),
-                "{agent}"
-            );
-        }
-        assert!(
-            store
-                .matching_bound("write", "f", &workspace, "budget", Some(&bound))
-                .unwrap()
-                .is_some()
-        );
-        let elsewhere = tempfile::tempdir().unwrap();
-        assert!(
-            store
-                .matching_bound(
-                    "write",
-                    "f",
-                    elsewhere.path(),
-                    "budget",
-                    Some(&agent_in_workspace("budget", elsewhere.path()).unwrap())
-                )
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    // Given fetch rule patterns that write a host, write another, or leave it to a wildcard
-    // When they are asked whether they name the host of an address
-    // Then only the exact host counts, whatever its port and path patterns are
-    #[test]
-    fn a_fetch_rule_names_a_host_only_when_it_writes_it_whole() {
-        let names = |rule: &str, url: &str| names_host(rule, &url.parse().unwrap());
-        for (rule, url) in [
-            ("http://nas/*", "http://nas/x"),
-            ("http://nas:8123/api/*", "http://nas:8123/api/x"),
-            ("http://nas:*", "http://nas:8123/api/x"),
-            ("https://NAS/*", "https://nas/x"),
-            ("http://192.168.1.10/*", "http://192.168.1.10/"),
-            ("http://127.0.0.1/*", "http://2130706433/"),
-            ("http://[::1]:80/*", "http://[::1]/"),
-            ("http://[::1]/*", "http://[::1]/"),
-        ] {
-            assert!(names(rule, url), "{rule} {url}");
-        }
-        for (rule, url) in [
-            ("*", "http://nas/x"),
-            ("http://*", "http://nas/x"),
-            ("http://*/*", "http://nas/x"),
-            ("http*://nas/*", "http://nas/x"),
-            ("*://nas/*", "http://nas/x"),
-            ("http://nas*", "http://nas/x"),
-            ("http://*nas/*", "http://nas/x"),
-            ("http://192.168.1.*/*", "http://192.168.1.10/"),
-            ("http://nas/*", "http://nas.example/x"),
-            ("http://other/*", "http://nas/x"),
-            ("http://nas\\*/*", "http://nas/x"),
-            ("http://[::*]/*", "http://[::1]/"),
-            ("*/http://nas/*", "http://evil/http://nas/x"),
-            ("ftp://nas/*", "http://nas/x"),
-        ] {
-            assert!(!names(rule, url), "{rule} {url}");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn accented_project_deny_matches_without_leaking_other_projects() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().join("ÉLODIE").join("project");
-        let other = dir.path().join("other");
-        std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        let store = PermissionStore::open(dir.path()).unwrap();
-        add(
-            &store,
-            "write",
-            "*",
-            Effect::Allow,
-            RuleScope::Project(other),
-        );
-        assert!(
-            store
-                .matching("write", "target", &workspace, "build")
-                .unwrap()
-                .is_none()
-        );
-        let deny = add(
-            &store,
-            "write",
-            "*",
-            Effect::Deny,
-            RuleScope::Project(workspace.clone()),
-        );
-        let matched = store
-            .matching("write", "target", &workspace, "build")
-            .unwrap()
-            .unwrap();
-        assert_eq!(matched.id, deny.id);
-        assert_eq!(matched.effect, Effect::Deny);
-    }
-
-    // Given an allow rule used by a recorded decision, one never used, a deny and an ask rule
-    // When the grants are listed, and each rule is withdrawn
-    // Then only the allow rules are grants, each with its last recorded use; withdrawing one is
-    //   seen by another handle on the database at its next lookup; a deny or ask rule is never
-    //   removed, as removing it would widen what may run
-    #[test]
-    fn only_allow_rules_are_grants_and_only_they_can_be_withdrawn() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = PermissionStore::open(dir.path()).unwrap();
-        let used = add(
-            &store,
-            "bash",
-            "git status *",
-            Effect::Allow,
-            RuleScope::Global,
-        );
-        let unused = add(&store, "write", "f", Effect::Allow, RuleScope::Global);
-        let deny = add(&store, "bash", "rm *", Effect::Deny, RuleScope::Global);
-        let ask = add(&store, "read", "*", Effect::Ask, RuleScope::Global);
-        for (time, outcome) in [
-            ("2026-01-01T00:00:00Z", "allowed"),
-            ("2026-02-01T00:00:00Z", "allowed"),
-            ("2026-03-01T00:00:00Z", "cancelled"),
-        ] {
-            store
-                .db()
-                .execute(
-                    "INSERT INTO permission_decisions(time,session_id,turn_id,call_id,agent,
-                        workspace,tool,call_snapshot,command_matches,rule_id,outcome)
-                     VALUES (?1,'s','t','c','a','w','bash','{}','[]',?2,?3)",
-                    params![time, used.id, outcome],
-                )
-                .unwrap();
-        }
-        assert_eq!(
-            store.grants().unwrap(),
-            vec![
-                Grant {
-                    rule: unused,
-                    last_used_at: None
-                },
-                Grant {
-                    rule: used.clone(),
-                    last_used_at: Some("2026-02-01T00:00:00Z".into())
-                },
-            ]
-        );
-        let running = PermissionStore::open(dir.path()).unwrap();
-        let matches = || {
-            running
-                .matching("bash", "git status", dir.path(), "a")
-                .unwrap()
-        };
-        assert!(matches().is_some());
-        assert!(matches!(
-            store.withdraw(used.id).unwrap(),
-            Withdrawal::Withdrawn
-        ));
-        assert!(matches().is_none());
-        assert_eq!(store.withdraw(used.id).unwrap(), Withdrawal::Unknown);
-        assert_eq!(store.withdraw(deny.id).unwrap(), Withdrawal::NotAGrant);
-        assert_eq!(store.withdraw(ask.id).unwrap(), Withdrawal::NotAGrant);
-        assert_eq!(store.withdraw(999).unwrap(), Withdrawal::Unknown);
-        assert_eq!(store.list(&RuleFilter::default()).unwrap().len(), 3);
-    }
-
-    fn add(
-        store: &PermissionStore,
-        action: &str,
-        resource: &str,
-        effect: Effect,
-        scope: RuleScope,
-    ) -> Rule {
-        store
-            .add(action, resource, effect, scope, RuleOrigin::Manual)
-            .unwrap()
-    }
-
-    #[test]
-    fn precedence_is_precision_scope_effect_then_recency() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = PermissionStore::open(dir.path()).unwrap();
-        let matched = || {
-            store
-                .matching("bash", "git status", dir.path(), "build")
-                .unwrap()
-                .unwrap()
-        };
-        add(
-            &store,
-            "*",
-            "*",
-            Effect::Deny,
-            RuleScope::Agent("build".into()),
-        );
-        let global = add(
-            &store,
-            "bash",
-            "git status",
-            Effect::Allow,
-            RuleScope::Global,
-        );
-        assert_eq!(matched().id, global.id);
-        let project = add(
-            &store,
-            "bash",
-            "git status",
-            Effect::Allow,
-            RuleScope::Project(dir.path().into()),
-        );
-        assert_eq!(matched().id, project.id);
-        let agent = add(
-            &store,
-            "bash",
-            "git status",
-            Effect::Allow,
-            RuleScope::Agent("build".into()),
-        );
-        assert_eq!(matched().id, agent.id);
-        let ask = add(
-            &store,
-            "bash",
-            "git status",
-            Effect::Ask,
-            RuleScope::Agent("build".into()),
-        );
-        assert_eq!(matched().id, ask.id);
-        let deny = add(
-            &store,
-            "bash",
-            "git status",
-            Effect::Deny,
-            RuleScope::Agent("build".into()),
-        );
-        add(
-            &store,
-            "bash",
-            "git status",
-            Effect::Ask,
-            RuleScope::Agent("build".into()),
-        );
-        assert_eq!(matched().id, deny.id);
-        let newest = add(
-            &store,
-            "bash",
-            "git status",
-            Effect::Deny,
-            RuleScope::Agent("build".into()),
-        );
-        assert_eq!(matched().id, newest.id);
-        assert!(store.revoke(newest.id).unwrap());
-        assert!(!store.revoke(newest.id).unwrap());
-        assert_eq!(matched().id, deny.id);
-        assert_eq!(
-            store
-                .list(&RuleFilter {
-                    include_revoked: true,
-                    scope: None
-                })
-                .unwrap()
-                .len(),
-            store.list(&RuleFilter::default()).unwrap().len() + 1
-        );
-    }
-
-    #[test]
-    fn scopes_are_exact_and_projects_are_canonical() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let store = PermissionStore::open(dir.path()).unwrap();
-        let rule = add(
-            &store,
-            "write",
-            "*",
-            Effect::Allow,
-            RuleScope::Project(dir.path().join(".")),
-        );
-        assert_eq!(
-            store
-                .matching("write", "a", dir.path(), "plan")
-                .unwrap()
-                .unwrap()
-                .id,
-            rule.id
-        );
-        assert!(
-            store
-                .matching("write", "a", other.path(), "plan")
-                .unwrap()
-                .is_none()
-        );
-        let agent = add(
-            &store,
-            "edit",
-            "*",
-            Effect::Deny,
-            RuleScope::Agent("plan".into()),
-        );
-        assert_eq!(
-            store
-                .matching("edit", "a", other.path(), "plan")
-                .unwrap()
-                .unwrap()
-                .id,
-            agent.id
-        );
-        assert!(
-            store
-                .matching("edit", "a", dir.path(), "build")
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store
-                .list(&RuleFilter {
-                    scope: Some(RuleScope::Project(dir.path().join("."))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            vec![rule]
-        );
-    }
-
-    #[test]
-    fn wildcard_and_literal_patterns() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = PermissionStore::open(dir.path()).unwrap();
-        for value in ["a?b", "a[b", "a*b", "a\\*b", "a\\b", "name *"] {
-            let rule = add(
-                &store,
-                &literal("read*"),
-                &literal(value),
-                Effect::Allow,
-                RuleScope::Global,
-            );
-            assert_eq!(
-                store
-                    .matching("read*", value, dir.path(), "build")
-                    .unwrap()
-                    .unwrap()
-                    .id,
-                rule.id
-            );
-            assert!(
-                store
-                    .matching(
-                        "read*",
-                        &value.replace(['?', '[', '*', '\\'], "x"),
-                        dir.path(),
-                        "build"
-                    )
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                store
-                    .matching("readXYZ", value, dir.path(), "build")
-                    .unwrap()
-                    .is_none()
-            );
-            store.revoke(rule.id).unwrap();
-        }
-        let rule = add(&store, "read", "a?[b", Effect::Allow, RuleScope::Global);
-        assert!(
-            store
-                .matching("read", "axb", dir.path(), "build")
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store
-                .matching("read", "a?[b", dir.path(), "build")
-                .unwrap()
-                .unwrap()
-                .id,
-            rule.id
-        );
-        add(
-            &store,
-            "bash",
-            "git status *",
-            Effect::Allow,
-            RuleScope::Global,
-        );
-        for command in ["git status", "git status --short", "git status a/b"] {
-            assert!(
-                store
-                    .matching("bash", command, dir.path(), "build")
-                    .unwrap()
-                    .is_some()
-            );
-        }
-        assert!(
-            store
-                .matching("bash", "git statusx", dir.path(), "build")
-                .unwrap()
-                .is_none()
-        );
-        add(&store, "write", "*", Effect::Ask, RuleScope::Global);
-        assert!(
-            store
-                .matching("write", "a/b/c", dir.path(), "build")
-                .unwrap()
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn fresh_database_is_empty_and_database_errors_surface() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = PermissionStore::open(dir.path()).unwrap();
-        assert!(store.list(&RuleFilter::default()).unwrap().is_empty());
-        assert!(
-            store
-                .matching("bash", "ls", dir.path(), "build")
-                .unwrap()
-                .is_none()
-        );
-        store
-            .db()
-            .execute_batch("DROP TABLE permission_rules")
-            .unwrap();
-        assert!(matches!(
-            store.matching("bash", "ls", dir.path(), "build"),
-            Err(Error::Database(_))
-        ));
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleScope {
@@ -990,5 +525,470 @@ impl PermissionStore {
             }
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a rule saved for one agent in one workspace, as a gated host's Always saves it
+    // When a session whose agent id is spelled like that saved scope looks the rule up without a
+    //   gate, and the agent itself does
+    // Then neither matches: only a lookup bound to that agent in that workspace does
+    #[test]
+    fn a_bound_rule_never_matches_an_agent_id_without_a_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().canonicalize().unwrap();
+        let store = PermissionStore::in_memory().unwrap();
+        let bound = agent_in_workspace("budget", &workspace).unwrap();
+        store
+            .add(
+                "write",
+                "f",
+                Effect::Allow,
+                bound.clone(),
+                RuleOrigin::Always,
+            )
+            .unwrap();
+        let spelled = serde_json::to_value(&bound).unwrap().to_string();
+        let stored = bound.storage().unwrap().1;
+        let separated = format!("budget\u{1f}{}", workspace.display());
+        for agent in [
+            spelled.as_str(),
+            stored.as_str(),
+            separated.as_str(),
+            "budget",
+        ] {
+            assert!(
+                store
+                    .matching("write", "f", &workspace, agent)
+                    .unwrap()
+                    .is_none(),
+                "{agent}"
+            );
+        }
+        assert!(
+            store
+                .matching_bound("write", "f", &workspace, "budget", Some(&bound))
+                .unwrap()
+                .is_some()
+        );
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(
+            store
+                .matching_bound(
+                    "write",
+                    "f",
+                    elsewhere.path(),
+                    "budget",
+                    Some(&agent_in_workspace("budget", elsewhere.path()).unwrap())
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // Given fetch rule patterns that write a host, write another, or leave it to a wildcard
+    // When they are asked whether they name the host of an address
+    // Then only the exact host counts, whatever its port and path patterns are
+    #[test]
+    fn a_fetch_rule_names_a_host_only_when_it_writes_it_whole() {
+        let names = |rule: &str, url: &str| names_host(rule, &url.parse().unwrap());
+        for (rule, url) in [
+            ("http://nas/*", "http://nas/x"),
+            ("http://nas:8123/api/*", "http://nas:8123/api/x"),
+            ("http://nas:*", "http://nas:8123/api/x"),
+            ("https://NAS/*", "https://nas/x"),
+            ("http://192.168.1.10/*", "http://192.168.1.10/"),
+            ("http://127.0.0.1/*", "http://2130706433/"),
+            ("http://[::1]:80/*", "http://[::1]/"),
+            ("http://[::1]/*", "http://[::1]/"),
+        ] {
+            assert!(names(rule, url), "{rule} {url}");
+        }
+        for (rule, url) in [
+            ("*", "http://nas/x"),
+            ("http://*", "http://nas/x"),
+            ("http://*/*", "http://nas/x"),
+            ("http*://nas/*", "http://nas/x"),
+            ("*://nas/*", "http://nas/x"),
+            ("http://nas*", "http://nas/x"),
+            ("http://*nas/*", "http://nas/x"),
+            ("http://192.168.1.*/*", "http://192.168.1.10/"),
+            ("http://nas/*", "http://nas.example/x"),
+            ("http://other/*", "http://nas/x"),
+            ("http://nas\\*/*", "http://nas/x"),
+            ("http://[::*]/*", "http://[::1]/"),
+            ("*/http://nas/*", "http://evil/http://nas/x"),
+            ("ftp://nas/*", "http://nas/x"),
+        ] {
+            assert!(!names(rule, url), "{rule} {url}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn accented_project_deny_matches_without_leaking_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ÉLODIE").join("project");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let store = PermissionStore::open(dir.path()).unwrap();
+        add(
+            &store,
+            "write",
+            "*",
+            Effect::Allow,
+            RuleScope::Project(other),
+        );
+        assert!(
+            store
+                .matching("write", "target", &workspace, "build")
+                .unwrap()
+                .is_none()
+        );
+        let deny = add(
+            &store,
+            "write",
+            "*",
+            Effect::Deny,
+            RuleScope::Project(workspace.clone()),
+        );
+        let matched = store
+            .matching("write", "target", &workspace, "build")
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.id, deny.id);
+        assert_eq!(matched.effect, Effect::Deny);
+    }
+
+    // Given an allow rule used by a recorded decision, one never used, a deny and an ask rule
+    // When the grants are listed, and each rule is withdrawn
+    // Then only the allow rules are grants, each with its last recorded use; withdrawing one is
+    //   seen by another handle on the database at its next lookup; a deny or ask rule is never
+    //   removed, as removing it would widen what may run
+    #[test]
+    fn only_allow_rules_are_grants_and_only_they_can_be_withdrawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PermissionStore::open(dir.path()).unwrap();
+        let used = add(
+            &store,
+            "bash",
+            "git status *",
+            Effect::Allow,
+            RuleScope::Global,
+        );
+        let unused = add(&store, "write", "f", Effect::Allow, RuleScope::Global);
+        let deny = add(&store, "bash", "rm *", Effect::Deny, RuleScope::Global);
+        let ask = add(&store, "read", "*", Effect::Ask, RuleScope::Global);
+        for (time, outcome) in [
+            ("2026-01-01T00:00:00Z", "allowed"),
+            ("2026-02-01T00:00:00Z", "allowed"),
+            ("2026-03-01T00:00:00Z", "cancelled"),
+        ] {
+            store
+                .db()
+                .execute(
+                    "INSERT INTO permission_decisions(time,session_id,turn_id,call_id,agent,
+                        workspace,tool,call_snapshot,command_matches,rule_id,outcome)
+                     VALUES (?1,'s','t','c','a','w','bash','{}','[]',?2,?3)",
+                    params![time, used.id, outcome],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            store.grants().unwrap(),
+            vec![
+                Grant {
+                    rule: unused,
+                    last_used_at: None
+                },
+                Grant {
+                    rule: used.clone(),
+                    last_used_at: Some("2026-02-01T00:00:00Z".into())
+                },
+            ]
+        );
+        let running = PermissionStore::open(dir.path()).unwrap();
+        let matches = || {
+            running
+                .matching("bash", "git status", dir.path(), "a")
+                .unwrap()
+        };
+        assert!(matches().is_some());
+        assert!(matches!(
+            store.withdraw(used.id).unwrap(),
+            Withdrawal::Withdrawn
+        ));
+        assert!(matches().is_none());
+        assert_eq!(store.withdraw(used.id).unwrap(), Withdrawal::Unknown);
+        assert_eq!(store.withdraw(deny.id).unwrap(), Withdrawal::NotAGrant);
+        assert_eq!(store.withdraw(ask.id).unwrap(), Withdrawal::NotAGrant);
+        assert_eq!(store.withdraw(999).unwrap(), Withdrawal::Unknown);
+        assert_eq!(store.list(&RuleFilter::default()).unwrap().len(), 3);
+    }
+
+    fn add(
+        store: &PermissionStore,
+        action: &str,
+        resource: &str,
+        effect: Effect,
+        scope: RuleScope,
+    ) -> Rule {
+        store
+            .add(action, resource, effect, scope, RuleOrigin::Manual)
+            .unwrap()
+    }
+
+    #[test]
+    fn precedence_is_precision_scope_effect_then_recency() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PermissionStore::open(dir.path()).unwrap();
+        let matched = || {
+            store
+                .matching("bash", "git status", dir.path(), "build")
+                .unwrap()
+                .unwrap()
+        };
+        add(
+            &store,
+            "*",
+            "*",
+            Effect::Deny,
+            RuleScope::Agent("build".into()),
+        );
+        let global = add(
+            &store,
+            "bash",
+            "git status",
+            Effect::Allow,
+            RuleScope::Global,
+        );
+        assert_eq!(matched().id, global.id);
+        let project = add(
+            &store,
+            "bash",
+            "git status",
+            Effect::Allow,
+            RuleScope::Project(dir.path().into()),
+        );
+        assert_eq!(matched().id, project.id);
+        let agent = add(
+            &store,
+            "bash",
+            "git status",
+            Effect::Allow,
+            RuleScope::Agent("build".into()),
+        );
+        assert_eq!(matched().id, agent.id);
+        let ask = add(
+            &store,
+            "bash",
+            "git status",
+            Effect::Ask,
+            RuleScope::Agent("build".into()),
+        );
+        assert_eq!(matched().id, ask.id);
+        let deny = add(
+            &store,
+            "bash",
+            "git status",
+            Effect::Deny,
+            RuleScope::Agent("build".into()),
+        );
+        add(
+            &store,
+            "bash",
+            "git status",
+            Effect::Ask,
+            RuleScope::Agent("build".into()),
+        );
+        assert_eq!(matched().id, deny.id);
+        let newest = add(
+            &store,
+            "bash",
+            "git status",
+            Effect::Deny,
+            RuleScope::Agent("build".into()),
+        );
+        assert_eq!(matched().id, newest.id);
+        assert!(store.revoke(newest.id).unwrap());
+        assert!(!store.revoke(newest.id).unwrap());
+        assert_eq!(matched().id, deny.id);
+        assert_eq!(
+            store
+                .list(&RuleFilter {
+                    include_revoked: true,
+                    scope: None
+                })
+                .unwrap()
+                .len(),
+            store.list(&RuleFilter::default()).unwrap().len() + 1
+        );
+    }
+
+    #[test]
+    fn scopes_are_exact_and_projects_are_canonical() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let store = PermissionStore::open(dir.path()).unwrap();
+        let rule = add(
+            &store,
+            "write",
+            "*",
+            Effect::Allow,
+            RuleScope::Project(dir.path().join(".")),
+        );
+        assert_eq!(
+            store
+                .matching("write", "a", dir.path(), "plan")
+                .unwrap()
+                .unwrap()
+                .id,
+            rule.id
+        );
+        assert!(
+            store
+                .matching("write", "a", other.path(), "plan")
+                .unwrap()
+                .is_none()
+        );
+        let agent = add(
+            &store,
+            "edit",
+            "*",
+            Effect::Deny,
+            RuleScope::Agent("plan".into()),
+        );
+        assert_eq!(
+            store
+                .matching("edit", "a", other.path(), "plan")
+                .unwrap()
+                .unwrap()
+                .id,
+            agent.id
+        );
+        assert!(
+            store
+                .matching("edit", "a", dir.path(), "build")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .list(&RuleFilter {
+                    scope: Some(RuleScope::Project(dir.path().join("."))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            vec![rule]
+        );
+    }
+
+    #[test]
+    fn wildcard_and_literal_patterns() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PermissionStore::open(dir.path()).unwrap();
+        for value in ["a?b", "a[b", "a*b", "a\\*b", "a\\b", "name *"] {
+            let rule = add(
+                &store,
+                &literal("read*"),
+                &literal(value),
+                Effect::Allow,
+                RuleScope::Global,
+            );
+            assert_eq!(
+                store
+                    .matching("read*", value, dir.path(), "build")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                rule.id
+            );
+            assert!(
+                store
+                    .matching(
+                        "read*",
+                        &value.replace(['?', '[', '*', '\\'], "x"),
+                        dir.path(),
+                        "build"
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                store
+                    .matching("readXYZ", value, dir.path(), "build")
+                    .unwrap()
+                    .is_none()
+            );
+            store.revoke(rule.id).unwrap();
+        }
+        let rule = add(&store, "read", "a?[b", Effect::Allow, RuleScope::Global);
+        assert!(
+            store
+                .matching("read", "axb", dir.path(), "build")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .matching("read", "a?[b", dir.path(), "build")
+                .unwrap()
+                .unwrap()
+                .id,
+            rule.id
+        );
+        add(
+            &store,
+            "bash",
+            "git status *",
+            Effect::Allow,
+            RuleScope::Global,
+        );
+        for command in ["git status", "git status --short", "git status a/b"] {
+            assert!(
+                store
+                    .matching("bash", command, dir.path(), "build")
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert!(
+            store
+                .matching("bash", "git statusx", dir.path(), "build")
+                .unwrap()
+                .is_none()
+        );
+        add(&store, "write", "*", Effect::Ask, RuleScope::Global);
+        assert!(
+            store
+                .matching("write", "a/b/c", dir.path(), "build")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn fresh_database_is_empty_and_database_errors_surface() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PermissionStore::open(dir.path()).unwrap();
+        assert!(store.list(&RuleFilter::default()).unwrap().is_empty());
+        assert!(
+            store
+                .matching("bash", "ls", dir.path(), "build")
+                .unwrap()
+                .is_none()
+        );
+        store
+            .db()
+            .execute_batch("DROP TABLE permission_rules")
+            .unwrap();
+        assert!(matches!(
+            store.matching("bash", "ls", dir.path(), "build"),
+            Err(Error::Database(_))
+        ));
     }
 }

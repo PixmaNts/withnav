@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from "react"
 import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, SignOutIcon, SquaresFourIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
+import { Badge as Count } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Page, useHashArg, useHashHead } from "../app"
 import { Loading } from "../ui"
@@ -23,7 +24,7 @@ import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, readLayout, setLayout, useLayout, useMedia } from "./layout"
-import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
+import { besideSlot, keepBeside, promoteSide, sideUsed, threadHref, useChats, useFollowConversation, type Slot } from "./chat-route"
 import { OwnPageScreen, useOwnPages } from "./pages"
 import { AppsBar } from "../apps/bar"
 import { AppsGrid } from "../apps/grid"
@@ -59,6 +60,11 @@ const placeOf = (screen: EngineScreen): EngineScreen => (screen === MEMORY ? "pe
 /** How often the page reads the engine again while it is open: the change stream is not served yet. */
 export const POLL_MS = 30_000
 
+/** What shell.css gives the nav as a column and the applications' one, open or folded. */
+const SIDE_NAV_PX = 224
+const APPS_PX = 208
+const APPS_FOLDED_PX = 56
+
 export type Data = { tasks: EngineTask[]; cards: EngineCard[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
 
@@ -67,15 +73,15 @@ const describe = (e: unknown) => reasonOf(e)
 /**
  * The page on the engine host, for a paired browser: the nav on top by default (or left,
  * right, bottom, as the owner places it), the conversation docked opposite it beside every other screen when the owner
- * keeps it on, and on a phone a header and bottom tabs. The dock is the Conversation screen itself, never a second one:
- * on the Conversation screen there is no dock.
+ * keeps it on, and on a phone a header and bottom tabs. On the Conversation screen the docked chat stays at the right of
+ * the page's own, both at once where each keeps a readable width (chat-route.ts holds which shows what).
  */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const authenticationOff = useAuthenticationOff()
   const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
-  const [chatWaiting, setChatWaiting] = useState(0)
+  const [waiting, setWaiting] = useState<[number, number]>([0, 0])
   const refresh = useCallback(async () => {
     setBusy(true)
     void refreshKeptList()
@@ -126,17 +132,37 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const open = (load.status === "ready" ? needsYou(load.data).length : 0) + reminders.notices.length
   const layout = useLayout()
   const canDock = useMedia("(min-width: 1024px)")
-  const dockOn = canDock && layout.dock && screen !== "conversation"
+  const beside = canDock && layout.dock
   const fullChat = screen === "conversation"
-  const chatVisible = dockOn || fullChat
   // Below 761 px the applications are a tab, not a bar.
   const wide = useMedia("(min-width: 761px)")
   const apps = useBar()
   const hasApps = apps.pages.length > 0
   const appsBar = wide && hasApps ? layout.apps ?? "left" : null
-  const badges = { open, chatWaiting: chatVisible ? chatWaiting : 0 }
+  // Two chats side by side need their readable width each, besides what the nav and the applications take.
+  const taken = (layout.nav === "left" || layout.nav === "right" ? SIDE_NAV_PX : 0) + (appsBar === "left" ? (layout.appsFolded ? APPS_FOLDED_PX : APPS_PX) : 0)
+  const roomForTwo = useMedia(`(min-width: ${2 * BESIDE_MIN_PX + taken}px)`)
   useFollowConversation()
-  const chatHref = threadHref(useCurrentThread())
+  useLayoutEffect(() => keepBeside(beside, fullChat), [beside, fullChat])
+  const chats = useChats()
+  const sideSlot = besideSlot(chats)
+  const two = fullChat && beside && roomForTwo && chats.side !== null
+  const dockOn = beside && (!fullChat || two)
+  // With room for one, which of the two the Conversation screen shows; the page's again whenever its address changes.
+  const [asideShown, setAsideShown] = useState(false)
+  useEffect(() => setAsideShown(false), [chats.page.persona, chats.page.id, chats.pageSlot, beside, fullChat])
+  const visible: Slot[] = fullChat ? (two ? [chats.pageSlot, sideSlot] : [beside && asideShown ? sideSlot : chats.pageSlot]) : beside ? [sideSlot] : []
+  // A chat once shown stays while one is kept beside, out of sight, with what was typed in it.
+  const seen = useRef(new Set<Slot>())
+  if (!beside) seen.current.clear()
+  for (const slot of visible) seen.current.add(slot)
+  const mounted = ([0, 1] as const).filter((slot) => visible.includes(slot) || (seen.current.has(slot) && (chats.side !== null || slot === chats.pageSlot)))
+  // Which of the two places the owner is in: the page's until he touches the other.
+  const [inSide, setInSide] = useState(false)
+  useEffect(() => setInSide(false), [fullChat])
+  const counts = useMemo(() => ([0, 1] as const).map((slot) => (n: number) => setWaiting((w) => (w[slot] === n ? w : (slot === 0 ? [n, w[1]] : [w[0], n])))), [])
+  const badges = { open, chatWaiting: visible.length ? mounted.reduce<number>((n, slot) => n + waiting[slot], 0) : 0 }
+  const chatHref = threadHref(chats.page)
   const work = load.status === "ready" ? load.data : null
   const reload = () => { void refresh() }
   // A release this host may install, until the owner puts it off with « Plus tard ».
@@ -148,7 +174,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
   if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
-    <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell"
+    <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-two={two || undefined} data-section="shell"
       data-apps={appsBar === "left" && layout.appsFolded ? "folded" : appsBar ?? undefined}
       style={layout.dockW ? { "--dock-w": `${layout.dockW}px` } as CSSProperties : undefined}>
       <RefusedHere />
@@ -172,7 +198,14 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       {!fullChat && <main id="contenu" tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 min-w-0 flex-col overflow-auto outline-none">
         <Screen screen={screen} load={load} retry={refresh} onSignedOut={onSignedOut} />
       </main>}
-      {chatVisible && <ChatPane docked={dockOn} beside={label} work={work} reread={refresh} onSignedOut={onSignedOut} onWaitingChange={setChatWaiting} />}
+      {mounted.map((slot) => {
+        const side = fullChat ? slot !== chats.pageSlot : slot === sideSlot
+        const away = !visible.includes(slot)
+        return <ChatPane key={slot} slot={slot} side={side} away={away} docked={side && dockOn}
+          plain={side && fullChat} focused={!away && (!two || side === inSide)} onTouch={() => { setInSide(side); if (side) sideUsed() }}
+          other={fullChat && beside && !two ? { label: side ? "Conversation de la page" : "Chat à côté", count: waiting[side ? chats.pageSlot : sideSlot], show: () => { setAsideShown(!side); if (!side) sideUsed() } } : null}
+          beside={label} work={work} reread={refresh} onSignedOut={onSignedOut} onWaitingChange={counts[slot]} />
+      })}
       <nav aria-label="Onglets" className="wn-tabs shrink-0 border-t bg-sidebar pb-[env(safe-area-inset-bottom)]">
         <NavList screen={screen} {...badges} chatHref={chatHref} variant="tabs" />
       </nav>
@@ -280,30 +313,49 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
   )
 }
 
+type PaneProps = {
+  slot: Slot; side: boolean; away: boolean; docked: boolean; plain: boolean; focused: boolean; onTouch: () => void
+  other: { label: string; count: number; show: () => void } | null
+  beside: string; work: Data | null; reread: () => void; onSignedOut: () => void; onWaitingChange: (count: number) => void
+}
+
 /**
- * The conversation docked beside the screen shown: the Conversation screen itself, on the
- * thread the owner is in. Picking or starting a thread here never moves the screen beside; « Plein écran » opens the
- * Conversation screen on the same thread and hides the dock, so the chat is never on screen twice.
+ * One of the page's two chats, the Conversation screen's component either way. `side`: the one kept beside, on the
+ * thread the owner is in there; picking or starting a thread in it never moves the screen shown, and « Plein écran »
+ * makes it the Conversation screen's. `docked`: in the column of the frame. `away`: kept but out of sight.
  */
-function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }: { docked: boolean; beside: string; work: Data | null; reread: () => void; onSignedOut: () => void; onWaitingChange: (count: number) => void }) {
-  const thread = useCurrentThread()
+function ChatPane({ slot, side, away, docked, plain, focused, onTouch, other, beside, work, reread, onSignedOut, onWaitingChange }: PaneProps) {
   return (
-    <ChatContainer docked={docked}
-      aria-label={docked ? "Conversation à côté" : "Conversation"} data-section={docked ? "chat-dock" : "chat-full"}
-      className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", docked ? "wn-dock border-l [[data-nav=right]>&]:border-r [[data-nav=right]>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
-      {docked && <DockEdge />}
-      {docked && <div className="flex shrink-0 items-center gap-1.5 border-b bg-sidebar py-1.5 pr-2 pl-3.5 text-meta">
+    <ChatContainer docked={docked || away} inert={away} aria-hidden={away || undefined} onPointerDownCapture={onTouch} onFocusCapture={onTouch}
+      aria-label={side ? "Conversation à côté" : "Conversation"} data-section={side ? "chat-dock" : "chat-full"}
+      data-chat-pane="" data-away={away || undefined}
+      className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", away ? "wn-away flex" : docked ? "wn-dock border-l [[data-nav=right]>&]:border-r [[data-nav=right]>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
+      {docked && !away && <DockEdge />}
+      {side && <div className="flex shrink-0 items-center gap-1.5 border-b bg-sidebar py-1.5 pr-2 pl-3.5 text-meta">
         <ChatsCircleIcon aria-hidden className="size-4" />
         <span className="font-semibold">Chat</span>
         <span className="truncate text-muted-foreground">à côté de {beside}</span>
-        <Button variant="ghost" size="sm" className="ml-auto" data-action="dock-full"
-          onClick={() => { const href = threadHref(thread); location.hash = href; setLayout({ dock: false }) }}>
-          <ArrowsOutSimpleIcon aria-hidden />Plein écran
+        <span className="ml-auto" />
+        {other && <OtherChat {...other} />}
+        <Button variant="ghost" size="sm" data-action="dock-full" onClick={() => { setLayout({ dock: false }); promoteSide() }}>
+          <ArrowsOutSimpleIcon aria-hidden /><span>Plein écran</span>
         </Button>
         <Button variant="ghost" size="icon-sm" aria-label="Masquer le chat" data-action="dock-hide" onClick={() => setLayout({ dock: false })}><XIcon aria-hidden /></Button>
       </div>}
-      <EngineConversation docked={docked} onSignedOut={onSignedOut} work={work} reread={reread} onWaitingChange={onWaitingChange} />
+      {!side && other && <div className="flex shrink-0 justify-end border-b bg-sidebar px-2 py-1">
+        <OtherChat {...other} />
+      </div>}
+      <EngineConversation slot={slot} docked={side} plain={plain} focused={focused} onSignedOut={onSignedOut} work={work} reread={reread} onWaitingChange={onWaitingChange} />
     </ChatContainer>
+  )
+}
+
+/** With room for one chat: the way to the other, and what waits there. */
+function OtherChat({ label, count, show }: NonNullable<PaneProps["other"]>) {
+  return (
+    <Button variant="outline" size="sm" data-action="chat-other" onClick={show}>
+      {label}{count > 0 && <Count className="num"><span aria-hidden>{count}</span><span className="sr-only">, {count} en attente de vous</span></Count>}
+    </Button>
   )
 }
 

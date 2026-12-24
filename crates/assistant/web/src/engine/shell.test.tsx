@@ -191,6 +191,7 @@ describe("the v4 shell", () => {
     cleanup()
     await open("taches")
     expect(list()).toBeNull()
+    // On the Conversation screen the list is the page's, shown; the chat beside has none of its own.
     await go("conversation/coordinator/c1")
     expect(list()).toBeTruthy()
     await go("taches")
@@ -203,10 +204,11 @@ describe("the v4 shell", () => {
     await open("conversation/coordinator/c1")
     await waitFor(() => expect(chatText()).toContain("Bonjour marker-c1"))
     const original = hosts()[0]
-    // On the Conversation screen there is no dock, even switched on.
+    // On the Conversation screen the chat beside takes another conversation, here a new one.
     fireEvent.click(screen.getAllByRole("button", { name: /Chat à côté/ })[0])
-    expect(dock()).toBeNull()
-    expect(hosts()).toHaveLength(1)
+    await settle()
+    expect(chatText(dock()!)).toContain("Nouvelle conversation")
+    expect(hosts()).toHaveLength(2)
     await go("taches")
     expect(shell().getAttribute("data-dock")).toBe("on")
     const d = dock()!
@@ -222,6 +224,8 @@ describe("the v4 shell", () => {
     fireEvent.click(row)
     await settle()
     expect(location.hash).toBe("#taches")
+    // The page keeps its own conversation, the one the Conversation link leads back to.
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
     await waitFor(() => expect(chatText(d)).toContain("Bonjour marker-c2"))
     const draft = hosts()[0].shadowRoot!.querySelector("textarea")!
     fireEvent.change(draft, { target: { value: "Un message en cours" } })
@@ -256,7 +260,9 @@ describe("the v4 shell", () => {
       "/api/v1/personas/coordinator/conversations", "/api/v1/personas/coordinator/conversations/c3/messages",
     ]))
     expect(location.hash).toBe("#taches")
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator/c3")
+    await settle()
+    expect(history.state["assistant.chat-beside"]).toEqual({ persona: "coordinator", id: "c3" })
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator")
   })
 
   it("keeps only the dock thread in history across navigation and reload, and honors explicit links", async () => {
@@ -268,7 +274,7 @@ describe("the v4 shell", () => {
     history.replaceState({ existing: true }, "")
     fireEvent.click(row)
     expect(location.hash).toBe("#taches")
-    expect(history.state).toEqual({ existing: true, "assistant.chat-thread": { persona: "coordinator", id: "c2" } })
+    expect(history.state).toEqual({ existing: true, "assistant.chat-thread": { persona: "coordinator", id: "c1" }, "assistant.chat-beside": { persona: "coordinator", id: "c2" } })
 
     // A new screen creates a history entry; a fresh app mount on that same URL simulates reload.
     await go("aujourdhui")
@@ -276,10 +282,11 @@ describe("the v4 shell", () => {
     await open("aujourdhui")
     await waitFor(() => expect(chatText(dock()!)).toContain("Bonjour marker-c2"))
 
+    // Another conversation on the page leaves the one beside where it is.
     await go("conversation/budget/b1")
     await go("taches")
     expect(history.state["assistant.chat-thread"]).toEqual({ persona: "budget", id: "b1" })
-    await waitFor(() => expect(chatText(dock()!)).toContain("Bonjour marker-b1"))
+    await waitFor(() => expect(chatText(dock()!)).toContain("Bonjour marker-c2"))
     expect(writes()).toEqual([])
   })
 

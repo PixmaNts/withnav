@@ -123,6 +123,21 @@
     grid-template-areas: "dock main nav";
   }
 }
+/* Two chats on the Conversation screen: neither narrower than 26 rem. Their places change without moving them in the
+   document, so the keyboard follows what is on screen where the browser can. */
+.wn-shell[data-two] {
+  --dock: clamp(416px, var(--dock-w), calc(100vw - 416px - var(--apps-w)));
+  reading-flow: grid-rows;
+}
+.wn-shell[data-two]:is([data-nav="left"], [data-nav="right"]) { --dock: clamp(416px, var(--dock-w), calc(100vw - 416px - var(--side-w) - var(--apps-w))); }
+/* A chat kept out of sight keeps its box, so that its thread stays where it was scrolled. */
+.wn-shell > .wn-away {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  visibility: hidden;
+  pointer-events: none;
+}
 /* The edge between the screen and the docked chat: dragged, or moved with the arrow keys. */
 .wn-dock { position: relative; }
 .wn-dock-edge {

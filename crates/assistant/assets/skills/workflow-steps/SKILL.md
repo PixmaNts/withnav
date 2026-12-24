@@ -96,7 +96,7 @@ Use `choose` in place of `options` when the run computed a list and the owner ta
 }}
 ```
 
-- `from` is one N0 list of objects; `title`, `text`, `value` and `url` name fields of an item (only `title` is required; all are text, `value` may be a number; `url` is a whole `http(s)` address). There are no pictures.
+- `from` is one N0 list of objects; `title`, `text`, `value` and `url` name fields of an item (only `title` is required; all are text, `value` may be a number; `url` is a whole `http(s)` address, which he can open from the card). A list has no pictures yet: do not promise any. Other fields of an item are kept and readable, but only under « Les données exactes ».
 - `on_answer` has the one arm `chosen`; only there, `<step>.item.<field>` reads the chosen item as he was shown it. It stays outside data. `on_refused` is the « aucun » arm: none, no answer in time, or an empty list (no card then).
 - More than 20 items, an item without a title, a list over 64 KiB or a field too long to show (title 200, text 600 characters) fails the run: cut or filter the list in a `transform` first.
 - A test case gives the number of the item (from 1) or `null`.

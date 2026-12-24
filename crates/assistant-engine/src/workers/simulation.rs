@@ -42,6 +42,7 @@ const MAX_ASK_OPTIONS: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BlockedStep {
     Ask(Vec<String>),
+    Choose,
     Partial(ReplayPartialReason),
 }
 
@@ -122,13 +123,12 @@ fn blocked_steps(definition: &Value) -> BTreeMap<String, BlockedStep> {
                 .take(MAX_ASK_OPTIONS)
                 .map(str::to_owned)
                 .collect();
-            // A list is only known once computed: the replay says what would be asked of him.
-            let options = if ask.get("choose").is_some() {
-                vec!["un élément de la liste".into(), "aucun".into()]
+            // A list is only known once computed: the driver stops there only if it has items.
+            if ask.get("choose").is_some() {
+                BlockedStep::Choose
             } else {
-                options
-            };
-            BlockedStep::Ask(options)
+                BlockedStep::Ask(options)
+            }
         } else if step.get("tool").is_some() {
             BlockedStep::Partial(ReplayPartialReason::Tool)
         } else if step.get("agent").is_some() {
@@ -190,7 +190,9 @@ pub(crate) async fn replay(
             .map_err(run_error)?
             .ok_or_else(|| EngineError::Store("a replay run was not claimable".into()))?;
         let hook = Arc::clone(&blocked);
-        let before_step = move |_run_id: &str, node_id: &str| !hook.contains_key(node_id);
+        let before_step = move |_run_id: &str, node_id: &str| {
+            matches!(hook.get(node_id), None | Some(BlockedStep::Choose))
+        };
         let driven =
             drive::replay_drive(&store, claimed, clock.clone(), rules, &before_step).await?;
         let run = store
@@ -212,6 +214,10 @@ pub(crate) async fn replay(
                     Some(BlockedStep::Ask(options)) => ReplayEventOutcome::WouldAsk {
                         step_id,
                         options: options.clone(),
+                    },
+                    Some(BlockedStep::Choose) => ReplayEventOutcome::WouldAsk {
+                        step_id,
+                        options: vec!["un élément de la liste".into(), "aucun".into()],
                     },
                     Some(BlockedStep::Partial(reason)) => ReplayEventOutcome::Partial {
                         step_id,

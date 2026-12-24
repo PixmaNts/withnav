@@ -2760,3 +2760,44 @@ fn simulation_passes_over_the_events_the_retention_purge_erased() {
         ReplayOutcome::NoHistory { .. }
     ));
 }
+
+// Given a modification that offers the tasks a loop over the note's items just made
+// When it is replayed over a note with no item, and over one with an item
+// Then an empty list goes on through « aucun » as the real run would, and only a list asks
+#[test]
+fn simulation_replay_of_a_list_to_choose_from_asks_only_when_it_has_items() {
+    for (items, asked) in [(vec![], false), (vec!["a".to_owned()], true)] {
+        let home = home();
+        home.install_note();
+        home.activate(&note_echo("matin"));
+        home.run_note_items("matin", "R-1", "liste", Some(items));
+        let candidate = note_workflow(
+            "matin",
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "guard", "if": "is_set(event.payload.items)",
+                "then": [
+                    {"id": "each", "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": [
+                        {"id": "made", "task": {"create": {"assignee": "owner", "title": "item", "category": "notes", "data": {}}}}
+                    ]}},
+                    {"id": "which", "ask": {"context": "'?'", "choose": {"from": "made", "title": "task_id"},
+                        "on_answer": {"chosen": [{"id": "taken", "output": {"ok": "True"}}]},
+                        "on_refused": [{"id": "none_taken", "output": {"ok": "False"}}]}}
+                ],
+                "else": [{"id": "no_items", "output": {"ok": "False"}}]}]),
+        );
+        let card = home.proposed(&candidate);
+        let report = preview(home.replay(&card, 10));
+        let expected = if asked {
+            ReplayEventOutcome::WouldAsk {
+                step_id: "which".into(),
+                options: vec!["un élément de la liste".into(), "aucun".into()],
+            }
+        } else {
+            ReplayEventOutcome::Completed
+        };
+        assert_eq!(report.events[0].outcome, expected);
+        if !asked {
+            assert_eq!(report.events[0].outputs.len(), 1, "{report:#?}");
+        }
+    }
+}

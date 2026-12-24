@@ -9,7 +9,7 @@ A workflow can stop to ask you for a choice. The **« Étape à confirmer »** (
 
 The run resumes at once. Without an answer within the hour, the question counts as refused and the workflow follows the path planned for a refusal. At night, the hour is counted from the end of quiet hours, except for a question the workflow marked as urgent.
 
-Sometimes the workflow found several things (five cars, say) and has you take one. The card shows the list, with a « Choisir » button per item and « Aucun » apart; on Telegram the list is numbered and each number has its button. The rest of the workflow uses the item as you saw it. When nothing was found, you are not asked and the run says so. When the list does not fit in one Telegram message, choose in Bosco.
+Sometimes the workflow found several things (five cars, say) and has you take one. The card shows the list, with a « Choisir » button per item and « Aucun » apart; on Telegram the list is numbered and each number has its button. The rest of the workflow uses the item as you saw it. When nothing was found, you are not asked and the run says so. When the list does not fit in one Telegram message, choose in Bosco. In Bosco, an item’s link opens its page; on Telegram the address is written out. The list has no pictures yet.
 
 ## Choose the right command
 

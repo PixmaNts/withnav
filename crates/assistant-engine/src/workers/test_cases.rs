@@ -710,6 +710,7 @@ pub(crate) async fn run_cases(
                     .filter(|(step, _)| is_step(definition, step, "call"))
                     .map(|(step, outputs)| (step.clone(), outputs.clone()))
                     .collect(),
+                stops_at_lists: false,
             })),
         };
         let driven = drive::simulated_drive(&store, claimed, clock, ports, rules, &hook).await?;

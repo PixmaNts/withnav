@@ -595,6 +595,8 @@ impl Problems<'_> {
         Some(List {
             label,
             numbered,
+            // Only Bosco writes a list to choose from.
+            exact: false,
             items,
         })
     }

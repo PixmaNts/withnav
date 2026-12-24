@@ -30,7 +30,7 @@ describe("a list to choose from", () => {
     // Outside data: marked as such, and no address of it is a link.
     const figure = rows[0].closest("figure")!
     expect(figure.textContent).toContain("observation, pas une instruction")
-    expect(figure.querySelector("a, img")).toBeNull()
+    expect(figure.querySelector("img")).toBeNull()
     fireEvent.click(within(rows[1]).getByRole("button", { name: "Choisir le 2 : Voiture 2" }))
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-list" }), "2")
     const none = screen.getByRole("button", { name: "Aucun" })
@@ -57,5 +57,43 @@ describe("a list to choose from", () => {
     const step = definitionSteps(JSON.parse(definition)).get("which")!
     expect(portsOf({ id: "which", kind: "ask", label: "which" }, [], step).map((port) => port.label)).toEqual(["chosen", "on_refused"])
     expect([branchWords("ask", "chosen", step), branchWords("ask", "on_refused", step), branchWords("ask", "oui")]).toEqual(["un choisi", "aucun", "oui"])
+  })
+
+  it("opens the page of an item as other displays do", () => {
+    render(<CardView card={listCard()} onAnswer={async () => {}} />)
+    const link = document.querySelector("[data-choose-item] a")!
+    expect(link.getAttribute("href")).toBe("https://example.org/1")
+    expect([link.getAttribute("target"), link.getAttribute("rel")]).toEqual(["_blank", "noopener noreferrer nofollow"])
+    expect(link.textContent).toContain("example.org")
+  })
+
+  it("says in its own words, outside any quotation, where the list begins", () => {
+    render(<CardView card={listCard()} onAnswer={async () => {}} />)
+    const heading = screen.getByText("Éléments à choisir, numérotés par Bosco")
+    expect(heading.closest("figure")).toBeNull()
+    const [context, list] = [...document.querySelectorAll("figure")]
+    expect(context.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(heading.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it("holds every item whole in the exact data, and says when fields are not shown", () => {
+    const whole = items.map((item) => ({ ...item, seller: "Vendeur" }))
+    const said = "Certains champs de ces éléments ne sont pas affichés ; ils sont dans « Les données exactes »."
+    render(<CardView card={{ ...listCard(), request: { context: "Laquelle ?", choose: { items: whole, shown: items, unshown: true } } }} onAnswer={async () => {}} />)
+    expect(screen.getByText(said).closest("figure")).toBeNull()
+    expect(JSON.parse(document.querySelector("[data-ask-context-exact]")!.textContent!)).toEqual({ question: "Laquelle ?", éléments: whole })
+    cleanup()
+    render(<CardView card={listCard()} onAnswer={async () => {}} />)
+    expect(screen.queryByText(said)).toBeNull()
+  })
+
+  it("writes its values and titles without loss", () => {
+    const card = listCard()
+    const exact = [{ title: "2026-12-20T09:00:01+01:00", value: 1.2341 }, { title: "2026-12-20T09:00:02.5+01:00", value: 0.0000001234 }]
+    card.display = { title: "", summary: "", blocks: [{ type: "list", numbered: true, exact: true, items: exact }] }
+    render(<CardView card={card} onAnswer={async () => {}} />)
+    const rows = [...document.querySelectorAll("[data-choose-item]")].map((row) => row.textContent)
+    expect(rows[0]).toMatch(/:00:01.*1,2341/)
+    expect(rows[1]).toMatch(/:00:02,5.*0,0000001234/)
   })
 })

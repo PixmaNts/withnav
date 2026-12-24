@@ -490,8 +490,10 @@ pub(super) fn render(record: CardRecord) -> CardItem {
 /// The list a question has the owner pick from, as frozen with its card.
 fn chosen_from(request: &Value) -> Option<assistant_api::display::Block> {
     let shown = request.pointer("/choose/shown")?;
-    serde_json::from_value(serde_json::json!({"type": "list", "numbered": true, "items": shown}))
-        .ok()
+    serde_json::from_value(
+        serde_json::json!({"type": "list", "numbered": true, "exact": true, "items": shown}),
+    )
+    .ok()
 }
 
 fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {

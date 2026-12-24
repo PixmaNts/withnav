@@ -156,6 +156,8 @@ pub(crate) struct HostPorts {
 pub(crate) struct CannedSteps {
     pub(crate) asks: BTreeMap<String, Option<String>>,
     pub(crate) calls: BTreeMap<String, Value>,
+    /// A replay stops at a list that has items: it has no answer to give. An empty one goes on.
+    pub(crate) stops_at_lists: bool,
 }
 
 /// Requeue the expired claims of the runs `sources` started, expire the pending step cards past
@@ -991,10 +993,12 @@ enum AskStep {
 /// A test case's canned answer to an `ask` step: the chosen option when the step offers it, a
 /// refusal for `None`; an option the step does not offer fails the run as a card would refuse it.
 fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
-    if let Some(choose) = ask.get("choose") {
-        let items = match choose::listed(choose, env) {
-            Ok((items, _)) => items,
-            Err(code) => return AskStep::Code(code),
+    if ask.get("choose").is_some() {
+        let items = match prepare(ask, env) {
+            Ok((_, Some(listed))) => listed.items,
+            Ok((_, None)) => return AskStep::Failed(FinishOutcome::Failed),
+            Err(AskStep::Nothing) if choice.is_some() => return AskStep::Code(choose::UNLISTED),
+            Err(step) => return step,
         };
         let item = choice
             .and_then(|number| number.parse::<usize>().ok())
@@ -1003,7 +1007,6 @@ fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
         return match (choice, item) {
             (Some(number), Some(item)) => AskStep::Answered(number.to_owned(), Some(item.clone())),
             (Some(_), None) => AskStep::Code(choose::UNLISTED),
-            (None, _) if items.is_empty() => AskStep::Nothing,
             (None, _) => AskStep::Refused,
         };
     }
@@ -1026,6 +1029,27 @@ fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
 /// whole question, never an unbounded dump of event data.
 const MAX_ASK_CONTEXT_BYTES: usize = 16 * 1024;
 
+/// What a question needs before it can be put: its context and, to choose from, its list. The list
+/// is settled first: an empty one asks nothing, so a context that could not be shown is never
+/// read. A run, a test case and a replay all prepare a list here.
+fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed>), AskStep> {
+    let listed = match ask.get("choose") {
+        Some(choose) => match choose::listed(choose, env) {
+            Ok(listed) if listed.items.is_empty() => return Err(AskStep::Nothing),
+            Ok(listed) => Some(listed),
+            Err(code) => return Err(AskStep::Code(code)),
+        },
+        None => None,
+    };
+    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), env)
+        .and_then(|value| value_to_json(&value))
+        .filter(|context| context.to_string().len() <= MAX_ASK_CONTEXT_BYTES);
+    match context {
+        Some(context) => Ok((context, listed)),
+        None => Err(AskStep::Failed(FinishOutcome::Failed)),
+    }
+}
+
 /// Park a run at its `ask` step behind a card, or read the card that already answers it. The
 /// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a card,
 /// fails the run without a card, exactly as an invalid expression would.
@@ -1038,25 +1062,12 @@ async fn drive_ask(
     clock: Arc<dyn Clock>,
     rules: &CardRules,
 ) -> Result<AskStep, EngineError> {
-    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), &reading.env())
-        .and_then(|value| value_to_json(&value));
-    let Some(context) = context else {
-        return Ok(AskStep::Failed(FinishOutcome::Failed));
+    let (context, listed) = match prepare(ask, &reading.env()) {
+        Ok(prepared) => prepared,
+        Err(step) => return Ok(step),
     };
-    if context.to_string().len() > MAX_ASK_CONTEXT_BYTES {
-        return Ok(AskStep::Failed(FinishOutcome::Failed));
-    }
-    let mut listed = None;
-    let options: Vec<String> = match ask.get("choose") {
-        Some(choose) => match choose::listed(choose, &reading.env()) {
-            Ok((items, _)) if items.is_empty() => return Ok(AskStep::Nothing),
-            Ok((items, shown)) => {
-                let numbers = (1..=items.len()).map(|n| n.to_string()).collect();
-                listed = Some(json!({"items": items, "shown": shown}));
-                numbers
-            }
-            Err(code) => return Ok(AskStep::Code(code)),
-        },
+    let options: Vec<String> = match &listed {
+        Some(listed) => (1..=listed.items.len()).map(|n| n.to_string()).collect(),
         None => ask["options"]
             .as_array()
             .into_iter()
@@ -1071,7 +1082,9 @@ async fn drive_ask(
         request["urgent"] = json!(true);
     }
     if let Some(listed) = listed {
-        request["choose"] = listed;
+        request["choose"] = json!({
+            "items": listed.items, "shown": listed.shown, "unshown": listed.unshown
+        });
     }
     let iteration = u64::try_from(at.iteration).unwrap_or_default();
     let card = NewCard {
@@ -1330,6 +1343,12 @@ async fn drive(
         let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
         let done: Option<StepDone>;
         if let Some(ask) = located.step.get("ask") {
+            if ask.get("choose").is_some()
+                && ports.canned.as_ref().is_some_and(|c| c.stops_at_lists)
+                && prepare(ask, &reading.env()).is_ok()
+            {
+                return Ok(Driven::Stopped);
+            }
             let asked = match ports
                 .canned
                 .as_deref()
@@ -2356,7 +2375,13 @@ pub(crate) async fn replay_drive(
         store,
         claimed,
         clock,
-        HostPorts::default(),
+        HostPorts {
+            canned: Some(Arc::new(CannedSteps {
+                stops_at_lists: true,
+                ..CannedSteps::default()
+            })),
+            ..HostPorts::default()
+        },
         rules,
         before_step,
     )

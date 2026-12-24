@@ -100,7 +100,7 @@ async fn the_owner_takes_one_item_and_later_steps_read_the_frozen_one() {
     let shown = serde_json::to_value(card.display.as_ref().unwrap()).unwrap();
     assert_eq!(
         shown["blocks"][1],
-        json!({"type": "list", "numbered": true, "items": [
+        json!({"type": "list", "numbered": true, "exact": true, "items": [
             {"title": "Voiture 1", "text": "Peu servie", "value": 1000.0, "url": "https://example.org/1"},
             {"title": "Voiture 2", "text": "Peu servie", "value": 2000.0, "url": "https://example.org/2"},
             {"title": "Voiture 3", "text": "Peu servie", "value": 3000.0, "url": "https://example.org/3"}]})
@@ -374,4 +374,143 @@ async fn a_shown_title_stays_on_its_line() {
         card.request["choose"]["shown"][0]["title"],
         "Clio 2. Offerte⟨U+202E⟩"
     );
+}
+
+// « AB » and « A » + a word joiner + « B » are two offers that would read the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_title_shows_what_it_holds_or_the_run_fails() {
+    for name in ["\u{2060}", "\u{200d}\u{00ad}", "\u{3164} "] {
+        let (_dir, _clock, engine, transforms) = home();
+        let mut found = cars(1);
+        found["cars"][0]["name"] = json!(name);
+        let run = run_found(&engine, &transforms, found).await;
+        let detail = engine.run(&run).unwrap().unwrap();
+        assert_eq!(
+            detail.item.failure_cause.as_deref(),
+            Some("choose_no_title"),
+            "{name:?}"
+        );
+    }
+    let (_dir, _clock, engine, transforms) = home();
+    let mut found = cars(3);
+    for (index, name) in ["A\u{2060}B", "A\u{200d}B", "A\u{00ad}B"]
+        .iter()
+        .enumerate()
+    {
+        found["cars"][index]["name"] = json!(name);
+    }
+    let run = run_found(&engine, &transforms, found).await;
+    let card = pending_card(&engine, &run).await;
+    let shown = &card.request["choose"]["shown"];
+    assert_eq!(shown[0]["title"], "A⟨U+2060⟩B");
+    assert_eq!(shown[1]["title"], "A⟨U+200D⟩B");
+    assert_eq!(shown[2]["title"], "A⟨U+00AD⟩B");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_card_knows_when_a_field_of_its_items_is_not_drawn() {
+    for (extra, unshown) in [(true, true), (false, false)] {
+        let (_dir, _clock, engine, transforms) = home();
+        let mut found = cars(2);
+        if !extra {
+            for car in found["cars"].as_array_mut().unwrap() {
+                car["seller"] = json!(null);
+            }
+        }
+        let mut workflow = choose_workflow();
+        let seller = &mut workflow["steps"][0]["transform"]["result"]["cars"]["items"];
+        seller["required"] = json!(["price"]);
+        workflow["steps"][1]["ask"]["on_answer"]["chosen"] = json!([{"id":"kept","output":{
+            "chosen":"'x'","price":"which.item.price"}}]);
+        approved(&engine, &workflow).await;
+        let run = run_with(&engine, &transforms, &workflow, found, "R-1").await;
+        let card = pending_card(&engine, &run.run_id).await;
+        assert_eq!(card.request["choose"]["unshown"], unshown, "{extra}");
+    }
+}
+
+/// The choose workflow whose question is a text of the transform, `tri.big`.
+fn long_question() -> Value {
+    let mut workflow = choose_workflow();
+    workflow["steps"][0]["transform"]["result"]["big"] = json!({"type":"string"});
+    workflow["steps"][1]["ask"]["context"] = json!("tri.big");
+    workflow
+}
+
+// An empty list asks nothing, so a question too long to be shown is never shown: the run goes on,
+// and a test case of the proposal says what the real run does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_list_is_settled_before_the_question_in_a_run_and_in_a_test_case() {
+    for (count, state) in [(0, "succeeded"), (1, "failed")] {
+        let (_dir, _clock, engine, transforms) = home();
+        let mut found = cars(count);
+        found["big"] = json!("x".repeat(17_000));
+        let workflow = long_question();
+        approved(&engine, &workflow).await;
+        let run = run_with(&engine, &transforms, &workflow, found.clone(), "R-1").await;
+        assert_eq!(run_state(&engine, &run.run_id), state, "{count}");
+
+        let mut tested = workflow.clone();
+        tested["id"] = json!("voiture-essai");
+        let Proposal::Proposed { card, .. } = engine
+            .propose_workflow(serde_json::to_vec(&tested).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        let case = serde_json::from_value(json!({
+            "name": "c", "event": {"payload": {"reference": "R-1", "text": "x"}},
+            "fixtures": {"tri": found, "which": null}, "expect": {"state": state}}))
+        .unwrap();
+        let outcome = engine.test_proposal(&card.id, &[case]).await.unwrap();
+        let crate::TestCasesOutcome::Ran(report) = outcome else {
+            panic!("not run: {outcome:?}");
+        };
+        assert_eq!(
+            report.cases[0].verdict,
+            assistant_api::web::TestVerdict::Pass,
+            "{:#?}",
+            report.cases[0]
+        );
+    }
+}
+
+// Two offers that differ only past the third decimal, or by seconds, are two offers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_to_choose_from_is_written_without_loss() {
+    let (_dir, _clock, engine, transforms) = home();
+    let mut workflow = choose_workflow();
+    workflow["steps"][0]["transform"]["result"]["cars"]["items"]["properties"]["price"] =
+        json!({"type":"number"});
+    workflow["outputs"]["price"] = json!({"type":"number"});
+    let mut found = cars(2);
+    for (index, (name, price)) in [
+        ("2026-12-20T09:00:01+01:00", 1.2341),
+        ("2026-12-20T09:00:02+01:00", 1.2344),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        found["cars"][index]["name"] = json!(name);
+        found["cars"][index]["price"] = json!(price);
+    }
+    approved(&engine, &workflow).await;
+    let run = run_with(&engine, &transforms, &workflow, found, "R-1").await;
+    let card = pending_card(&engine, &run.run_id).await;
+    let list = card.display.unwrap().blocks.pop().unwrap();
+    let list = assistant_api::display::Display {
+        blocks: vec![list],
+        ..Default::default()
+    };
+    let paris = assistant_core::time::zone::named_zone("Europe/Paris")
+        .unwrap()
+        .1;
+    let written = assistant_core::display::literal_text(&list, paris, 4000);
+    for said in [
+        "20 décembre 2026 à 09:00:01 : 1,2341",
+        "20 décembre 2026 à 09:00:02 : 1,2344",
+    ] {
+        assert!(written.contains(said), "{written}");
+    }
 }

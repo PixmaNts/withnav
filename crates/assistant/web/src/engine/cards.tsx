@@ -688,7 +688,11 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
         <>
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de choisir, ou aucun.</p>
           <AskRequest card={card} />
+          <p className="m-0 font-medium">Éléments à choisir, numérotés par Bosco</p>
           <ChooseList card={card} items={list} sending={sending} onAnswer={(choice) => void answer(choice)} />
+          {(card.request as { choose: { unshown?: boolean } }).choose.unshown && (
+            <p className="m-0 text-meta text-muted-foreground">Certains champs de ces éléments ne sont pas affichés ; ils sont dans « Les données exactes ».</p>
+          )}
         </>
       ) : ask ? (
         <>
@@ -753,7 +757,7 @@ function AskRequest({ card }: { card: EngineCard }) {
   const list = listOf(card)
   const display = list && card.display ? { ...card.display, blocks: card.display.blocks.slice(0, -1) } : card.display
   const subject = card.subject
-  const exact = <pre data-ask-context-exact className="m-0 max-h-72 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(context, null, 2))}</pre>
+  const exact = <pre data-ask-context-exact className="m-0 max-h-72 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(list ? { question: context, éléments: (card.request as { choose: { items?: unknown } }).choose.items } : context, null, 2))}</pre>
   return (
     <section data-section="card-ask" aria-label="Question posée" className="flex min-w-0 flex-col gap-2">
       {subject.kind === "step" && (

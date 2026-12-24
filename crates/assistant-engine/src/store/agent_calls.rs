@@ -78,6 +78,7 @@ impl Journal {
                     AgentCallOutcome::Error => "error",
                     AgentCallOutcome::Denied => "denied",
                     AgentCallOutcome::Interrupted => "interrupted",
+                    AgentCallOutcome::Unknown => "unknown",
                 };
                 let changed = tx.execute("UPDATE agent_call SET settled_at=?1,outcome=?2 WHERE run_id=?3 AND step_id=?4 AND seq=?5 AND iteration=?6 AND tool=?7 AND outcome IS NULL", params![now, outcome, token.run_id(), step, seq, iteration, tool])?;
                 return Ok(if changed == 1 { Ok(seq) } else { Err(Pinned::Stale) });

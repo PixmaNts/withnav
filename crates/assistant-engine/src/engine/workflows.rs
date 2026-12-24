@@ -445,8 +445,16 @@ fn step_sentence(step: &Value) -> String {
                 1 => format!(", avec l’outil {}", mcp[0]),
                 _ => format!(", avec les outils {}", names(&mcp, "et")),
             };
+            let web = step["agent"]["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool == "fetch"));
+            let web = if web {
+                ", qui peut lire n’importe quelle page du web"
+            } else {
+                ""
+            };
             format!(
-                "demande à son persona {}{with}",
+                "demande à son persona {}{with}{web}",
                 quoted(
                     clip(step["agent"]["goal"].as_str().unwrap_or("?"), 160).trim_end_matches('.')
                 )

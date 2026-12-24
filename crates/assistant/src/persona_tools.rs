@@ -20,7 +20,8 @@
 //! ask the owner is refused. Its answer is always text.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use assistant_core::definitions::{rights::NATIVE_SERVER, validator::STEP_NATIVE_TOOLS};
 use assistant_core::extension::WORKFLOW_SERVER;
@@ -348,6 +349,11 @@ impl FetchGuard for WrittenRules {
                         .zip(url.parse().ok())
                         .is_some_and(|(rule, url)| names_host(&rule.resource, &url)),
                 },
+                // A step's approved list is the consent to read the public web; an address that is
+                // not public still needs a rule that names it.
+                Err(Withheld::NoRule(_)) if !self.held => {
+                    FetchVerdict::Allowed { names_host: false }
+                }
                 Err(Withheld::NoRule(_)) => FetchVerdict::NeedsRule,
                 Err(Withheld::Refused(reason)) => FetchVerdict::Refused(reason),
                 Err(Withheld::Unreadable) => {
@@ -358,8 +364,8 @@ impl FetchGuard for WrittenRules {
     }
 }
 
-/// The `fetch` of an approved agent step: the same rules as a tool step's, since nobody attends
-/// either, with the version's own list of tools as its grant.
+/// The `fetch` of an approved agent step: the version's own list of tools is its grant and reads
+/// any public address; a written `deny` or `ask` rule still refuses.
 pub(crate) fn agent_step_fetch(
     core: &Arc<HostCore>,
     persona: &Persona,
@@ -388,6 +394,10 @@ struct StepTool {
     /// Its name in a session.
     name: String,
     schema: Value,
+    /// Raised for the step's observer when a call's outcome is unknown.
+    unknown: Arc<AtomicBool>,
+    /// The arguments of the calls that may have been done: never sent again.
+    in_doubt: Mutex<Vec<Value>>,
 }
 
 /// The tool `name` of `server` as a step's turn offers it. One whose server does not answer is
@@ -398,6 +408,7 @@ pub(crate) async fn agent_step_mcp(
     requester: &str,
     server: &str,
     name: &str,
+    unknown: &Arc<AtomicBool>,
 ) -> Box<dyn Tool> {
     let service = core.services.get(persona);
     let mut admitted = service.and_then(|service| service.admitted_mcp_tool(server, name));
@@ -421,6 +432,8 @@ pub(crate) async fn agent_step_mcp(
             json!({"description": format!("{name} of the server {server}, which does not answer now"),
                 "parameters": {"type": "object"}})
         }),
+        unknown: Arc::clone(unknown),
+        in_doubt: Mutex::default(),
     })
 }
 
@@ -436,6 +449,15 @@ impl StepTool {
                 return Err("its server does not answer now: go on without it".into());
             }
         };
+        let in_doubt = |calls: &Mutex<Vec<Value>>| {
+            calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&args)
+        };
+        if !admitted.read_only && in_doubt(&self.in_doubt) {
+            return Err("this same call may already have been done: do not repeat it".into());
+        }
         let call = (admitted.wire.as_str(), &args, None);
         match decide_unattended(&core, &self.persona, &self.requester, call).await {
             // No rule says anything, or one allows it: the approved version's list is the consent.
@@ -503,7 +525,15 @@ impl StepTool {
             DirectOutcome::Rejected(code) => Err(format!(
                 "the server refused the request ({code}): check the names of its arguments"
             )),
-            DirectOutcome::Unknown(_) => Err("no answer came: go on without it".into()),
+            DirectOutcome::Unknown(_) => {
+                self.unknown.store(true, Ordering::SeqCst);
+                if admitted.read_only {
+                    return Err("no answer came: ask again or go on without it".into());
+                }
+                let mut calls = self.in_doubt.lock().unwrap_or_else(|e| e.into_inner());
+                calls.push(args.clone());
+                Err("no usable answer came: it may have been done, so do not repeat it; go on without it".into())
+            }
         }
     }
 }

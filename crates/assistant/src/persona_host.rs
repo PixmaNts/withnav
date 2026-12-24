@@ -27,6 +27,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use assistant_core::definitions::validator::AGENT_MCP_TOOL_PREFIX;
@@ -54,7 +55,9 @@ use crate::personas::{Persona, Roster};
 /// source; the channel itself is recorded on the stored message, not in the session.
 const OWNER_SOURCE: &str = "user:http";
 
-struct WorkflowObserver<'a>(&'a dyn AgentCallObserver);
+/// Records a step's calls. The flag is raised by a tool of the step whose call may have been done
+/// with no usable answer; the calls of a turn run one after the other.
+struct WorkflowObserver<'a>(&'a dyn AgentCallObserver, &'a AtomicBool);
 
 impl BoundedCallObserver for WorkflowObserver<'_> {
     fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a> {
@@ -66,6 +69,7 @@ impl BoundedCallObserver for WorkflowObserver<'_> {
             id,
             tool,
             match status {
+                _ if self.1.swap(false, Ordering::SeqCst) => AgentCallOutcome::Unknown,
                 ToolStatus::Ok => AgentCallOutcome::Ok,
                 ToolStatus::Error => AgentCallOutcome::Error,
                 ToolStatus::Denied => AgentCallOutcome::Denied,
@@ -820,6 +824,7 @@ impl PersonaHost {
             .ok_or(OneShotError::Unprepared)?;
         let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
         Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
+        let unknown = Arc::new(AtomicBool::new(false));
         let run = async {
             let mut tools = crate::workflow_tools::bounded_tools(
                 &self.core.engine,
@@ -842,6 +847,7 @@ impl PersonaHost {
                         &request.run_id,
                         server,
                         name,
+                        &unknown,
                     )
                     .await,
                 );
@@ -859,7 +865,7 @@ impl PersonaHost {
                 // process's environment.
                 tools.push(persona_bash());
             }
-            let observer = WorkflowObserver(request.observer.as_ref());
+            let observer = WorkflowObserver(request.observer.as_ref(), &unknown);
             service
                 .bounded_turn(
                     BoundedTurn {

@@ -37,6 +37,8 @@ pub enum AgentCallOutcome {
     Error,
     Denied,
     Interrupted,
+    /// It may have been done and no usable answer came: the turn goes on.
+    Unknown,
 }
 
 pub type CallRecord<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;

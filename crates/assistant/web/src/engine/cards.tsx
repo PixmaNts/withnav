@@ -159,6 +159,8 @@ export function TextCallFacts({ call }: { call: TextCall }) {
 export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
 
 /** Where a `fetch` may go when nobody can be asked, in a tool step as in an agent step. */
+export const AGENT_FETCH = "Cette étape peut lire n’importe quelle page du web, redirections comprises, sans règle par site. Une règle écrite qui refuse ou qui demande l’en empêche. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte."
+
 export const FETCH_RULES = "Chaque adresse lue, redirections comprises, doit être autorisée par une règle écrite. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte, sans caractère générique."
 
 /** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
@@ -451,7 +453,7 @@ function AgentRequest({ card, part }: RequestProps) {
         {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} reading={card.change?.reading_tools} /></li>)}
       </ul>
       <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
-      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{FETCH_RULES}</p>}
+      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{AGENT_FETCH}</p>}
     </section>
   )
 }

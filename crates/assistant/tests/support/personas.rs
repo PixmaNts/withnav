@@ -91,6 +91,11 @@ pub async fn mcp_server_listing(
                     }
                     changed |= *told.lock().unwrap() != *listed.lock().unwrap();
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
+                    // Done, and no usable answer comes back.
+                    if text == "drop" {
+                        return ResponseTemplate::new(200)
+                            .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                    }
                     json!({
                         "content": [{"type": "text", "text": format!("{RESULT} {text}")}],
                         "structuredContent": {

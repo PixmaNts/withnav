@@ -497,3 +497,110 @@ async fn a_grant_withdrawn_before_the_run_does_not_fail_it() {
         w.heard()
     );
 }
+
+/// How each call of the steps was recorded, in order.
+fn outcomes(w: &Watch) -> Vec<String> {
+    let db = rusqlite::Connection::open(w.home.data().join("engine.db")).unwrap();
+    db.prepare("SELECT outcome FROM agent_call ORDER BY run_id, seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+// Given a tool that may act, and one that only reads
+// When the server does what is asked and no answer comes back, and the model asks the same again
+// Then the outcome is recorded unknown; the first is not sent again, the second is, and the turn
+//   goes on with everything else
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_outcome_is_not_repeated_unless_the_tool_only_reads() {
+    let mut w = Watch::new().await;
+    let reads = "mcp:searxng/searxng_status";
+    w.install(&research(&[SEARCH, reads], "budget")).await;
+    let status = || ("mcp__searxng__searxng_status", json!({"text": "drop"}));
+    w.searches(
+        vec![
+            search("drop"),
+            search("drop"),
+            search("lamp"),
+            status(),
+            status(),
+        ],
+        &["Fini"],
+    );
+    let run = w.run("n1").await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(
+        support::calls(&w.mcp).await,
+        [
+            "searxng_web_search",
+            "searxng_web_search",
+            "searxng_status",
+            "searxng_status"
+        ]
+    );
+    let heard = w.heard();
+    assert!(heard[0].contains("may have been done"), "{heard:?}");
+    assert!(heard[0].contains("do not repeat"), "{heard:?}");
+    assert!(heard[1].contains("do not repeat"), "{heard:?}");
+    assert_eq!(
+        outcomes(&w),
+        ["unknown", "error", "ok", "unknown", "unknown"]
+    );
+}
+
+// Given a step that lists `fetch`, and no rule written for any site
+// When its persona reads pages
+// Then a public address is read on the card's word, a written deny still refuses, and an address
+//   of this machine needs a rule that names it
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listed_fetch_reads_the_web_without_a_rule_for_each_site() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mut w = Watch::new().await;
+    let local = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("chez moi"))
+        .mount(&local)
+        .await;
+    let card = w.install(&research(&["fetch"], "budget")).await;
+    let sentence = card["change"]["does"].as_str().unwrap();
+    assert!(
+        sentence.contains("peut lire n’importe quelle page du web"),
+        "{sentence}"
+    );
+    let fetch = |url: String| ("fetch", json!({"url": url}));
+    // A name that resolves nowhere: nothing leaves this machine, and no rule was asked for.
+    let public = "https://nowhere.invalid/page".to_owned();
+    let calls = vec![fetch(public.clone()), fetch(format!("{}/x", local.uri()))];
+    w.searches(calls.clone(), &[]);
+    assert_eq!(w.run("n1").await["state"], "succeeded");
+    let heard = w.heard();
+    assert!(!heard[0].contains("rule"), "{heard:?}");
+    assert!(
+        local.received_requests().await.unwrap().is_empty(),
+        "{heard:?}"
+    );
+
+    let rules = PermissionStore::open(w.home.data()).unwrap();
+    let local_rule = format!("{}/*", local.uri());
+    for (pattern, effect) in [
+        ("https://nowhere.invalid/*", Effect::Deny),
+        (local_rule.as_str(), Effect::Allow),
+    ] {
+        rules
+            .add(
+                "fetch",
+                pattern,
+                effect,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+    }
+    w.searches(calls, &[]);
+    assert_eq!(w.run("n2").await["state"], "succeeded");
+    let heard = w.heard();
+    assert!(heard[0].contains("rule"), "{heard:?}");
+    assert!(heard[1].contains("chez moi"), "{heard:?}");
+}

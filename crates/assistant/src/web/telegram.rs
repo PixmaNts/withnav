@@ -1,19 +1,20 @@
 //! `/api/v1/admin/telegram`: the owner sets the Telegram channel up from Administration. Every
 //! route is an Owner route. No answer, log line or error carries the bot token.
 
+use super::admin::{Confirm, secrets_in_service, unconfirmed_change};
 use assistant_api::admin::{
     AdminTelegramChannelWrite, AdminTelegramDetectRequest, AdminTelegramTokenRequest,
 };
 use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
+use axum::extract::Query;
 use axum::extract::State;
-use axum::extract::rejection::BytesRejection;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::{HostState, problem};
-use crate::personas::Persona;
 use crate::telegram::{SetupError, TelegramRuntime};
 
 /// The places and a topic table fit well under this.
@@ -36,9 +37,8 @@ fn personas(state: &HostState) -> Vec<String> {
     let mut personas: Vec<String> = state
         .conversations
         .iter()
-        .flat_map(|conversations| conversations.host.services.keys())
-        .map(Persona::id)
-        .map(str::to_owned)
+        .flat_map(|conversations| conversations.host.services())
+        .map(|(persona, _)| persona.id().to_owned())
         .collect();
     personas.sort();
     personas
@@ -87,8 +87,7 @@ fn answer<T: serde::Serialize>(result: Result<T, SetupError>) -> Response {
             StatusCode::CONFLICT,
             "channel_running",
             "",
-            "the channel is reading the bot's messages; turn it off and restart to detect"
-                .to_owned(),
+            "the channel is reading the bot's messages; turn it off to detect".to_owned(),
         ),
         Err(SetupError::NoStoredToken) => problem::not_found(),
         Err(SetupError::Internal(error)) => {
@@ -132,38 +131,92 @@ pub(super) async fn put(
     };
     // The settings save writes the same file.
     let _guard = state.settings_lock.lock().await;
-    answer(runtime.write(config_dir, &request, &personas(&state)))
+    match runtime.write(config_dir, &request, &personas(&state)) {
+        Ok(_) => in_service(runtime, config_dir, &state).await,
+        Err(error) => answer::<()>(Err(error)),
+    }
+}
+
+/// The channel as saved is put in service, then read back.
+async fn in_service(
+    runtime: &TelegramRuntime,
+    config_dir: &std::path::Path,
+    state: &HostState,
+) -> Response {
+    runtime.apply().await;
+    answer(runtime.state(config_dir, &personas(state)))
 }
 
 /// `PUT /api/v1/admin/telegram/token`: store the bot token once.
 pub(super) async fn put_token(
     State(state): State<HostState>,
+    query: Result<Query<Confirm>, QueryRejection>,
     request: Result<Bytes, BytesRejection>,
 ) -> Response {
     let (runtime, config_dir) = match setup(&state) {
         Ok(setup) => setup,
         Err(refused) => return *refused,
     };
+    let Ok(Query(Confirm { confirm })) = query else {
+        return problem::malformed();
+    };
     let request: AdminTelegramTokenRequest = match body(request) {
         Ok(request) => request,
         Err(refused) => return *refused,
     };
-    answer(
-        runtime
-            .store_token(config_dir, &request.token)
-            .and_then(|()| runtime.state(config_dir, &personas(&state))),
-    )
+    let secret = crate::telegram::TOKEN_SECRET;
+    if let Some(refused) = unconfirmed_change(&state, config_dir, secret, confirm, Some("telegram"))
+    {
+        return refused;
+    }
+    match runtime.store_token(config_dir, &request.token) {
+        Ok(()) => token_in_service(runtime, config_dir, &state).await,
+        Err(error) => answer::<()>(Err(error)),
+    }
 }
 
 /// `DELETE /api/v1/admin/telegram/token`: forget the stored token.
-pub(super) async fn delete_token(State(state): State<HostState>) -> Response {
-    match setup(&state) {
-        Ok((runtime, config_dir)) => answer(
-            runtime
-                .remove_token(config_dir)
-                .and_then(|()| runtime.state(config_dir, &personas(&state))),
-        ),
-        Err(refused) => *refused,
+pub(super) async fn delete_token(
+    State(state): State<HostState>,
+    query: Result<Query<Confirm>, QueryRejection>,
+) -> Response {
+    let (runtime, config_dir) = match setup(&state) {
+        Ok(setup) => setup,
+        Err(refused) => return *refused,
+    };
+    let Ok(Query(Confirm { confirm })) = query else {
+        return problem::malformed();
+    };
+    let secret = crate::telegram::TOKEN_SECRET;
+    if let Some(refused) = unconfirmed_change(&state, config_dir, secret, confirm, Some("telegram"))
+    {
+        return refused;
+    }
+    match runtime.remove_token(config_dir) {
+        Ok(()) => token_in_service(runtime, config_dir, &state).await,
+        Err(error) => answer::<()>(Err(error)),
+    }
+}
+
+/// The token may be named elsewhere too: everything naming it is connected again, and the
+/// state read back says which servers could not be.
+async fn token_in_service(
+    runtime: &TelegramRuntime,
+    config_dir: &std::path::Path,
+    state: &HostState,
+) -> Response {
+    let mut told = secrets_in_service(state).await;
+    match runtime.state(config_dir, &personas(state)) {
+        Ok(read) => {
+            let Ok(serde_json::Value::Object(mut answer)) = serde_json::to_value(read) else {
+                return problem::internal();
+            };
+            if let Some(refused) = told.remove("not_in_service") {
+                answer.insert("not_in_service".to_owned(), refused);
+            }
+            Json(answer).into_response()
+        }
+        Err(error) => answer::<()>(Err(error)),
     }
 }
 

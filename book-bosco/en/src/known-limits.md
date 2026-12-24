@@ -1,6 +1,6 @@
 # Known limits
 
-What may surprise you in version 0.13.1, and what to do instead.
+What may surprise you in version 0.14.0, and what to do instead.
 
 ## Workflows
 
@@ -13,14 +13,14 @@ What may surprise you in version 0.13.1, and what to do instead.
 **A workflow cannot give a task a due date.**\
 → Have the date written in the task, then add the due date yourself with **« Modifier »** (edit). In a conversation, the Coordinator can create a task with a due date.
 
-**A workflow reads almost no web page.** Each address must be allowed by a written rule, and no screen or command of Bosco lets you write it.\
-→ For public JSON data, use an [HTTP source](triggers.md#a-public-feed). For the rest, go through an MCP server.
+**A workflow step with a fixed address reads almost no web page.** Each address must be allowed by a written rule, and no screen or command of Bosco lets you write it.\
+→ For a research, give the persona’s step `fetch`: once you approve the card, it reads any public page. For public JSON data, use an [HTTP source](triggers.md#a-public-feed).
 
-**A workflow that uses an MCP tool fails without a saved rule.** Nobody can answer a permission request during a run.\
+**A workflow step that calls an MCP tool directly fails without a saved rule.** Nobody can answer a permission request during a run.\
 → Before you activate it, have the same persona use this tool in a conversation, and accept with the button that starts with `Always`.
 
-**No button starts a workflow right away.** Only a workflow [started by a note](triggers.md#a-note-from-you) starts on request.\
-→ Ask for a start in a few minutes, then have the schedule fixed.
+**Only a scheduled workflow or one [started by a note](triggers.md#a-note-from-you) starts on request.** A scheduled one has « Lancer maintenant » (run now) on its page.\
+→ For another one, give it a schedule or have it started by a note.
 
 **A decision step needs a special model.** Without a model of type **« Décision »** (decision) in **« Rôles »** (roles), the proposal is refused.\
 → Ask the Coordinator for a simple condition, or a step given to the persona.

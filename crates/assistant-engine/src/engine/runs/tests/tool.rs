@@ -814,16 +814,10 @@ async fn a_startup_drain_recovers_a_run_once_its_claim_expires() {
         let engine = engine.clone();
         async move { engine.drain_at_startup().await }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        text(&engine, "SELECT state FROM run"),
-        "running",
-        "the claim still holds"
-    );
-    clock.advance(Duration::from_secs(90));
+    // This process holds the database alone: the former one's claim is taken back at once.
     tokio::time::timeout(Duration::from_secs(10), startup)
         .await
-        .expect("the startup drain ends once the claim expires")
+        .expect("the startup drain does not wait for the claim to expire")
         .unwrap()
         .unwrap();
     assert_eq!(text(&engine, "SELECT state FROM run"), "stopped");

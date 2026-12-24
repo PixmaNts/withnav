@@ -76,9 +76,8 @@ export const outcomeOf = (all: Record<string, DraftOutcome>, conversation: strin
 export const DEFINITION_SAVED = "assistant:definition-saved"
 
 const APPLIES_FR: Record<string, string> = {
-  "from the next start of Bosco": "au prochain démarrage de Bosco",
-  "new conversations; MCP grants from the next start": "aux nouvelles conversations ; les outils MCP au prochain démarrage de Bosco",
-  "new conversations": "aux nouvelles conversations ; celles en cours gardent leur version",
+  "at once": "en vigueur aussitôt",
+  "from the next message": "en vigueur dès le prochain message, dans les conversations en cours aussi",
 }
 const ACCESS_FR: Record<string, string> = { full: "complet", "read-only": "lecture seule" }
 const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
@@ -136,7 +135,7 @@ export function DraftSheet({ draft, conversation, onClose, onUnauthorized }: { d
       const saved = await putDefinition(draft.persona, draft.body, onUnauthorized) as DefinitionView & { created?: boolean }
       if (draft.kind === "create" || saved?.created) {
         record(conversation, draft.call, "created")
-        setNotice({ text: `« ${draft.persona} » est créé. Il sera servi au prochain démarrage de Bosco : d’ici là il n’apparaît ni dans les conversations ni dans Personas.`, bad: false })
+        setNotice({ text: `« ${draft.persona} » est créé.`, bad: false })
       } else {
         record(conversation, draft.call, "saved")
         window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: draft.persona }))
@@ -200,7 +199,7 @@ export function DraftSheet({ draft, conversation, onClose, onUnauthorized }: { d
               {notice.link && <> <a href={notice.link} data-action="draft-open-persona" className="inline-flex items-center gap-1 text-info no-underline hover:underline">Ouvrir dans Personas<ArrowRightIcon aria-hidden className="size-3.5" /></a></>}
             </p>
           )}
-          {!notice && closed && <p role="status" className="m-0 text-muted-foreground">{outcome === "dismissed" ? "Écarté : rien n’a été écrit." : outcome === "unknown" ? "Envoyé sans réponse lisible : il n’est pas renvoyé. Vérifiez dans Personas." : outcome === "created" ? "Déjà créé depuis cette page ; servi au prochain démarrage." : "Déjà enregistré depuis cette page."}</p>}
+          {!notice && closed && <p role="status" className="m-0 text-muted-foreground">{outcome === "dismissed" ? "Écarté : rien n’a été écrit." : outcome === "unknown" ? "Envoyé sans réponse lisible : il n’est pas renvoyé. Vérifiez dans Personas." : outcome === "created" ? "Déjà créé depuis cette page." : "Déjà enregistré depuis cette page."}</p>}
           {!closed && (
             <div className="flex flex-wrap gap-2">
               <Button data-action="draft-save" disabled={busy || check.status !== "open"} onClick={() => void save()}><CheckIcon aria-hidden />{busy ? "Enregistrement…" : draft.kind === "create" ? "Créer ce persona" : "Enregistrer"}</Button>
@@ -216,7 +215,7 @@ export function DraftSheet({ draft, conversation, onClose, onUnauthorized }: { d
 /** A draft in the conversation's context, opening its sheet; done ones say what became of them. */
 export function DraftItem({ draft, outcome, onOpen }: { draft: PersonaDraft; outcome: DraftOutcome | undefined; onOpen: () => void }) {
   const Icon = draft.kind === "create" ? UserPlusIcon : UserGearIcon
-  const state = outcome === "saved" ? "enregistré" : outcome === "created" ? "créé, servi au prochain démarrage" : outcome === "dismissed" ? "écarté" : outcome === "unknown" ? "résultat inconnu" : "à relire"
+  const state = outcome === "saved" ? "enregistré" : outcome === "created" ? "créé" : outcome === "dismissed" ? "écarté" : outcome === "unknown" ? "résultat inconnu" : "à relire"
   return (
     <button type="button" data-action="draft-open" data-draft-call={draft.call} onClick={onOpen}
       className="flex w-full items-start gap-2 rounded-lg border bg-card p-2.5 text-left text-foreground hover:border-foreground/30">

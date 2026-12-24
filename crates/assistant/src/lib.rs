@@ -62,6 +62,7 @@ pub(crate) mod persona_tools;
 pub mod personas;
 pub mod profile;
 pub mod public_access;
+pub mod restart;
 pub mod restore;
 pub mod restored;
 pub mod secrets;

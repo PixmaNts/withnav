@@ -3,24 +3,20 @@
 //! A pause is the engine's ([`assistant_engine::Engine::pause_persona`]); the channels the owner
 //! writes through refuse a new message with [`PAUSED`].
 //!
-//! A deletion has two halves, because a conversation database stays open for as long as the
-//! persona's session service exists, which is until the process ends:
-//!
-//! 1. **When the owner confirms** ([`request`]): a marker file (`<personas_dir>/<id>.deleted`) is
-//!    written, the persona leaves the definitions in effect, the engine gives its open tasks to
-//!    the owner, revokes its rights and records the deletion, all in one transaction, and its
-//!    definition is moved aside (`<id>.md.deleted`), where no release looks for one. Its sessions
-//!    and MCP servers are closed. No start serves a persona that has a marker
-//!    ([`crate::personas::Roster::load`]).
-//! 2. **At the next start, before any persona is served** ([`finish_deletions`]): its
-//!    conversations, remembered facts, permission rules, own folder, skills and model assignment
-//!    are erased, and its definition last.
+//! A deletion, when the owner confirms it ([`request`]): a marker file
+//! (`<personas_dir>/<id>.deleted`) is written, the persona leaves the definitions in effect, the
+//! engine gives its open tasks to the owner, revokes its rights and records the deletion, all in
+//! one transaction, and its definition is moved aside (`<id>.md.deleted`), where no release looks
+//! for one. Its service is then closed and its conversations, remembered facts, permission rules,
+//! own folder, skills and model assignment are erased, its definition last. No start serves a
+//! persona that has a marker ([`crate::personas::Roster::load`]); a deletion cut short is
+//! finished by the next one ([`finish_deletions`]), before any persona is served.
 //!
 //! A marker alone erases nothing: it may have been forged, or come with a backup. The engine must
 //! hold the record of that very deletion ([`record`]), made in this copy of `engine.db`. A marker
 //! without it is reported, and the owner keeps the persona ([`dismiss`]) or deletes it anew.
 //!
-//! Every step of the second half may be done again: a start cut short repeats it, and a step that
+//! Every step of the erasing may be done again: a start cut short repeats it, and a step that
 //! fails keeps the marker with its reason, for the owner to read and the next start to retry.
 //!
 //! The only folder ever erased is `<persona_roots>/<id>`, the one the assistant made for the
@@ -228,7 +224,8 @@ pub(crate) struct DeletionView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Deleted {
     pub persona: String,
-    /// `pending_restart`: the persona is gone, its data is erased at the next start.
+    /// `deleted`: the persona and its data are gone. `failed`: it is gone and the erasing of
+    /// its data is tried again at the next start.
     pub state: &'static str,
     /// Open tasks now the owner's.
     pub tasks: u64,
@@ -256,11 +253,11 @@ pub(crate) enum DeleteError {
 pub(crate) struct Change {
     pub persona: String,
     pub builtin: bool,
-    /// `created` (served from the next start), `pending_restart` (deleted, erased at the next
-    /// start), `failed` (erasing stopped, tried again at the next start), `unmatched` (a marker
-    /// the engine has no record for: nothing is erased, the persona is not served until the owner
-    /// keeps it), `kept` (deleted, something left in place) or `deleted` (a built-in persona that
-    /// can be restored).
+    /// `created` (a definition written outside the page, served from the next start), `erasing`
+    /// (deleted, its data being erased), `failed` (erasing stopped, tried again at the next
+    /// start), `unmatched` (a marker the engine has no record for: nothing is erased, the persona
+    /// is not served until the owner keeps it), `kept` (deleted, something left in place) or
+    /// `deleted` (a built-in persona that can be restored).
     pub state: &'static str,
     /// What was left in place.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -571,7 +568,7 @@ fn telegram_blocker(config_dir: &Path, persona: &str) -> Option<Blocker> {
 
 /// Whether a turn of `persona` runs, or waits for the owner's answer, in this host.
 async fn turn_running(core: &HostCore, persona: &Persona) -> Result<bool, String> {
-    let (Some(service), Some(root)) = (core.services.get(persona), core.roots.get(persona)) else {
+    let (Some(service), Some(root)) = (core.service(persona), core.root(persona)) else {
         return Ok(false);
     };
     if service.is_turn_running() {
@@ -594,10 +591,12 @@ async fn turn_running(core: &HostCore, persona: &Persona) -> Result<bool, String
 
 /// The working folders `persona`'s definitions name: the running one's and the one in effect.
 fn named_roots(core: &HostCore, persona: &Persona) -> Vec<PathBuf> {
-    [&core.started, &core.live.current()]
-        .into_iter()
-        .filter_map(|roster| roster.definition(persona)?.root.clone())
-        .collect()
+    let named = core
+        .live
+        .current()
+        .definition(persona)
+        .and_then(|d| d.root.clone());
+    named.into_iter().chain(core.root(persona)).collect()
 }
 
 /// The skills this host installed for `persona`, by name, with the digest of their text.
@@ -665,10 +664,10 @@ pub(crate) async fn view(
         let live = core.live.current();
         let mut in_use = kept_roots(&core.dirs.personas_dir, id);
         in_use.extend(
-            core.roots
-                .iter()
-                .filter(|(other, _)| **other != persona && live.definition(*other).is_some())
-                .map(|(_, root)| root.clone()),
+            core.roots()
+                .into_iter()
+                .filter(|(other, _)| *other != persona && live.definition(other).is_some())
+                .map(|(_, root)| root),
         );
         kept.extend(
             settle_skills(
@@ -754,6 +753,7 @@ pub(crate) async fn request(
         never: false,
     };
     write_marker(personas_dir, id, &marker).map_err(DeleteError::Failed)?;
+    let marker = marker.clone();
     // From here no route, task, mission, workflow or delegation finds the persona: what could
     // have started since the look above is looked for once more, then the engine lets go.
     let mut roster = (*before).clone();
@@ -796,12 +796,24 @@ pub(crate) async fn request(
     {
         tracing::warn!(persona = id, %error, "the deleted persona's definition was not moved aside");
     }
-    if let Some(service) = core.services.get(persona) {
-        service.close_all().await;
+    core.retire(persona).await;
+    let mut state = "deleted";
+    // What is written of the owner is written under this lock, its erasing included.
+    let _writes = core.memory_writes.lock().await;
+    if let Err(error) = finish(&core.dirs, &core.engine, persona, marker.clone(), true).await {
+        tracing::warn!(persona = id, %error, "the deletion is not finished");
+        state = "failed";
+        let failed = Marker {
+            error: Some(error),
+            ..marker
+        };
+        if let Err(error) = write_marker(personas_dir, id, &failed) {
+            tracing::error!(persona = id, %error, "a failed deletion was not recorded");
+        }
     }
     Ok(Deleted {
         persona: id.to_owned(),
-        state: "pending_restart",
+        state,
         tasks,
         grants,
     })
@@ -828,7 +840,7 @@ pub(crate) fn changes(core: &HostCore) -> Result<Vec<Change>, String> {
                     ("unmatched", Vec::new(), None)
                 }
                 Ok(marker) => match &marker.error {
-                    None => ("pending_restart", Vec::new(), None),
+                    None => ("erasing", Vec::new(), None),
                     Some(error) => ("failed", Vec::new(), Some(error.clone())),
                 },
                 Err(error) => ("unmatched", Vec::new(), Some(error.clone())),
@@ -912,21 +924,43 @@ pub(crate) async fn dismiss(core: &HostCore, id: &str) -> Result<(), DismissErro
         .await
         .map_err(|e| DismissError::Failed(e.to_string()))?;
     // Last: until then the next start reports the same marker again.
-    erase_file(&path).map(drop).map_err(DismissError::Failed)
+    erase_file(&path).map(drop).map_err(DismissError::Failed)?;
+    serve_again(core, &persona).map_err(DismissError::Failed)
 }
 
-/// Brings back the built-in persona `id` with its default definition, from the next start.
+/// Serves `persona`, whose marker is gone, from its definition on disk.
+fn serve_again(core: &HostCore, persona: &Persona) -> Result<(), String> {
+    if core.live.current().persona(persona.id()).is_some() {
+        return Ok(());
+    }
+    // Writes a built-in persona's default definition when it has none.
+    let found = Roster::load(&core.dirs.personas_dir).map_err(|e| e.to_string())?;
+    let Some(definition) = found.definition(persona) else {
+        return Ok(());
+    };
+    let mut roster = (*core.live.current()).clone();
+    roster.replace(persona, definition.clone());
+    core.add_persona(Arc::new(roster), persona)
+        .map_err(|e| e.to_string())
+}
+
+/// Brings back the built-in persona `id` with its default definition.
 ///
 /// # Errors
 /// [`RestoreError`]; nothing has then changed.
 pub(crate) async fn restore(core: &HostCore, id: &str) -> Result<(), RestoreError> {
     let _edits = core.edits.lock().await;
     let path = deletion_marker(&core.dirs.personas_dir, id);
-    if Persona::conversational(id).is_none() || deletable(id).is_none() || !is_there(&path) {
+    let builtin =
+        Persona::conversational(id).filter(|_| deletable(id).is_some() && is_there(&path));
+    let Some(persona) = builtin else {
         return Err(RestoreError::NotDeleted);
-    }
+    };
     match read_marker(&path).map_err(RestoreError::Failed)?.stage {
-        Stage::Erased => erase_file(&path).map(drop).map_err(RestoreError::Failed),
+        Stage::Erased => {
+            erase_file(&path).map_err(RestoreError::Failed)?;
+            serve_again(core, &persona).map_err(RestoreError::Failed)
+        }
         Stage::Pending => Err(RestoreError::Pending),
     }
 }
@@ -1016,6 +1050,7 @@ async fn forget_assignment(
     dirs: &AssistantDirs,
     engine: &Engine,
     persona: &Persona,
+    served: bool,
 ) -> Result<Option<Kept>, String> {
     let id = persona.id();
     let file = dirs.config_dir.join("config.json");
@@ -1034,20 +1069,22 @@ async fn forget_assignment(
     if !stored && !in_file() {
         return Ok(None);
     }
-    // No persona runs yet, so nothing gave the engine its administration: the same one the host
-    // gives it later, over the personas that stay.
-    let roster = Roster::load(&dirs.personas_dir).map_err(|e| e.to_string())?;
-    let databases = roster
-        .personas()
-        .map(|other| (other.id().to_owned(), history(dirs, other.id())))
-        .collect();
-    engine.set_admin_environment(Arc::new(crate::admin::HostAdmin::new(
-        dirs.config_dir.clone(),
-        dirs.models_path(),
-        dirs.personas_dir.clone(),
-        roster,
-        databases,
-    )));
+    // Before any persona runs, nothing gave the engine its administration: the same one the
+    // host gives it later, over the personas that stay.
+    if !served {
+        let roster = Roster::load(&dirs.personas_dir).map_err(|e| e.to_string())?;
+        let databases = roster
+            .personas()
+            .map(|other| (other.id().to_owned(), history(dirs, other.id())))
+            .collect();
+        engine.set_admin_environment(Arc::new(crate::admin::HostAdmin::new(
+            dirs.config_dir.clone(),
+            dirs.models_path(),
+            dirs.personas_dir.clone(),
+            roster,
+            databases,
+        )));
+    }
     let removed = match engine.import_admin_documents().await {
         Ok(_) => engine.remove_agent_assignment(id).await,
         Err(error) => Err(error),
@@ -1073,6 +1110,7 @@ async fn finish(
     engine: &Engine,
     persona: &Persona,
     marker: Marker,
+    served: bool,
 ) -> Result<String, String> {
     let id = persona.id();
     let mut kept = {
@@ -1083,7 +1121,7 @@ async fn finish(
         .await
         .map_err(|e| e.to_string())??
     };
-    kept.extend(forget_assignment(dirs, engine, persona).await?);
+    kept.extend(forget_assignment(dirs, engine, persona, served).await?);
     for definition in [
         aside(&dirs.personas_dir, id),
         definition_file(&dirs.personas_dir, persona),
@@ -1151,7 +1189,7 @@ pub async fn finish_deletions(dirs: &AssistantDirs, engine: &Engine) -> Vec<Stri
                 continue;
             }
         };
-        match finish(dirs, engine, &persona, marker.clone()).await {
+        match finish(dirs, engine, &persona, marker.clone(), false).await {
             Ok(line) => lines.push(line),
             Err(error) => {
                 lines.push(format!(

@@ -226,6 +226,15 @@ impl Home {
             .filter(|rule| !crate::extensions::TOOLS.contains(&rule.action.as_str()))
             .filter(|rule| !crate::settings_tools::TOOLS.contains(&rule.action.as_str()))
             .filter(|rule| rule.action != "display*")
+            .filter(|rule| {
+                ![
+                    "mcp_servers",
+                    "missions_read",
+                    "models_list",
+                    "personas_list",
+                ]
+                .contains(&rule.action.as_str())
+            })
             .count()
     }
 
@@ -562,7 +571,7 @@ async fn outside_the_root_the_owner_decides_once() {
         let rules = home.rules();
         // Refused as stale (the card keeps waiting) or run once: either way no rule.
         let _ = crate::host::answer_and_wait(
-            home.host.service(Persona::Budget).unwrap(),
+            &home.host.service(Persona::Budget).unwrap(),
             reply.session_id,
             &ask,
             PermissionDecision::AllowAlways,
@@ -733,8 +742,7 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
         .unwrap();
     home.host
         .core()
-        .files
-        .get(&Persona::Coordinator)
+        .files(&Persona::Coordinator)
         .unwrap()
         .mark_unattended(&task_id.to_string());
     let reply = home
@@ -876,7 +884,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
             ..persona_config(&home.dirs, &Persona::Budget)
         },
         Arc::new(PersonaHooks {
-            root: files.canonical_root().to_path_buf(),
+            root: std::sync::Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf())),
             engine: None,
             introspection: None,
             delegation: None,
@@ -890,7 +898,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
     .unwrap();
     let parent = service
         .create_session_as(
-            home.host.workspace(Persona::Budget),
+            &home.host.workspace(Persona::Budget),
             None,
             false,
             Some(Persona::Budget.id()),
@@ -1009,7 +1017,7 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     let reply = home.call(Persona::Budget, None, "write", &write).await;
     let ask = reply.permission.clone().expect("the judge asks");
     crate::host::answer_and_wait(
-        home.host.service(Persona::Budget).unwrap(),
+        &home.host.service(Persona::Budget).unwrap(),
         reply.session_id,
         &ask,
         PermissionDecision::AllowAlways,

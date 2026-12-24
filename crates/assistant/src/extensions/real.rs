@@ -78,23 +78,7 @@ pub(super) async fn granted(
                 tool_words(&name)
             );
         }
-        // A tool ticked while Bosco runs is not among its services before the next start, the
-        // rule of every conversation: sending him back to the box he has just ticked would
-        // send him nowhere (2026-12-23).
-        let since_start = refusal == UnattendedRefusal::NotAdmitted
-            && !host
-                .core()
-                .started
-                .definition(&Persona::Coordinator)
-                .is_some_and(|definition| definition.grants_mcp(server, original));
-        if since_start {
-            format!(
-                "{} a été accordé au Coordinateur depuis le dernier démarrage de Bosco : il servira après le prochain. Redémarrez Bosco.",
-                tool_words(&name).replacen('l', "L", 1)
-            )
-        } else {
-            not_granted(&name)
-        }
+        not_granted(&name)
     })
 }
 

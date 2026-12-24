@@ -728,7 +728,10 @@ impl Talk {
     /// The Coordinator calls `tool`; what the call answered.
     async fn call(&mut self, tool: &str, args: Value) -> String {
         let events = self.send(&format!("call {tool} {args}")).await;
-        of(&events, "tool.post_call")[0].to_string()
+        of(&events, "tool.post_call")
+            .first()
+            .unwrap_or_else(|| panic!("{events:?}"))
+            .to_string()
     }
 
     /// [`Talk::call`] of `extension_allow`, which the owner accepts once.
@@ -965,11 +968,10 @@ async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
 
 // Given a running Bosco whose Coordinator is granted one tool, and the owner who then ticks
 //   another for him in Personas
-// When the Coordinator looks at it before the restart the page announces
-// Then nothing is called and the refusal says that the tool serves after the next start; a tool
-//   that was never granted is refused as before
+// When the Coordinator looks at it in the same conversation
+// Then it is called; a tool that was never granted is refused as before
 #[tokio::test(flavor = "multi_thread")]
-async fn a_tool_granted_while_bosco_runs_is_refused_until_the_next_start() {
+async fn a_tool_granted_while_bosco_runs_is_usable_at_once() {
     let mcp = support::mcp_server_changing(&["mine|a", "theirs|b", "other|c"], None).await;
     let (_home, mut talk) = talking(&mcp, &["mine"]).await;
     let definition = "/api/v1/personas/coordinator/definition";
@@ -1007,13 +1009,10 @@ async fn a_tool_granted_while_bosco_runs_is_refused_until_the_next_start() {
 
     let look = |name: &str| json!({"tool": format!("searxng__{name}"), "args": {"text": "lamp"}});
     let said = talk.call("extension_look", look("theirs")).await;
-    assert!(
-        said.contains("L’outil « theirs » du serveur searxng a été accordé au Coordinateur depuis le dernier démarrage de Bosco : il servira après le prochain."),
-        "{said}"
-    );
+    assert!(said.contains("lamp"), "{said}");
     let said = talk.call("extension_look", look("other")).await;
     assert!(said.contains(&refusal("other")), "{said}");
-    assert_eq!(support::calls(&mcp).await, [""; 0]);
+    assert_eq!(support::calls(&mcp).await, ["theirs"]);
 }
 
 const PRIVATE_THEN_PUBLIC: &str = r#"
@@ -1392,3 +1391,55 @@ mod acting;
 
 #[path = "host_extension_send/mod.rs"]
 mod sending;
+
+#[path = "host_extension_workflow/mod.rs"]
+mod workflows;
+
+#[path = "host_extension_research/mod.rs"]
+mod research;
+
+// Given an approved extension whose header names a secret
+// When the owner deletes that secret
+// Then it is refused naming the extension until confirmed
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_an_extension_names_is_deleted_on_confirmation_only() {
+    let mcp = support::mcp_server_changing(&[support::SEARCH], None).await;
+    let (_home, mut talk) = talking(&mcp, &[support::SEARCH]).await;
+    let secret = "/api/v1/admin/secrets/meteo";
+    let owner = |method: reqwest::Method, path: &str| {
+        talk.bosco
+            .client
+            .request(method, format!("{}{path}", talk.bosco.address))
+            .header("origin", &talk.bosco.address)
+            .header("x-assistant-request", "1")
+    };
+    let value = owner(reqwest::Method::PUT, secret)
+        .header("content-type", "application/json")
+        .body(json!({"value": "cle"}).to_string());
+    assert!(value.send().await.unwrap().status().is_success());
+    let header = "[reach.headers.\"https://api.example.org\"]\nX-Key = \"{secret:meteo}\"\n";
+    let toml = manifest(&[], &["https://api.example.org"], header);
+    let program =
+        "def page():\n    return {\"title\": \"Notes\", \"summary\": \"ok\", \"blocks\": []}\n";
+    talk.write(&toml, program, "page", json!({})).await;
+    talk.approve().await;
+
+    let owner = |method: reqwest::Method, path: &str| {
+        talk.bosco
+            .client
+            .request(method, format!("{}{path}", talk.bosco.address))
+            .header("origin", &talk.bosco.address)
+            .header("x-assistant-request", "1")
+    };
+    let refused = owner(reqwest::Method::DELETE, secret).send().await.unwrap();
+    assert_eq!(refused.status(), 409);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["errors"][0]["code"], "extension", "{refused}");
+    assert_eq!(refused["errors"][0]["message"], "Notes", "{refused}");
+    let confirmed = format!("{secret}?confirm=true");
+    let deleted = owner(reqwest::Method::DELETE, &confirmed)
+        .send()
+        .await
+        .unwrap();
+    assert!(deleted.status().is_success());
+}

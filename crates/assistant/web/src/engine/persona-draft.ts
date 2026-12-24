@@ -195,18 +195,6 @@ export function changed(base: Draft, d: Draft): DraftField[] {
   return out
 }
 
-/**
- * Whether the draft grants any MCP tool the base did not: a new whole server, a new name, or a list widened to whole.
- * Such a grant waits for the assistant's next start; a withdrawal is refused from the next use on.
- */
-export function mcpAdds(base: Draft, d: Draft): boolean {
-  return Object.entries(d.mcp).some(([id, now]) => {
-    const was = base.mcp[id] ?? { whole: false, tools: [] }
-    if (now.whole) return !was.whole
-    return !was.whole && now.tools.some((t) => !was.tools.includes(t))
-  })
-}
-
 /** The whole edit the server wants: every group once, in its order, and each server granted whole or by name. */
 export function editOf(view: DefinitionView & Named, d: Draft): DefinitionEdit & Named {
   const concurrent = limitValue(d.autoConcurrent)

@@ -6,11 +6,10 @@ import { Input } from "@/components/ui/input"
 import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import {
-  detectTelegram, getAdminTelegram, removeTelegramToken, storeTelegramToken, testTelegram, writeAdminTelegram,
+  detectTelegram, getAdminTelegram, removeTelegramToken, secretUsers, type TelegramTokenApplied, storeTelegramToken, testTelegram, writeAdminTelegram,
   type AdminTelegramCandidate, type AdminTelegramState, type TelegramProbeFailure,
 } from "../admin-api"
 import { Banner, FieldError, FoldSummary, Group, ReadError, SELECT } from "./parts"
-import { RestartNote } from "../restart"
 import { describe } from "./shared"
 
 type Draft = {
@@ -64,6 +63,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
   const [loadError, setLoadError] = useState<string | null>(null)
   const [token, setToken] = useState("")
   const [confirmRemoval, setConfirmRemoval] = useState(false)
+  const [asked, setAsked] = useState<{ text: string; go: () => void } | null>(null)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -100,7 +100,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
     getAdminTelegram().then((next) => setState((old) => {
       if (!old) return old
       const same = old.problem === next.problem && JSON.stringify(draftOf(old)) === JSON.stringify(draftOf(next))
-      return same ? next : { ...old, restart_needed: next.restart_needed }
+      return same ? next : old
     })).catch(() => {}) // Unread, the old revision stays: the save says to reload.
   }, [settingsSaves])
 
@@ -136,18 +136,27 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
   // A token stored or removed leaves the channel's draft as typed.
   const adoptToken = (next: AdminTelegramState) => {
     // Only what the token decides: another revision here would let the next save overwrite an unseen change.
-    setState({ ...state, token: next.token, restart_needed: next.restart_needed })
+    setState({ ...state, token: next.token, channel_running: next.channel_running, start_problem: next.start_problem })
     setToken("")
     setConfirmRemoval(false)
   }
-  const storeToken = () => run("token", async () => {
-    adoptToken(await storeTelegramToken(token))
-    setSaid({ where: "token", bad: false, text: "Jeton enregistré dans le coffre." })
+  // Something else may name the token: the change is then asked about, and sent again confirmed.
+  const changeToken = (change: (confirmed: boolean) => Promise<TelegramTokenApplied>, done: string, confirmed: boolean) => run("token", async () => {
+    try {
+      const next = await change(confirmed)
+      adoptToken(next)
+      const refused = [...new Set((next.not_in_service ?? []).map((r) => `${r.server ?? "déclarations"} (${r.why})`))]
+      setSaid(refused.length > 0
+        ? { where: "token", bad: true, text: `${done} Non mis en service : ${refused.join(" ; ")}.` }
+        : { where: "token", bad: false, text: done })
+      setAsked(null)
+    } catch (error) {
+      if (!(error instanceof EngineError) || error.code !== "secret_in_use") throw error
+      setAsked({ text: secretUsers(error), go: () => void changeToken(change, done, true) })
+    }
   })
-  const removeToken = () => run("token", async () => {
-    adoptToken(await removeTelegramToken())
-    setSaid({ where: "token", bad: false, text: "Jeton enregistré supprimé." })
-  })
+  const storeToken = () => changeToken((confirmed) => storeTelegramToken(token, confirmed), "Jeton enregistré dans le coffre.", false)
+  const removeToken = () => changeToken(removeTelegramToken, "Jeton enregistré supprimé.", false)
 
   const save = () => {
     const owner = integer(draft.owner)
@@ -246,19 +255,12 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
       <div className="flex flex-col gap-3 px-4 py-3">
         <p className="m-0" data-telegram-running={state.channel_running}>
           {state.channel_running ? "Le canal tourne." : "Le canal ne tourne pas."}
-          {" "}Il lit sa configuration au démarrage : un changement prend effet au prochain redémarrage.
+          {" "}Un changement enregistré prend effet aussitôt.
         </p>
         {state.start_problem && (
-          <Callout tone="bad" title="Le canal n’a pas démarré">
+          <Callout tone="bad" title={state.channel_running ? "Le nouveau réglage n’est pas en service" : "Le canal n’a pas démarré"}>
+            {state.channel_running && <p className="m-0">Le canal continue avec le jeton et les réglages d’avant.</p>}
             <p className="m-0 [overflow-wrap:anywhere]">{state.start_problem}</p>
-          </Callout>
-        )}
-        {state.restart_needed && (
-          <Callout tone="warn" title="Redémarrage nécessaire">
-            <p className="m-0">
-              La configuration a changé depuis le démarrage.{state.channel_running && " Jusque-là, le canal continue comme avant."}
-              {" "}<RestartNote />
-            </p>
           </Callout>
         )}
         {state.configured ? <details><FoldSummary>Étapes de mise en route</FoldSummary><div className="mt-2">{steps}</div></details> : steps}
@@ -268,7 +270,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
         <p className="m-0">{sourceSaid}</p>
         {state.token.problem && <p className="m-0 text-destructive">{state.token.problem}</p>}
         {!state.token.editable && (
-          <p className="m-0 text-muted-foreground">Il passe avant le coffre : un jeton saisi ici ne serait pas utilisé. Changez-le là où le service le reçoit, puis redémarrez.</p>
+          <p className="m-0 text-muted-foreground">Il passe avant le coffre : un jeton saisi ici ne serait pas utilisé. Changez-le là où le service le reçoit, puis redémarrez Bosco.</p>
         )}
         {state.token.editable && locked && (
           <p className="m-0 text-muted-foreground">Le coffre est verrouillé : le jeton ne peut être ni enregistré ni supprimé. Voyez Administration, écran Secrets.</p>
@@ -284,6 +286,15 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
         )}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={busy || state.token.source === "none"} onClick={() => void test()}>Tester la connexion</Button>
+          {asked && (
+            <Callout tone="warn" title="Ce jeton est aussi utilisé ailleurs">
+              <p className="m-0">{asked.text}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" variant="destructive" disabled={busy} onClick={asked.go}>Continuer quand même</Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => setAsked(null)}>Annuler</Button>
+              </div>
+            </Callout>
+          )}
           {state.token.stored && !confirmRemoval && (
             <Button size="sm" variant="ghost" disabled={busy || locked} onClick={() => setConfirmRemoval(true)}><TrashIcon aria-hidden />Supprimer le jeton enregistré</Button>
           )}
@@ -316,7 +327,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           <Button size="sm" variant="outline" disabled={busy || state.channel_running || state.token.source === "none"} onClick={() => void detect()}>Détecter</Button>
           <p className="m-0 mt-1 text-meta text-muted-foreground">
             {state.channel_running
-              ? "Le canal lit déjà les messages du bot : pour détecter, désactivez le canal, enregistrez, puis redémarrez."
+              ? "Le canal lit déjà les messages du bot : pour détecter, désactivez le canal et enregistrez."
               : "Liste qui a écrit au bot (100 messages en attente au plus), sans afficher leur texte ni rien envoyer."}
           </p>
           {!state.channel_running && (

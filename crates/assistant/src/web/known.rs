@@ -84,9 +84,9 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
     };
     let live = core.live.current();
     let personas: Vec<_> = core
-        .services
-        .keys()
-        .filter_map(|persona| {
+        .services()
+        .iter()
+        .filter_map(|(persona, _)| {
             let definition = live.definition(persona)?;
             Some(json!({"id": persona.id(), "name": definition.name, "reads": definition.memory}))
         })

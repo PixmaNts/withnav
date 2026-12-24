@@ -769,7 +769,7 @@ impl PersonaMemory {
             if !self.ledger(move |ledger| ledger.is_deleted(&noted)).await? {
                 continue;
             }
-            let services = &self.core.services;
+            let services = self.core.services();
             let service = services.iter().find(|(of, _)| of.id() == persona);
             // Without its persona, the conversation's history was erased with it.
             if let (Some((_, service)), Ok(id)) = (service, session.parse()) {
@@ -915,7 +915,7 @@ impl PersonaMemory {
         let Ok(store) = self.store() else {
             return;
         };
-        let personas: Vec<Persona> = self.core.services.keys().cloned().collect();
+        let personas: Vec<Persona> = self.core.services().into_iter().map(|(p, _)| p).collect();
         let Ok(facts) = store
             .run(move |store| {
                 Ok(personas
@@ -936,8 +936,7 @@ impl PersonaMemory {
             .unwrap_or_else(|e| e.into_inner())
             .extend(facts);
         let roster = self.core.live.current();
-        for (persona, service) in &self.core.services {
-            // A persona deleted since the start keeps its service until the next one.
+        for (persona, service) in &self.core.services() {
             if roster.definition(persona).is_some() {
                 service.replace_composition(self.core.composition(&roster, persona));
             }
@@ -1056,9 +1055,9 @@ mod tests {
         let engine = assistant_engine::Engine::open(dirs.engine_db()).unwrap();
         let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
         let persona = Persona::Budget;
-        let service = host.core().services[&persona].clone();
+        let service = host.core().service(&persona).unwrap();
         let id = service
-            .create_session_as(host.workspace(&persona), None, false, Some(persona.id()))
+            .create_session_as(&host.workspace(&persona), None, false, Some(persona.id()))
             .await
             .unwrap();
         let history = rusqlite::Connection::open(dirs.data_dir.join("personas/budget.db")).unwrap();

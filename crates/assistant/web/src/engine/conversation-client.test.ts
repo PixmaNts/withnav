@@ -229,8 +229,8 @@ describe("the event stream", () => {
     const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
     expect(data.map((e) => e.kind)).toEqual(["turn.start", "permission.requested", "permission.requested"])
     expect(data[1].payload).toEqual({ request_id: "r-task_create", tool: "task_create" })
-    expect(data[2].payload.always_label).toBe("Always (global): tasks_read *")
-    expect(text).toBe(frames.replace(`,"always_label":"Always (global): task_create *"`, ""))
+    expect(data[2].payload.always_label).toBe("Toujours autoriser")
+    expect(text).not.toContain("Always")
   })
 
   it("removes Always from a workflow proposal's card too", async () => {
@@ -247,7 +247,7 @@ describe("the event stream", () => {
     const text = await (await client.events("c1", null, new AbortController().signal)).text()
     const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
     expect(data[0].payload).toEqual({ request_id: `r-${tool}`, tool })
-    expect(data[1].payload.always_label).toBe("Always (global): timers_read *")
+    expect(data[1].payload.always_label).toBe("Toujours autoriser")
   })
 
   it("shows a file write's card as the server sent it: Always only where the server offered it", async () => {
@@ -258,7 +258,20 @@ describe("the event stream", () => {
     const text = await (await client.events("c1", null, new AbortController().signal)).text()
     const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
     expect(data.map((e) => "always_label" in e.payload)).toEqual([true, false])
-    expect(text).toBe(frames)
+    expect(data[0].payload.always_label).toBe("Toujours autoriser")
+  })
+
+  it("says an MCP tool as the owner reads it, keeps the rule Always would store, and shows one tools event", async () => {
+    const mcp = { ...card("mcp__searxng__searxng_web_search"), seq: 4 }
+    const narrow = { seq: 5, kind: "permission.requested", payload: { request_id: "r-w", tool: "write", always_label: "Always (project): write notes/**" } }
+    const bridge = { seq: 6, kind: "command.result", payload: { name: "mcp_tools", ok: true, data: { removed: ["mcp__a__y"] } } }
+    const frames = [mcp, narrow, bridge].map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+    serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
+    const text = await (await client.events("c1", null, new AbortController().signal)).text()
+    const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
+    expect(data[0].payload).toMatchObject({ tool: "searxng_web_search (searxng)", always_label: "Toujours autoriser" })
+    expect(data[1].payload.always_label).toBe("Toujours autoriser : write notes/**")
+    expect(data[2].payload.name).toBe("tools_changed")
   })
 
   it("passes a refused stream through untouched", async () => {

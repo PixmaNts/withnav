@@ -12,6 +12,9 @@ mod manifest;
 mod meeting;
 mod rights;
 mod schema;
+mod workflow;
+#[cfg(test)]
+mod workflow_tests;
 
 use std::collections::BTreeMap;
 
@@ -26,6 +29,9 @@ pub use meeting::{
 };
 pub use rights::{abilities, changed_meetings, changed_program, reader, renamed_meetings, rights};
 pub use schema::steps;
+pub use workflow::{
+    Access, SERVER as WORKFLOW_SERVER, fit, reaches_outside, schema as workflow_schema,
+};
 
 /// The model a persona answers with now, as the owner reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]

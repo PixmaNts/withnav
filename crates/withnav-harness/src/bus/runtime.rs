@@ -17,6 +17,7 @@ mod deferred;
 mod delivery;
 pub mod mcp_tools;
 pub mod progress;
+pub mod recompose;
 mod steering;
 mod watchdog;
 pub use delivery::BoundaryEligible;
@@ -273,7 +274,11 @@ pub struct RuntimeStatus {
     editor_prompt: Mutex<Option<String>>,
     /// The host's contract the session's requests start with, counted with the role in the
     /// system category; set with the tracker.
-    contract: std::sync::OnceLock<Arc<str>>,
+    contract: Mutex<Option<Arc<str>>>,
+    /// Set for a session that takes up its host's later compositions.
+    composed: std::sync::OnceLock<recompose::Composed>,
+    /// Taken by the runtime task when it starts.
+    recomposer: Mutex<Option<recompose::Recomposer>>,
     /// The id of the permission request the actor waits on, if any, so the
     /// service can refuse a stale decision without waiting for the runtime.
     pending_permission: Mutex<PermissionSlot>,
@@ -292,6 +297,8 @@ pub struct RuntimeStatus {
     /// when the runtime starts and whenever its registry or agent changes. Informational: the
     /// actor itself decides what runs.
     offer: Mutex<Vec<String>>,
+    /// The inputs of the tools last recorded, by name.
+    inputs: Mutex<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 impl RuntimeStatus {
@@ -309,7 +316,24 @@ impl RuntimeStatus {
     /// Records what `actor`'s next request offers its model, from the same tool schemas the
     /// request is built from.
     pub(crate) fn record_offer(&self, actor: &AgentActor) {
-        self.install_offer(Self::offer_for(actor, actor.role.as_deref()));
+        let schemas = actor.effective_tool_schemas_for_role(actor.role.as_deref());
+        self.install_offer(schemas.iter().map(|t| t.function.name.clone()).collect());
+        *self.inputs.lock().unwrap_or_else(|e| e.into_inner()) = schemas
+            .into_iter()
+            .map(|t| (t.function.name, t.function.parameters))
+            .collect();
+    }
+
+    /// What was last recorded: the names offered and their inputs.
+    pub(crate) fn offered(&self) -> mcp_tools::Offered {
+        mcp_tools::Offered {
+            names: self.offer(),
+            inputs: self
+                .inputs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        }
     }
 
     /// The tool names `actor` offers its model when it runs as `role`. A switch computes its
@@ -932,6 +956,14 @@ impl RuntimeStatus {
     }
 
     /// Supplies how this session starts the parallel review of its requests.
+    /// No parallel review from now on.
+    pub fn clear_review_starter(&self) {
+        *self
+            .review_starter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub fn install_review_starter(&self, starter: ReviewStarter) {
         *self
             .review_starter
@@ -1250,16 +1282,27 @@ impl RuntimeStatus {
         editor_prompt: Option<String>,
         contract: Arc<str>,
     ) {
-        if self.contract.set(Arc::clone(&contract)).is_err()
-            && self.contract.get().is_some_and(|set| *set != contract)
-        {
-            tracing::warn!("runtime status already counts another host contract");
-        }
+        self.set_contract(contract);
         *self.lock_context() = Some(tracker);
         *match self.editor_prompt.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         } = editor_prompt;
+    }
+
+    /// The host's contract the context gauge counts from now on.
+    pub fn set_contract(&self, contract: Arc<str>) {
+        *self.contract.lock().unwrap_or_else(|e| e.into_inner()) = Some(contract);
+    }
+
+    pub fn install_recomposer(&self, recomposer: recompose::Recomposer) {
+        let _ = self.composed.set(recomposer.composed());
+        *self.recomposer.lock().unwrap_or_else(|e| e.into_inner()) = Some(recomposer);
+    }
+
+    /// Whether the host installed a composition this session has not taken up yet.
+    pub(crate) fn composition_stale(&self) -> bool {
+        self.composed.get().is_some_and(|c| c.stale())
     }
 
     /// Parks the runtime after its next compaction and before the result is
@@ -1292,9 +1335,13 @@ impl RuntimeStatus {
             crate::agent::actor::compose_role_message(Some(&role.prompt), editor.as_deref());
         let mut tracker = self.lock_context();
         let tracker = tracker.as_mut()?;
-        let contract = self.contract.get()?;
+        let contract = self
+            .contract
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
         let mut breakdown = tracker.snapshot().breakdown;
-        breakdown.system = crate::agent::context::system_tokens(contract, message.as_deref());
+        breakdown.system = crate::agent::context::system_tokens(&contract, message.as_deref());
         tracker.update(breakdown).cloned()
     }
 
@@ -1629,6 +1676,11 @@ async fn runtime_loop(
     let on_turn_end: SharedHook = Arc::new(Mutex::new(on_turn_end));
     let mut active_task_id: Option<Ulid> = None;
     let mut control = status.controls.take_receiver();
+    let recomposer = status
+        .recomposer
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let mut delivery_waiting = false;
     let mut replacement_waiting = false;
     let mut restart_waiting = false;
@@ -1839,6 +1891,17 @@ async fn runtime_loop(
             if !inbox.has_buffered() {
                 continue;
             }
+        }
+        // A message that starts a turn takes up what the host changed since the last one; one
+        // that answers a question or a request goes on with what that turn has.
+        if matches!(inbound, Inbound::Batch(_))
+            && !actor.has_pending()
+            && !status.progress_parked()
+            && let Some(recomposer) = &recomposer
+        {
+            recomposer
+                .run(&mut actor, &status, &sequencer, &session_cancel)
+                .await;
         }
         // Pin policy before command mutation. Earlier completion-only wakes may already
         // have committed delivery; rejected commands cannot enter any delivery callback.

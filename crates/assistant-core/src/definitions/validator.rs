@@ -4,6 +4,7 @@ use super::{
     blocks, declarations, expressions::N0Checker, references, rights::NATIVE_SERVER,
     schema_validation, scope, shape, source,
 };
+use crate::extension::WORKFLOW_SERVER;
 use crate::n0::{schema, syntax};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -65,9 +66,9 @@ pub const MAX_AGENT_GOAL: usize = 2_000;
 /// The most arguments an `agent` step projects.
 pub const MAX_AGENT_ARGUMENTS: usize = 8;
 /// The highest output limit an `agent` step may set, in tokens.
-pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 4_096;
+pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 16_384;
 /// The longest timeout an `agent` step may set, in seconds.
-pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
+pub const MAX_AGENT_TIMEOUT_S: i64 = 1_800;
 /// The most tools one `agent` step may list: the approval card names each one, so the list has to
 /// stay readable at a glance.
 pub const MAX_AGENT_TOOLS: usize = 16;
@@ -97,6 +98,9 @@ pub const MAX_TOOL_TEXT_BYTES: i64 = 32_000;
 /// What an `agent` step's tool entry starts with to name a callable workflow instead of a native
 /// tool.
 pub const AGENT_WORKFLOW_TOOL_PREFIX: &str = "workflow:";
+/// What starts the name of one MCP tool an agent step lists: `mcp:<server>/<tool>`, never a whole
+/// server.
+pub const AGENT_MCP_TOOL_PREFIX: &str = "mcp:";
 
 /// The longest an `ask` step's option label may be, in characters: an option is a short choice
 /// the owner reads at a glance, never a sentence.
@@ -1730,7 +1734,79 @@ fn tool_call(
         .tools
         .iter()
         .find(|t| t.server == server && t.name == name);
-    if known.is_none() {
+    let extension = server.strip_prefix(WORKFLOW_SERVER);
+    let access = tool.get("access").and_then(Value::as_str);
+    let opened = known
+        .and_then(|t| t.input_schema)
+        .and_then(|schema| schema.get("workflow")?.as_str());
+    match extension {
+        None if access.is_some() => errors.push(diag(
+            "tool_access",
+            &ptr(path, "access"),
+            Some(id),
+            "access is only said of an extension's tool",
+        )),
+        Some(_) if known.is_some() && access != opened => errors.push(diag(
+            "tool_access",
+            &ptr(path, "access"),
+            Some(id),
+            &format!(
+                "say \"access\": {:?}, what the extension's manifest says of this tool: the owner reads it on the card",
+                opened.unwrap_or("read")
+            ),
+        )),
+        _ => {}
+    }
+    let takes = known
+        .and_then(|t| t.input_schema)
+        .and_then(|schema| schema.get("takes")?.as_object());
+    if let Some(takes) = takes.filter(|_| extension.is_some()) {
+        let expected: serde_json::Map<String, Value> = tool["arguments"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| Some((name.clone(), takes.get(name)?.clone())))
+            .collect();
+        let expected = Value::Object(expected);
+        if tool
+            .get("takes")
+            .unwrap_or(&Value::Object(Default::default()))
+            != &expected
+        {
+            errors.push(diag(
+                "tool_takes",
+                &ptr(path, "takes"),
+                Some(id),
+                &format!(
+                    "say \"takes\": {expected}, the type of each input the step gives, as the extension's manifest says it: the owner approves these meanings"
+                ),
+            ));
+        }
+    } else if extension.is_none() && tool.get("takes").is_some() {
+        errors.push(diag(
+            "tool_takes",
+            &ptr(path, "takes"),
+            Some(id),
+            "takes is only said of an extension's tool",
+        ));
+    }
+    if extension.is_some() && tool.contains_key("text") {
+        errors.push(diag(
+            "tool_access",
+            &ptr(path, "text"),
+            Some(id),
+            "an extension's tool answers with fields: declare result",
+        ));
+        return;
+    }
+    if known.is_none() && extension.is_some() {
+        errors.push(diag(
+            "unavailable_tool",
+            path,
+            Some(id),
+            "no extension in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in extension.toml, propose the extension, wait for the owner to approve its card, then propose this workflow",
+        ));
+    } else if known.is_none() {
         errors.push(diag(
             "unavailable_tool",
             path,
@@ -1926,6 +2002,26 @@ fn agent_tools(
                 Some(id),
                 &format!("the tool {name:?} is listed twice"),
             ));
+            continue;
+        }
+        if let Some(target) = name.strip_prefix(AGENT_MCP_TOOL_PREFIX) {
+            let held = target.split_once('/').is_some_and(|(server, tool)| {
+                walker
+                    .context
+                    .tools
+                    .iter()
+                    .any(|known| known.server == server && known.name == tool)
+            });
+            if !held {
+                errors.push(diag(
+                    "unavailable_tool",
+                    &tool_path,
+                    Some(id),
+                    &format!(
+                        "the workflow's persona has no tool {name:?} now: write it \"mcp:<server>/<tool>\" with the exact names mcp_servers lists, and if the persona is not granted it, prepare that grant with persona_draft, wait until the owner has saved it, then propose again"
+                    ),
+                ));
+            }
             continue;
         }
         let Some(target) = name.strip_prefix(AGENT_WORKFLOW_TOOL_PREFIX) else {

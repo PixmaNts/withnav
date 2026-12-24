@@ -46,7 +46,7 @@ use crate::personas::Persona;
 #[derive(Clone)]
 pub struct Conversations {
     pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
-    pub(super) chats: std::sync::Arc<[Chat]>,
+    live: std::sync::Arc<LiveRoster>,
     editor: PersonaEditor,
     pub(super) memory: crate::persona_memory::PersonaMemory,
     /// The files each conversation stored since this host started, by their path: the only ones
@@ -104,23 +104,11 @@ impl Conversations {
         std::sync::Arc::clone(&self.host.extensions)
     }
 
-    /// Every conversational persona `host` started, in roster order.
+    /// The conversational personas `host` serves, as they are at each request.
     pub fn from_host(host: &PersonaHost) -> Self {
-        let roster = host.roster();
-        let chats = roster
-            .personas()
-            .filter_map(|persona| {
-                Some(Chat {
-                    persona: persona.clone(),
-                    service: host.service(persona)?.clone(),
-                    workspace: host.workspace(persona).to_path_buf(),
-                    roster: host.live_roster(),
-                })
-            })
-            .collect();
         Self {
             host: host.core().clone(),
-            chats,
+            live: host.live_roster(),
             editor: host.editor(),
             memory: host.memory(),
             attached: Default::default(),
@@ -153,11 +141,24 @@ impl Conversations {
     }
 
     /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
-    /// persona this host did not start are unknown, and so is one the owner deleted since, whose
-    /// service only ends with the process.
-    fn chat(&self, id: &str) -> Option<&Chat> {
-        self.host.live.current().persona(id)?;
-        self.chats.iter().find(|chat| chat.persona.id() == id)
+    /// persona this host does not serve are unknown.
+    fn chat(&self, id: &str) -> Option<Chat> {
+        let persona = self.host.live.current().persona(id)?.clone();
+        Some(Chat {
+            service: self.host.service(&persona)?,
+            workspace: self.host.root(&persona)?,
+            roster: std::sync::Arc::clone(&self.live),
+            persona,
+        })
+    }
+
+    /// Every persona served now, in roster order.
+    pub(super) fn chats(&self) -> Vec<Chat> {
+        let roster = self.host.live.current();
+        roster
+            .personas()
+            .filter_map(|persona| self.chat(persona.id()))
+            .collect()
     }
 }
 
@@ -225,7 +226,7 @@ async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refused>
 }
 
 /// The persona the path names, among those served; any other is `404 not_found`.
-pub(super) fn chat<'s>(state: &'s HostState, persona: &str) -> Result<&'s Chat, Refused> {
+pub(super) fn chat(state: &HostState, persona: &str) -> Result<Chat, Refused> {
     conversations(state)?
         .chat(persona)
         .ok_or_else(|| Box::new(problem::not_found()))
@@ -381,8 +382,8 @@ pub(super) async fn personas(State(state): State<HostState>) -> Response {
         Err(failure) => return failure.into_response(),
     };
     let live = chats.host.live.current();
-    let personas: Vec<_> = chats
-        .chats
+    let served = chats.chats();
+    let personas: Vec<_> = served
         .iter()
         .filter_map(|chat| {
             let definition = live.definition(&chat.persona)?;
@@ -767,7 +768,7 @@ pub(super) async fn send(
         Ok(content) => content,
         Err(error) => return session_problem(error),
     };
-    if let Err(refused) = known_images(chat, id, &content).await {
+    if let Err(refused) = known_images(&chat, id, &content).await {
         return *refused;
     }
     let names_a_file = content.iter().any(|block| {

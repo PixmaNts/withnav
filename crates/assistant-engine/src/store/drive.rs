@@ -185,17 +185,33 @@ impl Store {
 }
 
 impl Store {
-    /// When the last live claim on a run started by an event from `source` expires (Unix
-    /// milliseconds), if any run of it is claimed.
-    pub(crate) fn latest_claim_expiry(&self, source: String) -> Result<Option<i64>, StoreError> {
-        self.read(move |tx| {
-            tx.query_row(
-                "SELECT MAX(r.claim_expiry) FROM run r JOIN event e ON e.admission_id=r.event_admission_id
-                 WHERE r.state='running' AND r.claim_expiry IS NOT NULL AND e.source_id=?1",
-                [source],
-                |r| r.get(0),
-            )
+    /// The claims held now, as `(run, generation)`. Read when the database is opened: it is locked
+    /// to one process, so those claims are a stopped one's.
+    pub(crate) fn held_claims(&self) -> Result<Vec<(String, i64)>, StoreError> {
+        self.read(|tx| {
+            tx.prepare("SELECT id, claim_generation FROM run WHERE state='running'")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
         })
+    }
+
+    /// Ends those claims now, unless a run was claimed again since.
+    pub(crate) async fn expire_claims(
+        &self,
+        claims: Vec<(String, i64)>,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            for (run, generation) in &claims {
+                tx.execute(
+                    "UPDATE run SET claim_expiry=min(claim_expiry, ?3)
+                     WHERE id=?1 AND claim_generation=?2 AND state='running'",
+                    rusqlite::params![run, generation, now],
+                )?;
+            }
+            Ok(())
+        })
+        .await
     }
 }
 

@@ -36,6 +36,8 @@ pub(crate) struct Journal {
     pub clock: Arc<dyn Clock>,
     pub active: Mutex<Option<i64>>,
     pub refusal: Mutex<Option<Pinned>>,
+    /// The `result` the step declares, and the most bytes of it.
+    pub result: Option<(serde_json::Value, usize)>,
 }
 
 impl Store {
@@ -78,6 +80,7 @@ impl Journal {
                     AgentCallOutcome::Error => "error",
                     AgentCallOutcome::Denied => "denied",
                     AgentCallOutcome::Interrupted => "interrupted",
+                    AgentCallOutcome::Unknown => "unknown",
                 };
                 let changed = tx.execute("UPDATE agent_call SET settled_at=?1,outcome=?2 WHERE run_id=?3 AND step_id=?4 AND seq=?5 AND iteration=?6 AND tool=?7 AND outcome IS NULL", params![now, outcome, token.run_id(), step, seq, iteration, tool])?;
                 return Ok(if changed == 1 { Ok(seq) } else { Err(Pinned::Stale) });
@@ -97,6 +100,46 @@ impl Journal {
 }
 
 impl AgentCallObserver for Journal {
+    fn may_ask(&self) -> CallRecord<'_> {
+        Box::pin(async move {
+            let pinned = self.token.stored_generation().ok().and_then(|generation| {
+                let now = clock_ms(self.clock.as_ref()).ok()?;
+                let run = self.token.run_id().to_owned();
+                let owner = self.token.owner().to_owned();
+                self.store
+                    .pinned_at(
+                        run,
+                        owner,
+                        generation,
+                        self.step.clone(),
+                        self.iteration,
+                        now,
+                    )
+                    .ok()
+            });
+            match pinned.unwrap_or(Pinned::Stale) {
+                Pinned::Ready => true,
+                why => {
+                    if let Ok(mut refusal) = self.refusal.lock() {
+                        *refusal = Some(why);
+                    }
+                    false
+                }
+            }
+        })
+    }
+
+    fn answer_retries(&self) -> usize {
+        if self.result.is_some() { 2 } else { 0 }
+    }
+
+    fn answer_fault(&self, answer: &str) -> Option<String> {
+        let (declared, max_bytes) = self.result.as_ref()?;
+        crate::workers::answer::read(answer, declared, *max_bytes)
+            .err()
+            .map(|fault| fault.told())
+    }
+
     fn sequence(&self) -> Option<i64> {
         *self.active.lock().ok()?
     }

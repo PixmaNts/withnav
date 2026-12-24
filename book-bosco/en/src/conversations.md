@@ -8,7 +8,7 @@
 
 ## Who to talk to
 
-A new installation has the Coordinator only. The three others are added in **« Personas »**, under **« Ajouter un persona fourni »** (add a provided persona), and are served from Bosco’s next start.
+A new installation has the Coordinator only. The three others are added in **« Personas »**, under **« Ajouter un persona fourni »** (add a provided persona), and are available at once.
 
 | Persona | What for |
 |---|---|

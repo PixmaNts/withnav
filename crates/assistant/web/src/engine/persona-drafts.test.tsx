@@ -18,12 +18,12 @@ const CREATE_BODY = { revision: "new", description: "Keeps reading notes", role:
 const editResult = (path = "/api/v1/personas/budget/definition") => ({
   draft: { kind: "edit", persona: "budget", base_revision: "sha256:budget-1",
     changes: { description: "Household budget", role_replace: { old: "supplied facts", new: "the owner's own figures" }, remove_tools: ["write"] },
-    applies: "new conversations", save: { method: "PUT", path, body: EDIT_BODY } },
+    applies: "from the next message", save: { method: "PUT", path, body: EDIT_BODY } },
   saved: false, next: "Nothing is saved.",
 })
 const createResult = { draft: { kind: "create", persona: "bibliothecaire", base_revision: "new",
   changes: { description: "Keeps reading notes", role: "replaced", add_tools: ["read", "grep"], mcp: [{ server: "searxng", tools: ["searxng_web_search"] }] },
-  applies: "from the next start of Bosco", save: { method: "PUT", path: "/api/v1/personas/bibliothecaire/definition", body: CREATE_BODY } }, saved: false }
+  applies: "at once", save: { method: "PUT", path: "/api/v1/personas/bibliothecaire/definition", body: CREATE_BODY } }, saved: false }
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-11T08:00:00Z", payload })}\n\n`
 function events(results: { id: string; output: unknown; status?: string }[]) {
@@ -64,9 +64,9 @@ function host(opts: { results?: { id: string; output: unknown; status?: string }
       const o = opts.put?.(c)
       if (o) return reply(o)
       const body = JSON.parse(c.body!)
-      if (persona === "bibliothecaire" && body.revision === "new") return reply({ status: 201, body: { persona, file: "/p/bibliothecaire.md", revision: "sha256:lib-1", created: true, pending_restart: ["persona"] } })
+      if (persona === "bibliothecaire" && body.revision === "new") return reply({ status: 201, body: { persona, file: "/p/bibliothecaire.md", revision: "sha256:lib-1", created: true } })
       description = body.description
-      return reply({ status: 200, body: view(persona, "sha256:budget-2", description, { applied: { new_conversations: ["description", "role", "tools"], restart: [] } }) })
+      return reply({ status: 200, body: view(persona, "sha256:budget-2", description, { applied: { next_message: ["description", "role", "tools"] } }) })
     }
     if (rest === "definition") {
       if (persona === "bibliothecaire" && !opts.revision) return reply({ status: 404, body: { code: "not_found" } })
@@ -131,14 +131,14 @@ describe("persona drafts in their conversation", () => {
     const list = sheet()!.querySelector('[aria-label="Changements demandés"]')!
     expect([...list.querySelectorAll("dt")].map((x) => x.textContent)).toEqual(["Description", "Rôle, passage remplacé", "Outils retirés"])
     expect(list.textContent).toContain("« supplied facts » → « the owner's own figures »")
-    expect(d.getByText("aux nouvelles conversations ; celles en cours gardent leur version")).toBeTruthy()
+    expect(d.getByText("en vigueur dès le prochain message, dans les conversations en cours aussi")).toBeTruthy()
     // Reading the definition once tells the draft is still on the file's revision.
     expect(calls.some((c) => c.path === "/api/v1/personas/budget/definition" && c.method === "GET")).toBe(true)
     fireEvent.click(d.getByRole("button", { name: "Enregistrer", hidden: true }))
     await settle()
     expect(writes().map((c) => [c.method, c.path, c.headers["x-assistant-request"]])).toEqual([["PUT", "/api/v1/personas/budget/definition", "1"]])
     expect(JSON.parse(writes()[0].body!)).toEqual(EDIT_BODY)
-    expect(d.getByRole("status", { hidden: true }).textContent).toBe("Enregistré pour Budget : aux nouvelles conversations ; celles en cours gardent leur version. Ouvrir dans Personas")
+    expect(d.getByRole("status", { hidden: true }).textContent).toBe("Enregistré pour Budget : en vigueur dès le prochain message, dans les conversations en cours aussi. Ouvrir dans Personas")
     expect(d.queryByRole("button", { name: "Enregistrer", hidden: true })).toBeNull()
     // Closed and opened again, or after leaving the conversation: never offered again.
     fireEvent.click(document.querySelector<HTMLElement>('[data-action="draft-close"]')!)
@@ -158,11 +158,11 @@ describe("persona drafts in their conversation", () => {
     const d = await openDraft("k-create")
     expect(d.getByText("Nouveau persona")).toBeTruthy()
     expect(d.getByText("Classez et retrouvez les notes de lecture.")).toBeTruthy()
-    expect(d.getByText("au prochain démarrage de Bosco")).toBeTruthy()
+    expect(d.getByText("en vigueur aussitôt")).toBeTruthy()
     fireEvent.click(d.getByRole("button", { name: "Créer ce persona", hidden: true }))
     await settle()
     expect(writes().map((c) => [c.method, c.path, JSON.parse(c.body!).revision])).toEqual([["PUT", "/api/v1/personas/bibliothecaire/definition", "new"]])
-    expect(d.getByRole("status", { hidden: true }).textContent).toMatch(/« bibliothecaire » est créé\. Il sera servi au prochain démarrage de Bosco/)
+    expect(d.getByRole("status", { hidden: true }).textContent).toMatch(/« bibliothecaire » est créé\./)
   })
 
   it("dismisses a draft without writing anything", async () => {

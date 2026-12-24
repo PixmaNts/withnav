@@ -1745,7 +1745,7 @@ fn an_agent_step_refuses_tools_turns_and_results_outside_its_contract() {
             "/steps",
         ),
         ("max_turns", serde_json::json!(0), "schema", "/steps/0"),
-        ("max_turns", serde_json::json!(21), "schema", "/steps/0"),
+        ("max_turns", serde_json::json!(41), "schema", "/steps/0"),
         (
             "result",
             serde_json::json!({"type": "string"}),
@@ -1816,7 +1816,7 @@ fn an_agent_step_is_one_bounded_turn_whose_answer_later_steps_read() {
             "/steps/0/agent/goal",
         ),
         (
-            edit("/timeout_s", serde_json::json!(301)),
+            edit("/timeout_s", serde_json::json!(1801)),
             read,
             "agent_limit_bounds",
             "/steps/0/agent/timeout_s",

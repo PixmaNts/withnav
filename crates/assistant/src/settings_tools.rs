@@ -69,7 +69,6 @@ struct Document {
     id: &'static str,
     title: &'static str,
     page: &'static str,
-    restart: bool,
     applies: &'static str,
     fields: &'static [Field],
 }
@@ -81,8 +80,7 @@ const DOCUMENTS: [Document; 6] = [
         id: "settings",
         title: "Notifications et tâches automatiques",
         page: "Administration › Réglages",
-        restart: true,
-        applies: "au prochain démarrage de Bosco",
+        applies: NOW,
         fields: &[
             field(
                 "quiet_start",
@@ -128,7 +126,6 @@ const DOCUMENTS: [Document; 6] = [
         id: "timezone",
         title: "Fuseau horaire",
         page: "Administration › Réglages › Fuseau horaire",
-        restart: false,
         applies: NOW,
         fields: &[field(
             "timezone",
@@ -141,8 +138,7 @@ const DOCUMENTS: [Document; 6] = [
         id: "conversations",
         title: "Conversations",
         page: "Administration › Réglages › Conversations",
-        restart: false,
-        applies: "aux conversations ouvertes ou reprises après l’enregistrement",
+        applies: "dès le prochain message de chaque conversation",
         fields: &[
             field(
                 "review",
@@ -168,7 +164,6 @@ const DOCUMENTS: [Document; 6] = [
         id: "retention",
         title: "Conservation des exécutions",
         page: "Administration › Réglages › Conservation",
-        restart: false,
         applies: NOW,
         fields: &[
             field(
@@ -184,7 +179,6 @@ const DOCUMENTS: [Document; 6] = [
         id: "backups",
         title: "Sauvegarde",
         page: "Administration › Réglages › Sauvegardes",
-        restart: false,
         applies: NOW,
         fields: &[
             field(
@@ -201,7 +195,6 @@ const DOCUMENTS: [Document; 6] = [
         id: "memory",
         title: "Mémoire",
         page: "Mémoire",
-        restart: false,
         applies: NOW,
         fields: &[
             field(
@@ -212,7 +205,7 @@ const DOCUMENTS: [Document; 6] = [
             ),
             field(
                 "read",
-                "S’en servir dans les nouvelles conversations",
+                "S’en servir dans les conversations",
                 Kind::Flag,
                 "true or false",
             ),
@@ -533,7 +526,6 @@ fn read(host: &HostCore) -> Value {
                 "document": document.id,
                 "title": document.title,
                 "page": document.page,
-                "restart": document.restart,
                 "applies": document.applies,
                 "settings": [],
             });

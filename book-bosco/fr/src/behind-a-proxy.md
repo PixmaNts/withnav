@@ -112,7 +112,7 @@ Une mise à jour garde ces options et l’adresse d’écoute, et `install-servi
 
 ### Depuis la page
 
-« Administration », « Réglages », « Adresse publique » règle la même chose, au prochain démarrage. Ce qui est écrit dans le service l’emporte sur la page. Pour que la page décide à nouveau :
+« Administration », « Réglages », « Adresse publique » règle la même chose. La page propose alors « Redémarrer Bosco ». Ce qui est écrit dans le service l’emporte sur la page. Pour que la page décide à nouveau :
 
 ```sh
 ~/bosco-home/bin/current/bosco --home ~/bosco-home install-service --from-settings --force

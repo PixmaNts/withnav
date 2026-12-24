@@ -1629,18 +1629,26 @@ async fn a_deletion_cut_short_is_finished_at_the_next_start() {
             .restart_after(|dirs| {
                 mend(&rusqlite::Connection::open(dirs.data_dir.join("withnav.db")).unwrap());
                 if history_back {
-                    // The last connection to close takes the journal away with it.
-                    let journal = history.with_file_name("budget.db-wal");
+                    // The copy goes back under a history nothing holds open. Connections that
+                    // close together may leave the journal behind, so its absence is no sign:
+                    // an exclusive connection is, and takes the journal away as it closes.
                     // In place: slept on its worker, the task that closes it could wait behind this one.
-                    tokio::task::block_in_place(|| {
-                        for _ in 0..200 {
-                            if !journal.exists() {
-                                break;
+                    let alone = || {
+                        let held = rusqlite::Connection::open(&history).unwrap();
+                        held.busy_timeout(Duration::ZERO).unwrap();
+                        held.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN IMMEDIATE; COMMIT")
+                            .is_ok()
+                    };
+                    let closed = tokio::task::block_in_place(|| {
+                        (0..200).any(|_| {
+                            alone() || {
+                                std::thread::sleep(Duration::from_millis(50));
+                                false
                             }
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
+                        })
                     });
-                    assert!(!journal.exists(), "the history is still open");
+                    assert!(closed, "the history is still open");
+                    assert!(!history.with_file_name("budget.db-wal").exists());
                     std::fs::copy(&copy, &history).unwrap();
                 }
             })

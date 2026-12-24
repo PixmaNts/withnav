@@ -237,6 +237,7 @@ async fn outside(
 
 fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
     ToolRequest {
+        step: None,
         persona: persona.id().to_owned(),
         server: assistant_core::definitions::rights::NATIVE_SERVER.to_owned(),
         name: call.tool.clone(),
@@ -259,7 +260,7 @@ fn admitted(
     persona: &Persona,
     tool: &str,
 ) -> Option<(String, String, AdmittedMcpTool)> {
-    let service = core.services.get(persona)?;
+    let service = core.service(persona)?;
     let tools = service.mcp_admitted_tools();
     let (server, name, _) = tools.into_iter().find(|(_, _, wire)| wire == tool)?;
     let admitted = service.admitted_mcp_tool(&server, &name)?;
@@ -271,7 +272,7 @@ fn refused(tool: &str, failure: &ToolFailure) -> String {
         ToolFailure::Unavailable(_) | ToolFailure::NoAnswer(_) => {
             format!("{} n’a pas répondu.", named(tool))
         }
-        ToolFailure::Rejected(_) | ToolFailure::Invalid(_) => {
+        ToolFailure::Rejected(_) | ToolFailure::Invalid(_) | ToolFailure::Unfit(_) => {
             format!("{} a refusé la demande.", named(tool))
         }
         ToolFailure::Refused(_) | ToolFailure::NeedsRule(_) => format!(

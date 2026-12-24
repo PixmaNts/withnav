@@ -253,3 +253,8 @@
     white-space: nowrap;
   }
 }
+
+/* Nav writes its notices in monospace; here they are sentences for the owner. */
+.notice {
+  font-family: var(--font-ui);
+}

@@ -453,6 +453,54 @@ impl Store {
         })
     }
 
+    /// The definition of the workflow `id` at its active version.
+    pub(crate) fn active_workflow(&self, id: String) -> Result<Option<Value>, StoreError> {
+        self.read(|tx| {
+            let text: Option<String> = tx
+                .query_row(
+                    "SELECT v.definition FROM workflow w
+                     JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                       AND v.version=w.active_version
+                     WHERE w.id=?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+        })
+    }
+
+    /// The steps of workflows in service that call the extension `id`: each workflow with the
+    /// `tool` object of its step.
+    pub(crate) fn extension_callers(&self, id: String) -> Result<Vec<(String, Value)>, StoreError> {
+        let server = format!("{}{id}", assistant_core::extension::WORKFLOW_SERVER);
+        self.read(|tx| {
+            let rows = tx
+                .prepare(
+                    "SELECT w.id, v.definition FROM workflow w
+                     JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                       AND v.version=w.active_version
+                     WHERE w.state<>'disabled' ORDER BY w.id",
+                )?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut calls = Vec::new();
+            for (workflow, text) in rows {
+                let Ok(definition) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                for step in assistant_core::definitions::blocks::all(&definition["steps"]) {
+                    if step["tool"]["server"] == server.as_str() {
+                        calls.push((workflow.clone(), step["tool"].clone()));
+                    }
+                }
+            }
+            Ok(calls)
+        })
+    }
+
     /// Version `version` of `id`, in service or not.
     pub(crate) fn extension_version(
         &self,

@@ -1,10 +1,10 @@
 //! The Coordinator's introspection tools: what the host is made of, read from what runs.
 //! `personas_list` (each persona's description, access, grants in effect, default model and
-//! the fields waiting for a restart), `models_list` (this conversation's model, each persona's
+//! the fields of its file not in effect), `models_list` (this conversation's model, each persona's
 //! default, the catalogue) and `mcp_servers` (each declared or granted server, what it offers,
 //! who may call which tool now and whether that persona's service is connected to it). The
-//! grants a definition holds and what a persona can call now are reported apart: a grant waiting
-//! for a restart, or a server not connected, is granted but not callable.
+//! grants a definition holds and what a persona can call now are reported apart: a grant on a
+//! server not connected is granted but not callable.
 //!
 //! Read-only and Coordinator-only: the `introspection` group of Personas, granted by no
 //! built-in definition. Every answer comes from the host's own state: the definitions in effect
@@ -72,7 +72,7 @@ impl Tool for Introspect {
     fn schema(&self) -> Value {
         let description = match self.name {
             PERSONAS_LIST => {
-                "List Bosco's personas: id, description, access, the tools each is granted now (native names, MCP tools by server), its default model and where that default comes from, and the fields saved in its definition that wait for a restart."
+                "List Bosco's personas: id, description, access, the tools each is granted now (native names, MCP tools by server), its default model and where that default comes from, and the fields of its definition file edited outside the page, which are not in effect yet. A change the owner saves is in effect at once, in open conversations from their next message."
             }
             MODELS_LIST => {
                 "Read the model of this conversation (which the owner may have changed from the default), each persona's default model, and the models the catalogue offers."
@@ -166,10 +166,10 @@ fn personas(host: &Arc<HostCore>) -> Value {
                     AgentAccess::Full => "full",
                     AgentAccess::ReadOnly => "read-only",
                 },
-                "running": host.services.contains_key(persona),
+                "running": host.is_running(persona),
                 "grants": grants(host, persona),
                 "default_model": {"model": model.effective, "source": model.source},
-                "pending_restart": pending,
+                "not_applied": pending,
             }))
         })
         .collect();
@@ -193,7 +193,10 @@ async fn models(host: &Arc<HostCore>, session: SessionId) -> Value {
             Some(json!({"persona": persona.id(), "model": model.effective, "source": model.source}))
         })
         .collect();
-    let Some(service) = host.services.get(&Persona::Coordinator) else {
+    let (Some(service), Some(workspace)) = (
+        host.service(&Persona::Coordinator),
+        host.root(&Persona::Coordinator),
+    ) else {
         return json!({"persona_defaults": defaults});
     };
     let this = match service.session_summary(session).await {
@@ -204,8 +207,7 @@ async fn models(host: &Arc<HostCore>, session: SessionId) -> Value {
         }),
         Err(_) => Value::Null,
     };
-    let workspace = &host.roots[&Persona::Coordinator];
-    let available = match withnav_session_http::catalog::list_models(service, workspace).await {
+    let available = match withnav_session_http::catalog::list_models(&service, &workspace).await {
         Ok(body) => json!(
             body.models
                 .iter()
@@ -241,10 +243,10 @@ async fn servers(host: &Arc<HostCore>) -> Value {
     ids.dedup();
     // What each persona can call now: the tools its own service's ready servers admit (what
     // its sessions are given), still permitted by its grants in effect, as its gate checks
-    // them. A grant waiting for a restart, or a server not connected, adds nothing here.
+    // them. A server not connected adds nothing here.
     let usable: Vec<(Persona, String, String, String)> = live
         .personas()
-        .filter_map(|persona| Some((persona, host.services.get(persona)?)))
+        .filter_map(|persona| Some((persona, host.service(persona)?)))
         .flat_map(|(persona, service)| {
             let ceiling = withnav_harness::agent::host::ToolCeiling::OnlyWithServers {
                 names: live.granted(persona),
@@ -303,7 +305,7 @@ async fn servers(host: &Arc<HostCore>) -> Value {
             let grants: Vec<Value> = granted
                 .iter()
                 .map(|(persona, names)| {
-                    let state = match host.services.get(persona) {
+                    let state = match host.service(persona) {
                         None => "not_running".to_owned(),
                         Some(service) => service
                             .mcp_status()
@@ -313,7 +315,7 @@ async fn servers(host: &Arc<HostCore>) -> Value {
                             .map(|s| s.state.clone())
                             .unwrap_or_else(|| {
                                 if declared.contains(id) {
-                                    "not_connected_until_restart"
+                                    "not_connected"
                                 } else {
                                     "not_declared"
                                 }
@@ -348,7 +350,7 @@ async fn servers(host: &Arc<HostCore>) -> Value {
 fn draft_schema() -> Value {
     let names = json!({"type": "array", "items": {"type": "string"}});
     json!({
-        "description": "Draft a change to a persona, or a new persona, for the owner to review. Nothing is saved: the result is the exact change, checked as the owner's save checks it, which the owner reviews and saves from this conversation. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a draft waits for the owner's approval in this conversation; a new persona is available only after Bosco's next start.",
+        "description": "Draft a change to a persona, or a new persona, for the owner to review. Nothing is saved: the result is the exact change, checked as the owner's save checks it, which the owner reviews and saves from this conversation. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a draft waits for the owner's approval in this conversation. Once saved it is in effect at once: no restart and no new conversation is needed.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -527,20 +529,13 @@ async fn draft(host: &Arc<HostCore>, args: Value) -> Result<Value, Refused> {
             }
             other => ("invalid_definition", other.to_string()),
         })?;
-    let restart = existing.is_none() || changes.contains_key("mcp");
     Ok(json!({
         "draft": {
             "kind": if existing.is_some() { "edit" } else { "create" },
             "persona": id,
             "base_revision": edit.revision,
             "changes": changes,
-            "applies": if existing.is_none() {
-                "from the next start of Bosco"
-            } else if restart {
-                "new conversations; MCP grants from the next start"
-            } else {
-                "new conversations"
-            },
+            "applies": if existing.is_none() { "at once" } else { "from the next message" },
             "save": {
                 "method": "PUT",
                 "path": format!("/api/v1/personas/{id}/definition"),

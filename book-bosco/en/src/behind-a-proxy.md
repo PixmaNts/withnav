@@ -112,7 +112,7 @@ An update keeps these options and the address Bosco listens on, and so does `ins
 
 ### From the page
 
-**« Administration »**, **« Réglages »** (settings), **« Adresse publique »** (public address) sets the same thing, for the next start. What is written in the service wins over the page. To let the page decide again:
+**« Administration »**, **« Réglages »** (settings), **« Adresse publique »** (public address) sets the same thing. The page then offers **« Redémarrer Bosco »** (restart Bosco). What is written in the service wins over the page. To let the page decide again:
 
 ```sh
 ~/bosco-home/bin/current/bosco --home ~/bosco-home install-service --from-settings --force

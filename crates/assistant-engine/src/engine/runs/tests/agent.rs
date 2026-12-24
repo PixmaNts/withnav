@@ -303,7 +303,9 @@ async fn bounded_agent_returns_typed_result() {
         let run = started(engine.run_owner_note(&id, note, note, None).await.unwrap());
         let detail = engine.run(&run.run_id).unwrap().unwrap();
         assert_eq!(detail.item.state, "failed");
-        assert_eq!(detail.item.failure_cause.as_deref(), Some(cause));
+        // A result that does not fit says what after its code.
+        let said = detail.item.failure_cause.unwrap();
+        assert_eq!(said.split(": ").next(), Some(cause));
         assert!(route(&engine, &run.run_id).1.is_empty());
     }
     assert_eq!(
@@ -569,9 +571,9 @@ async fn an_agent_step_outside_its_contract_is_refused_before_any_card() {
         (
             "/steps/0/agent/tools",
             json!(["mcp:searxng/search"]),
-            "unknown_agent_tool",
+            "unavailable_tool",
         ),
-        ("/steps/0/agent/max_turns", json!(21), "schema"),
+        ("/steps/0/agent/max_turns", json!(41), "schema"),
         ("/steps/0/agent/goal", json!("   "), "agent_goal_bounds"),
         (
             "/steps/0/agent/timeout_s",

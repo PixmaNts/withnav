@@ -112,6 +112,8 @@ pub(crate) struct ToolDispatch {
     pub(crate) node_id: String,
     pub(crate) iteration: i64,
     pub(crate) tool: ToolTarget,
+    /// `read` and `idempotent` calls are made again after a crash; a `non_idempotent` one never.
+    pub(crate) class: &'static str,
 }
 
 /// Why the first commit records no call.
@@ -148,6 +150,20 @@ pub(crate) enum ToolSettlement {
 }
 
 impl Store {
+    /// The tool calls begun whose result is not recorded, of the runs that can still go on: each
+    /// may be made again.
+    pub(crate) fn unsettled_tool_calls(&self) -> Result<Vec<String>, super::super::StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT e.id FROM effect e JOIN run r ON r.id=e.run_id
+                 WHERE e.state IN ('intent','dispatching') AND e.id LIKE 'tool:%'
+                   AND r.state IN ('queued','running','waiting') AND r.cancel_requested=0",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+    }
+
     /// The first commit; `Ok(Err(refusal))` when the workflow may not make this call, with
     /// nothing written.
     pub(crate) async fn begin_tool_effect(
@@ -196,10 +212,7 @@ impl Store {
                 ))));
             }
             let (target_kind, target) = dispatch.tool.right();
-            let class = match dispatch.tool {
-                ToolTarget::Mcp(_) => "non_idempotent",
-                ToolTarget::Native(_) => "read",
-            };
+            let class = dispatch.class;
             let granted: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run r JOIN grant_right g
                    ON g.holder_kind='workflow' AND g.holder_id=r.workflow_id
@@ -221,13 +234,15 @@ impl Store {
                     "the workflow's persona is paused",
                 ))));
             }
-            // A read whose run died before its answer was recorded: recovery made it an intent.
-            let repeated = class == "read"
+            // A call that may be made again, whose run died before its answer was recorded: recovery
+            // made it an intent. A read changes nothing; an extension's write is kept once under
+            // this effect's name, in the transaction of what it wrote.
+            let repeated = class != "non_idempotent"
                 && tx.execute(
                     "UPDATE effect SET state='dispatching',attempt=attempt+1
                      WHERE id=?1 AND run_id=?2 AND node_id=?3 AND iteration=?4
-                       AND effect_class='read' AND state='intent'",
-                    params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration],
+                       AND effect_class=?5 AND state='intent'",
+                    params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration, class],
                 )? == 1;
             if repeated {
                 return Ok(Ok(Ok(dispatch.effect_id)));

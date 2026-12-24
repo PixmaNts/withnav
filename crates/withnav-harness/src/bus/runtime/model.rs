@@ -255,7 +255,7 @@ fn identity_json(identity: &ModelIdentity) -> Value {
 ///
 /// The checkpoint and destination selection commit together. Store failure or
 /// cancellation before commit leaves the actor and original checkpoint untouched.
-pub(super) async fn run(
+pub(crate) async fn run(
     actor: &mut AgentActor,
     status: &StdArc<RuntimeStatus>,
     sequencer: &Sequencer,

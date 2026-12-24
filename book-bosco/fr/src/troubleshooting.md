@@ -43,7 +43,6 @@ Puis demandez-lui son état :
 | Une phrase contient « le disque de Bosco est plein » | Rien ne peut être enregistré. Libérez de la place sur la machine, puis réessayez. |
 | « La taille du contexte de … est inconnue » ou « trop petite » | Cliquez sur « Indiquer cette taille » et remplissez le champ « Contexte ». [Où la trouver](first-start.md#2--choisissez-un-modèle-). |
 | « Réponse interrompue avant la fin. » | Vous l’avez arrêtée, ou Bosco s’est arrêté. Ce qui était reçu est gardé. Envoyez un autre message pour continuer. |
-| Un persona créé n’apparaît pas | Redémarrez Bosco. |
 
 ## Un workflow n’est pas parti
 
@@ -58,6 +57,8 @@ Puis demandez-lui son état :
 Ouvrez la tâche. La ligne « Lancement automatique » dit pourquoi elle ne part pas seule. « Bloquée parce que » dit ce qui l’a arrêtée.
 
 ## Redémarrer
+
+Seuls l’adresse publique et les mandataires de confiance demandent un redémarrage. La page propose alors « Redémarrer Bosco » : elle dit quelles réponses sont en cours, propose d’attendre ou de redémarrer quand même, puis revient d’elle-même. Sous Windows, arrêtez Bosco puis relancez-le. À la main, avec le service systemd :
 
 ```sh
 systemctl --user restart bosco

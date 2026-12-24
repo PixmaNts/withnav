@@ -7,6 +7,7 @@ use super::act::Sends;
 use super::input::Kind;
 use super::manifest::{Header, Manifest, Place, origin};
 use super::meeting::{self, Meeting};
+use super::workflow::Access;
 use super::{Files, ModelNow, PROGRAM, Tools};
 use crate::display::exact;
 
@@ -256,6 +257,18 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             header.name
         )
     }));
+    for tool in &manifest.tools {
+        if let Some(access) = tool.workflow {
+            out.push(format!(
+                "laisser un workflow {} ses données avec « {} »",
+                match access {
+                    Access::Read => "lire",
+                    Access::Write => "écrire dans",
+                },
+                tool.label
+            ));
+        }
+    }
     for meeting in &manifest.meetings {
         out.push(runs(meeting));
         out.extend(reads_for(meeting));
@@ -456,6 +469,22 @@ pub fn abilities(
             ),
             true,
         );
+    }
+    for tool in &manifest.tools {
+        if let Some(access) = tool.workflow {
+            say(
+                "workflow",
+                format!(
+                    "Un workflow que vous approuvez peut {} avec l’action « {} », sans rien envoyer à l’extérieur.",
+                    match access {
+                        Access::Read => "lire ses données",
+                        Access::Write => "écrire dans ses données",
+                    },
+                    tool.label
+                ),
+                false,
+            );
+        }
     }
     for header in &reach.headers {
         let with = match carried(header) {

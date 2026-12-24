@@ -231,9 +231,81 @@ pub(crate) struct Server {
     secrets: Mutex<Vec<String>>,
     /// Shared by every server of a manager: bumped after each change a client would see.
     changed: tokio::sync::watch::Sender<u64>,
+    /// Ends this server's supervision alone.
+    cancel: CancellationToken,
+    /// Cloned into every tool handed out, so a replaced server's connection closes once
+    /// nothing holds one of its tools; taken when the server is replaced.
+    lease: Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
+    /// Closed once every lease is dropped.
+    released: Mutex<Option<tokio::sync::mpsc::Receiver<()>>>,
+    /// Set when the server was removed or switched off: no further call is sent to it, even
+    /// by a turn that still holds its tools.
+    withdrawn: std::sync::atomic::AtomicBool,
 }
 
 impl Server {
+    /// Not yet supervised.
+    pub(crate) fn new(
+        id: String,
+        config: config::ServerConfig,
+        tool_allowlist: Option<config::ToolAdmission>,
+        changed: tokio::sync::watch::Sender<u64>,
+        cancel: CancellationToken,
+    ) -> Self {
+        let (lease, released) = tokio::sync::mpsc::channel(1);
+        Self {
+            status: Mutex::new(ServerStatus {
+                server_id: id.clone(),
+                state: if config.enabled {
+                    "starting"
+                } else {
+                    "disabled"
+                },
+                tool_count: 0,
+                skipped_tools: vec![],
+                error: None,
+                stderr_tail: String::new(),
+            }),
+            id,
+            config,
+            tool_allowlist,
+            ready: Mutex::new(None),
+            stderr: Mutex::new(Default::default()),
+            secrets: Mutex::new(vec![]),
+            changed,
+            cancel,
+            lease: Mutex::new(Some(lease)),
+            released: Mutex::new(Some(released)),
+            withdrawn: Default::default(),
+        }
+    }
+
+    pub(crate) fn lease(&self) -> Option<tokio::sync::mpsc::Sender<()>> {
+        self.lease.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    pub(crate) fn withdrawn(&self) -> bool {
+        self.withdrawn.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn state(&self) -> &'static str {
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).state
+    }
+    /// The ready tools, each holding a lease on this server.
+    fn ready_tools(&self) -> Vec<McpTool> {
+        let lease = self.lease();
+        self.ready
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|r| r.tools.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut tool| {
+                tool.lease.clone_from(&lease);
+                tool
+            })
+            .collect()
+    }
+
     /// Tells the manager's watchers that this server's status changed.
     pub(crate) fn notify(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
@@ -252,11 +324,35 @@ impl Server {
     }
 }
 
+type Declared = (String, config::ServerConfig, Option<config::ToolAdmission>);
+
+/// Servers connected for a replacement, not yet in service; see [`McpManager::stage`].
+pub struct StagedServers {
+    servers: Vec<Arc<Server>>,
+    invalid: Vec<ServerStatus>,
+    refused: Vec<ScopeRefusal>,
+    /// Those launched for this replacement, for [`McpManager::discard`].
+    fresh: Vec<Arc<Server>>,
+}
+
+/// A server a replacement could not connect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeRefusal {
+    pub server_id: String,
+    pub why: String,
+    /// The former connection stays in service; otherwise the server is in service and failing.
+    pub kept_former: bool,
+}
+
 /// One manager per service, never awaited while constructing a session.
 #[derive(Debug)]
 pub struct McpManager {
-    servers: Vec<Arc<Server>>,
-    invalid: Vec<ServerStatus>,
+    /// Read through [`McpManager::servers`], replaced by [`McpManager::install`].
+    servers: std::sync::RwLock<Vec<Arc<Server>>>,
+    invalid: std::sync::RwLock<Vec<ServerStatus>>,
+    /// The servers no longer in service whose tools something still holds.
+    former: Mutex<Vec<std::sync::Weak<Server>>>,
+    limit: Arc<tokio::sync::Semaphore>,
     cancel: CancellationToken,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     incarnation: ulid::Ulid,
@@ -288,68 +384,251 @@ impl McpManager {
         configs: Vec<config::ServerDeclaration>,
         allowlists: Option<config::ToolAllowlists>,
     ) -> Arc<Self> {
-        let cancel = CancellationToken::new();
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
         let (changed, _) = tokio::sync::watch::channel(0u64);
-        let mut servers = vec![];
-        let mut invalid = vec![];
-        let mut tasks = vec![];
-        for (id, config) in configs {
-            let tool_allowlist = match &allowlists {
-                None => None,
-                Some(lists) => match lists.get(&id) {
-                    Some(admission) => Some(admission.clone()),
-                    None => continue,
-                },
-            };
-            let mut status = ServerStatus {
-                server_id: id.clone(),
-                state: "starting",
-                tool_count: 0,
-                skipped_tools: vec![],
-                error: None,
-                stderr_tail: String::new(),
-            };
-            let config = match config {
-                Ok(config) => config,
-                Err(error) => {
-                    status.state = "failed";
-                    status.error = Some(error);
-                    invalid.push(status);
-                    continue;
-                }
-            };
-            if !config.enabled {
-                status.state = "disabled";
-            }
-            let server = Arc::new(Server {
-                id,
-                config,
-                tool_allowlist,
-                ready: Mutex::new(None),
-                status: Mutex::new(status),
-                stderr: Mutex::new(Default::default()),
-                secrets: Mutex::new(vec![]),
-                changed: changed.clone(),
-            });
-            if server.config.enabled {
-                let task_server = server.clone();
-                let token = cancel.clone();
-                let limit = semaphore.clone();
-                tasks.push(tokio::spawn(async move {
-                    connection::supervise(task_server, token, limit).await;
-                }));
-            }
-            servers.push(server);
-        }
-        Arc::new(Self {
-            servers,
-            invalid,
-            cancel,
-            tasks: Mutex::new(tasks),
+        let manager = Self {
+            servers: Default::default(),
+            invalid: Default::default(),
+            former: Default::default(),
+            limit: Arc::new(tokio::sync::Semaphore::new(4)),
+            cancel: CancellationToken::new(),
+            tasks: Default::default(),
             incarnation: ulid::Ulid::generate(),
             changed,
+        };
+        let mut servers = vec![];
+        let mut invalid = vec![];
+        for declared in Self::declared(configs, allowlists) {
+            match declared {
+                Ok((id, config, admission)) => servers.push(manager.launch(id, config, admission)),
+                Err(status) => invalid.push(status),
+            }
+        }
+        *manager.servers.write().unwrap_or_else(|e| e.into_inner()) = servers;
+        *manager.invalid.write().unwrap_or_else(|e| e.into_inner()) = invalid;
+        Arc::new(manager)
+    }
+
+    /// What each declaration asks for, or the status of one that cannot be read. A server the
+    /// scope does not admit is left out.
+    fn declared(
+        configs: Vec<config::ServerDeclaration>,
+        allowlists: Option<config::ToolAllowlists>,
+    ) -> Vec<Result<Declared, ServerStatus>> {
+        configs
+            .into_iter()
+            .filter_map(|(id, config)| {
+                let admission = match &allowlists {
+                    None => None,
+                    Some(lists) => Some(lists.get(&id)?.clone()),
+                };
+                Some(match config {
+                    Ok(config) => Ok((id, config, admission)),
+                    Err(error) => Err(ServerStatus {
+                        server_id: id,
+                        state: "failed",
+                        tool_count: 0,
+                        skipped_tools: vec![],
+                        error: Some(error),
+                        stderr_tail: String::new(),
+                    }),
+                })
+            })
+            .collect()
+    }
+
+    /// A server of this manager, supervised from now on unless disabled.
+    fn launch(
+        &self,
+        id: String,
+        config: config::ServerConfig,
+        tool_allowlist: Option<config::ToolAdmission>,
+    ) -> Arc<Server> {
+        let server = Arc::new(Server::new(
+            id,
+            config,
+            tool_allowlist,
+            self.changed.clone(),
+            self.cancel.child_token(),
+        ));
+        if server.config.enabled {
+            let task = tokio::spawn(connection::supervise(
+                server.clone(),
+                server.cancel.clone(),
+                self.limit.clone(),
+            ));
+            self.tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(task);
+        }
+        server
+    }
+
+    fn servers(&self) -> Vec<Arc<Server>> {
+        self.servers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn server(&self, id: &str) -> Option<Arc<Server>> {
+        self.servers().into_iter().find(|s| s.id == id)
+    }
+
+    /// Connects what `scope` would change, beside the servers in service, which answer
+    /// meanwhile. A server declared and admitted as before keeps its connection; a changed or
+    /// new one is connected and waited for until it is ready or failed. A change that fails
+    /// while the former connection works keeps the former server. Nothing is in service until
+    /// [`McpManager::install`].
+    pub async fn stage(&self, scope: config::ToolScope) -> StagedServers {
+        let (configs, allowlists) = scope.into_parts();
+        let former = self.servers();
+        let mut servers = vec![];
+        let mut invalid = vec![];
+        let mut fresh = vec![];
+        for declared in Self::declared(configs, Some(allowlists)) {
+            match declared {
+                Ok((id, config, admission)) => {
+                    // One that failed is connected again: its supervisor gives up after a few
+                    // attempts, and saving is how the owner retries.
+                    let kept = former.iter().find(|s| {
+                        s.id == id
+                            && s.config == config
+                            && s.tool_allowlist == admission
+                            && s.state() != "failed"
+                    });
+                    match kept {
+                        Some(kept) => servers.push(kept.clone()),
+                        None => {
+                            let server = self.launch(id, config, admission);
+                            fresh.push(server.clone());
+                            servers.push(server);
+                        }
+                    }
+                }
+                Err(status) => invalid.push(status),
+            }
+        }
+        let mut changed = self.changed.subscribe();
+        let budget = fresh
+            .iter()
+            .map(|s| s.config.startup_timeout_ms)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1_000)
+            // A declared timeout has no bound; a slower server goes on connecting in service.
+            .min(30_000);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(budget), async {
+            while fresh.iter().any(|s| s.state() == "starting") {
+                if changed.changed().await.is_err() {
+                    break;
+                }
+            }
         })
+        .await;
+        let mut refused = vec![];
+        for server in &fresh {
+            if matches!(server.state(), "ready" | "disabled") {
+                continue;
+            }
+            let why = server
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .error
+                .clone()
+                .unwrap_or_else(|| "MCP startup timed out".into());
+            let working = former
+                .iter()
+                .find(|s| s.id == server.id && s.state() == "ready");
+            refused.push(ScopeRefusal {
+                server_id: server.id.clone(),
+                why: server.redact(&why),
+                kept_former: working.is_some(),
+            });
+            if let Some(working) = working {
+                server.cancel.cancel();
+                for slot in servers.iter_mut().filter(|s| s.id == working.id) {
+                    *slot = working.clone();
+                }
+            }
+        }
+        StagedServers {
+            servers,
+            invalid,
+            refused,
+            fresh,
+        }
+    }
+
+    /// Gives up `staged`: what was launched for it closes.
+    pub fn discard(&self, staged: StagedServers) {
+        for server in staged.fresh {
+            server.cancel.cancel();
+        }
+    }
+
+    /// Puts `staged` in service and returns the changes that could not be. A server no longer
+    /// in service closes once nothing holds one of its tools; one removed or switched off also
+    /// takes no further call. Watchers are told by [`McpManager::announce`].
+    pub fn install(&self, staged: StagedServers) -> Vec<ScopeRefusal> {
+        let StagedServers {
+            servers,
+            invalid,
+            refused,
+            fresh: _,
+        } = staged;
+        let former = std::mem::replace(
+            &mut *self.servers.write().unwrap_or_else(|e| e.into_inner()),
+            servers.clone(),
+        );
+        *self.invalid.write().unwrap_or_else(|e| e.into_inner()) = invalid;
+        let mut held = self.former.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|former| former.strong_count() > 0);
+        held.extend(
+            former
+                .iter()
+                .filter(|old| !servers.iter().any(|s| Arc::ptr_eq(s, old)))
+                .map(Arc::downgrade),
+        );
+        // Every generation of an id no longer in service, not only the last one.
+        for old in held.iter().filter_map(std::sync::Weak::upgrade) {
+            if !servers.iter().any(|s| s.id == old.id && s.config.enabled) {
+                old.withdrawn
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        drop(held);
+        for old in former {
+            if servers.iter().any(|s| Arc::ptr_eq(s, &old)) {
+                continue;
+            }
+            old.lease.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let released = old
+                .released
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let retired = old.cancel.clone();
+            let task = tokio::spawn(async move {
+                if let Some(mut released) = released {
+                    tokio::select! {
+                        _ = released.recv() => retired.cancel(),
+                        _ = retired.cancelled() => {}
+                    }
+                }
+            });
+            self.tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(task);
+        }
+        refused
+    }
+
+    /// Tells the watchers that the servers changed.
+    pub fn announce(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Wakes when any server's status changes. Changes close together are seen once:
@@ -366,11 +645,8 @@ impl McpManager {
         // and the next snapshot (with a higher revision) carries it.
         let revision = *self.changed.borrow();
         let transports = |id: &str| {
-            self.servers
-                .iter()
-                .find(|s| s.id == id)
-                .map_or("unknown", |s| s.config.transport.as_str())
-                .to_owned()
+            self.server(id)
+                .map_or_else(|| "unknown".to_owned(), |s| s.config.transport.clone())
         };
         let servers = self
             .statuses()
@@ -387,35 +663,16 @@ impl McpManager {
     /// Every tool of every ready server, before cross-server collision resolution: what a
     /// session reconciles its own registry against between turns.
     pub fn inventory(&self) -> Vec<McpTool> {
-        self.servers
+        self.servers()
             .iter()
-            .flat_map(|s| {
-                s.ready
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .map(|r| r.tools.clone())
-                    .unwrap_or_default()
-            })
+            .flat_map(|s| s.ready_tools())
             .collect()
     }
 
     pub fn snapshot(&self) -> Vec<McpTool> {
-        let inventory: Vec<_> = self
-            .servers
-            .iter()
-            .flat_map(|s| {
-                s.ready
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .map(|r| r.tools.clone())
-                    .unwrap_or_default()
-            })
-            .collect();
-        let (tools, skipped) = resolve_collisions(inventory);
+        let (tools, skipped) = resolve_collisions(self.inventory());
         for (id, reason) in skipped {
-            if let Some(server) = self.servers.iter().find(|s| s.id == id) {
+            if let Some(server) = self.server(&id) {
                 tracing::warn!(server = %id, reason = %server.redact(&reason), "MCP tool skipped");
             }
         }
@@ -423,23 +680,16 @@ impl McpManager {
     }
 
     pub fn statuses(&self) -> Vec<ServerStatus> {
-        let inventory = self
-            .servers
-            .iter()
-            .flat_map(|s| {
-                s.ready
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .map(|r| r.tools.clone())
-                    .unwrap_or_default()
-            })
-            .collect();
+        let inventory = self.inventory();
         // Collisions are logged by `snapshot`, once per session registry: a status read is
         // repeated by every client and must not repeat the warning.
         let (tools, collisions) = resolve_collisions(inventory);
-        let mut statuses = self.invalid.clone();
-        statuses.extend(self.servers.iter().map(|s| {
+        let mut statuses = self
+            .invalid
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        statuses.extend(self.servers().iter().map(|s| {
             let mut status = s.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
             status.stderr_tail = s.stderr.lock().unwrap_or_else(|e| e.into_inner()).text();
             status.tool_count = tools.iter().filter(|t| t.server_id() == s.id).count();
@@ -464,8 +714,8 @@ impl McpManager {
     /// startup timeout (capped at 30 s). For one-shot callers whose single session would
     /// otherwise freeze an inventory missing a server that is about to be ready.
     pub async fn wait_until_settled(&self) {
-        let budget = self
-            .servers
+        let servers = self.servers();
+        let budget = servers
             .iter()
             .filter(|s| s.config.enabled)
             .map(|s| s.config.startup_timeout_ms)
@@ -473,10 +723,7 @@ impl McpManager {
             .unwrap_or(0)
             .min(30_000);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(budget);
-        while self
-            .servers
-            .iter()
-            .any(|s| s.status.lock().unwrap_or_else(|e| e.into_inner()).state == "starting")
+        while servers.iter().any(|s| s.state() == "starting")
             && tokio::time::Instant::now() < deadline
         {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -485,7 +732,7 @@ impl McpManager {
 
     /// The prompts of every ready server, as `<server>:<prompt>` commands.
     pub fn prompt_commands(&self) -> Vec<PromptCommand> {
-        self.servers
+        self.servers()
             .iter()
             .flat_map(|s| {
                 s.ready
@@ -501,7 +748,7 @@ impl McpManager {
     /// The prompt a `<server>:<prompt>` command names, when that server is ready and offers it.
     pub fn prompt(&self, command: &str) -> Option<PromptRun> {
         let (server_id, name) = command.split_once(':')?;
-        let server = self.servers.iter().find(|s| s.id == server_id)?;
+        let server = self.server(server_id)?;
         let prompt = server
             .ready
             .lock()
@@ -511,20 +758,26 @@ impl McpManager {
             .iter()
             .find(|p| p.name() == name)?
             .clone();
-        Some(PromptRun::new(server.clone(), prompt))
+        Some(PromptRun::new(server, prompt))
     }
 
     /// The server an app request names: unknown ids are 404-class, configured servers whose
     /// configuration did not parse are unavailable rather than unknown.
-    fn ui_server(&self, server_id: &str) -> Result<&Arc<Server>, McpUiError> {
-        if let Some(server) = self.servers.iter().find(|s| s.id == server_id) {
+    fn ui_server(&self, server_id: &str) -> Result<Arc<Server>, McpUiError> {
+        if let Some(server) = self.server(server_id) {
             return if server.tool_allowlist.is_none() {
                 Ok(server)
             } else {
                 Err(McpUiError::UnknownServer)
             };
         }
-        if self.invalid.iter().any(|s| s.server_id == server_id) {
+        if self
+            .invalid
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|s| s.server_id == server_id)
+        {
             return Err(McpUiError::Unavailable);
         }
         Err(McpUiError::UnknownServer)
@@ -601,9 +854,7 @@ impl McpManager {
             let text = String::from_utf8(bytes)
                 .map_err(|_| McpUiError::InvalidResponse { method: METHOD })?;
             let secrets = self
-                .servers
-                .iter()
-                .find(|s| s.id == server_id)
+                .server(server_id)
                 .map(|s| s.secrets())
                 .unwrap_or_default();
             redaction::redact(&text, &secrets)
@@ -707,7 +958,7 @@ impl McpManager {
     /// server id, in name order; a server not ready is absent. For a host's catalogue shown to
     /// its owner: reading it installs nothing in any session.
     pub fn offered_tools(&self) -> std::collections::BTreeMap<String, Vec<String>> {
-        self.servers
+        self.servers()
             .iter()
             .filter_map(|s| {
                 let ready = s.ready.lock().unwrap_or_else(|e| e.into_inner());
@@ -773,7 +1024,7 @@ impl McpManager {
     /// Reading it installs nothing and wakes no session.
     pub fn admitted_tools(&self) -> Vec<(String, String, String)> {
         let mut tools: Vec<_> = self
-            .servers
+            .servers()
             .iter()
             .flat_map(|s| {
                 s.ready
@@ -957,13 +1208,6 @@ pub struct ToolChange {
     pub warnings: Vec<String>,
 }
 
-impl ToolChange {
-    /// Whether the Captain is told: a changed description alone is installed silently.
-    pub fn worth_a_note(&self) -> bool {
-        !(self.added.is_empty() && self.removed.is_empty() && self.warnings.is_empty())
-    }
-}
-
 type Fingerprint = (serde_json::Value, Option<String>, Option<String>);
 
 fn fingerprint(tool: &McpTool) -> Fingerprint {
@@ -1012,6 +1256,22 @@ impl InstalledTools {
             held.wire == tool.wire
                 && (held.server_id(), &held.original) != (tool.server_id(), &tool.original)
         })
+    }
+
+    /// Holds `inventory`'s tools in place of every former one, those of the same name
+    /// included: after a server was replaced, its former tools reach its former connection.
+    pub fn replace(&self, inventory: Vec<McpTool>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).tools = Default::default();
+        self.refresh(inventory);
+    }
+
+    /// Lets go of the tools whose server was replaced or removed, and returns their names.
+    pub fn release_retired(&self) -> Vec<String> {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (retired, kept): (Vec<_>, Vec<_>) =
+            held.tools.iter().cloned().partition(McpTool::retired);
+        held.tools = Arc::new(kept);
+        retired.into_iter().map(|tool| tool.wire).collect()
     }
 
     /// Reconciles the held tools with `inventory`. A tool already held keeps its wire name
@@ -1243,23 +1503,9 @@ mod tests {
         let config: config::ServerConfig =
             serde_json::from_value(json!({"command": ["true"], "enabled": false})).unwrap();
         let (changed, _) = tokio::sync::watch::channel(0u64);
-        Arc::new(Server {
-            id: id.into(),
-            config,
-            tool_allowlist: None,
-            ready: Mutex::new(None),
-            status: Mutex::new(ServerStatus {
-                server_id: id.into(),
-                state: "ready",
-                tool_count: 0,
-                skipped_tools: vec![],
-                error: None,
-                stderr_tail: String::new(),
-            }),
-            stderr: Mutex::new(Default::default()),
-            secrets: Mutex::new(vec![]),
-            changed,
-        })
+        let server = Server::new(id.into(), config, None, changed, CancellationToken::new());
+        server.status.lock().unwrap().state = "ready";
+        Arc::new(server)
     }
 
     fn tool(server: &Arc<Server>, name: &str, description: &str) -> McpTool {
@@ -1289,13 +1535,12 @@ mod tests {
         assert_eq!(change.added, ["mcp__a__three"]);
         assert_eq!(change.removed, ["mcp__a__two"]);
         assert_eq!(change.updated, ["mcp__a__one"]);
-        assert!(change.worth_a_note());
         assert_eq!(installed.get().len(), 2);
         // A reworded description alone is installed without a note.
         let change = installed
             .refresh(vec![tool(&a, "one", "again"), tool(&a, "three", "y")])
             .unwrap();
-        assert!(!change.worth_a_note());
+        assert!(change.added.is_empty() && change.removed.is_empty());
     }
 
     #[test]
@@ -1314,7 +1559,6 @@ mod tests {
         assert!(change.added.is_empty() && change.removed.is_empty());
         assert_eq!(change.warnings.len(), 1, "{:?}", change.warnings);
         assert!(change.warnings[0].contains("already holds the name"));
-        assert!(change.worth_a_note());
         assert_eq!(installed.get()[0].server_id(), "a");
         // The same clash is not announced again.
         assert!(installed.refresh(vec![rival.clone(), held]).is_none());
@@ -1363,7 +1607,7 @@ mod tests {
         let mut watch = manager.watch();
         let first = manager.status_snapshot();
         assert_eq!(first.servers[0].state, "disabled");
-        manager.servers[0].notify();
+        manager.servers()[0].notify();
         watch.changed().await.unwrap();
         let second = manager.status_snapshot();
         assert_eq!(second.incarnation, first.incarnation);
@@ -1381,23 +1625,14 @@ mod tests {
         let mut tasks = vec![];
         for (id, name, retained) in [("a__b", "c", "wrong"), ("a", "b__c", "retained")] {
             let config: config::ServerConfig = serde_json::from_value(json!({"command":[super::test_python::python(),concat!(env!("CARGO_MANIFEST_DIR"),"/../../tests/fixtures/mcp_server.py")],"env":{"TOOL_NAMES":json!([name]).to_string(),"RETAINED":retained}})).unwrap();
-            let server = Arc::new(Server {
-                id: id.into(),
+            let server = Arc::new(Server::new(
+                id.into(),
                 config,
-                tool_allowlist: None,
-                ready: Mutex::new(None),
-                status: Mutex::new(ServerStatus {
-                    server_id: id.into(),
-                    state: "starting",
-                    tool_count: 0,
-                    skipped_tools: vec![],
-                    error: None,
-                    stderr_tail: String::new(),
-                }),
-                stderr: Mutex::new(Default::default()),
-                secrets: Mutex::new(vec![]),
-                changed: changed.clone(),
-            });
+                None,
+                changed.clone(),
+                cancel.clone(),
+            ));
+            server.status.lock().unwrap().state = "starting";
             let s = server.clone();
             let c = cancel.clone();
             tasks.push(tokio::spawn(async move {
@@ -1406,8 +1641,10 @@ mod tests {
             servers.push(server);
         }
         let manager = McpManager {
-            servers,
-            invalid: vec![],
+            servers: servers.into(),
+            invalid: Default::default(),
+            former: Default::default(),
+            limit: Arc::new(tokio::sync::Semaphore::new(4)),
             cancel,
             tasks: Mutex::new(tasks),
             incarnation: ulid::Ulid::generate(),
@@ -1454,6 +1691,103 @@ mod tests {
                 .1
                 .is_err()
         );
+    }
+
+    fn scope(entries: &[(&str, &str)]) -> config::ToolScope {
+        let declared: serde_json::Map<String, serde_json::Value> = entries
+            .iter()
+            .map(|(id, retained)| {
+                let fixture = concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../tests/fixtures/mcp_server.py"
+                );
+                let declaration = json!({"command": [super::test_python::python(), fixture],
+                    "env": {"TOOL_NAMES": "[\"echo\"]", "RETAINED": retained}});
+                ((*id).to_owned(), declaration)
+            })
+            .collect();
+        let mut scope = config::ToolScope::default();
+        scope.add_configured(&declared.into()).unwrap();
+        scope
+    }
+
+    // Given two servers in service
+    // When a scope changes one, keeps the other, then removes the changed one
+    // Then the unchanged one keeps its connection; the former tools of the changed one still
+    //   work for who holds them, and its connection closes once nothing holds them; the tools
+    //   of a removed one take no further call
+    #[tokio::test]
+    async fn a_replaced_server_closes_once_nothing_holds_its_tools() {
+        let manager = McpManager::start_tool_scope(scope(&[("kept", "a"), ("changed", "a")]));
+        manager.wait_until_settled().await;
+        let held = manager.inventory();
+        let former_kept = manager.server("kept").unwrap();
+        let former = manager.server("changed").unwrap();
+
+        let staged = manager
+            .stage(scope(&[("kept", "a"), ("changed", "b")]))
+            .await;
+        assert!(manager.install(staged).is_empty());
+        assert!(Arc::ptr_eq(&former_kept, &manager.server("kept").unwrap()));
+        assert!(!Arc::ptr_eq(&former, &manager.server("changed").unwrap()));
+        let old = held.iter().find(|t| t.server_id() == "changed").unwrap();
+        assert!(old.retired() && old.connection().is_some());
+        assert!(!former.cancel.is_cancelled());
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(5), former.cancel.cancelled())
+            .await
+            .expect("the former connection closes");
+
+        let held = manager.inventory();
+        let staged = manager.stage(scope(&[("kept", "a")])).await;
+        assert!(manager.install(staged).is_empty());
+        let removed = held.iter().find(|t| t.server_id() == "changed").unwrap();
+        assert!(removed.connection().is_none());
+        manager.shutdown().await;
+    }
+
+    // Given a turn holding a server's tools, and the server since replaced under the same id
+    // When the replacement is removed
+    // Then the tools held take no further call
+    #[tokio::test]
+    async fn removing_a_server_withdraws_every_former_one_of_its_id() {
+        let manager = McpManager::start_tool_scope(scope(&[("one", "a")]));
+        manager.wait_until_settled().await;
+        let held = manager.inventory();
+        let staged = manager.stage(scope(&[("one", "b")])).await;
+        assert!(manager.install(staged).is_empty());
+        assert!(held[0].connection().is_some());
+        let staged = manager.stage(scope(&[])).await;
+        assert!(manager.install(staged).is_empty());
+        assert!(held[0].connection().is_none());
+        manager.shutdown().await;
+    }
+
+    // Given a server in service
+    // When its declaration changes to one that does not start, twice at once
+    // Then both are refused with why, and the former connection stays in service
+    #[tokio::test]
+    async fn a_change_that_does_not_start_keeps_the_former_server() {
+        let manager = McpManager::start_tool_scope(scope(&[("one", "a")]));
+        manager.wait_until_settled().await;
+        let former = manager.server("one").unwrap();
+        let broken = || {
+            let mut scope = config::ToolScope::default();
+            scope
+                .add_configured(&json!({"one": {"command": ["/nonexistent/server"],
+                    "startup_timeout_ms": 500}}))
+                .unwrap();
+            scope
+        };
+        let (first, second) = tokio::join!(manager.stage(broken()), manager.stage(broken()));
+        for staged in [first, second] {
+            let refused = manager.install(staged);
+            assert_eq!(refused.len(), 1, "{refused:?}");
+            assert!(refused[0].kept_former && !refused[0].why.is_empty());
+        }
+        assert!(Arc::ptr_eq(&former, &manager.server("one").unwrap()));
+        assert!(manager.inventory().iter().any(|t| t.server_id() == "one"));
+        manager.shutdown().await;
     }
 
     fn html_item(text: &str) -> serde_json::Value {

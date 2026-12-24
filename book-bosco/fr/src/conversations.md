@@ -8,7 +8,7 @@
 
 ## À qui parler
 
-Une nouvelle installation n’a que le Coordinateur. Les trois autres s’ajoutent dans « Personas », sous « Ajouter un persona fourni », et sont servis au prochain démarrage de Bosco.
+Une nouvelle installation n’a que le Coordinateur. Les trois autres s’ajoutent dans « Personas », sous « Ajouter un persona fourni » et sont disponibles aussitôt.
 
 | Persona | Pour quoi |
 |---|---|

@@ -192,7 +192,7 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
           <li>{plural(view.conversations, "conversation")}</li>
           <li>{view.facts > 1 ? `${view.facts} faits retenus` : `${view.facts} fait retenu`}, y compris ceux que vous aviez retirés avant la version 0.13, que Bosco gardait encore</li>
           <li className="[overflow-wrap:anywhere]">{view.folder
-            ? <>son dossier <code className="font-mono text-meta">{view.folder.path}</code> : {plural(view.folder.files, "fichier")}, {sizeOf(view.folder.bytes)}{view.folder.links > 0 && ` ; ${plural(view.folder.links, "lien")}, sans toucher à ce ${view.folder.links > 1 ? "qu’ils désignent" : "qu’il désigne"}`}. Les fichiers qu’il y ajoute d’ici au redémarrage seront effacés aussi</>
+            ? <>son dossier <code className="font-mono text-meta">{view.folder.path}</code> : {plural(view.folder.files, "fichier")}, {sizeOf(view.folder.bytes)}{view.folder.links > 0 && ` ; ${plural(view.folder.links, "lien")}, sans toucher à ce ${view.folder.links > 1 ? "qu’ils désignent" : "qu’il désigne"}`}</>
             : "aucun dossier"}</li>
           <li>sa définition, le modèle que l’administration lui attribue, ses règles « toujours » et ses droits d’appeler des workflows</li>
         </ul>
@@ -206,7 +206,7 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
           <li>les sauvegardes déjà faites, qui contiennent encore ses données, et les journaux techniques de Bosco</li>
         </ul>
       </div>
-      <p className="m-0">Le persona disparaît aussitôt. Ses données sont effacées au prochain démarrage de Bosco : sa base de conversations reste ouverte jusque-là.{view.builtin && " C’est un persona fourni : vous pourrez le rétablir avec sa définition d’origine, sans ses données."}</p>
+      <p className="m-0">Le persona disparaît aussitôt, et ses données sont effacées.{view.builtin && " C’est un persona fourni : vous pourrez le rétablir avec sa définition d’origine, sans ses données."}</p>
       <Field className="max-w-md">
         <FieldLabel htmlFor={field}>Tapez {persona} pour confirmer</FieldLabel>
         <Input id={field} className="font-mono" autoComplete="off" autoCapitalize="none" spellCheck={false} value={typed} aria-describedby={hint} onChange={(ev) => onTyped(ev.currentTarget.value)} />
@@ -218,10 +218,10 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
 }
 
 function changeText(c: PersonaChange) {
-  if (c.state === "created") return c.builtin ? "est ajouté avec sa définition d’origine : il sera servi au prochain démarrage de Bosco." : "est créé : il sera servi au prochain démarrage de Bosco."
-  if (c.state === "pending_restart") return "est supprimé : ses conversations, sa mémoire et ses fichiers seront effacés au prochain démarrage de Bosco."
+  if (c.state === "created") return "a un fichier de définition écrit hors de cette page : il sera servi au prochain démarrage de Bosco."
+  if (c.state === "erasing") return "est supprimé : ses données sont en cours d’effacement."
   if (c.state === "failed") return `est supprimé, mais sa suppression n’est pas terminée (${c.error ?? "raison inconnue"}). Le prochain démarrage réessaie.`
-  if (c.state === "unmatched") return `est marqué comme supprimé, mais cette suppression n’a pas été confirmée dans cette installation : la marque vient d’une sauvegarde restaurée, ou d’un fichier écrit à la main${c.error ? ` (${c.error})` : ""}. Rien n’est effacé, et ce persona n’est pas servi. Gardez-le, ou gardez-le puis supprimez-le de nouveau après le redémarrage.`
+  if (c.state === "unmatched") return `est marqué comme supprimé, mais cette suppression n’a pas été confirmée dans cette installation : la marque vient d’une sauvegarde restaurée, ou d’un fichier écrit à la main${c.error ? ` (${c.error})` : ""}. Rien n’est effacé, et ce persona n’est pas servi. Gardez-le, ou gardez-le puis supprimez-le de nouveau.`
   if (c.state === "kept") return "est supprimé."
   return "est un persona fourni que vous avez supprimé."
 }
@@ -248,7 +248,7 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
     setNote(null)
     try {
       await dismissDeletion(c.persona)
-      if (c.state === "unmatched") setNote(`${nameOf(c.persona)} est gardé : il sera servi au prochain démarrage de Bosco. Les tâches qu’une suppression vous avait déjà rendues restent à vous.`)
+      if (c.state === "unmatched") setNote(`${nameOf(c.persona)} est gardé. Les tâches qu’une suppression vous avait déjà rendues restent à vous.`)
       onChanged()
     } catch (e) {
       if (signedOut(e)) { onUnauthorized(); return }

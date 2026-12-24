@@ -6,26 +6,55 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
 ### Added
 
+- Bosco: what you change in the page is in effect without a restart, in the conversations already
+  open too, from their next message: an MCP server added, changed, switched off or removed, a secret
+  it names, a persona's rights, folder, role and model, a persona created, brought back or deleted,
+  Réglages, « Conversations » and the Telegram channel. A
+  turn under way ends with what it had; a permission you remove is refused at once. The conversation
+  says in one line which tools changed. A server that does not answer keeps its former connection.
+- Deleting a secret something still names, or changing from the Telegram screen a token something
+  else names, asks first, saying what, or what could not be read to know it. A server whose secret is missing
+  is out of service alone, with its reason, and no longer keeps Bosco from starting. A refused new
+  secret or Telegram token leaves the former connection running and says so.
+- The model and the conversation are told each change of tools once, changed inputs included. The
+  page names tools and « Toujours autoriser » in French.
+- Bosco: « Redémarrer Bosco » for what still needs it (public address, trusted proxies): it says which turns are under way, waits or restarts anyway, and the page comes back.
+- Bosco: reading its own personas, models, MCP servers and missions no longer asks for a
+  permission. A written `deny` still refuses it.
+- Bosco: a persona's step in a workflow can use the MCP tools you granted it, listed one by one (a web
+  search, your memory), for up to 40 turns and 30 minutes.
+- Bosco: a persona's workflow step that lists `fetch` reads any public web page once you approve its card,
+  without a rule for each site.
+- Bosco: a long workflow step no longer delays your other workflows, and a restart resumes interrupted
+  runs at once.
+- Bosco: « Lancer maintenant » starts a scheduled workflow before its hour, from its page or by asking the
+  Coordinator.
+- Bosco: a persona's research is no longer lost when words come before its answer or a field is missing: it is
+  read or asked again, and the run says what did not fit.
+- Bosco: the Coordinator can prepare a persona draft out of the box.
+- Bosco: a workflow can read and write in one of your extensions, by the actions the extension opens to
+  workflows, so that a persona can research on a schedule and an application keep and show the result. The
+  two cards say who reads and writes what; when a new version no longer fits, the workflow says so and does
+  not run blindly.
 - Bosco: an extension may send a request of its own from a button, to an address its card names
   (`[reach] act`). The same question shows the method, the whole address, the content and which secret
   goes; one request per press, never sent again, no redirection followed.
-
 - Bosco: an extension can write to you when one of its rendez-vous runs, on Aujourd’hui and on Telegram. The
   approval card says so. Quiet hours and the hourly limit apply, at most 2 an hour per extension, and you can
   silence one from its page or from the message.
 - Bosco: a button of an extension that acts outside now shows exactly what it is about to send and waits for
   « Envoyer ». « Ne plus demander », off by default, lets that button send without asking until the extension
   or the tool changes; Administration › Droits lists these and takes them back.
-
 - Bosco: a workflow can show a list it found (20 items at most) and let you take one of them, or « Aucun », in the
   page or on Telegram. The workflow goes on with the item as you saw it. An empty list asks nothing.
 - Bosco: ask the Coordinator to change a setting (quiet hours, notifications, automatic tasks, morning
   digest, time zone, conversations, retention, backups, memory). It prepares a sheet that shows before
   and after; nothing changes until you press « Enregistrer ». On a home installed earlier, tick
   « Réglages de Bosco » in the Coordinator's permissions.
-
 - Bosco: the data an extension left aside is listed in Administration, « Données de côté », to download, erase, or
   bring back by a card that says what it replaces; the present data is then set aside. The Coordinator can list it
   and prepare that card.
@@ -35,15 +64,13 @@ requests land in `develop`.
 - Bosco: an extension's button that acts outside could act twice when Bosco stopped in the middle of a press.
   One press now sends at most one request, written down before it leaves; an unknown outcome is said as such
   and never sent again.
-
 - Bosco: a removed extension can be installed again from a version Bosco still holds.
-### Fixed
-
 - Bosco: in a new installation, the description and role of the four built-in personas are in French.
   Definitions already saved are not changed.
 - Bosco: a Nix build says its real version with `bosco --version` and on the Updates page, which says that
   NixOS updates it. It still never updates itself.
 - Bosco: a kept answer recomputed from Bosco's own reads names their fields in French.
+
 ## [0.13.1] - 2026-12-24
 
 ### Fixed

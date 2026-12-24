@@ -143,7 +143,7 @@ describe("Ce que Bosco sait de vous", () => {
     expect(screen.getByText(/Rien pour l’instant/)).toBeTruthy()
     fireEvent.click(screen.getByRole("switch", { name: "Apprendre de mes conversations" }))
     await waitFor(() => expect(screen.getByRole("switch", { name: "Apprendre de mes conversations" }).getAttribute("aria-checked")).toBe("false"))
-    fireEvent.click(screen.getByRole("switch", { name: "S’en servir dans les nouvelles conversations" }))
+    fireEvent.click(screen.getByRole("switch", { name: "S’en servir dans les conversations" }))
     await waitFor(() => expect(writes()).toHaveLength(2))
     expect(writes()).toEqual([
       ["PUT", "/api/v1/admin/memory", { revision: "r1", learn: false, read: true }],

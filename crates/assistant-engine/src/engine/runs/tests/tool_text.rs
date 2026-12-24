@@ -595,3 +595,68 @@ async fn a_task_made_from_a_tools_answer_is_outside_text() {
         ]
     );
 }
+
+/// A host whose extension opens `add`, and replaces it once a first call was answered.
+#[derive(Default)]
+struct Replaced(std::sync::atomic::AtomicUsize);
+
+impl crate::ports::actuator::Actuator for Replaced {
+    type Request = ToolRequest;
+    type Response = ToolAnswer;
+    type Error = ToolFailure;
+
+    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
+        EffectClass::Idempotent
+    }
+
+    fn perform(&self, _: Permit, _: ToolRequest) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {
+            EffectOutcome::Succeeded(ToolAnswer {
+                structured: Some(json!({"count": 1})),
+                is_error: false,
+            })
+        })
+    }
+}
+
+impl PersonaTools for Replaced {
+    fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
+        Some(ToolDescription {
+            input_schema: Some(json!({"type": "object", "workflow": "write", "properties": {}})),
+        })
+    }
+
+    fn unfit(&self, _: &Value) -> Option<String> {
+        (self.0.load(std::sync::atomic::Ordering::SeqCst) > 0)
+            .then(|| "L’extension a changé.".to_owned())
+    }
+}
+
+// Given a run of two steps on an extension, replaced between them
+// When the second is reached
+// Then it is not called, the run says why, and the workflow stays in service
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_is_not_called_once_its_extension_no_longer_fits() {
+    let (_dir, _clock, engine) = fresh();
+    let tools = Arc::new(Replaced::default());
+    engine.set_tools(tools.clone());
+    engine.install_owner_note().await.unwrap();
+    let step = |id: &str| {
+        json!({"id": id, "tool": {"server": "extension:veille", "name": "add", "access": "write",
+            "arguments": {}, "result": {"count": {"type": "integer"}}}})
+    };
+    let mut definition = page_workflow("e", step("un"));
+    definition["steps"] = json!([step("un"), step("deux"), {"id": "fin", "output": {"body": "'ok'", "cut": "False"}}]);
+    propose(&engine, &definition, true).await;
+    let (state, _, _) = run(&engine, "e", "r1").await;
+    assert_eq!(state, "failed");
+    assert_eq!(tools.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let [item] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    assert_eq!(item.failure_cause.as_deref(), Some("L’extension a changé."));
+    let workflow = engine.workflow("e").unwrap().unwrap();
+    assert_eq!(
+        (workflow.item.state.as_str(), workflow.item.failure_streak),
+        ("enabled", 0)
+    );
+}

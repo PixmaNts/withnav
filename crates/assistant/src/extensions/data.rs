@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use assistant_core::extension::steps;
+use assistant_engine::ports::tools::declared_result;
 use rusqlite::config::DbConfig;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
@@ -31,6 +32,8 @@ const CALLS: i64 = 2_000;
 /// older than that is dropped and counted on the page.
 pub(super) const COLLECTION: usize = 32 << 10;
 pub(super) const WAITING: i64 = 14;
+/// The most a workflow's step keeps of an answer, as the engine bounds it.
+const STEP_ANSWER: usize = 64 << 10;
 
 /// All the steps of a schema on one file.
 const SCHEMA: Duration = Duration::from_secs(20);
@@ -364,6 +367,14 @@ impl Data {
             assistant_core::extension::message(result)
                 .map_err(|why| format!("nothing was kept: {why}"))?;
         }
+        if let Some(Then::Step { declared, .. }) = &writes.then
+            && declared_result(result, declared, STEP_ANSWER).is_none()
+        {
+            return Err(format!(
+                "nothing was kept: the answer does not hold what the step declares, in {} KiB at most",
+                STEP_ANSWER >> 10
+            ));
+        }
         self.guarded(None)
             .and_then(|()| {
                 if let Some(then) = &writes.then {
@@ -373,10 +384,21 @@ impl Data {
                     "INSERT INTO _bosco_call(id, what, result, at) VALUES (?1, ?2, ?3, ?4)",
                     (&writes.id, &writes.what, result.to_string(), now),
                 )?;
+                // A workflow's receipt is what keeps its step from writing twice: it leaves only
+                // once the engine has settled the call, however many writes came after it.
                 self.db.execute(
-                    "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1",
+                    "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1
+                       AND id NOT LIKE 'workflow:%'",
                     [CALLS],
                 )?;
+                if let Some(Then::Step { unsettled, .. }) = &writes.then {
+                    self.db.execute(
+                        "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1
+                           AND id LIKE 'workflow:%' AND substr(id, 10) NOT IN
+                             (SELECT value FROM json_each(?2))",
+                        (CALLS, serde_json::json!(unsettled).to_string()),
+                    )?;
+                }
                 self.db.execute_batch("COMMIT")
             })
             .map_err(|error| kept(&error))?;
@@ -387,6 +409,7 @@ impl Data {
     /// The bookkeeping of a step of a rendez-vous, inside its transaction.
     fn settle(&self, then: &Then, result: &Value, now: &str) -> rusqlite::Result<()> {
         match then {
+            Then::Step { .. } => {}
             #[cfg(test)]
             Then::Die => return Err(rusqlite::Error::InvalidQuery),
             Then::Collect {
@@ -782,6 +805,14 @@ impl Data {
              COMMIT;",
         );
         db.execute_batch(&all).map_err(words)
+    }
+
+    /// Moves each time a workflow wrote here; 0 when none did.
+    pub(super) fn written_by_workflows(&self) -> i64 {
+        let last = "SELECT coalesce(max(n), 0) FROM _bosco_call WHERE id LIKE 'workflow:%'";
+        self.db
+            .query_row(last, [], |row| row.get(0))
+            .unwrap_or_default()
     }
 
     /// How many calls ever wrote here: what is shown is out of date once it moves.

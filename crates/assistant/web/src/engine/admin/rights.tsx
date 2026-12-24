@@ -5,6 +5,7 @@ import { EngineError } from "../api"
 import { FoldSummary, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { getRights, withdrawRule, withdrawWaiver, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
 import { toolWords } from "../workflow-tool-text"
+import { agentToolWords } from "../api"
 import { dateLabel, describe } from "./shared"
 
 const ORIGIN: Record<string, string> = {
@@ -245,7 +246,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
               <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
                 {rights.agent_tools.map((item) => (
                   <li key={`${item.workflow}-${item.version}-${item.step}`} className="px-4 py-2.5 [overflow-wrap:anywhere]">
-                    <p className="m-0 font-medium"><a className="text-info" href={`#workflows/${encodeURIComponent(item.workflow)}`}>{item.workflow}</a>, étape {item.step} : {item.tools.join(", ")}</p>
+                    <p className="m-0 font-medium"><a className="text-info" href={`#workflows/${encodeURIComponent(item.workflow)}`}>{item.workflow}</a>, étape {item.step} : {item.tools.map(agentToolWords).join(", ")}</p>
                     <p className="m-0 text-meta text-muted-foreground">
                       {item.approved_at === undefined ? "Accordé" : `Accordé le ${when(item.approved_at)}`} avec la version {item.version}
                       {item.active ? " (active)" : " (ancienne, encore utilisée par une exécution)"}.{item.persona ? ` Persona : ${item.persona}.` : ""}{item.state === "enabled" ? "" : " Workflow inactif."}

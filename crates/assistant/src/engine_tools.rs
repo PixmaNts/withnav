@@ -31,6 +31,7 @@ use std::time::SystemTime;
 use assistant_api::web::{
     CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, RunQuery, TaskQuery, WorkflowQuery,
 };
+use assistant_engine::HandStart;
 use assistant_engine::{
     CancelTimer, Engine, EngineError, NewTask, NewTimer, Proposal, TestCasesOutcome, TimerCreator,
 };
@@ -58,6 +59,7 @@ pub const SOURCE_PROPOSE: &str = "source_propose";
 pub const TIMERS_READ: &str = "timers_read";
 pub const TIMER_CREATE: &str = "timer_create";
 pub const TIMER_CANCEL: &str = "timer_cancel";
+pub const WORKFLOW_START: &str = "workflow_start";
 
 /// The reads, offered to every session of a persona holding them.
 pub const READS: [&str; 5] = [
@@ -70,18 +72,30 @@ pub const READS: [&str; 5] = [
 /// The tools offered to the owner's conversations only: the writes, and `workflow_test`, which
 /// changes nothing live (it runs in a private copy) but is held back with them because it
 /// reads a pending proposal card and spends a simulation slot that belongs to the owner's page.
-pub const WRITES: [&str; 6] = [
+pub const WRITES: [&str; 7] = [
     TASK_CREATE,
     WORKFLOW_PROPOSE,
     WORKFLOW_TEST,
     SOURCE_PROPOSE,
     TIMER_CREATE,
     TIMER_CANCEL,
+    WORKFLOW_START,
 ];
 /// The task board's tools.
 pub const BOARD: [&str; 2] = [TASKS_READ, TASK_CREATE];
 /// The reminders' tools: passive timers a persona sets for the owner.
 pub const REMINDERS: [&str; 3] = [TIMERS_READ, TIMER_CREATE, TIMER_CANCEL];
+
+/// Why a start by hand was refused, in the owner's words.
+fn not_started(code: &str) -> &'static str {
+    match code {
+        "not_scheduled" => "il n'a pas d'horaire",
+        "paused" => "il est en pause",
+        "persona_paused" => "son persona est en pause",
+        "runs_per_day_reached" => "son plafond d'exécutions par jour est atteint",
+        _ => "il n'est pas en service",
+    }
+}
 
 /// Whether a persona other than the Coordinator may be granted engine tool `name`: the task
 /// board's and the reminders' tools.
@@ -109,10 +123,11 @@ enum Kind {
     TimersRead,
     TimerCreate,
     TimerCancel,
+    WorkflowStart,
 }
 
 impl Kind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::TasksRead,
         Self::WorkflowsRead,
         Self::RunsRead,
@@ -124,6 +139,7 @@ impl Kind {
         Self::SourcePropose,
         Self::TimerCreate,
         Self::TimerCancel,
+        Self::WorkflowStart,
     ];
 
     fn name(self) -> &'static str {
@@ -139,6 +155,7 @@ impl Kind {
             Self::TimersRead => TIMERS_READ,
             Self::TimerCreate => TIMER_CREATE,
             Self::TimerCancel => TIMER_CANCEL,
+            Self::WorkflowStart => WORKFLOW_START,
         }
     }
 
@@ -293,6 +310,15 @@ impl Kind {
                     "additionalProperties": false
                 }),
             ),
+            Self::WorkflowStart => (
+                "Start one approved scheduled workflow now, before its hour, as its schedule would: same version, same limits, the next occurrence unchanged. Use it only when the owner asks for it (« lance la veille maintenant »): never do the work of the workflow yourself instead. The result is the run; `already` says an earlier request stands for this one.",
+                json!({
+                    "type": "object",
+                    "properties": {"workflow": {"type": "string", "description": "the workflow's id (workflows_read lists them)"}},
+                    "required": ["workflow"],
+                    "additionalProperties": false
+                }),
+            ),
         };
         let description = if matches!(
             self,
@@ -302,6 +328,7 @@ impl Kind {
                 | Self::SourcePropose
                 | Self::TimerCreate
                 | Self::TimerCancel
+                | Self::WorkflowStart
         ) {
             description.to_owned()
         } else {
@@ -408,6 +435,7 @@ impl EngineTool {
             Kind::TimersRead => self.read_timers(args),
             Kind::TimerCreate => self.set_timer(args).await,
             Kind::TimerCancel => self.cancel_timer(args).await,
+            Kind::WorkflowStart => self.start(args).await,
         };
         match result {
             Ok(body) => {
@@ -589,6 +617,22 @@ impl EngineTool {
             "cases": cases, "cases_omitted": report.cases.len() - cases.len(),
             "note": "canned results check the wiring, not the quality of model or tool answers",
         }))
+    }
+
+    async fn start(&self, args: Value) -> Result<Value, Refusal> {
+        let workflow = args["workflow"]
+            .as_str()
+            .ok_or_else(|| Refusal::invalid(format!("{WORKFLOW_START}: give `workflow`")))?;
+        let refused = |code: &'static str, message: String| Refusal { code, message };
+        match self.engine.start_by_hand(workflow).await.map_err(failure)? {
+            HandStart::Started(run) => Ok(json!({"started": true, "run_id": run})),
+            HandStart::Already(run) => Ok(json!({"already": true, "run_id": run})),
+            HandStart::Missing => Err(refused("not_found", format!("no workflow {workflow}"))),
+            HandStart::Refused(code) => Err(refused(
+                code,
+                format!("« {workflow} » n'a pas été lancé : {}", not_started(code)),
+            )),
+        }
     }
 
     async fn propose(&self, args: Value, source: bool) -> Result<Value, Refusal> {
@@ -1133,7 +1177,7 @@ pub struct EngineHooks {
     /// The persona whose service this is: the creator of the tasks its sessions create.
     persona: Persona,
     /// The persona's workspace, where the owner's conversations run.
-    owner_workspace: PathBuf,
+    owner_workspace: crate::persona_host::LiveRoot,
     /// The persona's definition's `access` now: read-only removes the engine's writes too, as it
     /// removes the harness's own write tools.
     access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
@@ -1160,7 +1204,7 @@ impl EngineHooks {
         Self::for_persona(
             engine,
             Persona::Coordinator,
-            owner_workspace,
+            std::sync::Arc::new(std::sync::RwLock::new(owner_workspace.to_path_buf())),
             std::sync::Arc::new(move || access),
             presence,
         )
@@ -1170,14 +1214,14 @@ impl EngineHooks {
     pub fn for_persona(
         engine: Engine,
         persona: Persona,
-        owner_workspace: &Path,
+        owner_workspace: crate::persona_host::LiveRoot,
         access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
         presence: Presence,
     ) -> Self {
         Self {
             engine,
             persona,
-            owner_workspace: same_place(owner_workspace),
+            owner_workspace,
             access,
             presence,
         }
@@ -1191,7 +1235,8 @@ impl EngineHooks {
         let owner = self.presence == Presence::Owner
             && (self.access)() == AgentAccess::Full
             && !session.editor
-            && same_place(&session.workspace) == self.owner_workspace;
+            && same_place(&session.workspace)
+                == same_place(&crate::persona_host::folder_of(&self.owner_workspace));
         let coordinator = self.persona.is_coordinator();
         READS
             .into_iter()

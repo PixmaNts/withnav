@@ -66,7 +66,7 @@ export function MemoryPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const { usage } = memory
   return (
     <Page className="max-w-3xl">
-      <H1 sub="Ce que vous lui avez écrit, et ce qu’il a compris de vos conversations terminées. Ses nouvelles conversations s’en servent pour mieux vous répondre."
+      <H1 sub="Ce que vous lui avez écrit, et ce qu’il a compris de vos conversations terminées. Ses conversations s’en servent pour mieux vous répondre."
         more={<>
           <p>Quand une conversation est finie, ou au repos depuis {plural(memory.settings.rest_minutes, "minute")}, un modèle relit ce que vous y avez écrit et en garde trois choses au plus, souvent aucune : une préférence ou un fait durable. Si vous reprenez la conversation, il relit vos nouveaux messages.</p>
           <p>Bosco vérifie que les mots cités sont dans vos messages, et refuse ce qui ressemble à un mot de passe, à une clé, ou à un long numéro de carte ou de compte. Un numéro de compte court lui échappe si le message ne l’appelle pas « numéro de compte ».</p>
@@ -81,7 +81,7 @@ export function MemoryPage({ onUnauthorized }: { onUnauthorized: () => void }) {
         <Toggle on={memory.settings.learn} label="Apprendre de mes conversations" onChange={(learn) => void flip({ learn, read: memory.settings.read })}>
           {memory.settings.learn ? "Bosco relit chaque conversation quand elle est terminée, et vos nouveaux messages si vous la reprenez." : "Bosco ne relit rien. Ce que vous dites maintenant ne sera jamais relu, même si vous rallumez."}
         </Toggle>
-        <Toggle on={memory.settings.read} label="S’en servir dans les nouvelles conversations" onChange={(on) => void flip({ learn: memory.settings.learn, read: on })}>
+        <Toggle on={memory.settings.read} label="S’en servir dans les conversations" onChange={(on) => void flip({ learn: memory.settings.learn, read: on })}>
           {memory.settings.read ? <>Vos propres entrées d’abord, puis les plus récentes, 50 au plus.{deaf.length > 0 && <> {deaf.map((p) => nameOf(p.id)).join(", ")} ne la {deaf.length > 1 ? "lisent" : "lit"} pas : sa mémoire est désactivée dans <a href={`#personas/${encodeURIComponent(deaf[0].id)}`} className="text-info no-underline hover:underline">Personas</a>.</>}</>
             : "Tout reste ici, et aucune conversation ne le lit."}
         </Toggle>

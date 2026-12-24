@@ -1,33 +1,97 @@
-import { useSyncExternalStore } from "react"
-import type { UpdateView } from "./admin-api"
+import { useEffect, useState } from "react"
+import { Button } from "@/components/ui/button"
 
 /** The one sentence for a change that waits for a restart. */
 export const RESTART = "Redémarrez Bosco pour appliquer ce changement."
 
-type Channel = UpdateView["channel"]
-let channel: Channel | null = null
-const listeners = new Set<() => void>()
-const subscribe = (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } }
+type Turn = { persona: string; name: string | null; state: "working" | "waiting_for_you" }
+type State = { instance: string; available: boolean; why?: string; detail?: string; waiting: boolean; turns: Turn[] }
 
-/** Takes what the update read says about how the host runs: it is the one place that knows. */
-export function setHostChannel(next: Channel) {
-  channel = next
-  for (const cb of listeners) cb()
+async function call(method: "GET" | "POST" | "DELETE", body?: object): Promise<State> {
+  const response = await fetch("/api/v1/admin/restart", {
+    method, credentials: "same-origin",
+    headers: { accept: "application/json", "x-assistant-request": "1", ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  if (!response.ok) throw new Error(String(response.status))
+  return (await response.json()) as State
 }
+
+function unavailable(state: State): string {
+  switch (state.why) {
+    case "platform":
+      return "Sur ce système, Bosco ne peut pas se relancer lui-même. Arrêtez-le, puis relancez-le."
+    case "program_missing":
+      return "Le programme de Bosco n’est plus à sa place : réinstallez-le avant de le relancer."
+    case "next_start":
+      return `Bosco ne redémarrerait pas avec ces réglages : ${state.detail ?? "raison inconnue"}. Corrigez-les d’abord.`
+    default:
+      return "Ce Bosco ne peut pas se relancer lui-même. Arrêtez-le, puis relancez-le."
+  }
+}
+
+const turnLine = (t: Turn) => `${t.name ?? t.persona} ${t.state === "working" ? "travaille." : "attend votre réponse ; sa demande sera abandonnée."}`
+
+type Step = { at: "idle" } | { at: "asking"; state: State } | { at: "going"; from: string; waiting: boolean } | { at: "refused"; text: string }
 
 /**
- * How to restart. An enabled update channel, or one asking for the service to be reinstalled, means the assistant runs
- * under its systemd user service; `not_under_service` means it was started by hand; anything else says neither.
+ * « Redémarrer Bosco »: it says which turns are under way and offers to wait or to restart anyway, then reads the host
+ * until another process answers and reloads the page.
  */
-function how(host: Channel | null) {
-  if (host?.state === "enabled" || host?.reason === "service_outdated") return "Sur la machine de Bosco, lancez : systemctl --user restart bosco."
-  if (host?.reason === "not_under_service") return "Vous l’avez lancé à la main : arrêtez-le, puis relancez-le."
-  return "Sur la machine de Bosco, relancez son service à la main."
+export function RestartButton({ reload = () => window.location.reload() }: { reload?: () => void }) {
+  const [step, setStep] = useState<Step>({ at: "idle" })
+  const failed = () => setStep({ at: "refused", text: "Bosco n’a pas répondu. Vérifiez qu’il tourne, puis recommencez." })
+
+  const go = (state: State, when: "now" | "idle") =>
+    call("POST", { when }).then(
+      (answer) => (answer.available ? setStep({ at: "going", from: state.instance, waiting: when === "idle" }) : setStep({ at: "refused", text: unavailable(answer) })),
+      failed,
+    )
+
+  const ask = () =>
+    call("GET").then((state) => {
+      if (!state.available) setStep({ at: "refused", text: unavailable(state) })
+      else if (state.turns.length > 0) setStep({ at: "asking", state })
+      else void go(state, "now")
+    }, failed)
+
+  const from = step.at === "going" ? step.from : null
+  useEffect(() => {
+    if (from === null) return
+    // A read that fails is Bosco between its two processes.
+    const timer = window.setInterval(() => { void call("GET").then((s) => { if (s.instance !== from) reload() }, () => {}) }, 1000)
+    return () => window.clearInterval(timer)
+  }, [from])
+
+  if (step.at === "asking") {
+    return (
+      <span className="flex flex-col items-start gap-2">
+        {step.state.turns.map((t) => <span key={`${t.persona}:${t.state}`}>{turnLine(t)}</span>)}
+        <span className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => void go(step.state, "idle")}>Attendre la fin</Button>
+          <Button size="sm" variant="outline" onClick={() => void go(step.state, "now")}>Redémarrer quand même</Button>
+          <Button size="sm" variant="ghost" onClick={() => setStep({ at: "idle" })}>Annuler</Button>
+        </span>
+      </span>
+    )
+  }
+  if (step.at === "going") {
+    return (
+      <span className="flex flex-col items-start gap-2" role="status">
+        <span>{step.waiting ? "Bosco redémarrera à la fin du travail en cours, puis cette page se rechargera." : "Bosco redémarre, puis cette page se rechargera."}</span>
+        {step.waiting && <Button size="sm" variant="outline" onClick={() => void call("DELETE").then(() => setStep({ at: "idle" }), failed)}>Ne plus redémarrer</Button>}
+      </span>
+    )
+  }
+  return (
+    <span className="flex flex-col items-start gap-2">
+      {step.at === "refused" && <span role="alert">{step.text}</span>}
+      <Button size="sm" variant="outline" onClick={() => void ask()}>Redémarrer Bosco</Button>
+    </span>
+  )
 }
 
-export const useRestartHow = () => how(useSyncExternalStore(subscribe, () => channel, () => null))
-
-/** The sentence and how to do it. */
-export function RestartNote() {
-  return <>{RESTART} {useRestartHow()}</>
+/** The sentence and the button that does it. */
+export function RestartNote({ reload }: { reload?: () => void }) {
+  return <span className="flex flex-col items-start gap-2"><span>{RESTART}</span><RestartButton reload={reload} /></span>
 }

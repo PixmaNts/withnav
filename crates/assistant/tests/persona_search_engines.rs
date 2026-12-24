@@ -120,7 +120,7 @@ async fn pass(engine_name: &str) {
         json!({"pattern": "default_agent", "path": base}),
         json!({"pattern": "default_agent", "path": dirs.config_dir}),
     ] {
-        let result = last(turn(service, id, &format!("call grep {args}")).await);
+        let result = last(turn(&service, id, &format!("call grep {args}")).await);
         assert!(
             result.to_string().contains(HOST_POLICY),
             "{engine_name} {args}: {result}"
@@ -129,7 +129,7 @@ async fn pass(engine_name: &str) {
     // The root itself is searched, its link into the configuration is not followed.
     let result = last(
         turn(
-            service,
+            &service,
             id,
             r#"call grep {"pattern": "rent|default_agent"}"#,
         )

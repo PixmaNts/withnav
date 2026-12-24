@@ -23,6 +23,8 @@ pub struct McpTool {
     pub(super) ui_url: Option<String>,
     pub(super) kind: Kind,
     pub(crate) declared: Declared,
+    /// Keeps the server connected while the tool is held; set where tools are handed out.
+    pub(super) lease: Option<tokio::sync::mpsc::Sender<()>>,
 }
 
 /// What the server says of a tool beyond what the model is given: nothing here is sent to it, and
@@ -924,6 +926,7 @@ impl McpTool {
             ui_url,
             kind: Kind::Call,
             declared,
+            lease: None,
         })
     }
 
@@ -946,7 +949,13 @@ impl McpTool {
             ui_url: None,
             kind,
             declared: Declared::default(),
+            lease: None,
         }
+    }
+
+    /// Whether its server was replaced or removed since it was handed out.
+    pub(super) fn retired(&self) -> bool {
+        self.server.lease().is_none()
     }
 
     pub(super) fn server(&self) -> &Arc<Server> {
@@ -955,6 +964,9 @@ impl McpTool {
 
     /// The live connection, or `None` when the server is not ready.
     pub(super) fn connection(&self) -> Option<(rmcp::Peer<rmcp::RoleClient>, CancellationToken)> {
+        if self.server.withdrawn() {
+            return None;
+        }
         self.server
             .ready
             .lock()
@@ -1851,23 +1863,14 @@ mod tests {
         });
         let config: crate::mcp::config::ServerConfig = serde_json::from_value(declaration).unwrap();
         let (changed, _) = tokio::sync::watch::channel(0u64);
-        let server = Arc::new(crate::mcp::Server {
-            id: "fake".into(),
+        let server = Arc::new(crate::mcp::Server::new(
+            "fake".into(),
             config,
-            tool_allowlist: None,
-            ready: std::sync::Mutex::new(None),
-            status: std::sync::Mutex::new(crate::mcp::ServerStatus {
-                server_id: "fake".into(),
-                state: "starting",
-                tool_count: 0,
-                skipped_tools: vec![],
-                error: None,
-                stderr_tail: String::new(),
-            }),
-            stderr: std::sync::Mutex::new(Default::default()),
-            secrets: std::sync::Mutex::new(vec![]),
+            None,
             changed,
-        });
+            CancellationToken::new(),
+        ));
+        server.status.lock().unwrap().state = "starting";
         let cancel = CancellationToken::new();
         let (task_server, task_cancel) = (server.clone(), cancel.clone());
         tokio::spawn(async move {
@@ -2297,23 +2300,14 @@ mod tests {
         });
         let config: crate::mcp::config::ServerConfig = serde_json::from_value(declaration).unwrap();
         let (changed, _) = tokio::sync::watch::channel(0u64);
-        let server = Arc::new(crate::mcp::Server {
-            id: "fake".into(),
+        let server = Arc::new(crate::mcp::Server::new(
+            "fake".into(),
             config,
-            tool_allowlist: None,
-            ready: std::sync::Mutex::new(None),
-            status: std::sync::Mutex::new(crate::mcp::ServerStatus {
-                server_id: "fake".into(),
-                state: "starting",
-                tool_count: 0,
-                skipped_tools: vec![],
-                error: None,
-                stderr_tail: String::new(),
-            }),
-            stderr: std::sync::Mutex::new(Default::default()),
-            secrets: std::sync::Mutex::new(vec![]),
+            None,
             changed,
-        });
+            CancellationToken::new(),
+        ));
+        server.status.lock().unwrap().state = "starting";
         let cancel = CancellationToken::new();
         let (task_server, task_cancel) = (server.clone(), cancel.clone());
         tokio::spawn(async move {

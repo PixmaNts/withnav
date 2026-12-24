@@ -265,7 +265,11 @@ def page():
 - **The same thing never counts twice**, whether a file is given twice, overlaps the one before, or a transfer goes from one of his accounts to another. But two equal lines on one day may both be real: count how many the file holds, and keep the larger of what you have and what it brings. What you cannot tell apart is shown, not decided in silence.
 - **A digest reads the pages behind the links** (`fetch(url, form="markdown")`, or yourself with extension_look) and says what they say, with the link as a source; a list of titles is not a digest.
 
-Nothing watches a source as it changes, no workflow and no other persona can use an extension, and no view or tool calls a model: only a rendez-vous does.
+Nothing watches a source as it changes, no other persona uses an extension in conversation, and no view or tool calls a model: only a rendez-vous does.
+
+## Tools a workflow may call
+
+`workflow = "read"` or `"write"` under a `[tools.name]` lets a step of a workflow he approves call it (skill `workflow-authoring`, « Something recurrent that needs judgement »): a persona thinks, the workflow runs it at an hour, you keep and show. Such a function, and every function it uses, only calls `sql` and `now`: one that could reach `fetch`, `tool` or `send` is refused. It takes no `file`, returns a dictionary (at most 64 KiB), and its inputs are one value each. Write it to be called again with the same item (`INSERT OR IGNORE` on what identifies it), to delete what is older than you keep, and give the page a view per day. Changing its inputs or removing it stops the workflows that use it until they are revised: the card names them.
 
 ## What runs by itself: a rendez-vous
 

@@ -49,6 +49,7 @@ mod persona_definition;
 mod persona_lifecycle;
 mod persona_memory;
 mod problem;
+mod restart;
 mod retire;
 mod rights;
 mod rollback;
@@ -142,6 +143,7 @@ const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
 const WORKFLOW_RETIRE: &str = "/api/v1/workflows/{id}/retire";
 const WORKFLOW_RESTORE: &str = "/api/v1/workflows/{id}/restore";
+const WORKFLOW_RUN: &str = "/api/v1/workflows/{id}/run";
 const RUN_CANCELLATION: &str = "/api/v1/runs/{id}/cancellation";
 const RUN_CANCEL: &str = "/api/v1/runs/{id}/cancel";
 const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
@@ -175,6 +177,7 @@ const ADMIN_OIDC_LINK: &str = "/api/v1/admin/sign-in/oidc/link";
 const ADMIN_OIDC_OFF: &str = "/api/v1/admin/sign-in/oidc/off";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
 const ADMIN_PUBLIC_ACCESS: &str = "/api/v1/admin/public-access";
+const ADMIN_RESTART: &str = "/api/v1/admin/restart";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
@@ -281,12 +284,16 @@ pub const ROUTES: &[Route] = &[
     route("GET", WORKFLOW_RETIREMENT, Class::Owner),
     route("POST", WORKFLOW_RETIRE, Class::Owner),
     route("POST", WORKFLOW_RESTORE, Class::Owner),
+    route("POST", WORKFLOW_RUN, Class::Owner),
     route("GET", WORKFLOW_VERSIONS, Class::Read),
     route("GET", ADMIN, Class::Read),
     route("POST", ADMIN_CATALOGUE, Class::Owner),
     route("POST", ADMIN_ASSIGNMENTS, Class::Owner),
     route("POST", ADMIN_KEY, Class::Owner),
     route("POST", ADMIN_KEY_CLEAR, Class::Owner),
+    route("GET", ADMIN_RESTART, Class::Owner),
+    route("POST", ADMIN_RESTART, Class::Owner),
+    route("DELETE", ADMIN_RESTART, Class::Owner),
     route("GET", ADMIN_SECRETS, Class::Owner),
     route("PUT", ADMIN_SECRET, Class::Owner),
     route("DELETE", ADMIN_SECRET, Class::Owner),
@@ -553,6 +560,8 @@ pub struct HostState {
     /// What Administration needs to set the Telegram channel up; `None` answers those routes
     /// `503 telegram_unavailable`, so a host built without it never contacts Telegram.
     telegram: Option<Arc<crate::telegram::TelegramRuntime>>,
+    /// « Redémarrer Bosco »; `None` for a host nothing restarts.
+    restarter: Option<Arc<crate::restart::Restarter>>,
 }
 
 impl HostState {
@@ -604,6 +613,7 @@ impl HostState {
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
             telegram: None,
+            restarter: None,
         })
     }
 
@@ -622,6 +632,12 @@ impl HostState {
         Ok(self)
     }
 
+    /// Let the owner restart the process from the page.
+    pub fn with_restarter(mut self, restarter: Arc<crate::restart::Restarter>) -> Self {
+        self.restarter = Some(restarter);
+        self
+    }
+
     /// Serve Administration › Mises à jour from `updates`.
     pub fn with_updates(mut self, updates: Arc<crate::update::check::Updater>) -> Self {
         self.updates = updates;
@@ -629,8 +645,11 @@ impl HostState {
     }
 
     /// Serve the Telegram channel's setup from what `runtime` knows.
-    pub fn with_telegram(mut self, runtime: crate::telegram::TelegramRuntime) -> Self {
-        self.telegram = Some(Arc::new(runtime));
+    pub fn with_telegram(
+        mut self,
+        runtime: impl Into<Arc<crate::telegram::TelegramRuntime>>,
+    ) -> Self {
+        self.telegram = Some(runtime.into());
         self
     }
 
@@ -751,12 +770,16 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", WORKFLOW_RETIREMENT) => get(retire::read),
         ("POST", WORKFLOW_RETIRE) => post(retire::retire),
         ("POST", WORKFLOW_RESTORE) => post(retire::restore),
+        ("POST", WORKFLOW_RUN) => post(retire::run_now),
         ("GET", WORKFLOW_VERSIONS) => get(rollback::versions),
         ("GET", ADMIN) => get(admin::state),
         ("POST", ADMIN_CATALOGUE) => post(admin::write_catalogue),
         ("POST", ADMIN_ASSIGNMENTS) => post(admin::write_assignments),
         ("POST", ADMIN_KEY) => post(admin::store_key),
         ("POST", ADMIN_KEY_CLEAR) => post(admin::clear_key),
+        ("GET", ADMIN_RESTART) => get(restart::get),
+        ("POST", ADMIN_RESTART) => post(restart::post),
+        ("DELETE", ADMIN_RESTART) => delete(restart::delete),
         ("GET", ADMIN_SECRETS) => get(admin::list_secrets),
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),

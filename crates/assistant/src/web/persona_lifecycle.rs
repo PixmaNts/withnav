@@ -81,7 +81,7 @@ macro_rules! try_response {
 }
 
 /// Runs `work` to its end even when the browser drops the request: half a deletion would
-/// otherwise wait for the next start.
+/// otherwise be finished at the next start only.
 pub(super) async fn to_the_end(work: impl Future<Output = Response> + Send + 'static) -> Response {
     match tokio::spawn(work).await {
         Ok(response) => response,
@@ -186,7 +186,7 @@ struct Confirmation {
 }
 
 /// `POST /api/v1/personas/{persona}/deletion`: deletes the persona. `202`: it is gone, and its
-/// data is erased at the next start, since its conversation database stays open until then.
+/// data is erased before the answer; an erasing that stops is tried again at the next start.
 pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -248,7 +248,7 @@ pub(super) async fn dismiss(
 }
 
 /// `POST /api/v1/personas/{persona}/restore`, empty body: a deleted built-in persona is served
-/// again, with its default definition and none of its former data, from the next start.
+/// again, with its default definition and none of its former data.
 pub(super) async fn restore(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -260,7 +260,7 @@ pub(super) async fn restore(
     let core = try_response!(host(&state));
     try_response!(empty_body(body));
     match lifecycle::restore(&core, &id).await {
-        Ok(()) => Json(json!({"persona": id, "pending_restart": ["persona"]})).into_response(),
+        Ok(()) => Json(json!({"persona": id})).into_response(),
         Err(RestoreError::NotDeleted) => problem::not_found(),
         Err(error @ RestoreError::Pending) => refused(
             StatusCode::CONFLICT,
@@ -276,7 +276,7 @@ pub(super) async fn restore(
 }
 
 /// `GET /api/v1/persona-changes`: the personas created, restored or deleted that wait for a
-/// restart, the deletions that failed with their reason, and the built-in personas that can be
+/// next start, the deletions that failed with their reason, and the built-in personas that can be
 /// restored.
 pub(super) async fn changes(
     State(state): State<HostState>,

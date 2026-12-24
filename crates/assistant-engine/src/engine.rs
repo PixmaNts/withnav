@@ -45,6 +45,7 @@ mod displays;
 mod extension_actions;
 mod extension_messages;
 mod extensions;
+mod hand_start;
 mod missions;
 mod owner_done_wake;
 mod persona;
@@ -73,6 +74,7 @@ pub use delegation::{
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
 pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
+pub use hand_start::HandStart;
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use restored::{RestoreSettled, RestoredHome, restored_position};
@@ -158,7 +160,8 @@ pub struct Engine {
     /// Read inside the writer transaction that needs the time, never before queueing.
     clock: Arc<dyn Clock>,
     /// Card deadlines: one hour, later when created in quiet hours on the owner's clock.
-    rules: CardRules,
+    /// Read through [`Engine::rules`]; the quiet hours change with the owner's settings.
+    rules: Arc<std::sync::RwLock<CardRules>>,
     /// The owner's zone, shared with `rules` and every clone ([`Engine::set_owner_zone`]).
     owner_zone: OwnerZone,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
@@ -217,6 +220,8 @@ pub struct Engine {
     /// Woken (all waiters) after a drive of call runs, so a caller waiting for its run's end
     /// reads the state again instead of sleeping out its poll interval.
     call_settled: Arc<tokio::sync::Notify>,
+    /// The claims a stopped process left, taken back by the startup drain.
+    left: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
     /// Woken when the retention setting is saved, so a shorter duration is applied at once.
     retention: Arc<tokio::sync::Notify>,
     /// The clock as the purge reads it, to erase nothing on a date that cannot be right.
@@ -279,6 +284,7 @@ impl Engine {
             tracing::error!("no random source: workflow pause is unavailable until a restart");
         }
         let store = Store::open(path)?;
+        let left = Arc::new(std::sync::Mutex::new(store.held_claims()?));
         let owner_zone = OwnerZone::default();
         if let Some(name) = store.owner_zone_name()? {
             owner_zone.set(&name);
@@ -287,10 +293,10 @@ impl Engine {
             store,
             clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
-            rules: CardRules {
+            rules: Arc::new(std::sync::RwLock::new(CardRules {
                 quiet,
                 zone: Arc::new(owner_zone.clone()),
-            },
+            })),
             owner_zone,
             personas: Arc::new(RwLock::new(Vec::new())),
             timers: Arc::new(tokio::sync::Notify::new()),
@@ -316,6 +322,7 @@ impl Engine {
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),
             retention: Arc::new(tokio::sync::Notify::new()),
+            left,
             pause_key,
         })
     }
@@ -353,6 +360,21 @@ impl Engine {
         self.owner_zone.set(name);
         self.missions.notify_one();
         Ok(())
+    }
+
+    /// The rules new cards are timed by now.
+    pub(crate) fn rules(&self) -> CardRules {
+        self.rules.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The quiet hours in effect.
+    pub fn quiet_hours(&self) -> QuietHours {
+        self.rules().quiet
+    }
+
+    /// Times the cards created from now on by `quiet`: the owner saved other hours.
+    pub fn set_quiet_hours(&self, quiet: QuietHours) {
+        self.rules.write().unwrap_or_else(|e| e.into_inner()).quiet = quiet;
     }
 
     /// Name the personas the host runs: a proposed workflow must link to one of them, checked
@@ -595,6 +617,24 @@ impl Engine {
         })
     }
 
+    /// Why the version in service of the workflow `id` cannot run now: the first of its steps
+    /// whose extension no longer offers the tool it was written for.
+    fn unfit_of(&self, id: &str) -> Result<Option<String>, EngineError> {
+        let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(tools) = tools else {
+            return Ok(None);
+        };
+        let Some(definition) = self.store.active_workflow(id.to_owned())? else {
+            return Ok(None);
+        };
+        Ok(
+            assistant_core::definitions::blocks::all(&definition["steps"])
+                .into_iter()
+                .filter_map(|step| step.get("tool"))
+                .find_map(|tool| tools.unfit(tool)),
+        )
+    }
+
     /// One workflow with the graph and declared outputs of its active version and its cross-run
     /// memory summary.
     pub fn workflow(&self, id: &str) -> Result<Option<WorkflowDetail>, EngineError> {
@@ -606,6 +646,7 @@ impl Engine {
         else {
             return Ok(None);
         };
+        detail.problem = self.unfit_of(id)?;
         detail.seen = self
             .store
             .seen_summary(id.to_owned())?
@@ -784,6 +825,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
         .collect();
     let retired = row.state == "disabled";
     WorkflowDetail {
+        problem: None,
         item: WorkflowItem {
             id: row.id,
             state: row.state,

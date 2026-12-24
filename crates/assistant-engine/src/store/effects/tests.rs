@@ -719,3 +719,52 @@ async fn pending_verifier_is_bounded_by_monotonic_deadline() {
         "dispatching"
     );
 }
+
+// Given a tool call left unrecorded by runs in each state
+// Then only the calls of runs that can still go on are held as unsettled
+#[tokio::test]
+async fn a_call_is_unsettled_only_while_its_run_can_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let store = Store::open(&path).unwrap();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}');
+             INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);",
+        )
+        .unwrap();
+    for (at, state) in [
+        "queued",
+        "running",
+        "waiting",
+        "cancelled",
+        "failed",
+        "timed_out",
+        "stopped",
+    ]
+    .iter()
+    .enumerate()
+    {
+        writer
+            .execute(
+                "INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES (?1,'wf',1,?1,?2,50)",
+                rusqlite::params![state, i64::try_from(at).unwrap() + 1],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('tool:'||?1,?1,'first',0,0,'idempotent','dispatching')",
+                [state],
+            )
+            .unwrap();
+    }
+    let mut unsettled = store.unsettled_tool_calls().unwrap();
+    unsettled.sort();
+    assert_eq!(unsettled, ["tool:queued", "tool:running", "tool:waiting"]);
+    store
+        .write(|tx| super::super::retire::end_invalidated(tx, "wf", 1))
+        .await
+        .unwrap();
+    assert!(store.unsettled_tool_calls().unwrap().is_empty());
+}

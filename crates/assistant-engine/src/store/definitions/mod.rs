@@ -429,7 +429,7 @@ fn engine_checks(
             "unknown_persona",
             "/persona",
             &format!(
-                "no persona {persona:?}; expected one of {}. For a new one, prepare it with persona_draft, wait until the owner has saved it, then propose this workflow again",
+                "no persona {persona:?}; expected one of {}. For a new one, prepare it with persona_draft, wait until the owner has saved it and Bosco serves it, then propose this workflow again",
                 personas.join(", ")
             ),
         ));

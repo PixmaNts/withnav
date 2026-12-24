@@ -3,12 +3,13 @@
 //! says. A write and the name of the engine's call are kept in one transaction, so a step made
 //! again after a stop answers the same and writes nothing more.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use assistant_api::extension::Ability;
 use assistant_core::extension::{
-    Access, Manifest, WORKFLOW_SERVER, arguments, fit, workflow_schema,
+    Access, Input, Kind, Manifest, WORKFLOW_SERVER, arguments, fit, workflow_schema,
 };
 use assistant_engine::ports::tools::ToolRequest;
 use assistant_n1_worker::call::Raise;
@@ -24,6 +25,14 @@ pub(crate) enum Refused {
     Unfit(String),
     /// What the step gives, or what the program did with it.
     Failed(String),
+}
+
+/// The type each input takes, by name.
+fn kinds(inputs: &[Input]) -> BTreeMap<String, Kind> {
+    inputs
+        .iter()
+        .map(|input| (input.name.clone(), input.kind.clone()))
+        .collect()
 }
 
 /// No outside: a call that asks for it is over, nothing of it kept.
@@ -68,13 +77,27 @@ impl Extensions {
         &self,
         id: &str,
         manifest: Option<&Manifest>,
-        proposed: bool,
+        before: Option<&Manifest>,
     ) -> Vec<Ability> {
+        // A card compares with the version in service, `before`.
+        let proposed = before.is_some();
         let callers = self.engine.extension_callers(id).unwrap_or_default();
         let mut out: Vec<Ability> = Vec::new();
         for (workflow, step) in callers {
             let name = step["name"].as_str().unwrap_or_default();
+            let inputs = |of: Option<&Manifest>| {
+                let tool = of.and_then(|manifest| manifest.tool(name));
+                kinds(tool.map_or(&[][..], |tool| &tool.input))
+            };
+            let changed = proposed && inputs(before) != inputs(manifest);
             let ability = match fit(manifest, id, &step) {
+                Ok(()) if changed => Ability {
+                    about: "workflow".to_owned(),
+                    text: format!(
+                        "Le workflow « {workflow} » pourrait ne plus fonctionner : l’action « {name} » change ce qu’elle attend."
+                    ),
+                    warn: true,
+                },
                 Ok(()) => Ability {
                     about: "workflow".to_owned(),
                     text: format!(
@@ -156,8 +179,14 @@ impl Extensions {
                     "L’action « {name} » n’est plus là."
                 )));
             };
-            let args = arguments(&tool.input, given)
-                .map_err(|faults| Refused::Failed(faults.join(" ; ")))?;
+            // A type that changed under a name that stayed: the step cannot tell until it gives.
+            let args = arguments(&tool.input, given).map_err(|faults| {
+                tracing::warn!(extension = id, faults = faults.join(" ; "), "a step's arguments");
+                Refused::Unfit(format!(
+                    "L’action « {name} » de l’extension « {} » n’accepte pas ce que le workflow lui donne.",
+                    version.manifest.title
+                ))
+            })?;
             let worker = self.worker().map_err(Refused::Failed)?.to_owned();
             // Under the step's own name, whatever its arguments: once per step and iteration.
             let writes = (access == Access::Write).then(|| Writes {

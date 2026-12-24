@@ -59,7 +59,7 @@ impl Extensions {
                 let mut all = rules::abilities(&running.manifest, &running.tools, &|persona| {
                     self.engine.persona_model(persona)
                 });
-                all.extend(self.used_by(id, Some(&running.manifest), false));
+                all.extend(self.used_by(id, Some(&running.manifest), None));
                 all
             })
             .unwrap_or_default();
@@ -165,7 +165,7 @@ impl Extensions {
                         all.insert(0, warning);
                     }
                     // What it would break comes first: he reads it before he presses.
-                    for used in self.used_by(&proposed.id, Some(manifest), true) {
+                    for used in self.used_by(&proposed.id, Some(manifest), old.as_ref()) {
                         if used.warn {
                             all.insert(0, used);
                         } else {
@@ -176,7 +176,7 @@ impl Extensions {
                 })
                 .unwrap_or_else(|| {
                     if proposed.files.is_none() {
-                        self.used_by(&proposed.id, None, true)
+                        self.used_by(&proposed.id, None, old.as_ref())
                     } else {
                         Vec::new()
                     }

@@ -435,3 +435,150 @@ async fn talking_to_notes(mcp: &wiremock::MockServer) -> (Home, Talk) {
     }
     (home, talk)
 }
+
+const SKILL: &str = include_str!("../../assets/skills/workflow-authoring/SKILL.md");
+
+/// The extension the guide's example speaks of.
+const GARDEN: &str = r#"
+id = "jardin"
+title = "Jardin"
+api = 1
+[views.page]
+place = "bar"
+[tools.recent]
+label = "Déjà dit"
+description = "Les conseils déjà donnés et les sources."
+workflow = "read"
+[tools.keep]
+label = "Garder"
+description = "Garde un conseil."
+workflow = "write"
+input = { title = "string", why = "text", source = "string" }
+labels = { title = "Titre", why = "Pourquoi", source = "Source" }
+"#;
+
+const GARDENER: &str = r#"
+def page():
+    return {"title": "Jardin", "summary": "Les conseils de la semaine.", "blocks": []}
+
+def recent():
+    rows = sql("SELECT text FROM note ORDER BY id")
+    return {"told": ", ".join([r["text"] for r in rows]), "sources": ""}
+
+def keep(title, why, source):
+    if not sql("SELECT id FROM note WHERE text = ?", title):
+        sql("INSERT INTO note(text) VALUES (?)", title)
+    return {"count": len(sql("SELECT id FROM note"))}
+"#;
+
+// Given the worked example of the authoring guide, and the extension it speaks of
+// When it is proposed as it is written, for a persona of this home
+// Then Bosco accepts it, and its card says what it reads and writes
+#[tokio::test(flavor = "multi_thread")]
+async fn the_example_of_the_guide_is_accepted() {
+    let mut s = Shelf::new().await;
+    let toml = GARDEN.to_owned();
+    let test = json!({"title": "Une page", "steps": [{"call": "page"}]});
+    let files = json!({"id": "jardin", "files": {"extension.toml": toml, "main.py": GARDENER,
+        "schema.sql": SCHEMA, "tests/page.json": test.to_string()}});
+    let said = s.talk.call("extension_write", files).await;
+    assert!(!said.contains("REFUSED"), "{said}");
+    let args = json!({"id": "jardin", "sentence": "Le jardin."});
+    let said = s.talk.call("extension_propose", args).await;
+    let card = s.card().await;
+    assert!(card["id"].is_string(), "{said}");
+    s.answer(&card).await;
+
+    let start = SKILL.find("```json\n{\"lang\": 1").expect("the example") + 8;
+    let example = &SKILL[start..start + SKILL[start..].find("```").unwrap()];
+    let definition = example.replace("\"persona\": \"jardinier\"", "\"persona\": \"budget\"");
+    let said = s.propose(&definition).await;
+    let card = s.card().await;
+    assert!(card["id"].is_string(), "{said}");
+    let text = card.to_string();
+    let detail = s
+        .talk
+        .bosco
+        .get(&format!("/api/v1/cards/{}", card["id"].as_str().unwrap()))
+        .await
+        .to_string();
+    assert!(
+        detail.contains("lit dans l’extension jardin (action recent)")
+            && detail.contains("écrit dans l’extension jardin (action keep)"),
+        "{text} {detail}"
+    );
+}
+
+// Given a workflow that keeps each item of a list it was given
+// When two notes start it at once
+// Then every item is kept once, whatever the two runs do of each other
+#[tokio::test(flavor = "multi_thread")]
+async fn each_item_of_a_list_is_kept_once_by_runs_at_once() {
+    let mut s = Shelf::new().await;
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": "liste", "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
+        "limits": {"allowance_s": 60}, "outputs": {"ok": {"type": "boolean"}},
+        "steps": [
+            {"id": "guard", "if": "is_set(event.payload.items)", "then": [
+                {"id": "each", "loop": {"over": "event.payload.items", "max": 5, "as": "item", "do": [
+                    step("put", "add", "write", json!({"title": "item"}), json!({"count": {"type": "integer"}}))]}}
+            ], "else": []},
+            {"id": "fin", "output": {"ok": "True"}}
+        ]
+    });
+    let said = s.propose(&definition.to_string()).await;
+    let card = s.card().await;
+    assert!(card["id"].is_string(), "{said}");
+    s.answer(&card).await;
+    for (reference, items) in [("a", ["un", "deux"]), ("b", ["trois", "quatre"])] {
+        s.talk
+            .call(
+                "workflow_run_note",
+                json!({"workflow": "liste", "reference": reference, "text": "go", "items": items}),
+            )
+            .await;
+    }
+    for _ in 0..300 {
+        let runs = s.talk.bosco.get("/api/v1/runs").await;
+        let done = runs["items"].as_array().unwrap();
+        if done.len() == 2 && done.iter().all(|run| run["state"] == "succeeded") {
+            let mut titles = s.titles().await;
+            titles.sort();
+            assert_eq!(titles, ["deux", "quatre", "trois", "un"]);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the runs never ended");
+}
+
+// Given a workflow that writes a text in an extension
+// When a version takes over where the same input takes a number
+// Then the card warns of it, and the run says in French that the action no longer takes what it
+//   gives, without counting against the workflow
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_that_changes_its_type_is_said_too() {
+    let mut s = Shelf::new().await;
+    s.install("veille", "'premier'").await;
+    let other = TOML.replace(
+        "input = { title = \"string\" }",
+        "input = { title = \"integer\" }",
+    );
+    let card = s.change_extension(&other, PROGRAM).await;
+    assert_eq!(
+        abilities(&card)[0],
+        "Le workflow « veille » pourrait ne plus fonctionner : l’action « add » change ce qu’elle attend."
+    );
+    let run = s.run("veille", "n1").await;
+    assert_eq!(
+        run["failure_cause"],
+        "L’action « add » de l’extension « Étagère » n’accepte pas ce que le workflow lui donne."
+    );
+    assert_eq!(s.titles().await, [""; 0]);
+    let workflow = s.talk.bosco.get("/api/v1/workflows/veille").await;
+    assert_eq!(
+        (&workflow["state"], &workflow["failure_streak"]),
+        (&json!("enabled"), &json!(0))
+    );
+}

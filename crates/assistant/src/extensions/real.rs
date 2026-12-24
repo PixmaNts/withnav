@@ -587,6 +587,11 @@ pub(super) fn headers(
         let secret = &header.secret;
         let read = if allowed(&header.origin, secret) {
             match value(secret) {
+                // Too short to be hidden if the server says it back, it does not leave at all.
+                Ok(Some(value)) if value.len() < super::veil::SHORTEST => Err(format!(
+                    "le secret « {secret} » est trop court pour partir : il lui faut au moins {} caractères, dans Administration › Secrets",
+                    super::veil::SHORTEST
+                )),
                 Ok(Some(value)) => Ok(format!("{}{value}{}", header.before, header.after)),
                 Ok(None) => Err(format!(
                     "le secret « {secret} » n’est pas encore écrit dans Administration › Secrets"
@@ -615,6 +620,43 @@ pub(super) fn headers(
 mod tests {
     use super::*;
     use assistant_core::extension::ToolPin;
+
+    // Given a header made of a secret too short to be hidden again in an answer
+    // When the headers are made
+    // Then none leaves, and the reason does not tell its value
+    #[test]
+    fn a_secret_too_short_to_hide_does_not_leave() {
+        let manifest = Manifest {
+            reach: assistant_core::extension::Reach {
+                headers: vec![assistant_core::extension::Header {
+                    origin: "https://a.example".to_owned(),
+                    name: "X-Key".to_owned(),
+                    before: String::new(),
+                    secret: "pin".to_owned(),
+                    after: String::new(),
+                }],
+                ..Default::default()
+            },
+            id: String::new(),
+            title: String::new(),
+            views: Vec::new(),
+            tools: Vec::new(),
+            meetings: Vec::new(),
+            keeps: Default::default(),
+            icon: None,
+            color: None,
+        };
+        let made = |value: &str| {
+            let value = value.to_owned();
+            headers(&manifest, |_, _| true, move |_| Ok(Some(value.clone())))
+        };
+        let refused = made("123")["https://a.example"].clone().unwrap_err();
+        assert!(
+            refused.contains("trop court") && !refused.contains("123"),
+            "{refused}"
+        );
+        assert!(made("1234")["https://a.example"].is_ok());
+    }
 
     // Given a tool that its server declares read-only, and one that may act
     // When a page, a button and a trial ask for them, before and after the owner agreed, and once

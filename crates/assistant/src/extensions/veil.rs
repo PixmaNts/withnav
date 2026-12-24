@@ -10,7 +10,7 @@ use super::call::Outside;
 /// What stands where a secret was.
 const VEILED: &str = "[secret]";
 /// Shorter is no secret, and would be found everywhere.
-const SHORTEST: usize = 4;
+pub(super) const SHORTEST: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Veil(Vec<String>);

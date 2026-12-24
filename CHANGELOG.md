@@ -130,6 +130,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- Bosco: « Actualiser » could leave the old answer on the page, although the new one was stored, when the
+  reading ended while the page asked. « Lancer maintenant » of an extension had the same fault.
 - Bosco, first run: the size of the context a proxy such as OmniRoute states fills the field, for you to
   confirm. The page said that the provider did not give it.
 - Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a

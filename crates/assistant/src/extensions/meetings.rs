@@ -748,6 +748,9 @@ impl Extensions {
             return Vec::new();
         }
         let id = version.id.as_str();
+        // Before what is stored: asked after, a run that ended in between would pass its old
+        // result for the last, and the page would stop asking.
+        let busy = self.busy().clone();
         let clocks = self.engine.meetings_of(id).unwrap_or_default();
         let mut data = Data::existing(&self.data(id)).ok();
         version
@@ -760,7 +763,7 @@ impl Extensions {
                     .as_mut()
                     .and_then(|data| data.meeting(&meeting.name).ok())
                     .unwrap_or_default();
-                let running = self.busy().contains(&(id.to_owned(), meeting.name.clone()));
+                let running = busy.contains(&(id.to_owned(), meeting.name.clone()));
                 let mut trouble = state.trouble;
                 if state.dropped > 0 {
                     let lost = format!(

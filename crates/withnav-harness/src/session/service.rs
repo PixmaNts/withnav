@@ -649,7 +649,14 @@ impl Service {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(runtime::ConfirmedReader {
             alias: alias.to_owned(),
-            base_url: resolved.provider.base_url.trim_end_matches('/').to_owned(),
+            reader: crate::provider::openai::Reader::new(
+                &resolved.provider,
+                &crate::provider::auth::resolve_key(
+                    &self.config.config_dir,
+                    &resolved.provider_name,
+                    resolved.provider.api_key_env.as_deref(),
+                )?,
+            ),
             model: resolved.model.model,
         });
         Ok(())
@@ -3782,15 +3789,15 @@ impl Service {
         if let Some(gate) = self.client_cache.gate().cloned() {
             let confirmed = status.confirmed_reader.clone();
             actor.client_cache = Arc::new(crate::provider::openai::ClientCache::gated(
-                crate::provider::openai::Gate(Arc::new(move |base_url, model| {
+                crate::provider::openai::Gate(Arc::new(move |reader, model| {
                     let his = confirmed
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .as_ref()
-                        .is_some_and(|c| c.base_url == base_url && c.model == model);
+                        .is_some_and(|c| c.reader == *reader && c.model == model);
                     match his {
-                        true => Ok(()),
-                        false => (gate.0)(base_url, model),
+                        true => Ok(true),
+                        false => (gate.0)(reader, model),
                     }
                 })),
             ));

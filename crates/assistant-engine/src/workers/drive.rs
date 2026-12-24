@@ -1368,7 +1368,7 @@ async fn drive(
             let refused = carried.iter().find_map(|persona| {
                 let only = agents.only_model(persona)?;
                 let (_, model) = other_reader(&handed, persona, &only, &callees, &|persona| {
-                    agents.model_name(persona)
+                    agents.kept_to(persona)
                 })?;
                 Some(other_reader_words(persona, &only, &model))
             });

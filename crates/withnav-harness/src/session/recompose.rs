@@ -119,6 +119,10 @@ impl Service {
         if let Err(error) = self.apply_compaction_settings(actor, &workspace).await {
             tracing::warn!(session = %session.id, %error, "the compaction settings are not taken up");
         }
+        // With no watchdog to judge it, a turn keeps the fixed limit a new session gets.
+        if host.only_model.is_some() && actor.max_steps == usize::MAX {
+            actor.max_steps = crate::agent::run_loop::WATCHDOG_FALLBACK_STEPS;
+        }
         actor.compaction_decision = None;
         if host.only_model.is_none() {
             actor.compaction_decision = super::service::compaction_decision(

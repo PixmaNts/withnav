@@ -207,7 +207,7 @@ impl std::fmt::Debug for ReviewStarterCell {
 #[derive(Debug, Clone)]
 pub struct ConfirmedReader {
     pub alias: String,
-    pub base_url: String,
+    pub reader: crate::provider::openai::Reader,
     pub model: String,
 }
 

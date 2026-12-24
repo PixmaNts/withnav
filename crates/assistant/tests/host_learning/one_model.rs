@@ -47,6 +47,15 @@ async fn main_provider(script: Script) -> MockServer {
                 return support::call_tool("fetch", &json!({"url": "http://127.0.0.1:9/x"}));
             }
             let said = messages[last]["content"].to_string();
+            if said.contains("sans fin") {
+                let done = messages[last..]
+                    .iter()
+                    .filter(|m| m["role"] == "tool")
+                    .count();
+                if done < 520 {
+                    return support::call_tool("read", &json!({"path": format!("absent-{done}")}));
+                }
+            }
             if !found && said.contains("delegue") {
                 return support::call_tool(
                     "persona_delegate",
@@ -154,8 +163,8 @@ impl Host {
                     .iter()
                     .filter(|t| {
                         (t["granted"] == true
-                            || t["name"] == "persona_delegate"
-                            || t["name"] == "task_create")
+                            || persona == "coordinator"
+                                && (t["name"] == "persona_delegate" || t["name"] == "task_create"))
                             && group["whole"] != true
                     })
                     .map(|t| &t["name"])
@@ -889,4 +898,175 @@ async fn a_model_that_cannot_summarize_stops_the_conversation() {
         "{}",
         ended.payload
     );
+}
+
+// Given a watchdog whose judge has not answered yet, its reviewer on a second provider of the
+//   very address and model name of budget's, with other routing headers
+// When budget is restricted meanwhile, and the judge then doubts
+// Then that provider receives nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_twin_provider_is_another_reader() {
+    let judge = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"answers": {"subagent_progress": {
+                    "type": "choice", "choice": "doubt", "confidence": 1.0,
+                    "probabilities": {"active": 0.0, "stuck": 0.0, "doubt": 1.0}}}}))
+                .set_delay(Duration::from_millis(1500)),
+        )
+        .mount(&judge)
+        .await;
+    let (host, ()) = two_providers_with(
+        "mock/mock-model",
+        judge,
+        json!({"agent": {"watchdog_interval_secs": 1}}),
+    )
+    .await;
+    let mut models: Value =
+        serde_json::from_slice(&std::fs::read(host.dirs.models_path()).unwrap()).unwrap();
+    models["providers"]["twin"] = models["providers"]["mock"].clone();
+    models["providers"]["twin"]["headers"] = json!({"x-route": "twin"});
+    models["models"]["twin/mock-model"] = models["models"]["mock/mock-model"].clone();
+    models["models"]["twin/mock-model"]["provider"] = json!("twin");
+    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
+    let file = host.dirs.config_dir.join("config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    config["layers"]["metacognition"] = json!("twin/mock-model");
+    std::fs::write(&file, config.to_string()).unwrap();
+    withnav_harness::provider::auth::set_key(&host.dirs.config_dir, "twin", "test-key").unwrap();
+    let id = host.create("budget").await;
+    let path = format!("/api/v1/personas/budget/conversations/{id}/messages");
+    let content = json!({"content": [{"type": "text", "text": "réponds lentement"}]});
+    let (status, body) = host.owner("POST", &path, &content).await;
+    assert!(status.is_success(), "{body}");
+    for _ in 0..200 {
+        if !host.second.received_requests().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.define(json!({"only_model": true})).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let routed = host
+        .provider
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.headers.contains_key("x-route"))
+        .count();
+    assert_eq!(routed, 0);
+}
+
+// Given budget keeping to a model whose address sends the request elsewhere (307)
+// When the owner writes
+// Then the redirection is not followed, and he is told so
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirection_is_not_followed() {
+    let (host, second) = two_providers("moving/moved").await;
+    let moving = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("{}/v1/chat/completions", second.uri()).as_str(),
+        ))
+        .mount(&moving)
+        .await;
+    let mut models: Value =
+        serde_json::from_slice(&std::fs::read(host.dirs.models_path()).unwrap()).unwrap();
+    models["providers"]["moving"] = models["providers"]["mock"].clone();
+    models["providers"]["moving"]["base_url"] = json!(format!("{}/v1", moving.uri()));
+    models["models"]["moving/moved"] = models["models"]["mock/mock-model"].clone();
+    models["models"]["moving/moved"]["provider"] = json!("moving");
+    models["models"]["moving/moved"]["model"] = json!("moved");
+    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
+    withnav_harness::provider::auth::set_key(&host.dirs.config_dir, "moving", "test-key").unwrap();
+    host.define(json!({"only_model": true})).await;
+    let id = host.create("budget").await;
+    host.says("budget", &id, "Mon secret").await;
+    assert!(!moving.received_requests().await.unwrap().is_empty());
+    assert!(second.received_requests().await.unwrap().is_empty());
+    let persona = host.personas.roster().persona("budget").cloned().unwrap();
+    let service = host.personas.service(&persona).unwrap();
+    let parsed = id.parse().unwrap();
+    let through = service.session_summary(parsed).await.unwrap().current_seq;
+    let told = service
+        .history()
+        .replay(parsed, None, through)
+        .await
+        .unwrap();
+    let ended = told.iter().rfind(|event| event.kind == "turn.end").unwrap();
+    assert!(
+        ended.payload.to_string().contains("redirection"),
+        "{}",
+        ended.payload
+    );
+}
+
+// Given the Coordinator keeping to its model and Ops on the same one, without the setting
+// When it delegates to Ops, gives it a task, and calls a workflow of Ops
+// Then each is refused, saying what to switch on; with the setting on Ops, the task is made
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_model_is_not_enough_without_the_setting() {
+    let (host, _second) = two_providers("mock/mock-model").await;
+    host.restrict("coordinator").await;
+    let tasks = host.read("/api/v1/tasks").await["items"].clone();
+    for text in ["delegue", "confie"] {
+        let id = host.create("coordinator").await;
+        host.approves("coordinator", &id, text).await;
+        let last = json!(host.requests().await.last().unwrap()).to_string();
+        assert!(
+            last.contains("activez « N’utiliser que ce modèle »"),
+            "{last}"
+        );
+    }
+    assert_eq!(host.read("/api/v1/tasks").await["items"], tasks);
+    let [mut inner, _] = relayed();
+    inner["callable"]["allow"] = json!(["coordinator", "ops"]);
+    host.activate(&inner).await;
+    let call = |request: &'static str| {
+        host.engine
+            .call_workflow("coordinator", request, "interne", json!({"text": "secret"}))
+    };
+    let refused = call("r1").await.unwrap();
+    let assistant_engine::WorkflowCall::Refused(reason) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        reason.contains("activez « N’utiliser que ce modèle »"),
+        "{reason}"
+    );
+    host.restrict("ops").await;
+    let admitted = call("r2").await.unwrap();
+    assert!(
+        matches!(admitted, assistant_engine::WorkflowCall::Admitted { .. }),
+        "{admitted:?}"
+    );
+}
+
+// Given a conversation of budget's opened while a watchdog could judge it
+// When budget is restricted, and the next turn never ends by itself
+// Then it stops at the fixed number of steps
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restricted_open_conversation_keeps_a_limit_on_its_steps() {
+    let (host, _second) = two_providers("mock/mock-model").await;
+    let id = host.create("budget").await;
+    host.says("budget", &id, "Bonjour").await;
+    host.define(json!({"only_model": true})).await;
+    let before = host.requests().await.len();
+    let path = format!("/api/v1/personas/budget/conversations/{id}/messages");
+    let content = json!({"content": [{"type": "text", "text": "va sans fin"}]});
+    let (status, body) = host.owner("POST", &path, &content).await;
+    assert!(status.is_success(), "{body}");
+    let mut seen = 0;
+    for _ in 0..300 {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let now = host.requests().await.len();
+        if now == seen {
+            break;
+        }
+        seen = now;
+    }
+    assert_eq!(seen - before, 500);
 }

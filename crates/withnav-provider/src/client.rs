@@ -29,7 +29,8 @@ pub struct ModelClient {
     api_key: String,
     http: reqwest::Client,
     stream_limit: Option<usize>,
-    reads: Option<crate::openai::Gate>,
+    /// The host's gate, who this client is to it, and the client that follows no redirection.
+    reads: Option<(crate::openai::Gate, crate::openai::Reader, reqwest::Client)>,
 }
 
 impl std::fmt::Debug for ModelClient {
@@ -49,6 +50,14 @@ impl ModelClient {
         api_key: String,
         cache: &ClientCache,
     ) -> Result<Self, ProviderError> {
+        let reads = match cache.gate() {
+            Some(gate) => Some((
+                gate.clone(),
+                crate::openai::Reader::new(provider, &api_key),
+                cache.get_unredirected(provider)?,
+            )),
+            None => None,
+        };
         Ok(Self {
             base_url: provider.base_url.trim_end_matches('/').to_string(),
             headers: provider
@@ -59,14 +68,39 @@ impl ModelClient {
             api_key,
             http: cache.get(provider_name, provider)?,
             stream_limit: cache.is_pinned().then_some(64 * 1024),
-            reads: cache.gate().cloned(),
+            reads,
         })
     }
 
-    fn allowed(&self, model: &str) -> Result<(), ProviderError> {
-        match &self.reads {
-            Some(gate) => (gate.0)(&self.base_url, model).map_err(ProviderError::Withheld),
-            None => Ok(()),
+    /// `request` as it may be sent to `model`: unchanged, or over the client that follows no
+    /// redirection when only this reader may have it (the second value).
+    fn allowed(
+        &self,
+        model: &str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(reqwest::RequestBuilder, bool), ProviderError> {
+        let Some((gate, reader, unredirected)) = &self.reads else {
+            return Ok((request, false));
+        };
+        if !(gate.0)(reader, model).map_err(ProviderError::Withheld)? {
+            return Ok((request, false));
+        }
+        let (_, request) = request.build_split();
+        Ok((
+            reqwest::RequestBuilder::from_parts(unredirected.clone(), request?),
+            true,
+        ))
+    }
+
+    fn not_followed(only: bool, status: reqwest::StatusCode) -> Result<(), ProviderError> {
+        match only && status.is_redirection() {
+            true => Err(ProviderError::Withheld(format!(
+                "le fournisseur répond par une redirection ({}), qui n’est pas suivie : rien \
+                 n’est envoyé à une autre adresse. Corrigez son adresse dans Administration › \
+                 Fournisseurs.",
+                status.as_u16()
+            ))),
+            false => Ok(()),
         }
     }
 
@@ -171,14 +205,18 @@ impl ModelClient {
         budget: Duration,
         cancel: &CancellationToken,
     ) -> Result<bytes::Bytes, ProviderError> {
-        if self.reads.is_some() {
-            let model = serde_json::to_value(body).unwrap_or_default();
-            self.allowed(model["model"].as_str().unwrap_or_default())?;
-        }
         let req = self.prepare_request(self.post(endpoint)).json(body);
+        let (req, only) = match self.reads {
+            Some(_) => {
+                let model = serde_json::to_value(body).unwrap_or_default();
+                self.allowed(model["model"].as_str().unwrap_or_default(), req)?
+            }
+            None => (req, false),
+        };
         let call = async {
             let response = cancellable(cancel, req.send()).await??;
             let status = response.status();
+            Self::not_followed(only, status)?;
             if !status.is_success() {
                 let text = super::read_error_body(response, cancel).await?;
                 let message = crate::scrub_data_urls(&extract_error_message(&text).unwrap_or(text));
@@ -228,15 +266,14 @@ impl ModelClient {
         if let Some(variant) = variant {
             request.apply_variant(variant);
         }
-        self.allowed(&request.model)?;
         enforce_replay_rule(&mut request, &self.base_url);
-        let response = cancellable(
-            cancel,
+        let (req, only) = self.allowed(
+            &request.model,
             self.prepare_request(self.post("chat/completions"))
-                .json(&request)
-                .send(),
-        )
-        .await??;
+                .json(&request),
+        )?;
+        let response = cancellable(cancel, req.send()).await??;
+        Self::not_followed(only, response.status())?;
         crate::start_and_consume_turn_bounded(response, cancel, on_delta, self.stream_limit)
             .await
             .map_err(|error| scrub_echoed_reasoning(error, &request))

@@ -39,7 +39,7 @@ use withnav_harness::agent::host::{BoundedCallObserver, CallRecord, HostComposit
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::error::ServerError;
 use withnav_harness::provider::config::ModelsConfig;
-use withnav_harness::provider::openai::{ClientCache, Gate};
+use withnav_harness::provider::openai::{ClientCache, Gate, Reader};
 use withnav_harness::session::{
     BoundedTurn, OneShotError, OneShotTurn, Service, SessionConfig, SessionHooks, SessionId,
     StartedSession,
@@ -1313,19 +1313,20 @@ impl HostCore {
     pub(crate) fn gated_cache(&self, persona: &Persona) -> Arc<ClientCache> {
         let (host, persona) = (Arc::clone(&self.introspected), persona.clone());
         Arc::new(ClientCache::gated(Gate(Arc::new(
-            move |base_url, model| match host.get().and_then(std::sync::Weak::upgrade) {
-                Some(core) => core.may_read(&persona, base_url, model),
+            move |reader, model| match host.get().and_then(std::sync::Weak::upgrade) {
+                Some(core) => core.may_read(&persona, reader, model),
                 // Before the host is built nothing is sent; after it is gone neither.
                 None => Err("Bosco s’arrête : rien n’est envoyé.".to_owned()),
             },
         ))))
     }
 
-    /// Whether `model` at `base_url` may read what `persona` reads, or why not.
-    fn may_read(&self, persona: &Persona, base_url: &str, model: &str) -> Result<(), String> {
+    /// Whether `reader`'s `model` may read what `persona` reads, or why not; `true` when the
+    /// persona keeps to it.
+    fn may_read(&self, persona: &Persona, reader: &Reader, model: &str) -> Result<bool, String> {
         let live = self.live.current();
         let Some(definition) = live.definition(persona).filter(|d| d.only_model) else {
-            return Ok(());
+            return Ok(false);
         };
         let only = self
             .model_view(persona, definition)
@@ -1335,10 +1336,15 @@ impl HostCore {
             .ok()
             .and_then(|models| models.resolve(&only).ok());
         if resolved.is_some_and(|resolved| {
-            resolved.provider.base_url.trim_end_matches('/') == base_url
-                && resolved.model.model == model
+            let key = withnav_harness::provider::auth::resolve_key(
+                &self.dirs.config_dir,
+                &resolved.provider_name,
+                resolved.provider.api_key_env.as_deref(),
+            );
+            resolved.model.model == model
+                && key.is_ok_and(|key| Reader::new(&resolved.provider, &key) == *reader)
         }) {
-            return Ok(());
+            return Ok(true);
         }
         Err(format!(
             "« {} » n’est lu que par son modèle ({only}) : rien n’est envoyé à un autre. Commencez \

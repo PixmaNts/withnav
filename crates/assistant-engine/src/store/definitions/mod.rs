@@ -515,7 +515,7 @@ fn engine_checks(
     let mut refused = Vec::new();
     if let Some((persona, only)) = restricted
         && let Some((step, model)) = other_reader(value, persona, &only, &catalogue.callees, &|p| {
-            host.agents.as_ref()?.model_name(p)
+            host.agents.as_ref()?.kept_to(p)
         })
     {
         refused.push(diagnostic(

@@ -607,12 +607,40 @@ pub struct ClientCache {
     reads: Option<Gate>,
 }
 
-/// Whether `(base_url, wire model)` may be sent a request's content, asked at each send; a
-/// refusal is in the host's words.
+/// What a provider is on the wire: its address, routing headers and key. Two entries of the
+/// catalogue sharing an address and a model name are still two readers.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Reader {
+    base_url: String,
+    headers: std::collections::BTreeMap<String, String>,
+    api_key: String,
+}
+
+/// Never shows the key or the headers.
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Reader {
+    pub fn new(provider: &ProviderConfig, api_key: &str) -> Self {
+        Self {
+            base_url: provider.base_url.trim_end_matches('/').to_owned(),
+            headers: provider.headers.clone().into_iter().collect(),
+            api_key: api_key.to_owned(),
+        }
+    }
+}
+
+/// Whether a reader's `model` may be sent a request's content, asked at each send. `Ok(true)`:
+/// it may, and only it, so no redirection is followed. A refusal is in the host's words.
 #[derive(Clone)]
 pub struct Gate(pub std::sync::Arc<GateCheck>);
 
-pub type GateCheck = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
+pub type GateCheck = dyn Fn(&Reader, &str) -> Result<bool, String> + Send + Sync;
 
 impl std::fmt::Debug for Gate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -690,6 +718,16 @@ impl ClientCache {
         };
         clients.insert(key, built.clone());
         Ok(built)
+    }
+
+    /// [`Self::get`] for a client that follows no redirection at all, for content only its
+    /// named reader may receive.
+    pub(crate) fn get_unredirected(
+        &self,
+        provider: &ProviderConfig,
+    ) -> Result<reqwest::Client, ProviderError> {
+        self.check_endpoint(provider)?;
+        build_client_with(provider, reqwest::redirect::Policy::none())
     }
 
     /// [`Self::get`] for a client that never follows a redirect to another

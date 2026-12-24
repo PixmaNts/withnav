@@ -649,7 +649,7 @@ impl Engine {
         let workflows = self.workflows_by_id()?;
         Ok(workflows.get(id).and_then(|definition| {
             other_reader(definition, caller, &only, &workflows, &|persona| {
-                agents.model_name(persona)
+                agents.kept_to(persona)
             })
             .map(|(_, model)| other_reader_words(caller, &only, &model))
         }))
@@ -659,14 +659,23 @@ impl Engine {
     pub fn refused_handover(&self, from: &str, to: &str) -> Option<String> {
         let agents = self.agents()?;
         let only = agents.only_model(from)?;
-        let theirs = agents.model_name(to);
-        (theirs.as_deref() != Some(only.as_str())).then(|| {
-            format!(
-                "« {from} » n’est lu que par son modèle ({only}) : « {to} » lit avec {}, rien ne \
-                 lui est envoyé. Le propriétaire peut lui confier ce travail lui-même depuis la page.",
+        if agents.only_model(to).as_deref() == Some(only.as_str()) {
+            return None;
+        }
+        let why = match agents.model_name(to) {
+            Some(theirs) if theirs == only => format!(
+                "« {to} » peut confier ce qu’il lit à d’autres modèles : activez « N’utiliser \
+                 que ce modèle » sur sa page"
+            ),
+            theirs => format!(
+                "« {to} » lit avec {}",
                 theirs.as_deref().unwrap_or("un autre modèle")
-            )
-        })
+            ),
+        };
+        Some(format!(
+            "« {from} » n’est lu que par son modèle ({only}) : {why}. Rien ne lui est envoyé ; le \
+             propriétaire peut lui confier ce travail lui-même depuis la page."
+        ))
     }
 
     pub(crate) fn workflows_by_id(

@@ -16,7 +16,9 @@ use crate::reasoning_details;
 use crate::{AssistantMessage, StreamDelta, extract_error_message};
 
 /// The largest model list accepted.
-const MAX_CATALOG_BYTES: usize = 2_000_000;
+/// A router in front of many providers lists thousands of models: 2,678 took 2,000,981 bytes on
+/// 2026-12-24, and a bound of 2 MB kept its owner from connecting it.
+const MAX_CATALOG_BYTES: usize = 16_000_000;
 
 /// A provider's base URL, auth and extra headers over a pooled
 /// `reqwest::Client`. Build it once and reuse it across calls.
@@ -120,18 +122,20 @@ impl ModelClient {
                     partial: None,
                 });
             }
-            let too_big =
-                || ProviderError::MalformedResponse("model catalog response exceeds 2 MB".into());
             if response
                 .content_length()
                 .is_some_and(|n| n > MAX_CATALOG_BYTES as u64)
             {
-                return Err(too_big());
+                return Err(ProviderError::TooLarge(
+                    "model catalog response exceeds 16 MB",
+                ));
             }
             let mut body = Vec::new();
             while let Some(chunk) = cancellable(cancel, response.chunk()).await?? {
                 if body.len() + chunk.len() > MAX_CATALOG_BYTES {
-                    return Err(too_big());
+                    return Err(ProviderError::TooLarge(
+                        "model catalog response exceeds 16 MB",
+                    ));
                 }
                 body.extend_from_slice(&chunk);
             }

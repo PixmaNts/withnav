@@ -133,7 +133,7 @@ export type AdminConnectionTest = {
   models?: number
   /** The service's own English words, for whoever needs the detail. */
   error?: string
-  reason?: "no_key" | "unusable" | "unreachable" | "timeout" | "status" | "not_a_list"
+  reason?: "no_key" | "unusable" | "unreachable" | "timeout" | "status" | "not_a_list" | "too_large"
   elapsed_ms: number
 }
 

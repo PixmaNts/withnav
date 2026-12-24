@@ -1469,6 +1469,8 @@ pub struct RightsView {
     pub rules: Vec<RuleGrantItem>,
     pub workflows: Vec<WorkflowRightItem>,
     pub agent_tools: Vec<AgentStepTools>,
+    /// The buttons of extensions that send without asking.
+    pub extensions: Vec<crate::extension::ExtensionWaiver>,
 }
 
 /// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed

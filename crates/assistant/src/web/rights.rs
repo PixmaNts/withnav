@@ -12,6 +12,7 @@ use assistant_api::web::{
     AgentStepTools, RightsView, RuleGrantItem, WorkflowRightItem, WorkflowRightKind,
     WorkflowRightWithdrawal,
 };
+use assistant_core::display::exact;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -213,12 +214,26 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
             Ok(tools) => tools,
             Err(_) => return unavailable(),
         };
+    let extensions =
+        match engine_read(state.engine.clone(), |engine| engine.extension_waivers()).await {
+            Ok(extensions) => extensions
+                .into_iter()
+                .map(|mut item| {
+                    item.title = exact(&item.title);
+                    item.button = exact(&item.button);
+                    item.target = exact(&crate::extensions::tool_words(&item.target));
+                    item
+                })
+                .collect(),
+            Err(_) => return unavailable(),
+        };
     let calls = Calls::of(&workflows, &agent_tools);
     let mut view = RightsView {
         rules_available: false,
         rules: Vec::new(),
         workflows,
         agent_tools,
+        extensions,
     };
     if let Some(conversations) = &state.conversations {
         // Every persona's service reads the same permission database.
@@ -261,6 +276,25 @@ pub(super) async fn withdraw_rule(
         Ok(Withdrawal::NotAGrant) => problem::problem(StatusCode::CONFLICT, "not_a_grant", vec![]),
         Err(error) => {
             tracing::error!(%error, "withdrawing a permission rule failed");
+            unavailable()
+        }
+    }
+}
+
+/// `DELETE /api/v1/admin/rights/extensions/{id}`: `204` once the button asks again; `404
+/// not_found` when there is no such word; `503`.
+pub(super) async fn withdraw_extension(
+    State(state): State<HostState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    match state.engine.withdraw_extension_waiver(id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => problem::not_found(),
+        Err(error) => {
+            tracing::error!(%error, "withdrawing an extension's right failed");
             unavailable()
         }
     }

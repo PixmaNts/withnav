@@ -11,6 +11,7 @@
 //! files is written down before the engine answers ([`approval::Unfinished`]): a stop in between is
 //! finished at the next start, and nothing runs on that extension until then.
 
+mod acting;
 mod approval;
 mod aside;
 mod call;
@@ -24,6 +25,7 @@ mod given;
 mod handover;
 mod meetings;
 mod news;
+mod press;
 mod proposal;
 mod reach;
 mod reads;
@@ -56,6 +58,7 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::AssistantDirs;
 use crate::persona_host::{HostCore, PersonaHost};
+use acting::{Act, Questions};
 pub(crate) use approval::Port;
 use call::{Call, Done, Writes, run};
 use data::Data;
@@ -67,6 +70,8 @@ pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;
 use handover::Held;
 pub use meetings::Outcome;
+pub use press::{Agree, Pressed};
+pub(crate) use real::tool_words;
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
 
@@ -128,6 +133,8 @@ pub struct Extensions {
     worker: Result<PathBuf, String>,
     host: OnceLock<Weak<HostCore>>,
     locks: Mutex<HashMap<String, Locks>>,
+    /// What buttons want to send, until the owner answers.
+    questions: Questions,
     /// Files dropped on a page, until a call reads them.
     given: Mutex<Vec<(String, given::Given)>>,
     /// The Coordinator's folder, where the owner's attachments are.
@@ -146,13 +153,6 @@ impl std::fmt::Debug for Extensions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Extensions").finish_non_exhaustive()
     }
-}
-
-/// What a tool of an extension answered.
-#[derive(Debug, PartialEq)]
-pub enum Pressed {
-    Said(String),
-    Shown(Box<assistant_api::display::Display>),
 }
 
 /// One version ready to run.
@@ -188,6 +188,7 @@ impl Extensions {
             worker,
             host: OnceLock::new(),
             locks: Mutex::default(),
+            questions: Questions::default(),
             given: Mutex::default(),
             folder: OnceLock::new(),
             agents: OnceLock::new(),
@@ -430,10 +431,11 @@ impl Extensions {
         trial: Option<&drafts::Trial>,
     ) -> Done {
         let none = (writes, None, Vec::new());
-        self.run_real(version, function, args, none, path, trial)
+        self.run_real(version, function, args, none, path, trial, None)
             .await
     }
 
+    #[expect(clippy::too_many_arguments, reason = "one call and what surrounds it")]
     async fn run_real(
         self: &Arc<Self>,
         version: &Running,
@@ -442,6 +444,7 @@ impl Extensions {
         (writes, from, files): (Option<Writes>, Option<From>, Vec<Held>),
         path: PathBuf,
         trial: Option<&drafts::Trial>,
+        press: Option<(Act, String)>,
     ) -> Done {
         let worker = match self.worker() {
             Ok(worker) => worker.to_owned(),
@@ -501,7 +504,12 @@ impl Extensions {
             id: version.id.clone(),
             blank: path.ends_with(drafts::BLANK),
         });
+        let (act, now) = match press {
+            Some((act, now)) => (Some(act), now),
+            None => (None, self.now()),
+        };
         let mut world = Real {
+            act,
             keeps,
             runtime: tokio::runtime::Handle::current(),
             tools,
@@ -516,7 +524,7 @@ impl Extensions {
             refused_file: None,
             host: self.core().ok().map(PersonaHost::from_core),
         };
-        let (version, function, now) = (version.clone(), function.to_owned(), self.now());
+        let (version, function) = (version.clone(), function.to_owned());
         let root = self.root();
         let done = blocking(move || {
             let call = Call {
@@ -542,6 +550,7 @@ impl Extensions {
             }
             Done {
                 withheld: world.withheld,
+                asked: world.act.and_then(|act| act.asked),
                 ..done
             }
         });
@@ -629,68 +638,6 @@ impl Extensions {
             error: entry["error"].as_str().map(str::to_owned),
             new: serde_json::from_value(entry["new"].clone()).unwrap_or_default(),
         })
-        })
-        .await
-    }
-
-    /// What a button does. `call` names this press: the same one sent twice, after a reply that
-    /// was lost, is done once. `shown` is the version of the page it was pressed on.
-    pub async fn press(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        with: &Map<String, Value>,
-        call: &str,
-        shown: i64,
-    ) -> Result<Pressed, String> {
-        self.pressed(id, name, with, call, shown, From::Page).await
-    }
-
-    async fn pressed(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        with: &Map<String, Value>,
-        call: &str,
-        shown: i64,
-        from: From,
-    ) -> Result<Pressed, String> {
-        self.catch_up(id).await?;
-        // In the order an approval takes them: the other way round, each would wait for the other.
-        let locks = self.locks(id);
-        let write = locks.write.lock_owned().await;
-        let file = locks.file.read_owned().await;
-        holding((write, file), async {
-            let version = self.serving(id)?;
-            // What was asked, as it was sent: a file by its reference, which serves once.
-            let asked = json!([shown, with]);
-            let writes = Writes::new(format!("press:{call}"), name, &asked);
-            if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
-                return said(self, value, &version.manifest);
-            }
-            if shown != version.version {
-                return Err(
-                    "La page a changé : regardez-la de nouveau, puis recommencez.".to_owned(),
-                );
-            }
-            let tool = version
-                .manifest
-                .tool(name)
-                .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
-            let takes = !version.manifest.reach.files.is_empty();
-            let (with, files) = self.given_files(&tool.input, with, from, takes)?;
-            let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
-            let done = self
-                .run_real(
-                    &version,
-                    name,
-                    args,
-                    (Some(writes), Some(from), files),
-                    self.data(id),
-                    None,
-                )
-                .await;
-            said(self, done.result?, &version.manifest)
         })
         .await
     }
@@ -785,21 +732,6 @@ fn keep_shown(path: &Path, key: &str, entry: &Value) {
     if let Err(error) = kept {
         tracing::warn!(%error, "the display of an extension was not kept");
     }
-}
-
-/// What a tool returned: a display, or a sentence.
-fn said(extensions: &Extensions, value: Value, manifest: &Manifest) -> Result<Pressed, String> {
-    Ok(match value {
-        Value::Null => Pressed::Said(String::new()),
-        Value::String(text) => Pressed::Said(assistant_core::display::dated(&text)),
-        value if value.is_object() => {
-            match check::shown(&extensions.pictures(value, &manifest.reach.fetch), manifest)? {
-                Some(display) => Pressed::Shown(Box::new(display)),
-                None => Pressed::Said(String::new()),
-            }
-        }
-        other => Pressed::Said(other.to_string()),
-    })
 }
 
 #[cfg(test)]

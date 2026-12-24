@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: a button of an extension that acts outside now shows exactly what it is about to send and waits for
+  « Envoyer ». « Ne plus demander », off by default, lets that button send without asking until the extension
+  or the tool changes; Administration › Droits lists these and takes them back.
+
 - Bosco: a workflow can show a list it found (20 items at most) and let you take one of them, or « Aucun », in the
   page or on Telegram. The workflow goes on with the item as you saw it. An empty list asks nothing.
 - Bosco: ask the Coordinator to change a setting (quiet hours, notifications, automatic tasks, morning
@@ -20,6 +24,10 @@ requests land in `develop`.
   and prepare that card.
 
 ### Fixed
+
+- Bosco: an extension's button that acts outside could act twice when Bosco stopped in the middle of a press.
+  One press now sends at most one request, written down before it leaves; an unknown outcome is said as such
+  and never sent again.
 
 - Bosco: a removed extension can be installed again from a version Bosco still holds.
 ### Fixed

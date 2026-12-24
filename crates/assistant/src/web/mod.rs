@@ -198,6 +198,7 @@ const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
 const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
 const RIGHTS: &str = "/api/v1/admin/rights";
 const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
+const RIGHTS_EXTENSION: &str = "/api/v1/admin/rights/extensions/{id}";
 const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const DISPLAYS: &str = "/api/v1/displays";
@@ -341,6 +342,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
     route("GET", RIGHTS, Class::Owner),
     route("DELETE", RIGHTS_RULE, Class::Owner),
+    route("DELETE", RIGHTS_EXTENSION, Class::Owner),
     route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
@@ -821,6 +823,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
         ("GET", RIGHTS) => get(rights::view),
         ("DELETE", RIGHTS_RULE) => delete(rights::withdraw_rule),
+        ("DELETE", RIGHTS_EXTENSION) => delete(rights::withdraw_extension),
         ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),

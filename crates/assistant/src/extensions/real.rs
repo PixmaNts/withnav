@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::{DirectOutcome, McpTool, UnknownOutcome};
 use withnav_harness::session::UnattendedRefusal;
 
+use super::acting::{Act, Record};
 use super::call::{Outside, World};
 use super::drafts;
 use super::handover::{self, Held};
@@ -144,7 +145,7 @@ pub(super) enum No {
 }
 
 /// « l’outil « add » du serveur demo », as the owner reads it.
-pub(super) fn tool_words(name: &str) -> String {
+pub(crate) fn tool_words(name: &str) -> String {
     let (server, tool) = name.split_once("__").unwrap_or(("?", name));
     format!("l’outil « {tool} » du serveur {server}")
 }
@@ -259,6 +260,8 @@ pub(super) struct Real {
     /// `None` when nothing a trial reads can be kept.
     pub keeps: Option<Keeps>,
     pub host: Option<PersonaHost>,
+    /// The press under way; `None` for anything else, which sends nothing outside.
+    pub act: Option<Act>,
 }
 
 /// This call read something private. What a trial may keep of it is marked first: the call after
@@ -286,6 +289,16 @@ impl Real {
 }
 
 impl World for Real {
+    fn halted(&self) -> bool {
+        self.act.as_ref().is_some_and(|act| act.asked.is_some())
+    }
+
+    fn missed(&self) -> bool {
+        self.act
+            .as_ref()
+            .is_some_and(|act| act.answering && act.sent.is_none())
+    }
+
     fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
         let from = assistant_core::extension::origin(url).unwrap_or(url);
         let mut trial = self.grants.trial.clone();
@@ -400,6 +413,18 @@ impl World for Real {
             Err(No::Withheld) => return self.withhold(tool_words(name)),
             Err(No::Because(why)) => return Err((Raise::Permission, why)),
         }
+        if !read_only {
+            let act = self
+                .act
+                .as_mut()
+                .ok_or_else(|| (Raise::Permission, "nothing was sent: no press".to_owned()))?;
+            let record = Record {
+                target: name.to_owned(),
+                declaration: declaration.to_owned(),
+                content: args.clone(),
+            };
+            act.leave(&self.runtime, record)?;
+        }
         let cancel = CancellationToken::new();
         let answer = self.runtime.block_on(async {
             tokio::select! {
@@ -418,6 +443,9 @@ impl World for Real {
             }
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
+        if !read_only && let Some(act) = &self.act {
+            act.came(&self.runtime, &answer);
+        }
         // Its error says what it read as well as its answer does.
         self.private_elsewhere = true;
         private(&mut self.private_read, &self.keeps)?;

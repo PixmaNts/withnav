@@ -24,7 +24,9 @@ pub use from::{Filled, Held, Read, fill, values_only};
 pub use read::{read, read_view};
 pub use schema::{schema, schema_with_reads};
 pub use text::{answer_text, literal_text, text};
-pub use words::{OWN_READS, dated, instant, number, origin, tool_name, visible, words};
+pub use words::{
+    OWN_READS, dated, exact, instant, invisible, number, origin, tool_name, visible, words,
+};
 
 /// The bounds of the format, in characters or in entries. The reader and the schema both use them.
 pub mod limits {

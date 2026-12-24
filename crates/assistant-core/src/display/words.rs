@@ -441,6 +441,43 @@ pub(super) fn hidden(c: char) -> bool {
         || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
+/// A character that puts nothing on the screen by itself: two texts differing only by one would
+/// read alike.
+pub fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        // The selectors choose the drawing of the character before them, or do nothing.
+        | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// `text` as it is about to leave, written so that no two texts read the same: what shows nothing is
+/// written out by its code, and so are the marks of that writing, the spaces a reader cannot count
+/// (at an end of a line, repeated, or other than the plain one) and the line breaks at either end.
+pub fn exact(text: &str) -> String {
+    let all: Vec<char> = text.chars().collect();
+    let first = all.iter().position(|c| *c != '\n').unwrap_or(all.len());
+    let last = all.iter().rposition(|c| *c != '\n').map_or(0, |at| at + 1);
+    let edge = |c: Option<&char>| c.is_none_or(|c| matches!(c, ' ' | '\n'));
+    let mut out = String::with_capacity(text.len());
+    for (at, &c) in all.iter().enumerate() {
+        let written = match c {
+            '\n' => at < first || at >= last,
+            ' ' => edge(at.checked_sub(1).and_then(|at| all.get(at))) || edge(all.get(at + 1)),
+            '⟨' | '⟩' => true,
+            c => c.is_whitespace() || c.is_control() || invisible(c),
+        };
+        if written {
+            out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// `text` with each such character written out (« ⟨U+202E⟩ »), for the sentences of a card: what a
 /// definition holds and does not show is part of what the owner approves. Line breaks stay.
 pub fn visible(text: &str) -> String {

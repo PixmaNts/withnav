@@ -33,6 +33,7 @@ mod disk;
 pub(crate) mod displays;
 pub(crate) mod drive;
 pub(crate) mod effects;
+mod extension_actions;
 mod extensions;
 mod grants;
 pub(crate) mod kanban;

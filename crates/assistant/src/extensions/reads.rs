@@ -67,7 +67,31 @@ impl Extensions {
                 .extension_versions(id)
                 .map_err(|error| error.to_string())?,
             copies: copies_in(&self.copies(id)),
+            silenced: self.silenced(id)?,
         }))
+    }
+
+    /// `None` when nothing of it writes to him.
+    fn silenced(&self, id: &str) -> Result<Option<bool>, String> {
+        let writes = self.running(id).is_ok_and(|running| {
+            running
+                .manifest
+                .meetings
+                .iter()
+                .any(|meeting| meeting.writes)
+        });
+        if !writes {
+            return Ok(None);
+        }
+        let silenced = self.engine.silenced(id);
+        silenced.map(Some).map_err(|error| error.to_string())
+    }
+
+    /// The owner silences its messages, or takes them again; its rendez-vous go on either way.
+    pub async fn silence(&self, id: &str, silenced: bool) -> Result<(), String> {
+        self.serving(id)?;
+        let done = self.engine.silence_extension(id, silenced).await;
+        done.map_err(|error| error.to_string())
     }
 
     /// All a card of an extension shows; `None` when `card_id` is not one, or when what it shows

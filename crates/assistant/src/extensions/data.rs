@@ -13,7 +13,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Cell, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::call::{Then, Writes};
 use super::files::Moment;
@@ -132,6 +132,9 @@ impl Data {
                    name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
                    PRIMARY KEY(name, day));
                  CREATE TABLE IF NOT EXISTS _bosco_install(id TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS _bosco_message(
+                   key TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS _bosco_said(name TEXT PRIMARY KEY, digest TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_collected(
                    n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);",
             )?;
@@ -352,6 +355,13 @@ impl Data {
                 COLLECTION >> 10
             ));
         }
+        if let Some(Then::Publish {
+            message: Some(_), ..
+        }) = &writes.then
+        {
+            assistant_core::extension::message(result)
+                .map_err(|why| format!("nothing was kept: {why}"))?;
+        }
         self.guarded(None)
             .and_then(|()| {
                 if let Some(then) = &writes.then {
@@ -407,7 +417,32 @@ impl Data {
                 name,
                 upto,
                 consume,
+                message,
             } => {
+                // Written with the publication: a stop leaves both or neither.
+                if let Some(for_him) = message
+                    && for_him.keep
+                    && let Ok(Some((title, text))) = assistant_core::extension::message(result)
+                {
+                    use sha2::Digest;
+                    let said = json!([for_him.facts, title, text]).to_string();
+                    let said = hex::encode(sha2::Sha256::digest(said.as_bytes()));
+                    let new = self.db.execute(
+                        "INSERT INTO _bosco_said(name, digest) VALUES (?1, ?2)
+                         ON CONFLICT(name) DO UPDATE SET digest = excluded.digest
+                         WHERE digest <> excluded.digest",
+                        (name, said),
+                    )?;
+                    if new > 0 {
+                        self.db
+                            .execute("DELETE FROM _bosco_message WHERE name = ?1", [name])?;
+                        self.db.execute(
+                            "INSERT INTO _bosco_message(key, name, title, body)
+                             VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3)",
+                            (name, title, text),
+                        )?;
+                    }
+                }
                 if *consume {
                     self.db.execute(
                         "DELETE FROM _bosco_collected WHERE name = ?1 AND n <= ?2",
@@ -422,6 +457,31 @@ impl Data {
             }
         }
         Ok(())
+    }
+
+    /// The messages published and not handed to Bosco yet: key, rendez-vous, title, text.
+    pub(super) fn messages(&mut self) -> Result<Vec<[String; 4]>, String> {
+        let words = |error: rusqlite::Error| format!("the messages cannot be read: {error}");
+        self.guarded(None).map_err(words)?;
+        let mut statement = self
+            .db
+            .prepare("SELECT key, name, title, body FROM _bosco_message ORDER BY rowid")
+            .map_err(words)?;
+        statement
+            .query_map([], |row| {
+                Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+            })
+            .and_then(Iterator::collect)
+            .map_err(words)
+    }
+
+    pub(super) fn handed_over(&mut self, key: &str) -> Result<(), String> {
+        let words = |error: rusqlite::Error| format!("the message cannot be kept: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .execute("DELETE FROM _bosco_message WHERE key = ?1", [key])
+            .map(|_| ())
+            .map_err(words)
     }
 
     /// Where the rendez-vous `name` stands; a new one stands at the start.

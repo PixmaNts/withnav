@@ -68,6 +68,8 @@ fn notice_item(row: &Row<'_>) -> rusqlite::Result<NoticeItem> {
         created_by: party(row.get(7)?, row.get(8)?),
         conversation: row.get(9)?,
         acknowledged_at: instant(row, 6)?,
+        extension: None,
+        text: None,
     })
 }
 

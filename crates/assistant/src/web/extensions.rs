@@ -166,6 +166,28 @@ enum Ask {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct OfMessages {
+    silenced: bool,
+}
+
+/// `POST /api/v1/extensions/{id}/messages`: silences what it writes to him, or takes it again.
+pub(super) async fn messages(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (extensions, asked) = match (extensions(&state), read::<OfMessages>(body)) {
+        (Ok(extensions), Ok(asked)) => (extensions, asked),
+        (Err(response), _) | (_, Err(response)) => return *response,
+    };
+    match extensions.silence(&id, asked.silenced).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(why) => refused(why),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OfMeeting {
     name: String,
     action: Ask,

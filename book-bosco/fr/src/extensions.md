@@ -116,6 +116,16 @@ S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. S
 
 Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois par jour au plus ; la carte dit combien d’essais et d’appels ont été faits. La carte et la page nomment le modèle qui lit et son fournisseur, tels qu’ils sont réglés aujourd’hui : changer le modèle d’un persona ne demande pas de nouvelle carte. Si une nouvelle version change le programme qu’un rendez-vous lance, la carte le dit. Une pause vaut aussi pour un passage qu’un arrêt a laissé en route ; seul « Lancer maintenant » passe outre.
 
+## Quand elle vous écrit
+
+Un rendez-vous peut vous envoyer un message court, par exemple « Notez votre humeur » chaque jour à 18 h. La carte le dit avant que vous approuviez : quand, et au plus combien.
+
+- Il arrive sur Aujourd’hui et, si Telegram est configuré avec les notifications, dans votre conversation privée avec le bot. Il nomme l’extension, et son texte est cité.
+- Au plus un message par passage et deux par heure pour une extension, dans votre limite de messages par heure. Pendant les heures calmes, il attend ; un message non lu est remplacé par le suivant.
+- « Ne plus recevoir ses messages », sous le message Telegram ou dans « Gérer cette extension », la fait taire. Ses rendez-vous continuent.
+- Sur un rendez-vous en pause, « Lancer maintenant » met la page à jour sans vous écrire.
+- Si Telegram le refuse ou si la confirmation manque, il reste sur Aujourd’hui et la page de l’extension le dit. Bosco ne renvoie pas ce qui a peut-être été reçu.
+
 ## Ce qu’elle ne fait pas encore
 
 - Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.

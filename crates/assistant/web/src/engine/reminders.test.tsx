@@ -124,6 +124,29 @@ describe("reminder rules", () => {
   it("keeps one notice per timer", () => {
     const n = (id: string, timer_id: string) => ({ id, timer_id }) as never
     expect(onePerTimer([n("3", "a"), n("2", "a"), n("1", "b")]).map((x: { id: string }) => x.id)).toEqual(["3", "1"])
+    // A message of an extension has no timer: two of them are two notices.
+    expect(onePerTimer([n("m2", ""), n("m1", "")]).map((x: { id: string }) => x.id)).toEqual(["m2", "m1"])
+  })
+})
+
+describe("a message of an extension", () => {
+  const message = { id: "m7", timer_id: "", label: "<b>Humeur</b>", text: "Notez https://example.org", fired_at: soon(-60_000), due_at: soon(-60_000), occurrences: 1, created_by: { kind: "extension", id: "humeur" }, extension: { id: "humeur", title: "Humeur" } }
+
+  it("names the extension in Bosco's words and quotes its text as text, then marks it read", async () => {
+    let read = false
+    host((c) => c.path === "/api/v1/notices?state=unread" ? { status: 200, body: { notices: read ? [] : [message] } }
+      : c.path === "/api/v1/notices/m7/ack" ? (read = true, { status: 200, body: message }) : undefined)
+    await open("aujourdhui")
+    const card = await screen.findByRole("article", { name: "Message de l’extension Humeur" })
+    const quote = card.querySelector("blockquote")!
+    expect(quote.textContent).toBe("<b>Humeur</b>Notez https://example.org")
+    expect(quote.querySelector("a, img, button")).toBeNull()
+    expect(card.textContent).not.toContain("Rappel")
+    // The slash matters: an address without one names a kept page, and answers that there is none.
+    expect(within(card).getByRole("link", { name: "ouvrir sa page" }).getAttribute("href")).toBe("#page/humeur/")
+    await act(async () => { fireEvent.click(within(card).getByRole("button", { name: /Marquer comme lu/ })) })
+    await settle()
+    expect(posts().map((c) => c.path)).toEqual(["/api/v1/notices/m7/ack"])
   })
 })
 

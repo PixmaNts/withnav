@@ -111,10 +111,21 @@ pub(super) enum Then {
         name: String,
         upto: i64,
         consume: bool,
+        /// Set when the rendez-vous may write to him.
+        message: Option<ForHim>,
     },
     /// The transaction a killed process never committed.
     #[cfg(test)]
     Die,
+}
+
+/// How the message `after` returns is kept.
+#[derive(Clone, Debug)]
+pub(super) struct ForHim {
+    /// `false` on a trial and on a paused rendez-vous: the message is checked, never kept.
+    pub keep: bool,
+    /// Digest of what `after` was given: the same message on the same facts is not sent again.
+    pub facts: String,
 }
 
 impl Writes {

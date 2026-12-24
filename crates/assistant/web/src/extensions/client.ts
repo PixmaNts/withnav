@@ -6,11 +6,11 @@ import { EngineError } from "../engine/api"
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
 export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string }
 export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
-export type Meeting = { name: string; title: string; when: string; model?: string; paused: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string; waiting: number }
+export type Meeting = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string; waiting: number }
 export type ExtensionItem = { id: string; title: string; state: string; version?: number; reason?: string; card_id?: string; views: ViewItem[]; drops: ToolItem[]; meetings?: Meeting[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
-export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[] }
+export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[]; silenced?: boolean }
 export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string; new?: string[]; install?: string }
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
 /** What an answer does to the data, in Bosco’s sentences; `rows` are the owner’s own. */
@@ -36,7 +36,7 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string =>
 const item = (o: Json): ExtensionItem => ({
   id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), reason: str(o.reason), card_id: str(o.card_id),
   views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place), icon: str(v.icon), color: str(v.color) })),
-  meetings: list(o.meetings, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble), waiting: num(m.waiting) ?? 0 })),
+  meetings: list(o.meetings, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, writes: m.writes === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble), waiting: num(m.waiting) ?? 0 })),
   drops: list(o.drops, (t) => ({ name: text(t.name), label: text(t.label), description: text(t.description), fields: list(t.fields, fieldOf).filter((f) => f !== null) })),
 })
 const ability = (o: Json): Ability => ({ about: text(o.about), text: text(o.text), warn: o.warn === true })
@@ -92,7 +92,7 @@ export async function eraseAside(folder: string): Promise<void> {
 export async function readDetail(id: string): Promise<Detail> {
   const o = await get(of(id))
   return {
-    item: item(isObject(o.item) ? o.item : {}), abilities: list(o.abilities, ability), copies: strings(o.copies),
+    item: item(isObject(o.item) ? o.item : {}), abilities: list(o.abilities, ability), copies: strings(o.copies), silenced: typeof o.silenced === "boolean" ? o.silenced : undefined,
     tables: counts(o.tables),
     versions: list(o.versions, (v) => ({ version: num(v.version) ?? 0, hash: text(v.hash), sentence: text(v.sentence), state: text(v.state), at: text(v.at), active: v.active === true })),
   }
@@ -119,6 +119,10 @@ export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).th
 /** Starts a rendez-vous now, pauses or resumes it. A run goes on after the answer: the list says when it ends. */
 export async function askMeeting(id: string, name: string, action: "run" | "pause" | "resume"): Promise<void> {
   const response = await post(of(id, "/meeting"), { name, action })
+  if (!response.ok) await read(response)
+}
+export async function askSilence(id: string, silenced: boolean): Promise<void> {
+  const response = await post(of(id, "/messages"), { silenced })
   if (!response.ok) await read(response)
 }
 export async function lookAgain(id: string): Promise<void> {

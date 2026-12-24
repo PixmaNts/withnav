@@ -8,7 +8,7 @@ import { typo, visible } from "../display/values"
 import { Callout, Loading, plural } from "../ui"
 import { why } from "./ask"
 import { Abilities } from "./card"
-import { askBack, askMeeting, askRemoval, lookAgain, readDetail, refreshExtensions, useExtensions, type Detail, type ExtensionItem } from "./client"
+import { askBack, askMeeting, askRemoval, askSilence, lookAgain, readDetail, refreshExtensions, useExtensions, type Detail, type ExtensionItem } from "./client"
 import { Guard, ViewBox } from "./view"
 import { Reason, whenFr } from "./words"
 
@@ -72,6 +72,7 @@ function Meetings({ of }: { of: ExtensionItem }) {
             m.paused ? "En pause : rien ne part tout seul." : m.next_at ? `Prochain : ${whenFr(m.next_at)}.` : "",
           ].filter(Boolean).join(" "))}</p>
           {m.model && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{typo(visible(m.model))}</p>}
+          {m.writes && <p className="m-0 text-meta text-muted-foreground">{typo(m.paused ? "Peut vous écrire. En pause, « Lancer maintenant » met la page à jour sans vous écrire." : "Peut vous écrire. « Lancer maintenant » aussi, s’il y a du nouveau.")}</p>}
           {m.running && <p role="status" className="m-0 text-meta">{typo("En cours : la page montre ce qui est déjà enregistré.")}</p>}
           {m.trouble && <Callout tone="warn"><Reason text={m.trouble} /></Callout>}
           {m.waiting > 0 && !m.running && <p className="m-0 text-meta">{typo(m.waiting === 1 ? "Une collecte attend : elle sera reprise au prochain passage, même sans rien de neuf." : `${m.waiting} collectes attendent : elles seront reprises au prochain passage, même sans rien de neuf.`)}</p>}
@@ -109,6 +110,13 @@ function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
         {!detail && !error && <Loading rows={2} />}
         {detail && <>
           <Abilities all={detail.abilities} />
+          {detail.silenced !== undefined && (
+            <section className="flex flex-col gap-1.5">
+              <h3 className="m-0 font-medium">Ses messages</h3>
+              <p className="m-0 text-muted-foreground">{typo(detail.silenced ? "Coupés : elle ne vous écrit plus. Ses rendez-vous continuent." : "Elle peut vous écrire. Les couper ne change rien à ses rendez-vous.")}</p>
+              <Button size="sm" variant="outline" className="self-start" disabled={busy} data-action="extension-silence" onClick={() => void ask(askSilence(of.id, !detail.silenced).then(read))}>{detail.silenced ? "Recevoir de nouveau ses messages" : "Ne plus recevoir ses messages"}</Button>
+            </section>
+          )}
           <section className="flex flex-col gap-1.5">
             <h3 className="m-0 font-medium">Ses données</h3>
             <p className="m-0 text-muted-foreground">{detail.copies.length ? `${plural(detail.copies.length, "copie gardée", "copies gardées")} avant un changement de version. ` : ""}Elles sont dans les sauvegardes de Bosco.</p>

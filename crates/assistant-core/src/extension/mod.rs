@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 
 pub use input::{Input, Kind, arguments};
 pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
-pub use meeting::{Form, MAX_MEETINGS, Meeting, ModelStep, When};
+pub use meeting::{
+    Form, MAX_MEETINGS, MESSAGE_TEXT, MESSAGE_TITLE, MESSAGES_AN_HOUR, Meeting, ModelStep, When,
+    message,
+};
 pub use rights::{abilities, changed_meetings, changed_program, reader, renamed_meetings, rights};
 pub use schema::steps;
 

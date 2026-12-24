@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: an extension can write to you when one of its rendez-vous runs, on Aujourd’hui and on Telegram. The
+  approval card says so. Quiet hours and the hourly limit apply, at most 2 an hour per extension, and you can
+  silence one from its page or from the message.
 - Bosco: a workflow can show a list it found (20 items at most) and let you take one of them, or « Aucun », in the
   page or on Telegram. The workflow goes on with the item as you saw it. An empty list asks nothing.
 - Bosco: ask the Coordinator to change a setting (quiet hours, notifications, automatic tasks, morning

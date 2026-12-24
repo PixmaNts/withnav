@@ -339,6 +339,20 @@ pub struct NoticeItem {
     pub conversation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acknowledged_at: Option<String>,
+    /// Set on a message of an extension, which has no timer (`timer_id` is empty): its title is
+    /// `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<NoticeExtension>,
+    /// The text of that message: the extension's own words, never Bosco's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// The extension a message comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticeExtension {
+    pub id: String,
+    pub title: String,
 }
 
 /// One task with the fields only its detail shows.

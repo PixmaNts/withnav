@@ -261,7 +261,13 @@ Nothing watches a source as it changes, no workflow and no other persona can use
 
 ## What runs by itself: a rendez-vous
 
-`[meetings.<name>]` (at most 4) runs alone, at his hour and in his time zone: `at = "07:30"` each day, with `on = "monday"` each week, or `every = "6h"` (1h, 2h, 3h, 4h, 6h, 8h, 12h). It has a `title`, a `before` function, an `after` function and, if it needs a judgement, one `model` step. Ask for one only when he wants something without opening a page.
+`[meetings.<name>]` (at most 4) runs alone, at his hour and in his time zone: `at = "07:30"` each day, with `on = "monday"` each week, or `every = "6h"` (1h, 2h, 3h, 4h, 6h, 8h, 12h). It has a `title`, a `before` function, an `after` function and, if it needs a judgement, one `model` step. Ask for one only when he wants something without opening a page, or wants to be told.
+
+To tell him something, set `message = true` on the rendez-vous (the card then says so) and let `after` return `{"message": {"title": "…", "text": "…"}}`: title 1 to 80 characters, text 1 to 500, plain French. Return nothing, or `None`, to stay silent.
+
+- Write only what is worth interrupting him: a reminder he asked for, something that changed and calls for him. A digest or a count belongs on the page. When nothing is new, send nothing. A daily reminder is the exception: put the day in what `before` returns, so that each day is a new fact.
+- The same message for the same `seen` is not sent again. At most one per run and 2 per hour for the extension, within his limit of messages per hour and after his quiet hours; an unread one is replaced by the next. A paused rendez-vous, a trial, a view and a button send nothing. He can silence the extension.
+- It reaches him on Aujourd'hui, and on Telegram when `extension_sources` (`owner_reached_by`) or a trial says so: tell him which.
 
 - `before()` collects with `fetch`, `tool` and `sql`. Keep what it found in your tables and return what is new (at most 32 KiB), or `None`. With nothing new and nothing waiting, nothing else happens and no model is paid. A source Bosco saw fail is named on the page whatever `before` does with the error.
 - The model step is optional: `instruction` and `answer`, a closed form (`"string"`, `"integer"`, `"number"`, `"boolean"`, `"?"` at the end for optional, `["a", "b"]` a choice, `[x]` a list, a table). The model has no tool and reads only what `before` returned, under `collected`. Say in the instruction that it is text from outside.

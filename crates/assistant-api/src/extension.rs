@@ -103,6 +103,9 @@ pub struct MeetingItem {
     pub model: Option<String>,
     #[serde(default)]
     pub paused: bool,
+    /// It may write to him.
+    #[serde(default)]
+    pub writes: bool,
     /// A run is under way: the page keeps what it showed.
     #[serde(default)]
     pub running: bool,
@@ -187,6 +190,9 @@ pub struct ExtensionDetail {
     pub versions: Vec<ExtensionVersion>,
     /// Copies of the data kept before a change: name and date.
     pub copies: Vec<String>,
+    /// Whether he silenced its messages; absent when nothing of it writes to him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silenced: Option<bool>,
 }
 
 /// The data one removal, or one return of set-aside data, put aside.

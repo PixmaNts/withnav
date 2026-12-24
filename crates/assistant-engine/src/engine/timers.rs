@@ -66,7 +66,7 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
     }
 }
 
-fn millis(at: SystemTime) -> i64 {
+pub(super) fn millis(at: SystemTime) -> i64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
@@ -227,9 +227,16 @@ impl Engine {
         unread_only: bool,
         persona: Option<&str>,
     ) -> Result<Vec<NoticeItem>, EngineError> {
-        Ok(self
+        let mut notices = self
             .store
-            .notices(unread_only, persona.map(str::to_owned))?)
+            .notices(unread_only, persona.map(str::to_owned))?;
+        // What extensions tell him is his alone: no persona reads it.
+        if persona.is_none() {
+            notices.extend(self.message_notices(unread_only)?);
+            notices.sort_by(|a, b| b.fired_at.cmp(&a.fired_at));
+            notices.truncate(200);
+        }
+        Ok(notices)
     }
 
     /// Marks notice `id` read for the owner; reading it again changes nothing. `None` when

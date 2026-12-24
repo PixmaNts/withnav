@@ -205,6 +205,15 @@ fn id_of(args: &Value) -> Result<&str, String> {
         .ok_or_else(|| "id: 2 to 40 lowercase letters, digits or dashes, a letter first".to_owned())
 }
 
+/// Where a message of an extension reaches him: whether Telegram is set up, nothing more of it.
+fn reached(extensions: &Extensions) -> &'static str {
+    if crate::telegram::reaches_him(&extensions.dirs.config_dir) {
+        "A message reaches him on Aujourd'hui and on Telegram."
+    } else {
+        "A message reaches him on Aujourd'hui only: Telegram is not set up to tell him things. Say so."
+    }
+}
+
 fn listing(value: &Value) -> String {
     value.as_str().map_or_else(
         || serde_json::to_string_pretty(value).unwrap_or_default(),
@@ -296,9 +305,10 @@ impl ExtensionTool {
             "secrets": secrets,
             "files_given": extensions.attached(),
             "extensions": known,
+            "owner_reached_by": reached(extensions),
             "rendez_vous": "An extension may declare [meetings.<name>] that run by themselves at an hour; see the extension-authoring skill.",
             "files": "A file that is no text (a PDF, a spreadsheet) reaches a program as its name, size, type and a reference, at most 10 MB; Bosco reads no format itself. A tool of an MCP server that reads it, listed under files in [reach], is handed it.",
-            "not_available": "An address or a mail it would write to, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
+            "not_available": "Writing to anyone but him (a message from a rendez-vous reaches him alone), a mail, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
         })
         .to_string())
     }
@@ -815,6 +825,7 @@ impl ExtensionTool {
             extensions.trial(&draft, reset).await?
         };
         let id = draft.id.clone();
+        let run_writes = meeting.writes;
         let run = extensions.trial_run(draft, meeting, path)?;
         let mut seen = Seen::default();
         let outcome = extensions.run_meeting(&run, None, &mut seen).await;
@@ -850,6 +861,19 @@ impl ExtensionTool {
                 "\nCollected (seen): {}",
                 cut(&Value::Array(seen.collected).to_string(), 3_000)
             ));
+        }
+        if run_writes {
+            let written = seen
+                .published
+                .as_ref()
+                .and_then(|result| rules::message(result).ok().flatten());
+            said.push_str(&match written {
+                Some((title, text)) => format!(
+                    "\nMessage it would write him (nothing was sent): {title} / {text}. {}",
+                    reached(extensions)
+                ),
+                None => format!("\nNo message this time. {}", reached(extensions)),
+            });
         }
         if let Some(answer) = seen.answer {
             said.push_str(&format!(

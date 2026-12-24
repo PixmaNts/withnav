@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use assistant_api::extension::MeetingItem;
 use assistant_core::extension::{Meeting, ModelStep, reader};
+use assistant_engine::Posted;
 use assistant_engine::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::call::{Done, PATIENCE, Then, Writes, silence};
+use super::call::{Done, ForHim, PATIENCE, Then, Writes, silence};
 use super::data::{Data, MeetingState};
 use super::given::From;
 use super::{Extensions, Running, blocking, drafts, holding};
@@ -48,6 +49,8 @@ pub enum Outcome {
 pub(super) enum Dies {
     BeforeAfter,
     DuringAfter,
+    /// The message is published and Bosco does not have it yet.
+    BeforeHandOver,
 }
 
 /// A run of one rendez-vous under way, until dropped.
@@ -86,6 +89,8 @@ pub(super) struct Seen {
     pub collected: Vec<Value>,
     pub answer: Option<Value>,
     pub withheld: Vec<String>,
+    /// What `after` returned: a trial shows the message in it, and sends nothing.
+    pub published: Option<Value>,
     /// The requests made to the model.
     pub calls: u32,
 }
@@ -254,6 +259,7 @@ impl Extensions {
             let Ok(version) = self.running(&known.id) else {
                 continue;
             };
+            self.hand_over(&known.id).await;
             for meeting in &version.manifest.meetings {
                 let deadline = Instant::now() + self.budget().0;
                 let data = self.data(&known.id);
@@ -372,6 +378,7 @@ impl Extensions {
         let (lease, program) = self.budget();
         let deadline = Instant::now() + lease;
         within(deadline, self.catch_up(id)).await??;
+        self.hand_over(id).await;
         if !forced && self.paused(id, name) {
             return Ok(Outcome::Paused);
         }
@@ -556,10 +563,17 @@ impl Extensions {
         if self.dies_at(Dies::BeforeAfter) {
             return Err("stopped by the test".to_owned());
         }
+        let args = json!({"seen": seen.collected, "answer": answer, "trouble": trouble});
+        let message = run.meeting.writes.then(|| ForHim {
+            // A paused one « Lancer maintenant » runs publishes and writes nothing to him.
+            keep: !run.trial && !self.paused(&run.version.id, &name),
+            facts: args["seen"].to_string(),
+        });
         let then = Then::Publish {
             name: name.clone(),
             upto,
             consume,
+            message,
         };
         #[cfg(test)]
         let then = if self.dies_at(Dies::DuringAfter) {
@@ -567,7 +581,6 @@ impl Extensions {
         } else {
             then
         };
-        let args = json!({"seen": seen.collected, "answer": answer, "trouble": trouble});
         let published = self.step(run, &run.meeting.after, args, then, number, seen);
         let published = published.await?;
         #[cfg(test)]
@@ -577,6 +590,10 @@ impl Extensions {
         let Some(published) = published else {
             return self.halted(run);
         };
+        seen.published = published.result.as_ref().ok().cloned();
+        if !run.trial {
+            self.hand_over(&run.version.id).await;
+        }
         let late = match published.result {
             Ok(_) => silence(&published.silent),
             Err(why) => Some(format!("La publication a échoué : {}", told(&why))),
@@ -742,6 +759,54 @@ impl Extensions {
         failed("Le modèle a répondu deux fois hors du format demandé.")
     }
 
+    /// Gives Bosco the messages published in the file of `id`. Done again after a stop: a message
+    /// keeps its key, so it is written once whatever happened in between.
+    async fn hand_over(self: &Arc<Self>, id: &str) {
+        #[cfg(test)]
+        if self.dies_at(Dies::BeforeHandOver) {
+            return;
+        }
+        let Ok(version) = self.running(id) else {
+            return;
+        };
+        let path = self.data(id);
+        if !path.is_file() {
+            return;
+        }
+        // Waited for as long as a run waits for anything: what is left here is taken up later.
+        let until = Instant::now() + self.budget().1;
+        let Ok(file) = within(until, self.locks(id).file.read_owned()).await else {
+            return;
+        };
+        let done = holding(file, async {
+            let read = path.clone();
+            let waiting = blocking(move || Data::existing(&read)?.messages())
+                .await
+                .map_err(|_| "the reading stopped".to_owned())??;
+            for [key, meeting, title, text] in waiting {
+                let posted = Posted {
+                    key: key.clone(),
+                    extension: id.to_owned(),
+                    extension_title: version.manifest.title.clone(),
+                    meeting,
+                    title,
+                    text,
+                };
+                let posted = self.engine.post_message(posted).await;
+                posted.map_err(|error| error.to_string())?;
+                let path = path.clone();
+                blocking(move || Data::existing(&path)?.handed_over(&key))
+                    .await
+                    .map_err(|_| "the writing stopped".to_owned())??;
+            }
+            Ok::<_, String>(())
+        })
+        .await;
+        if let Err(why) = done {
+            tracing::warn!(id, why, "a message of an extension was not handed over");
+        }
+    }
+
     /// The rendez-vous of `version` as its page shows them.
     pub(super) fn meetings(&self, version: &Running) -> Vec<MeetingItem> {
         if version.manifest.meetings.is_empty() {
@@ -784,7 +849,20 @@ impl Extensions {
                         None => lost,
                     });
                 }
+                if meeting.writes
+                    && self
+                        .engine
+                        .message_not_sent(id, &meeting.name)
+                        .unwrap_or(false)
+                {
+                    let lost = "Son dernier message n’est pas parti sur Telegram, ou Bosco n’en a pas eu la confirmation : il reste sur Aujourd’hui.";
+                    trouble = Some(match trouble {
+                        Some(why) => format!("{why} {lost}"),
+                        None => lost.to_owned(),
+                    });
+                }
                 MeetingItem {
+                    writes: meeting.writes,
                     name: meeting.name.clone(),
                     title: meeting.title.clone(),
                     when: meeting.when.words(),

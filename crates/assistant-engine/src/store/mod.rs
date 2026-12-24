@@ -33,6 +33,8 @@ mod disk;
 pub(crate) mod displays;
 pub(crate) mod drive;
 pub(crate) mod effects;
+mod extension_messages;
+pub use extension_messages::{Outgoing, Posted, Sending};
 mod extensions;
 mod grants;
 pub(crate) mod kanban;

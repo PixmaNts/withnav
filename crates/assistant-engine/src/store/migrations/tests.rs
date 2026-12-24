@@ -319,7 +319,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 35);
+    assert_eq!(latest, 36);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -1205,7 +1205,7 @@ fn a_populated_version_33_database_upgrades_and_keeps_its_rows() {
     ))
     .unwrap();
     super::migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 35);
+    assert_eq!(version(&db), 36);
     let kept: String = db
         .query_row(
             "SELECT v.target_id || ' ' || d.id || ' ' || k.id || ' ' || w.id FROM card k
@@ -1241,7 +1241,7 @@ fn a_populated_version_34_database_upgrades_and_keeps_its_missions() {
     )
     .unwrap();
     super::migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 35);
+    assert_eq!(version(&db), 36);
     let kept: String = db
         .query_row(
             "SELECT group_concat(m.id || ':' || m.next_due || ':' || coalesce(d.display_id,'-'), ' ')

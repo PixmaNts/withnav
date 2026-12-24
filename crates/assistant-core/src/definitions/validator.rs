@@ -4,6 +4,7 @@ use super::{
     blocks, declarations, expressions::N0Checker, references, rights::NATIVE_SERVER,
     schema_validation, scope, shape, source,
 };
+use crate::extension::WORKFLOW_SERVER;
 use crate::n0::{schema, syntax};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -1730,7 +1731,37 @@ fn tool_call(
         .tools
         .iter()
         .find(|t| t.server == server && t.name == name);
-    if known.is_none() {
+    let extension = server.strip_prefix(WORKFLOW_SERVER);
+    let access = tool.get("access").and_then(Value::as_str);
+    let opened = known
+        .and_then(|t| t.input_schema)
+        .and_then(|schema| schema.get("workflow")?.as_str());
+    match extension {
+        None if access.is_some() => errors.push(diag(
+            "tool_access",
+            &ptr(path, "access"),
+            Some(id),
+            "access is only said of an extension's tool",
+        )),
+        Some(_) if known.is_some() && access != opened => errors.push(diag(
+            "tool_access",
+            &ptr(path, "access"),
+            Some(id),
+            &format!(
+                "say \"access\": {:?}, what the extension's manifest says of this tool: the owner reads it on the card",
+                opened.unwrap_or("read")
+            ),
+        )),
+        _ => {}
+    }
+    if known.is_none() && extension.is_some() {
+        errors.push(diag(
+            "unavailable_tool",
+            path,
+            Some(id),
+            "no extension in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in extension.toml, propose the extension, wait for the owner to approve its card, then propose this workflow",
+        ));
+    } else if known.is_none() {
         errors.push(diag(
             "unavailable_tool",
             path,

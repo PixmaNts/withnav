@@ -5,6 +5,7 @@
 use crate::workers::choose::MAX_ITEMS;
 use assistant_api::web::{Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration};
 use assistant_core::display;
+use assistant_core::extension::WORKFLOW_SERVER;
 use serde_json::Value;
 
 use super::reading::{self, clip, condition, literal, minutes, names, quoted, text_of, title};
@@ -397,6 +398,19 @@ fn step_sentence(step: &Value) -> String {
         "task" => task_sentence(&step["task"]),
         "tool" => match step["tool"]["native"].as_str() {
             Some(name) => format!("lit avec l’outil {name}"),
+            None if step["tool"]["access"].is_string() => {
+                let server = step["tool"]["server"].as_str().unwrap_or_default();
+                format!(
+                    "{} l’extension {} (action {})",
+                    if step["tool"]["access"] == "write" {
+                        "écrit dans"
+                    } else {
+                        "lit dans"
+                    },
+                    server.strip_prefix(WORKFLOW_SERVER).unwrap_or(server),
+                    step["tool"]["name"].as_str().unwrap_or("?")
+                )
+            }
             None => format!(
                 "appelle l’outil {} de {}",
                 step["tool"]["name"].as_str().unwrap_or("?"),

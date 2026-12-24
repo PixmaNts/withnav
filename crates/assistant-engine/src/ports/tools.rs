@@ -24,6 +24,8 @@ pub struct ToolRequest {
     pub requester: String,
     pub server: String,
     pub name: String,
+    /// `read` or `write`, for an extension's tool: what the step the owner approved says of it.
+    pub access: Option<String>,
     pub arguments: Map<String, Value>,
     /// How long the call may take; the host gives up after it.
     pub timeout: Duration,
@@ -66,6 +68,9 @@ pub enum ToolFailure {
     Invalid(String),
     /// The server refused the request with this JSON-RPC error code.
     Rejected(i32),
+    /// An extension no longer offers its tool as the step was written for it. Why, in the owner's
+    /// words; nothing was read nor written.
+    Unfit(String),
 }
 
 /// A tool as the host describes it now to a persona allowed to call it.
@@ -83,6 +88,12 @@ pub trait PersonaTools:
     /// `persona`'s tool `name` on `server`, if exactly one admitted tool is it and the persona
     /// is granted it now.
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription>;
+
+    /// Why the `tool` object of a step that calls an extension cannot run as it is written, in the
+    /// owner's words; `None` when it can, and for any other tool.
+    fn unfit(&self, _tool: &Value) -> Option<String> {
+        None
+    }
 
     /// The same call as [`Actuator::perform`], under the same checks, read as text.
     fn perform_text(

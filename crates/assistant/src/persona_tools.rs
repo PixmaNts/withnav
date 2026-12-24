@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use assistant_core::definitions::{rights::NATIVE_SERVER, validator::STEP_NATIVE_TOOLS};
+use assistant_core::extension::WORKFLOW_SERVER;
+
+use crate::extensions::Refused;
 use assistant_engine::Permit;
 use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
 use assistant_engine::ports::tools::{
@@ -584,7 +587,9 @@ impl Actuator for HostTools {
     type Error = ToolFailure;
 
     fn effect_class(&self, request: &ToolRequest) -> EffectClass {
-        if request.server == NATIVE_SERVER {
+        if request.server.starts_with(WORKFLOW_SERVER) {
+            EffectClass::Idempotent
+        } else if request.server == NATIVE_SERVER {
             EffectClass::Read
         } else {
             EffectClass::NonIdempotent
@@ -597,6 +602,9 @@ impl Actuator for HostTools {
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
+            if let Some(id) = request.server.strip_prefix(WORKFLOW_SERVER) {
+                return self.call_extension(permit, id, &request).await;
+            }
             self.call_mcp(permit, request, |answer| ToolAnswer {
                 structured: answer.structured,
                 is_error: answer.is_error,
@@ -614,6 +622,32 @@ struct McpAnswer {
 }
 
 impl HostTools {
+    /// One call of an extension's tool for a step: its own data, never the outside.
+    async fn call_extension(
+        &self,
+        permit: Permit,
+        id: &str,
+        request: &ToolRequest,
+    ) -> EffectOutcome<ToolAnswer, ToolFailure> {
+        let Some(core) = self.core.upgrade() else {
+            let why = "Bosco's personas are stopped".to_owned();
+            return EffectOutcome::Failed(ToolFailure::Unavailable(why));
+        };
+        let answer = core
+            .extensions
+            .workflow_call(id, request, permit.effect_key())
+            .await;
+        drop(permit);
+        match answer {
+            Ok(value) => EffectOutcome::Succeeded(ToolAnswer {
+                structured: Some(value),
+                is_error: false,
+            }),
+            Err(Refused::Unfit(why)) => EffectOutcome::Failed(ToolFailure::Unfit(why)),
+            Err(Refused::Failed(why)) => EffectOutcome::Failed(ToolFailure::Invalid(why)),
+        }
+    }
+
     /// One call of an MCP tool as the persona, its answer read by `read`.
     async fn call_mcp<T>(
         &self,
@@ -693,6 +727,11 @@ impl HostTools {
 impl PersonaTools for HostTools {
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription> {
         let core = self.core.upgrade()?;
+        if let Some(id) = server.strip_prefix(WORKFLOW_SERVER) {
+            return Some(ToolDescription {
+                input_schema: Some(core.extensions.opened(id, name)?),
+            });
+        }
         if server == NATIVE_SERVER {
             native_holder(&core, persona, name)?;
             let mut schema = native_tool(name)?.schema()["parameters"].take();
@@ -708,6 +747,10 @@ impl PersonaTools for HostTools {
             }),
             Lookup::NotGranted | Lookup::NotAdmitted(_) => None,
         }
+    }
+
+    fn unfit(&self, tool: &Value) -> Option<String> {
+        self.core.upgrade()?.extensions.unfit(tool)
     }
 
     fn perform_text(

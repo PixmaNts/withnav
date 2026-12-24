@@ -1550,6 +1550,9 @@ pub struct WorkflowDetail {
     /// Each set of the workflow's cross-run memory, ordered by set name; empty when none.
     #[serde(default)]
     pub seen: Vec<SeenSet>,
+    /// Why it cannot run as it is, in the owner's words: an extension it calls no longer fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// A run as its list shows it.

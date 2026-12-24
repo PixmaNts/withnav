@@ -91,6 +91,10 @@ fn called_action(right: &WorkflowRightItem) -> Option<String> {
         return Some("fetch".into());
     }
     let (server, tool) = right.target.split_once('/')?;
+    // An extension's tool runs by the approval alone: no written rule decides it.
+    if server.starts_with(assistant_core::extension::WORKFLOW_SERVER) {
+        return None;
+    }
     Some(format!("mcp__{server}__{tool}"))
 }
 

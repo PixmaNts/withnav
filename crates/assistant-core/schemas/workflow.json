@@ -180,6 +180,7 @@
         "tool": {
           "type": "object", "additionalProperties": false, "required": ["server", "name", "arguments", "result"],
           "properties": {
+            "access": { "type": "string" },
             "server": { "type": "string", "minLength": 1 },
             "name": { "type": "string", "minLength": 1 },
             "arguments": { "type": "object", "additionalProperties": { "type": "string" } },

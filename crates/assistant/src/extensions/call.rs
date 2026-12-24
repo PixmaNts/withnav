@@ -144,6 +144,9 @@ pub(super) enum Then {
         /// Set when the rendez-vous may write to him.
         message: Option<ForHim>,
     },
+    /// The call of a workflow's step: an answer the step could not keep is refused before the
+    /// write is, or the run would fail with its rows already there.
+    Step,
     /// The transaction a killed process never committed.
     #[cfg(test)]
     Die,

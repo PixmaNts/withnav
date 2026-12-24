@@ -35,6 +35,7 @@ mod story;
 mod tools;
 mod total;
 mod veil;
+mod workflows;
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -77,6 +78,7 @@ pub use meetings::Outcome;
 pub use press::{Agree, Pressed};
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
+pub(crate) use workflows::Refused;
 
 /// The largest file an owner gives: five years of a bank's statements as CSV.
 pub(crate) const MAX_GIVEN: usize = 3 << 20;

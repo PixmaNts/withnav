@@ -27,6 +27,7 @@ use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
 };
 use assistant_core::definitions::{blocks, origin};
+use assistant_core::extension::WORKFLOW_SERVER;
 use assistant_core::kanban::{
     Assignee, Creator, MAX_CATEGORY, MAX_TITLE, MAX_WAITING_FOR_KEYS, MAX_WAITING_FOR_VALUE,
     TaskKind, TaskState, fits, task::Task,
@@ -1218,6 +1219,18 @@ async fn drive(
         if at.next_node == END_NODE {
             break;
         }
+        // Before the first step: a run that could not end would spend its persona's turns first.
+        if at.iteration == 0
+            && steps[0]["id"] == at.next_node.as_str()
+            && let Some(tools) = ports.tools.as_deref()
+            && let Some(reason) = blocks::all(&definition["steps"])
+                .into_iter()
+                .filter_map(|step| step.get("tool"))
+                .find_map(|tool| tools.unfit(tool))
+        {
+            let started = clock.monotonic_now();
+            return unfit(store, &token, &at, started, clock, &reason).await;
+        }
         let Some(located) = blocks::locate(steps, &at.next_node) else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
@@ -1291,6 +1304,9 @@ async fn drive(
                 }
                 ToolStep::Failed(outcome) => {
                     return finish(store, &token, outcome, &at, clock, None).await;
+                }
+                ToolStep::Unfit(reason) => {
+                    return unfit(store, &token, &at, started, clock, &reason).await;
                 }
                 ToolStep::Code(code) => {
                     return finish_with_code(
@@ -2273,7 +2289,14 @@ async fn finish_with_code(
         .checked_duration_since(started)
         .unwrap_or_default();
     let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-    let failure_cause = if code == "workflow_call_child_failed" {
+    let outcome = if code == UNFIT {
+        FinishOutcome::OutsideServiceUnavailable
+    } else {
+        FinishOutcome::Failed
+    };
+    let failure_cause = if code == UNFIT {
+        detail["reason"].as_str().map(str::to_owned)
+    } else if code == "workflow_call_child_failed" {
         detail["run_id"].as_str().map(|run| {
             let state = detail["state"].as_str().unwrap_or("unknown");
             format!("child workflow run {run} ended {state}")
@@ -2299,7 +2322,7 @@ async fn finish_with_code(
     match store
         .finish_run_with_result(
             token.clone(),
-            FinishOutcome::Failed,
+            outcome,
             (at.next_node.clone(), at.iteration),
             COORDINATOR.into(),
             clock,
@@ -2445,6 +2468,33 @@ enum ToolStep {
     Held,
     /// The claim was lost under the driver.
     Lost,
+    /// An extension no longer offers its tool as the step expects it: why, in the owner's words.
+    Unfit(String),
+}
+
+/// The code of a run that ends because an extension no longer fits one of its steps.
+const UNFIT: &str = "extension_unfit";
+
+/// Ends the run with the sentence the owner reads. It does not count towards the failures that
+/// stop a workflow: the workflow runs again once the extension fits, or once it is revised.
+async fn unfit(
+    store: &Store,
+    token: &ClaimToken,
+    at: &RunPosition,
+    started: Instant,
+    clock: Arc<dyn Clock>,
+    reason: &str,
+) -> Result<Driven, EngineError> {
+    finish_with_code(
+        store,
+        token,
+        at,
+        started,
+        clock,
+        UNFIT,
+        json!({"reason": reason}),
+    )
+    .await
 }
 
 /// Time kept between a call's deadline and the claim's expiry, so the second commit lands
@@ -2576,6 +2626,9 @@ async fn call_tool(
     let Some(arguments) = arguments else {
         return refuse(FinishOutcome::Failed, "an argument does not evaluate");
     };
+    if let Some(reason) = tools.unfit(call.tool) {
+        return Ok(ToolStep::Unfit(reason));
+    }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
     let budget = at.remaining_ms.min(
         call.expires_at
@@ -2597,7 +2650,15 @@ async fn call_tool(
         ),
     };
     let effect_id = format!("tool:{}:{}:{}", token.run_id(), at.next_node, at.iteration);
+    let extension = server.starts_with(WORKFLOW_SERVER);
+    let class = match (native, extension) {
+        (Some(_), _) => "read",
+        (None, false) => "non_idempotent",
+        (None, true) if call.tool["access"] == "read" => "read",
+        (None, true) => "idempotent",
+    };
     let dispatch = ToolDispatch {
+        class,
         token: token.clone(),
         effect_id: effect_id.clone(),
         node_id: at.next_node.clone(),
@@ -2634,6 +2695,7 @@ async fn call_tool(
         requester: token.run_id().to_owned(),
         server: server.to_owned(),
         name: name.to_owned(),
+        access: call.tool["access"].as_str().map(str::to_owned),
         arguments,
         timeout,
     };
@@ -2664,6 +2726,7 @@ async fn call_tool(
     let mut committed = None;
     let mut failed = FinishOutcome::Failed;
     let mut code = None;
+    let mut unfit = None;
     let settlement = match outcome {
         EffectOutcome::Succeeded(Ok(result)) => {
             let settlement = ToolSettlement::Sent {
@@ -2701,6 +2764,10 @@ async fn call_tool(
             ToolSettlement::Failed(reason)
         }
         EffectOutcome::Failed(ToolFailure::Invalid(reason)) => ToolSettlement::Refused(reason),
+        EffectOutcome::Failed(ToolFailure::Unfit(reason)) => {
+            unfit = Some(reason.clone());
+            ToolSettlement::Refused(reason)
+        }
         EffectOutcome::Failed(ToolFailure::Rejected(code)) => {
             ToolSettlement::Failed(format!("the server rejected the call (JSON-RPC {code})"))
         }
@@ -2708,6 +2775,10 @@ async fn call_tool(
         EffectOutcome::InDoubt if native.is_some() => {
             failed = FinishOutcome::OutsideServiceUnavailable;
             ToolSettlement::Failed("the native tool gave no answer in time".into())
+        }
+        // Nothing left Bosco, and the step is never resent: nothing to ask the owner about.
+        EffectOutcome::InDoubt if extension => {
+            ToolSettlement::Failed("the extension gave no answer in time".into())
         }
         EffectOutcome::InDoubt => ToolSettlement::Unknown {
             reason: "MCP tool call outcome unknown; it is never sent again".into(),
@@ -2722,6 +2793,9 @@ async fn call_tool(
         Ok(()) => {}
         Err(RunError::StaleClaim) => return Ok(ToolStep::Lost),
         Err(error) => return Err(run_error(error)),
+    }
+    if let Some(reason) = unfit {
+        return Ok(ToolStep::Unfit(reason));
     }
     Ok(match committed {
         Some(result) => ToolStep::Committed(result),

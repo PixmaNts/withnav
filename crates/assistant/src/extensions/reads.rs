@@ -2,6 +2,7 @@
 //! pictures it names.
 
 use super::*;
+use assistant_core::extension::Access;
 
 impl Extensions {
     /// Every extension in service, suspended or proposed.
@@ -26,7 +27,14 @@ impl Extensions {
                 let title = manifest
                     .as_ref()
                     .map_or(known.title.clone(), |m| m.title.clone());
+                // Its page reads itself again when a workflow has written in its data.
+                let written = manifest
+                    .as_ref()
+                    .filter(|m| m.tools.iter().any(|t| t.workflow == Some(Access::Write)))
+                    .and_then(|_| Data::existing(&self.data(&known.id)).ok())
+                    .and_then(|data| u64::try_from(data.calls()).ok());
                 ExtensionItem {
+                    written,
                     meetings,
                     id: known.id,
                     state: state.to_owned(),
@@ -48,9 +56,11 @@ impl Extensions {
         let abilities = self
             .running(id)
             .map(|running| {
-                rules::abilities(&running.manifest, &running.tools, &|persona| {
+                let mut all = rules::abilities(&running.manifest, &running.tools, &|persona| {
                     self.engine.persona_model(persona)
-                })
+                });
+                all.extend(self.used_by(id, Some(&running.manifest), false));
+                all
             })
             .unwrap_or_default();
         let tables = self
@@ -154,9 +164,23 @@ impl Extensions {
                     {
                         all.insert(0, warning);
                     }
+                    // What it would break comes first: he reads it before he presses.
+                    for used in self.used_by(&proposed.id, Some(manifest), true) {
+                        if used.warn {
+                            all.insert(0, used);
+                        } else {
+                            all.push(used);
+                        }
+                    }
                     all
                 })
-                .unwrap_or_default(),
+                .unwrap_or_else(|| {
+                    if proposed.files.is_none() {
+                        self.used_by(&proposed.id, None, true)
+                    } else {
+                        Vec::new()
+                    }
+                }),
             added: if let (Some(old), Some(new)) = (&old, &new) {
                 let mut added = apart(&has, &had);
                 added.extend(rules::changed_meetings(old, new).0);

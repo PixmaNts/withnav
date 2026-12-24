@@ -595,6 +595,24 @@ impl Engine {
         })
     }
 
+    /// Why the version in service of the workflow `id` cannot run now: the first of its steps
+    /// whose extension no longer offers the tool it was written for.
+    fn unfit_of(&self, id: &str) -> Result<Option<String>, EngineError> {
+        let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(tools) = tools else {
+            return Ok(None);
+        };
+        let Some(definition) = self.store.active_workflow(id.to_owned())? else {
+            return Ok(None);
+        };
+        Ok(
+            assistant_core::definitions::blocks::all(&definition["steps"])
+                .into_iter()
+                .filter_map(|step| step.get("tool"))
+                .find_map(|tool| tools.unfit(tool)),
+        )
+    }
+
     /// One workflow with the graph and declared outputs of its active version and its cross-run
     /// memory summary.
     pub fn workflow(&self, id: &str) -> Result<Option<WorkflowDetail>, EngineError> {
@@ -606,6 +624,7 @@ impl Engine {
         else {
             return Ok(None);
         };
+        detail.problem = self.unfit_of(id)?;
         detail.seen = self
             .store
             .seen_summary(id.to_owned())?
@@ -784,6 +803,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
         .collect();
     let retired = row.state == "disabled";
     WorkflowDetail {
+        problem: None,
         item: WorkflowItem {
             id: row.id,
             state: row.state,

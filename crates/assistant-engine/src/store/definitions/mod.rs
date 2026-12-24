@@ -23,6 +23,7 @@ use std::sync::Arc;
 use assistant_api::web::Diagnostic;
 use assistant_api::web::{WithdrawnRight, WorkflowRightKind};
 use assistant_core::definitions::{self, blocks, references, rights, validator};
+use assistant_core::extension::WORKFLOW_SERVER;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
@@ -217,7 +218,10 @@ pub(super) fn missing_capabilities(definition: &Value, host: &Host) -> Vec<Strin
                 .iter()
                 .any(|t| t.server == server && t.name == name)
             {
-                missing.insert(format!("l’outil {server}/{name}"));
+                missing.insert(match server.strip_prefix(WORKFLOW_SERVER) {
+                    Some(id) => format!("l’action {name} de l’extension {id}"),
+                    None => format!("l’outil {server}/{name}"),
+                });
             }
         }
         if step.get("agent").is_some()
@@ -425,7 +429,7 @@ fn engine_checks(
             "unknown_persona",
             "/persona",
             &format!(
-                "no persona {persona:?}; expected one of {}",
+                "no persona {persona:?}; expected one of {}. For a new one, prepare it with persona_draft, wait until the owner has saved it, then propose this workflow again",
                 personas.join(", ")
             ),
         ));

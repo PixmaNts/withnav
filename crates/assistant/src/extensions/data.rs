@@ -31,6 +31,8 @@ const CALLS: i64 = 2_000;
 /// older than that is dropped and counted on the page.
 pub(super) const COLLECTION: usize = 32 << 10;
 pub(super) const WAITING: i64 = 14;
+/// The most a workflow's step keeps of an answer, as the engine bounds it.
+const STEP_ANSWER: usize = 64 << 10;
 
 /// All the steps of a schema on one file.
 const SCHEMA: Duration = Duration::from_secs(20);
@@ -364,6 +366,12 @@ impl Data {
             assistant_core::extension::message(result)
                 .map_err(|why| format!("nothing was kept: {why}"))?;
         }
+        if matches!(writes.then, Some(Then::Step)) && result.to_string().len() > STEP_ANSWER {
+            return Err(format!(
+                "nothing was kept: what a workflow's call returns is at most {} KiB",
+                STEP_ANSWER >> 10
+            ));
+        }
         self.guarded(None)
             .and_then(|()| {
                 if let Some(then) = &writes.then {
@@ -387,6 +395,7 @@ impl Data {
     /// The bookkeeping of a step of a rendez-vous, inside its transaction.
     fn settle(&self, then: &Then, result: &Value, now: &str) -> rusqlite::Result<()> {
         match then {
+            Then::Step => {}
             #[cfg(test)]
             Then::Die => return Err(rusqlite::Error::InvalidQuery),
             Then::Collect {

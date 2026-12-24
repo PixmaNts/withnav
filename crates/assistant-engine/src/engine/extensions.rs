@@ -55,6 +55,14 @@ impl Engine {
         Ok(self.store.approved_extension(id.to_owned())?)
     }
 
+    /// The steps of workflows in service that call the extension `id`.
+    pub fn extension_callers(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(String, serde_json::Value)>, EngineError> {
+        Ok(self.store.extension_callers(id.to_owned())?)
+    }
+
     pub fn extension_version(
         &self,
         id: &str,

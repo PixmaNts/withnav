@@ -6,6 +6,7 @@ use assistant::AssistantDirs;
 use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
+use assistant::personas::Persona;
 use assistant::telegram::{OuterSource, OuterToken, TelegramRuntime};
 use assistant::web::{Conversations, HostConfig, HostState, router};
 use assistant_engine::Engine;
@@ -50,6 +51,8 @@ struct Host {
 }
 
 struct Start {
+    /// `persona-mcp.json` as written, its server `keyed` granted to Budget.
+    keyed: Option<String>,
     outer: OuterToken,
     api: Option<String>,
     running: bool,
@@ -60,6 +63,7 @@ struct Start {
 impl Default for Start {
     fn default() -> Self {
         Self {
+            keyed: None,
             outer: Ok(None),
             api: None,
             running: false,
@@ -77,6 +81,16 @@ impl Host {
         vault_support::install_key(&dirs.config_dir, &dir.path().join("keys/vault.key"), 0x33);
         if let Some(file) = &start.file {
             std::fs::write(dirs.config_dir.join("telegram.json"), file).unwrap();
+        }
+        if let Some(declared) = &start.keyed {
+            std::fs::write(dirs.config_dir.join("persona-mcp.json"), declared).unwrap();
+            std::fs::create_dir_all(&dirs.personas_dir).unwrap();
+            let budget = include_str!("../assets/personas/budget.md").replacen(
+                "tools:\n",
+                "mcp:\n  - server: keyed\n    tool: search\ntools:\n",
+                1,
+            );
+            std::fs::write(dirs.personas_dir.join("budget.md"), budget).unwrap();
         }
         let engine = Engine::open(dir.path().join("engine.db")).unwrap();
         let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
@@ -973,4 +987,50 @@ async fn a_replaced_channel_neither_repeats_nor_loses_a_message() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(answers().await, 2);
     supervisor.abort();
+}
+
+// Given a tool server whose header names the bot token's secret
+// When the owner replaces or forgets the token on the Telegram screen
+// Then each is refused naming the server until confirmed, then put in service there too
+#[tokio::test]
+async fn a_token_something_else_names_is_changed_on_confirmation_only() {
+    let declared = json!({"keyed": {"withnav": {"type": "http", "url": "http://127.0.0.1:9/mcp",
+        "headers": {"Authorization": "Bearer {secret:telegram_bot_token}"}}}});
+    let host = Host::new(Start {
+        keyed: Some(declared.to_string()),
+        ..Start::default()
+    })
+    .await;
+    assistant::secrets::set(&host.dirs.config_dir, "telegram_bot_token", "111:first").unwrap();
+    let held = || {
+        host._personas
+            .service(&Persona::Budget)
+            .unwrap()
+            .mcp_statuses()
+            .iter()
+            .any(|server| server.server_id == "keyed")
+    };
+    let stored = || assistant::secrets::get(&host.dirs.config_dir, "telegram_bot_token").unwrap();
+    let body = || Some(json!({"token": "222:second"}));
+    for (method, body) in [("PUT", body()), ("DELETE", None)] {
+        let (status, refused) = host.send(method, TOKEN_PATH, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method}: {refused}");
+        assert_eq!(refused["code"], "secret_in_use", "{refused}");
+        assert_eq!(refused["errors"][0]["message"], "keyed", "{refused}");
+        assert_eq!(stored().as_deref(), Some("111:first"));
+    }
+    let confirmed = format!("{TOKEN_PATH}?confirm=true");
+    let (status, said) = host
+        .send("PUT", &confirmed, self::body_of("222:second"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert!(held(), "connected again with the new value");
+    let (status, said) = host.send("DELETE", &confirmed, None).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(stored(), None);
+    assert!(!held(), "the server naming it is withdrawn");
+}
+
+fn body_of(token: &str) -> Option<Value> {
+    Some(json!({ "token": token }))
 }

@@ -736,11 +736,10 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         StatusCode::OK
     };
     let mut body = view(&next);
-    drop(_edits);
     drop(_guard);
     // In service at once: each persona's conversations take it up at their next message.
-    if let Some(conversations) = &state.conversations {
-        let refused = conversations.host.put_all_in_service().await;
+    if let (Some(conversations), Some(saved)) = (&state.conversations, _edits) {
+        let refused = conversations.host.put_all_in_service(saved).await;
         if !refused.is_empty() {
             body["not_in_service"] = json!(refused);
         }

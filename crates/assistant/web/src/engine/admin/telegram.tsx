@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import {
-  detectTelegram, getAdminTelegram, removeTelegramToken, storeTelegramToken, testTelegram, writeAdminTelegram,
+  detectTelegram, getAdminTelegram, removeTelegramToken, secretUsers, type TelegramTokenApplied, storeTelegramToken, testTelegram, writeAdminTelegram,
   type AdminTelegramCandidate, type AdminTelegramState, type TelegramProbeFailure,
 } from "../admin-api"
 import { Banner, FieldError, FoldSummary, Group, ReadError, SELECT } from "./parts"
@@ -63,6 +63,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
   const [loadError, setLoadError] = useState<string | null>(null)
   const [token, setToken] = useState("")
   const [confirmRemoval, setConfirmRemoval] = useState(false)
+  const [asked, setAsked] = useState<{ text: string; go: () => void } | null>(null)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -139,14 +140,23 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
     setToken("")
     setConfirmRemoval(false)
   }
-  const storeToken = () => run("token", async () => {
-    adoptToken(await storeTelegramToken(token))
-    setSaid({ where: "token", bad: false, text: "Jeton enregistré dans le coffre." })
+  // Something else may name the token: the change is then asked about, and sent again confirmed.
+  const changeToken = (change: (confirmed: boolean) => Promise<TelegramTokenApplied>, done: string, confirmed: boolean) => run("token", async () => {
+    try {
+      const next = await change(confirmed)
+      adoptToken(next)
+      const refused = [...new Set((next.not_in_service ?? []).map((r) => `${r.server ?? "déclarations"} (${r.why})`))]
+      setSaid(refused.length > 0
+        ? { where: "token", bad: true, text: `${done} Non mis en service : ${refused.join(" ; ")}.` }
+        : { where: "token", bad: false, text: done })
+      setAsked(null)
+    } catch (error) {
+      if (!(error instanceof EngineError) || error.code !== "secret_in_use") throw error
+      setAsked({ text: secretUsers(error), go: () => void changeToken(change, done, true) })
+    }
   })
-  const removeToken = () => run("token", async () => {
-    adoptToken(await removeTelegramToken())
-    setSaid({ where: "token", bad: false, text: "Jeton enregistré supprimé." })
-  })
+  const storeToken = () => changeToken((confirmed) => storeTelegramToken(token, confirmed), "Jeton enregistré dans le coffre.", false)
+  const removeToken = () => changeToken(removeTelegramToken, "Jeton enregistré supprimé.", false)
 
   const save = () => {
     const owner = integer(draft.owner)
@@ -276,6 +286,15 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
         )}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={busy || state.token.source === "none"} onClick={() => void test()}>Tester la connexion</Button>
+          {asked && (
+            <Callout tone="warn" title="Ce jeton est aussi utilisé ailleurs">
+              <p className="m-0">{asked.text}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" variant="destructive" disabled={busy} onClick={asked.go}>Continuer quand même</Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => setAsked(null)}>Annuler</Button>
+              </div>
+            </Callout>
+          )}
           {state.token.stored && !confirmRemoval && (
             <Button size="sm" variant="ghost" disabled={busy || locked} onClick={() => setConfirmRemoval(true)}><TrashIcon aria-hidden />Supprimer le jeton enregistré</Button>
           )}

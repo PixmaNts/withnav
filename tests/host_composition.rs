@@ -70,6 +70,7 @@ fn gated(ceiling: &[&str], gate: Option<Arc<dyn ToolGate>>) -> Arc<HostCompositi
         local_instructions: false,
         flows: personal_flows(),
         summary_prompt: Arc::from(PERSONAL_SUMMARY),
+        tool_change_note: false,
         gate,
     })
 }

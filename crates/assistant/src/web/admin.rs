@@ -257,9 +257,11 @@ pub(super) async fn put_secret(
     }
 }
 
-/// Connects the Telegram channel and the MCP servers again with the secrets now stored: `204`,
-/// or `200` saying what could not be and goes on as before.
-async fn apply_secret(state: &HostState) -> Response {
+/// Connects the Telegram channel and the MCP servers again with the secrets now stored, and
+/// says what could not be and goes on as before. Every route that changes a secret ends here.
+pub(super) async fn secrets_in_service(
+    state: &HostState,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut told = serde_json::Map::new();
     if let Some(telegram) = &state.telegram {
         telegram.apply().await;
@@ -268,11 +270,18 @@ async fn apply_secret(state: &HostState) -> Response {
         }
     }
     if let Some(conversations) = &state.conversations {
-        let refused = conversations.host.put_all_in_service().await;
+        let saved = conversations.host.edits.lock().await;
+        let refused = conversations.host.put_all_in_service(saved).await;
         if !refused.is_empty() {
             told.insert("not_in_service".to_owned(), serde_json::json!(refused));
         }
     }
+    told
+}
+
+/// `204`, or `200` saying what [`secrets_in_service`] could not do.
+async fn apply_secret(state: &HostState) -> Response {
+    let told = secrets_in_service(state).await;
     if told.is_empty() {
         StatusCode::NO_CONTENT.into_response()
     } else {
@@ -281,7 +290,7 @@ async fn apply_secret(state: &HostState) -> Response {
 }
 
 /// What names the secret `name`, one diagnostic each: its code says what it is, its message
-/// which.
+/// which. What cannot be read to know it is one too, code `unreadable`.
 fn secret_users(state: &HostState, config_dir: &std::path::Path, name: &str) -> Vec<Diagnostic> {
     let user = |code: &str, message: String| Diagnostic {
         code: code.to_owned(),
@@ -289,33 +298,70 @@ fn secret_users(state: &HostState, config_dir: &std::path::Path, name: &str) -> 
         step_id: None,
         message,
     };
-    let mut users: Vec<Diagnostic> = crate::persona_mcp::naming_secret(config_dir, name)
-        .into_iter()
-        .map(|id| user("server", id))
-        .collect();
-    if name == crate::telegram::TOKEN_SECRET
-        && crate::telegram::configured_channel_enabled(config_dir)
-    {
-        users.push(user("telegram", "Telegram".to_owned()));
+    let unreadable = |what: &str, why: &dyn std::fmt::Display| {
+        tracing::warn!(%why, what, "what names a secret cannot be read");
+        user("unreadable", what.to_owned())
+    };
+    let mut users = match crate::persona_mcp::naming_secret(config_dir, name) {
+        Ok(servers) => servers.into_iter().map(|id| user("server", id)).collect(),
+        Err(why) => vec![unreadable("persona-mcp.json", &why)],
+    };
+    if name == crate::telegram::TOKEN_SECRET {
+        match crate::telegram::configured_channel_enabled(config_dir) {
+            Ok(true) => users.push(user("telegram", "Telegram".to_owned())),
+            Ok(false) => {}
+            Err(why) => users.push(unreadable("telegram.json", &why)),
+        }
     }
-    for known in state.engine.known_extensions().unwrap_or_default() {
-        let Ok(Some(active)) = state.engine.active_extension(&known.id) else {
-            continue;
-        };
-        let named = assistant_core::extension::read(&active.id, &active.files)
-            .is_ok_and(|manifest| manifest.reach.headers.iter().any(|h| h.secret == name));
-        if named {
-            users.push(user("extension", known.title));
+    let known = match state.engine.known_extensions() {
+        Ok(known) => known,
+        Err(why) => {
+            users.push(unreadable("la liste des extensions", &why));
+            Vec::new()
+        }
+    };
+    for known in known {
+        let what = format!("l’extension « {} »", known.title);
+        match state.engine.active_extension(&known.id) {
+            Ok(None) => {}
+            Ok(Some(active)) => match assistant_core::extension::read(&active.id, &active.files) {
+                Ok(manifest) => {
+                    if manifest.reach.headers.iter().any(|h| h.secret == name) {
+                        users.push(user("extension", known.title));
+                    }
+                }
+                Err(faults) => users.push(unreadable(&what, &faults.join("; "))),
+            },
+            Err(why) => users.push(unreadable(&what, &why)),
         }
     }
     users
+}
+
+/// Refuses to change the stored secret `name` while something names it, until confirmed:
+/// `409 secret_in_use`. `own` is the use the asking screen is for, which needs no word.
+pub(super) fn unconfirmed_change(
+    state: &HostState,
+    config_dir: &std::path::Path,
+    name: &str,
+    confirm: bool,
+    own: Option<&str>,
+) -> Option<Response> {
+    let absent = crate::secrets::list(config_dir)
+        .is_ok_and(|secrets| secrets.iter().all(|secret| secret.name != name));
+    if confirm || absent {
+        return None;
+    }
+    let mut users = secret_users(state, config_dir, name);
+    users.retain(|user| Some(user.code.as_str()) != own);
+    (!users.is_empty()).then(|| problem::problem(StatusCode::CONFLICT, "secret_in_use", users))
 }
 
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Confirm {
     #[serde(default)]
-    confirm: bool,
+    pub(super) confirm: bool,
 }
 
 /// `DELETE /api/v1/admin/secrets/{name}`: forget one named secret. One something names is kept,
@@ -340,13 +386,8 @@ pub(super) async fn delete_secret(
     let Ok(Query(Confirm { confirm })) = query else {
         return problem::malformed();
     };
-    if !confirm {
-        let users = secret_users(&state, config_dir, &name);
-        let held = crate::secrets::list(config_dir)
-            .is_ok_and(|secrets| secrets.iter().any(|secret| secret.name == name));
-        if held && !users.is_empty() {
-            return problem::problem(StatusCode::CONFLICT, "secret_in_use", users);
-        }
+    if let Some(refused) = unconfirmed_change(&state, config_dir, &name, confirm, None) {
+        return refused;
     }
     match crate::secrets::remove(config_dir, &name) {
         Ok(true) => apply_secret(&state).await,

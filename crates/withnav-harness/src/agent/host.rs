@@ -177,6 +177,8 @@ pub struct HostComposition {
     pub flows: Arc<FlowProfile>,
     /// What the model writing a compaction summary is told it is doing.
     pub summary_prompt: Arc<str>,
+    /// Whether the model is told in a message when the tools of its conversation change.
+    pub tool_change_note: bool,
     /// The host's policy on every action; `None` is WithNav's: no check at all.
     pub gate: Option<Arc<dyn ToolGate>>,
 }
@@ -189,6 +191,7 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         local_instructions: true,
         flows: FlowProfile::withnav(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
+        tool_change_note: false,
         gate: None,
     })
 });

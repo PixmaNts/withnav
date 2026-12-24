@@ -1096,12 +1096,34 @@ export async function writeAdminTelegram(revision: string, channel: AdminTelegra
   return telegramState(await sendTelegram("PUT", "", { revision, ...channel }))
 }
 
-export async function storeTelegramToken(token: string): Promise<AdminTelegramState> {
-  return telegramState(await sendTelegram("PUT", "/token", { token }))
+export async function storeTelegramToken(token: string, confirmed = false): Promise<TelegramTokenApplied> {
+  return tokenApplied(await sendTelegram("PUT", `/token${confirmed ? "?confirm=true" : ""}`, { token }))
 }
 
-export async function removeTelegramToken(): Promise<AdminTelegramState> {
-  return telegramState(await sendTelegram("DELETE", "/token"))
+export async function removeTelegramToken(confirmed = false): Promise<TelegramTokenApplied> {
+  return tokenApplied(await sendTelegram("DELETE", `/token${confirmed ? "?confirm=true" : ""}`))
+}
+
+/** The screen's state once a token changed, with the servers naming it that could not take it. */
+export type TelegramTokenApplied = AdminTelegramState & Pick<SecretApplied, "not_in_service">
+
+function tokenApplied(body: unknown): TelegramTokenApplied {
+  return { ...telegramState(body), not_in_service: (objectValue(body) as SecretApplied | undefined)?.not_in_service }
+}
+
+/** What a `secret_in_use` refusal says, one diagnostic each reading « code : name ». */
+export function secretUsers(error: EngineError): string {
+  const found = error.fields.map((field) => {
+    const [code, ...rest] = field.message.split(" : ")
+    return { code, named: rest.join(" : ") }
+  })
+  const used = found.filter((f) => f.code !== "unreadable")
+    .map((f) => (f.code === "server" ? `serveur MCP ${f.named}` : f.code === "extension" ? `extension « ${f.named} »` : f.named))
+  const unread = found.filter((f) => f.code === "unreadable").map((f) => f.named)
+  return [
+    used.length ? `Il est utilisé par : ${used.join(", ")}. Ces connexions seront touchées.` : "",
+    unread.length ? `Impossible de vérifier ce qui le nomme : ${unread.join(", ")}.` : "",
+  ].filter(Boolean).join(" ")
 }
 
 /** `getMe`: nothing is sent to anyone. */

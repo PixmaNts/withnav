@@ -105,8 +105,8 @@ fn said_tool(name: &str) -> String {
 }
 
 /// Whether `config/telegram.json` asks for the channel.
-pub(crate) fn configured_channel_enabled(config_dir: &std::path::Path) -> bool {
-    config(config_dir).is_ok_and(|config| config.is_some_and(|config| config.enabled))
+pub(crate) fn configured_channel_enabled(config_dir: &std::path::Path) -> Result<bool, String> {
+    Ok(config(config_dir)?.is_some_and(|config| config.enabled))
 }
 /// The environment variable that overrides the Bot API address, for a test's local fake: only a
 /// loopback `http` address is accepted.

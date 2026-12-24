@@ -14,7 +14,8 @@ requests land in `develop`.
   Réglages, « Conversations » and the Telegram channel. A
   turn under way ends with what it had; a permission you remove is refused at once. The conversation
   says in one line which tools changed. A server that does not answer keeps its former connection.
-- Deleting a secret something still names asks first, saying what. A server whose secret is missing
+- Deleting a secret something still names, or changing from the Telegram screen a token something
+  else names, asks first, saying what, or what could not be read to know it. A server whose secret is missing
   is out of service alone, with its reason, and no longer keeps Bosco from starting. A refused new
   secret or Telegram token leaves the former connection running and says so.
 - The model and the conversation are told each change of tools once, changed inputs included. The

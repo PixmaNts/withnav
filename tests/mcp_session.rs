@@ -445,6 +445,9 @@ async fn tools_list_changed_reaches_an_idle_session_only_between_turns() {
     let third = tool_names(&provider, 2).await;
     assert!(!third.iter().any(|t| t == "mcp__fake__echo"), "{third:?}");
     assert!(third.iter().any(|t| t == "mcp__fake__alpha"), "{third:?}");
+    // nav hears of the change by its event alone: no message is added to what the model reads.
+    let sent = provider.bodies()[2].clone();
+    assert!(!sent.contains("Note from the host"), "{sent}");
     state.service().close_all().await;
 }
 

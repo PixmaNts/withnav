@@ -5,7 +5,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
-import { deleteAdminSecret, listAdminSecrets, storeAdminSecret, type AdminSecretItem } from "../admin-api"
+import { deleteAdminSecret, listAdminSecrets, secretUsers, storeAdminSecret, type AdminSecretItem } from "../admin-api"
 import { Banner, EmptyState, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { dateLabel, describe, explain } from "./shared"
 
@@ -103,11 +103,7 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
         return
       }
       if (error instanceof EngineError && error.code === "secret_in_use") {
-        // Each diagnostic reads « code : name ».
-        setUsers(error.fields.map((field) => {
-          const [kind, named] = field.message.split(" : ")
-          return kind === "server" ? `serveur MCP ${named}` : kind === "extension" ? `extension « ${named} »` : named
-        }).join(", "))
+        setUsers(secretUsers(error))
       } else notify({ tone: "bad", text: explain(error).text })
     } finally {
       setBusy(false)
@@ -158,7 +154,7 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
                     {confirming === item.name && (
                       <Callout tone="warn" title={`Supprimer le secret ${item.name} ?`}>
                         <p className="m-0">La valeur enregistrée sera effacée ; une configuration qui la nomme ne pourra plus lire ce secret.</p>
-                        {users && <p className="m-0 mt-1">Il est utilisé par : {users}. Ces connexions seront retirées.</p>}
+                        {users && <p className="m-0 mt-1">{users}</p>}
                         <div className="mt-2 flex flex-wrap gap-2">
                           <Button size="sm" variant="destructive" disabled={busy || locked} data-action="confirm-delete-secret"
                             onClick={() => void remove(item.name, users !== null)}>

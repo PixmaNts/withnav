@@ -1397,3 +1397,49 @@ mod workflows;
 
 #[path = "host_extension_research/mod.rs"]
 mod research;
+
+// Given an approved extension whose header names a secret
+// When the owner deletes that secret
+// Then it is refused naming the extension until confirmed
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_an_extension_names_is_deleted_on_confirmation_only() {
+    let mcp = support::mcp_server_changing(&[support::SEARCH], None).await;
+    let (_home, mut talk) = talking(&mcp, &[support::SEARCH]).await;
+    let secret = "/api/v1/admin/secrets/meteo";
+    let owner = |method: reqwest::Method, path: &str| {
+        talk.bosco
+            .client
+            .request(method, format!("{}{path}", talk.bosco.address))
+            .header("origin", &talk.bosco.address)
+            .header("x-assistant-request", "1")
+    };
+    let value = owner(reqwest::Method::PUT, secret)
+        .header("content-type", "application/json")
+        .body(json!({"value": "cle"}).to_string());
+    assert!(value.send().await.unwrap().status().is_success());
+    let header = "[reach.headers.\"https://api.example.org\"]\nX-Key = \"{secret:meteo}\"\n";
+    let toml = manifest(&[], &["https://api.example.org"], header);
+    let program =
+        "def page():\n    return {\"title\": \"Notes\", \"summary\": \"ok\", \"blocks\": []}\n";
+    talk.write(&toml, program, "page", json!({})).await;
+    talk.approve().await;
+
+    let owner = |method: reqwest::Method, path: &str| {
+        talk.bosco
+            .client
+            .request(method, format!("{}{path}", talk.bosco.address))
+            .header("origin", &talk.bosco.address)
+            .header("x-assistant-request", "1")
+    };
+    let refused = owner(reqwest::Method::DELETE, secret).send().await.unwrap();
+    assert_eq!(refused.status(), 409);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["errors"][0]["code"], "extension", "{refused}");
+    assert_eq!(refused["errors"][0]["message"], "Notes", "{refused}");
+    let confirmed = format!("{secret}?confirm=true");
+    let deleted = owner(reqwest::Method::DELETE, &confirmed)
+        .send()
+        .await
+        .unwrap();
+    assert!(deleted.status().is_success());
+}

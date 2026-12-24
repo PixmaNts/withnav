@@ -82,8 +82,8 @@ pub(crate) struct Offered {
 }
 
 /// Records what `actor` offers now and tells what changed since `before`: the conversation by a
-/// `command.result` named `event`, and a model that has already answered by a note ahead of its
-/// next answer.
+/// `command.result` named `event`, and, where the host asks for it, a model that has already
+/// answered by a note ahead of its next answer.
 pub(crate) fn tell(
     actor: &mut AgentActor,
     status: &super::RuntimeStatus,
@@ -117,7 +117,7 @@ pub(crate) fn tell(
         .transcript
         .iter()
         .any(|message| matches!(message, ChatMessage::Assistant { .. }));
-    if answered && tools.iter().any(|(_, names)| !names.is_empty()) {
+    if actor.host.tool_change_note && answered && tools.iter().any(|(_, names)| !names.is_empty()) {
         actor.transcript.push(ChatMessage::User {
             provenance: UserProvenance::Navigator,
             content: format!(

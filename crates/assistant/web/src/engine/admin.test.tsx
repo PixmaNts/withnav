@@ -1005,6 +1005,19 @@ describe("Secrets", () => {
     await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
   })
 
+  it("says when what names a secret could not be read", async () => {
+    serve((call) => call.method === "DELETE" ? { status: 409, problem: true, body: { code: "secret_in_use", errors: [{ code: "unreadable", path: "", message: "persona-mcp.json" }] } }
+      : secretsRoute([{ name: NAME, set_at: "2026-12-20T09:00:00Z" }])(call))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    nav("Secrets")
+    await screen.findByText(NAME)
+    fireEvent.click(screen.getByRole("button", { name: `Supprimer le secret ${NAME}` }))
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmer la suppression/ }))
+    expect(await screen.findByText(/Impossible de vérifier ce qui le nomme : persona-mcp\.json/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Supprimer quand même/ })).toBeTruthy()
+  })
+
   it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
     render(<Admin onSignedOut={signedOut} />)

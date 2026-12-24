@@ -174,18 +174,22 @@ pub(crate) fn validated_catalogue(config_dir: &Path, text: &str) -> Result<ToolS
     Ok(scope)
 }
 
-/// The servers of `persona-mcp.json` that name the secret `name`; none when the file cannot be
-/// read.
-pub(crate) fn naming_secret(config_dir: &Path, name: &str) -> Vec<String> {
+/// The servers of `persona-mcp.json` that name the secret `name`.
+///
+/// # Errors
+/// A file that cannot be read: what it names is not known.
+pub(crate) fn naming_secret(config_dir: &Path, name: &str) -> Result<Vec<String>, String> {
     let reference = format!("{{secret:{name}}}");
-    std::fs::read_to_string(config_dir.join(FILE))
-        .ok()
-        .and_then(|text| declarations(&text).ok())
+    let text = match std::fs::read_to_string(config_dir.join(FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    Ok(declarations(&text)?
         .into_iter()
-        .flatten()
         .filter(|(_, declaration)| declaration.to_string().contains(&reference))
         .map(|(id, _)| id)
-        .collect()
+        .collect())
 }
 
 /// Checks that `text` is well formed, its `{secret:…}` references included, and returns why each

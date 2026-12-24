@@ -723,3 +723,96 @@ async fn a_tool_whose_inputs_changed_is_told_too() {
     );
     host.personas.close().await;
 }
+
+// Given a persona's declared servers that cannot be read
+// When the owner deletes a secret
+// Then nothing is deleted until confirmed, and the answer says what could not be read
+#[tokio::test]
+async fn a_secret_is_not_deleted_blind() {
+    let host = Host::new().await;
+    store_secret(&host.dirs, "search_token", "good");
+    std::fs::write(host.dirs.config_dir.join("persona-mcp.json"), "{ not json").unwrap();
+    let secret = "/api/v1/admin/secrets/search_token";
+    let refused = host.owner("DELETE", secret, &Value::Null).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = json_body(refused).await;
+    assert_eq!(refused["errors"][0]["code"], "unreadable", "{refused}");
+    assert!(
+        refused.to_string().contains("persona-mcp.json"),
+        "{refused}"
+    );
+    let confirmed = format!("{secret}?confirm=true");
+    let deleted = host.owner("DELETE", &confirmed, &Value::Null).await;
+    assert!(deleted.status().is_success());
+}
+
+/// A server offering [`support::SEARCH`] that takes `delay` to answer each request.
+async fn delayed(delay: Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let Some(id) = body.get("id").cloned() else {
+                return ResponseTemplate::new(202);
+            };
+            let result = if body["method"] == "initialize" {
+                json!({"protocolVersion": body["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "slow", "version": "1"}})
+            } else {
+                json!({"tools": [{"name": support::SEARCH, "description": "slow",
+                    "inputSchema": {"type": "object"}}]})
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+                .set_delay(delay)
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+// Given a server that works, a slow replacement saved, then a third address that fails later
+// When the slow one is ready while the third is still being prepared
+// Then the slow one is never put in service: the first stays, with the third's reason told
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_superseded_server_is_never_put_in_service() {
+    let first = fixture(&[support::SEARCH]).await;
+    let slow = delayed(Duration::from_millis(600)).await;
+    let broken = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_secs(4)))
+        .mount(&broken)
+        .await;
+    let host = Host::with_provider(
+        support::scripted_model().await,
+        Some(support::declaration(&first)),
+    )
+    .await;
+    host.grant_budget(&[support::SEARCH]).await;
+    host.wait_ready("budget").await;
+
+    let save = async |url: String, after: u64| {
+        tokio::time::sleep(Duration::from_millis(after)).await;
+        let revision = host.mcp_state().await["revision"].clone();
+        let response = host
+            .owner(
+                "PUT",
+                &format!("{MCP}/searxng"),
+                &json!({"revision": revision, "type": "http", "url": url}),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    };
+    let (_, third) = tokio::join!(
+        save(format!("{}/mcp", slow.uri()), 0),
+        save(format!("{}/mcp", broken.uri()), 300),
+    );
+    assert_eq!(third["not_in_service"][0]["kept_former"], true, "{third}");
+    let (_, calls) = host
+        .mcp_turn("budget", &wire(support::SEARCH), &first)
+        .await;
+    assert_eq!(calls, [support::SEARCH]);
+    host.personas.close().await;
+}

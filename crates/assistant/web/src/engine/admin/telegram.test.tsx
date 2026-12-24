@@ -24,7 +24,7 @@ function serve(state: unknown, route: (call: Call) => Reply | undefined = () => 
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call: Call = {
       method: init?.method ?? "GET",
-      path: new URL(String(input), "http://127.0.0.1:8711").pathname,
+      path: `${new URL(String(input), "http://127.0.0.1:8711").pathname}${new URL(String(input), "http://127.0.0.1:8711").search}`,
       body: init?.body ? JSON.parse(String(init.body)) : null,
       headers: Object.fromEntries(new Headers(init?.headers).entries()),
     }
@@ -268,6 +268,23 @@ describe("Telegram setup", () => {
     expect(screen.getByText(/continue avec le jeton et les réglages d’avant/)).toBeTruthy()
     expect(screen.getByText(/Unauthorized/)).toBeTruthy()
     expect(screen.queryByText("Le canal n’a pas démarré")).toBeNull()
+  })
+
+  it("says what else names the token before changing it", async () => {
+    serve(CONFIGURED, (call) => {
+      if (call.path === "/api/v1/admin/telegram/token") return {
+        status: 409, problem: true, body: { code: "secret_in_use", errors: [{ code: "server", path: "", message: "boite" }] },
+      }
+      if (call.path === "/api/v1/admin/telegram/token?confirm=true") return { status: 200, body: CONFIGURED }
+      return undefined
+    })
+    await open()
+    fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
+    click(/Enregistrer le jeton/)
+    expect(await screen.findByText(/serveur MCP boite/)).toBeTruthy()
+    click(/Continuer quand même/)
+    expect(await screen.findByText("Jeton enregistré dans le coffre.")).toBeTruthy()
+    expect(writes().map((call) => call.path)).toEqual(["/api/v1/admin/telegram/token", "/api/v1/admin/telegram/token?confirm=true"])
   })
 
   it("says why detection is not offered while the channel runs", async () => {

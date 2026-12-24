@@ -409,17 +409,21 @@ pub(crate) async fn agent_step_mcp(
     name: &str,
     unknown: &Arc<AtomicBool>,
 ) -> Box<dyn Tool> {
-    let service = core.services.get(persona);
-    let mut admitted = service.and_then(|service| service.admitted_mcp_tool(server, name));
+    let service = core.service(persona);
+    let mut admitted = service
+        .as_ref()
+        .and_then(|service| service.admitted_mcp_tool(server, name));
     if admitted.is_none()
-        && let Some(service) = service
+        && let Some(service) = &service
     {
         // A server still starting, just after the host started.
         let _ =
             tokio::time::timeout(std::time::Duration::from_secs(10), service.wait_for_mcp()).await;
         admitted = service.admitted_mcp_tool(server, name);
     }
-    let schema = service.and_then(|service| service.mcp_tool_schema(server, name));
+    let schema = service
+        .as_ref()
+        .and_then(|service| service.mcp_tool_schema(server, name));
     Box::new(StepTool {
         core: Arc::downgrade(core),
         persona: persona.clone(),
@@ -466,17 +470,15 @@ impl StepTool {
             }
             Err(Withheld::Unreadable) => return Err("the permission rules cannot be read".into()),
         }
-        let (Some(service), Some(root)) = (
-            core.services.get(&self.persona),
-            core.roots.get(&self.persona),
-        ) else {
+        let (Some(service), Some(root)) = (core.service(&self.persona), core.root(&self.persona))
+        else {
             return Err("you are not served now".into());
         };
         let arguments = args.as_object().cloned().unwrap_or_default();
         let outcome = service
             .call_mcp_consented(
                 withnav_harness::session::UnattendedCall {
-                    workspace: root,
+                    workspace: &root,
                     agent: self.persona.id(),
                     requester: &self.requester,
                     server: &self.server,

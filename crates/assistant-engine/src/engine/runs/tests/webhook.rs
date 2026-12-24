@@ -206,7 +206,7 @@ async fn synthetic_pause_control_is_ignored_by_webhook_admission_and_claim() {
             Arc::new(clock),
             engine.ports(),
             &crate::workers::drive::WEBHOOK_SOURCES,
-            &engine.rules,
+            &engine.rules(),
             None,
             Some(&hook),
         )
@@ -264,7 +264,7 @@ async fn paused_persona_webhook_admission_remains_held_without_version() {
             Arc::new(clock),
             engine.ports(),
             &crate::workers::drive::WEBHOOK_SOURCES,
-            &engine.rules,
+            &engine.rules(),
             None,
             None,
         )

@@ -233,7 +233,7 @@ impl Engine {
                         snapshot_ms: snapshot.snapshot_ms,
                     });
                 }
-                let report = crate::workers::simulation::replay(snapshot, &self.rules).await?;
+                let report = crate::workers::simulation::replay(snapshot, &self.rules()).await?;
                 Ok(ReplayOutcome::Preview(Box::new(report)))
             }
             ReplaySnapshotOutcome::InputUnavailable {

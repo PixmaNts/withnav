@@ -174,7 +174,7 @@ async fn die_at(engine: &Engine, step: &'static str) {
         engine.clock.clone(),
         engine.ports(),
         SOURCE.into(),
-        &engine.rules,
+        &engine.rules(),
         None,
         Some(&*stop),
     )

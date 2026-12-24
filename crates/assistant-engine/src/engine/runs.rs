@@ -43,7 +43,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -85,7 +85,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::EVENT_SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -105,7 +105,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::EVENT_SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -121,7 +121,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::CALL_SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             None,
         )
@@ -229,7 +229,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
-            &self.rules,
+            &self.rules(),
             Some(before_finish),
             None,
         )
@@ -247,7 +247,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
-            &self.rules,
+            &self.rules(),
             None,
             Some(before_step),
         )

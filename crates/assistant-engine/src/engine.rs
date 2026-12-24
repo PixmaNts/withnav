@@ -158,7 +158,8 @@ pub struct Engine {
     /// Read inside the writer transaction that needs the time, never before queueing.
     clock: Arc<dyn Clock>,
     /// Card deadlines: one hour, later when created in quiet hours on the owner's clock.
-    rules: CardRules,
+    /// Read through [`Engine::rules`]; the quiet hours change with the owner's settings.
+    rules: Arc<std::sync::RwLock<CardRules>>,
     /// The owner's zone, shared with `rules` and every clone ([`Engine::set_owner_zone`]).
     owner_zone: OwnerZone,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
@@ -287,10 +288,10 @@ impl Engine {
             store,
             clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
-            rules: CardRules {
+            rules: Arc::new(std::sync::RwLock::new(CardRules {
                 quiet,
                 zone: Arc::new(owner_zone.clone()),
-            },
+            })),
             owner_zone,
             personas: Arc::new(RwLock::new(Vec::new())),
             timers: Arc::new(tokio::sync::Notify::new()),
@@ -353,6 +354,21 @@ impl Engine {
         self.owner_zone.set(name);
         self.missions.notify_one();
         Ok(())
+    }
+
+    /// The rules new cards are timed by now.
+    pub(crate) fn rules(&self) -> CardRules {
+        self.rules.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The quiet hours in effect.
+    pub fn quiet_hours(&self) -> QuietHours {
+        self.rules().quiet
+    }
+
+    /// Times the cards created from now on by `quiet`: the owner saved other hours.
+    pub fn set_quiet_hours(&self, quiet: QuietHours) {
+        self.rules.write().unwrap_or_else(|e| e.into_inner()).quiet = quiet;
     }
 
     /// Name the personas the host runs: a proposed workflow must link to one of them, checked

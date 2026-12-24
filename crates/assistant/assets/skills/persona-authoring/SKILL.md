@@ -26,6 +26,8 @@ Call `persona_draft` with only what the owner asked to change. Everything else (
 
 A refused draft names the field and why: fix it and draft again.
 
+For work on a schedule that needs judgement, the persona is one part of three: see « Something recurrent that needs judgement » in `workflow-authoring`.
+
 ## After drafting
 
 Tell the owner, in a few lines, what the draft changes and when it applies (the result's `applies`). Say that nothing is saved until the owner approves the draft shown in this conversation. Never say a persona was created or changed, and never take a yes in the chat as the save: only the owner's save of the draft applies it. A new persona is available only after Bosco's next start.

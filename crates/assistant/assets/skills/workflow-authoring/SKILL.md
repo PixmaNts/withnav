@@ -137,6 +137,41 @@ subscription); load `workflow-triggers` before writing a `clock.once@1`, `clock.
 `webhook.wake@1` subscription; load `workflow-steps` before writing a `transform`, `decide`,
 `ask`, `agent` or MCP `tool` step.
 
+## Something recurrent that needs judgement
+
+When he wants something on a schedule that someone must think about (choose, compare, not repeat, put in context), do not propose fixed sources summarised: propose three things, in this order, each approved by him before the next.
+
+1. **A persona** for the judgement (`persona_draft`), with the tools it needs. A new one serves after Bosco's next start: say so.
+2. **An extension** to keep and show (skill `extension-authoring`): a table, a page by day, a `workflow = "read"` tool giving what was already told (and the sources being followed), a `workflow = "write"` tool keeping one item.
+3. **This workflow**, on `clock.cron@1`, as that persona.
+
+Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read what was said, let the persona decide, keep each item.
+
+```json
+{"lang": 1, "kind": "workflow", "id": "conseils-jardin", "persona": "jardinier", "mode": "queued",
+ "sensitivity": "private", "inputs": [], "subscribe": [{"event": "clock.cron@1", "expression": "0 7 * * 0", "timezone": "Europe/Paris", "catch_up": "once"}],
+ "limits": {"allowance_s": 600}, "outputs": {"ok": {"type": "boolean"}},
+ "steps": [
+  {"id": "before", "tool": {"server": "extension:jardin", "name": "recent", "access": "read",
+    "arguments": {}, "result": {"told": {"type": "string"}, "sources": {"type": "string"}}}},
+  {"id": "think", "agent": {
+    "goal": "Choose up to three gardening tasks for this week. Read pages among the sources, or a better one. Say nothing already in `told`. For each, say why now, and the address you read.",
+    "arguments": {"told": "before.told", "sources": "before.sources"},
+    "tools": ["fetch"], "max_turns": 8, "max_output_tokens": 2000, "timeout_s": 300,
+    "result": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "object",
+      "properties": {"title": {"type": "string"}, "why": {"type": "string"}, "source": {"type": "string"}},
+      "required": ["title", "why", "source"]}}}, "required": ["tasks"]}}},
+  {"id": "each", "loop": {"over": "think.result.tasks", "max": 3, "as": "task", "do": [
+    {"id": "keep", "tool": {"server": "extension:jardin", "name": "keep", "access": "write",
+      "arguments": {"title": "task.title", "why": "task.why", "source": "task.source"},
+      "result": {"count": {"type": "integer"}}}}]}},
+  {"id": "end", "output": {"ok": "True"}}]}
+```
+
+- **No repeats**: the extension says what it told; the persona receives it. The extension also refuses a title it already holds.
+- **Sources that move**: the persona names what it read; the extension keeps the list and gives it back.
+- **Context from him**: an `agent` step holds native tools and `workflow:<id>` only, **no MCP tool**. Call a memory or a search tool in a `tool` step before (keep its `text`, pass it in `arguments`), or give the agent a callable workflow that makes one such call.
+
 ## Pass results to later steps
 
 Use `step_id.field` in an N0 expression in the same run. Give steps descriptive ids that do not shadow N0 keywords or built-ins such as `now`, `len` or `dates`.

@@ -8,6 +8,11 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: a workflow can read and write in one of your extensions, by the actions the extension opens to
+  workflows, so that a persona can research on a schedule and an application keep and show the result. The
+  two cards say who reads and writes what; when a new version no longer fits, the workflow says so and does
+  not run blindly.
+
 - Bosco: an extension may send a request of its own from a button, to an address its card names
   (`[reach] act`). The same question shows the method, the whole address, the content and which secret
   goes; one request per press, never sent again, no redirection followed.

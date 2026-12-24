@@ -1010,6 +1010,12 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
 
+- A workflow on an extension: a `tool` step whose server is `extension:<id>` (`assistant-core`
+  `extension/workflow.rs`: the manifest's `workflow = "read"|"write"`, the refusal of any outside reach,
+  and `fit`, whether a step still matches). The host runs it (`extensions/workflows.rs`) with no outside
+  at all; a write keeps the engine's effect name in the same transaction, so a step made again after a
+  stop writes nothing more. The engine asks `PersonaTools::unfit` before a run and before each call, and
+  ends a run that no longer fits without counting it against the workflow.
 - A button that acts outside: `press.rs` is one press, `acting.rs` the gate every request that acts
   goes through (`Act::leave`: one per press, the owner's agreement to the exact content or his standing
   word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record

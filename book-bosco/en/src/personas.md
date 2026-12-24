@@ -4,7 +4,7 @@ Open **« Personas »** (personas) and choose the one to set up. After a change,
 
 ## Change the role or the model
 
-- **« Rôle »** (role) tells the persona who it is and what it must do. Write it in the second person. The original ones are in English: you can rewrite them.
+- **« Rôle »** (role) tells the persona who it is and what it must do. Write it in the second person. The original ones are in French, and you can rewrite them. In an installation made before version 0.14 they stay in English: Bosco never rewrites a definition already saved.
 - **« Modèle de ce persona »** (this persona’s model) replaces the default model.
 
 ## Give a permission

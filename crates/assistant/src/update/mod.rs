@@ -26,11 +26,16 @@ pub const RELEASE: &str = match option_env!("BOSCO_RELEASE_VERSION") {
     _ => DEV_RELEASE,
 };
 
-/// What `bosco --version` prints after the name: the release version for a release build,
-/// else the crate version marked `(dev)`, so two local builds can still be told apart while
-/// [`RELEASE`] (and the health route's `release`) stays `dev` for both.
-pub const DISPLAY_VERSION: &str = match option_env!("BOSCO_RELEASE_VERSION") {
-    Some(version) if !version.is_empty() => version,
+/// What `bosco --version` prints after the name: the release version for a release build, the
+/// version a package was made from (`BOSCO_PACKAGE_VERSION`, which the Nix package sets: the
+/// crate's own number is not the product's), else the crate version marked `(dev)`, so two local
+/// builds can still be told apart. [`RELEASE`] (and the health route's `release`) stays `dev` for
+/// all but a release build: a package never offers to replace itself.
+pub const DISPLAY_VERSION: &str = match (
+    option_env!("BOSCO_RELEASE_VERSION"),
+    option_env!("BOSCO_PACKAGE_VERSION"),
+) {
+    (Some(version), _) | (_, Some(version)) if !version.is_empty() => version,
     _ => concat!(env!("CARGO_PKG_VERSION"), " (dev)"),
 };
 

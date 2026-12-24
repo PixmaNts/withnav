@@ -5473,6 +5473,7 @@ async fn the_owner_installs_the_release_offered_once() {
     let data = tempfile::tempdir().unwrap();
     let updater = std::sync::Arc::new(Updater::new(UpdaterConfig {
         current: "0.1.0".to_owned(),
+        package: None,
         target: target.to_owned(),
         key_present: true,
         service: ServiceProbe {

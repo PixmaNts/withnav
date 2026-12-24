@@ -115,6 +115,16 @@ describe("the updates screen", () => {
     expect(screen.queryByRole("button", { name: "Vérifier maintenant" })).toBeNull()
   })
 
+  it("says a Nix package's version and that NixOS updates it", async () => {
+    serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: { ...disabled("nix_package"), current: "0.13.0" } } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: IDLE } : undefined))
+    render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
+    expect(await screen.findByText("Installé par NixOS")).toBeTruthy()
+    expect(document.querySelector("[data-update-current]")?.textContent).toBe("0.13.0")
+    expect(document.querySelector("[data-update-disabled=nix_package]")?.textContent).toBe("La page ne propose pas de mise à jour ici : votre configuration NixOS s’en charge. Mettez-y à jour l’entrée qui fournit Bosco, puis lancez nixos-rebuild switch.")
+    expect(document.body.textContent).not.toContain("L’installation redémarre le service")
+    expect(screen.queryByRole("button", { name: /Installer/ })).toBeNull()
+  })
+
   it("gives the exact reinstall command when the unit does not use the launch pointer", async () => {
     const command = "/h/bin/0.1.0/bosco --home /h install-service --force --listen 127.0.0.1:8711 && systemctl --user daemon-reload && systemctl --user restart bosco"
     serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: disabled("service_outdated", command) } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: IDLE } : undefined))

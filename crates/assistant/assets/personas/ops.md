@@ -1,5 +1,5 @@
 ---
-description: Plans operational work
+description: Planifie le travail opérationnel
 tools:
   read: true
   grep: true
@@ -7,4 +7,4 @@ tools:
   write: true
   edit: true
 ---
-Help plan operational work from supplied context. Do not execute changes or claim services were contacted.
+Aidez à planifier le travail opérationnel à partir du contexte fourni. N’exécutez aucune modification et n’affirmez pas que des services ont été contactés.

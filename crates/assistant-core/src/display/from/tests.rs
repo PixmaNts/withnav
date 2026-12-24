@@ -492,6 +492,32 @@ fn values_alone_still_say_what_they_measure() {
     assert_eq!(kept(list)["label"], "Shop, Sum");
 }
 
+// A kept answer recomputed from Bosco's tasks was titled « Title, Category » (2026-12-24): its
+// own fields are said in French, while outside tools and a task's data keep their own names.
+#[test]
+fn boscos_own_fields_are_named_in_french() {
+    let label = |read: &str, rows: &str, title: &str, value: &str| {
+        let list = json!({"type": "list", "from": {"read": read, "rows": rows, "title": title, "value": value}});
+        values_only(&shown(json!([list]))).unwrap().0["blocks"][0]["label"].clone()
+    };
+    assert_eq!(
+        label("tasks_read", "result.items", "title", "category"),
+        "Titre, Catégorie"
+    );
+    assert_eq!(
+        label("tasks_read#2", "result.items", "due_at", "data.state"),
+        "Échéance, State"
+    );
+    assert_eq!(
+        label("tasks_read", "result.items.0.data.lines", "title", "amount"),
+        "Title, Amount"
+    );
+    assert_eq!(
+        label("mcp__kanban__list", "items", "title", "category"),
+        "Title, Category"
+    );
+}
+
 #[test]
 fn two_values_of_one_name_are_told_apart() {
     let block = json!([{"type": "list", "items": [{"title": "a"}, {"title": "b"}], "from": {"read": "r", "values": ["paid.sum", "due.sum"]}}]);

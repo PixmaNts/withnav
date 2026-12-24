@@ -307,12 +307,27 @@ fn the_version_names_a_dev_build_without_a_release_version() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    // The crate version keeps two dev builds apart; `(dev)` says it is no release.
+    // The crate version keeps two dev builds apart; `(dev)` says it is no release. A package
+    // (Nix) names the version it was made from instead.
+    let said = option_env!("BOSCO_PACKAGE_VERSION").map_or_else(
+        || concat!(env!("CARGO_PKG_VERSION"), " (dev)").to_owned(),
+        str::to_owned,
+    );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        concat!("bosco ", env!("CARGO_PKG_VERSION"), " (dev)\n")
+        format!("bosco {said}\n")
     );
     assert!(output.stderr.is_empty());
+}
+
+// A Nix build said `bosco 0.1.0 (dev)` on 0.13.0. It names its version without becoming a
+// release build, which would offer to replace the program the system's configuration installed.
+#[test]
+fn the_nix_package_names_its_version_and_stays_a_dev_build() {
+    let nix = include_str!("../../../nix/packages.nix");
+    assert!(nix.contains("env.BOSCO_PACKAGE_VERSION = version;"));
+    assert!(!nix.contains("BOSCO_RELEASE_VERSION"));
+    assert_eq!(assistant::update::RELEASE, assistant::update::DEV_RELEASE);
 }
 
 // Given a home whose channel is turned off, then on with a server holding the running mark

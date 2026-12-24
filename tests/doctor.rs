@@ -843,24 +843,29 @@ async fn mcp_doctor_reports_a_hung_initialisation_as_failed_with_its_stderr() {
     let (config, mut args) = fixture(root.path(), "http://127.0.0.1:1");
     args.layer = Some(DoctorLayer::Reflex);
     let mut settings = withnav::settings::load(&config).unwrap();
-    // Long enough for a cold Python start on a Windows CI runner (300 ms timed out before the
-    // fixture wrote its stderr line, 2026-12-21), well below the 10 s bound checked below.
-    settings.set_dotted("mcp", json!({
-        "hang":{"command":["python3",concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py"),"hang"],
-            "startup_timeout_ms":3000,"env":{"HANG_STDERR":"1"}}
-    }));
-    withnav::settings::save(&config, &settings).unwrap();
-    let started = std::time::Instant::now();
-    let report = inspect(&args, &config, None, None).await;
-    let hang = check(&report, "mcp.hang");
-    assert_eq!(hang.status, Status::Failed, "{}", hang.value);
-    assert!(hang.value.contains("timed out"), "{}", hang.value);
-    assert!(
-        hang.value.contains("hung-init-stderr-line"),
-        "{}",
-        hang.value
-    );
-    assert!(started.elapsed() < Duration::from_secs(10));
+    // The stderr line can only be reported once the fixture has written it, and a cold Python
+    // start on a Windows CI runner outlasted 3 s (2026-12-24): each try whose report lacks the
+    // line gives the start twice as long.
+    let mut startup_timeout_ms = 3_000;
+    loop {
+        settings.set_dotted("mcp", json!({
+            "hang":{"command":["python3",concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py"),"hang"],
+                "startup_timeout_ms":startup_timeout_ms,"env":{"HANG_STDERR":"1"}}
+        }));
+        withnav::settings::save(&config, &settings).unwrap();
+        let started = std::time::Instant::now();
+        let report = inspect(&args, &config, None, None).await;
+        let hang = check(&report, "mcp.hang");
+        assert_eq!(hang.status, Status::Failed, "{}", hang.value);
+        assert!(hang.value.contains("timed out"), "{}", hang.value);
+        // The doctor gives up with the server, never waiting out the fixture's 60 s sleep.
+        assert!(started.elapsed() < Duration::from_millis(startup_timeout_ms + 7_000));
+        if hang.value.contains("hung-init-stderr-line") {
+            break;
+        }
+        assert!(startup_timeout_ms < 24_000, "{}", hang.value);
+        startup_timeout_ms *= 2;
+    }
 }
 
 // Given a configuration that names `permissions.review` with each valid mode, then a word that is none

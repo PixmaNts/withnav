@@ -81,6 +81,76 @@ fn hours(value: f64) -> String {
     }
 }
 
+/// The reads of Bosco's own engine.
+pub const OWN_READS: [&str; 6] = [
+    "tasks_read",
+    "workflows_read",
+    "runs_read",
+    "cards_read",
+    "timers_read",
+    "missions_read",
+];
+
+/// The fields of those reads under which the names are no longer Bosco's: what a task, a step or
+/// a definition carries.
+pub(super) const CARRIED: [&str; 7] = [
+    "data",
+    "result",
+    "waiting_for",
+    "definition",
+    "input",
+    "inputs",
+    "value",
+];
+
+/// A field of Bosco's own reads, for the owner; `None` keeps the name as it is.
+pub(super) fn field_name(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "acknowledged_at" => "lu le",
+        "active_version" => "version active",
+        "answer" => "réponse",
+        "answered_at" => "répondu le",
+        "assignee" => "responsable",
+        "attempt" => "essai",
+        "block_reason" => "raison du blocage",
+        "category" => "catégorie",
+        "created_at" => "créé le",
+        "created_by" => "créé par",
+        "creator" => "créateur",
+        "definition_version" => "version",
+        "description" => "description",
+        "due_at" => "échéance",
+        "event_kind" => "déclencheur",
+        "every_minutes" => "intervalle en minutes",
+        "expires_at" => "expiration",
+        "failure_cause" => "cause de l’échec",
+        "failure_streak" => "échecs de suite",
+        "finished_at" => "fini le",
+        "fired_at" => "sonné le",
+        "goal" => "objectif",
+        "id" => "identifiant",
+        "kind" => "type",
+        "label" => "libellé",
+        "last_fired_at" => "dernier passage",
+        "mode" => "mode",
+        "next_due_at" => "prochaine échéance",
+        "occurred_at" => "survenu le",
+        "occurrences" => "nombre de fois",
+        "persona" => "persona",
+        "provenance" => "provenance",
+        "sentence" => "phrase",
+        "source_label" => "source",
+        "state" => "état",
+        "subject" => "sujet",
+        "title" => "titre",
+        "today" => "aujourd’hui",
+        "urgent" => "urgent",
+        "wait_reason" => "raison de l’attente",
+        "workflow_id" => "workflow",
+        _ => return None,
+    })
+}
+
 /// What a tool reads, for the owner: `tasks_read` is « vos tâches », and the tool `totals` of the
 /// server `budget` « totals (budget) ». The page says the same (`toolName` in `values.ts`).
 pub fn tool_name(tool: &str) -> String {

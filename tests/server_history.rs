@@ -176,7 +176,10 @@ async fn resume_in_a_fresh_state_replays_and_remembers() {
         .await
         .expect("sub");
     post_message_ok(&server.base, &id, "Remember the word: pineapple").await;
-    let events = collect_until(sub, |e| e.kind == "turn.end").await;
+    // The turn's last stored event is the return to idle, after `turn.end` and `task.done`:
+    // on a slow host those two had not arrived when `turn.end` was seen (Windows, 2026-12-24).
+    let idle = |e: &EventEnvelope| e.kind == "agent.state" && e.payload["to"] == "idle";
+    let events = collect_until(sub, idle).await;
     let original_seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
     let original_max = *original_seqs.iter().max().expect("seqs");
     wait_for_list(&server.state, &server.base, &server.ws, 1).await;

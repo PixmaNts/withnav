@@ -201,6 +201,9 @@ pub struct AsideItem {
     /// The bytes of the folder, kept copies included.
     pub size: u64,
     pub tables: Vec<(String, i64)>,
+    /// The version the data came from, when it was recorded; `title` is then its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
     /// `active`, `suspended` or `none`: the extension of this id in service now.
     pub state: String,
     /// Why it is suspended, in the owner's words.

@@ -12,7 +12,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Cell, ValueRef};
-use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
 use serde_json::Value;
 
 use super::call::{Then, Writes};
@@ -153,6 +153,17 @@ impl Data {
             })
         };
         open().map_err(|error| format!("the extension's data cannot be opened: {error}"))
+    }
+
+    /// The data at `path` to be read only: nothing of the file changes, not even its journal.
+    pub(super) fn read(path: &Path) -> Result<Self, String> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| format!("the extension's data cannot be opened: {error}"))?;
+        Ok(Self {
+            db,
+            begun: false,
+            until: None,
+        })
     }
 
     /// The data at `path`, which must be there: SQLite would make an empty one in its place, and
@@ -565,6 +576,63 @@ impl Data {
         self.begun = false;
     }
 
+    /// Feeds `hash` with every step, every row and what waits for a rendez-vous, typed and in
+    /// one order whatever wrote them, a row at a time: the file may hold 64 MiB of small rows.
+    pub(super) fn fingerprint(&mut self, hash: &mut sha2::Sha256) -> Result<(), String> {
+        let words = |error: rusqlite::Error| format!("the data cannot be read: {error}");
+        for step in self.applied()? {
+            fed(hash, b's', step.as_bytes());
+        }
+        let mut queries = Vec::new();
+        for (name, _) in self.counted()? {
+            let columns: Vec<String> = self
+                .db
+                .prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden <> 1")
+                .and_then(|mut rows| rows.query_map([&name], |row| row.get(0))?.collect())
+                .map_err(words)?;
+            // Two values equal to SQLite, 5 and 5.0 or « a » and « A », still have one order.
+            let order: Vec<String> = columns
+                .iter()
+                .map(|column| {
+                    let column = quoted(column);
+                    format!("{column} COLLATE BINARY, typeof({column})")
+                })
+                .collect();
+            queries.push(format!(
+                "SELECT * FROM {} ORDER BY {}",
+                quoted(&name),
+                order.join(", ")
+            ));
+            fed(hash, b't', name.as_bytes());
+            for column in columns {
+                fed(hash, b'c', column.as_bytes());
+            }
+        }
+        queries.push("SELECT n, name, seen FROM _bosco_collected ORDER BY n".to_owned());
+        queries.push(
+            "SELECT name, upto, answer FROM _bosco_meeting WHERE answer IS NOT NULL ORDER BY name"
+                .to_owned(),
+        );
+        for query in queries {
+            fed(hash, b'q', query.as_bytes());
+            let mut statement = self.db.prepare(&query).map_err(words)?;
+            let width = statement.column_count();
+            let mut rows = statement.query([]).map_err(words)?;
+            while let Some(row) = rows.next().map_err(words)? {
+                for at in 0..width {
+                    match row.get_ref(at).map_err(words)? {
+                        ValueRef::Null => fed(hash, b'n', &[]),
+                        ValueRef::Integer(v) => fed(hash, b'i', &v.to_le_bytes()),
+                        ValueRef::Real(v) => fed(hash, b'r', &v.to_le_bytes()),
+                        ValueRef::Text(v) => fed(hash, b'x', v),
+                        ValueRef::Blob(v) => fed(hash, b'b', v),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The collections waiting for a rendez-vous.
     pub(super) fn waiting(&self) -> Result<i64, String> {
         self.db
@@ -802,6 +870,14 @@ pub(super) struct Table {
     pub columns: Vec<String>,
     pub key: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
+}
+
+/// One value in a fingerprint: its kind and length first, so that none reads as another.
+fn fed(hash: &mut sha2::Sha256, kind: u8, bytes: &[u8]) {
+    use sha2::Digest;
+    hash.update([kind]);
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
 }
 
 /// `name` as a query names a table.

@@ -612,7 +612,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             </SaveBar>
           )}
 
-          {state.last_change && (
+          {state.last_change && screen !== "aside" && (
             <p className="m-0 text-meta text-muted-foreground" data-section="admin-last-change">
               Dernière écriture : révision {state.last_change.revision}, {dateLabel(state.last_change.at)}.
             </p>

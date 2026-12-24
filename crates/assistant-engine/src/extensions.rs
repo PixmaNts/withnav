@@ -31,6 +31,9 @@ pub struct NewExtension {
     pub conversation: Option<String>,
     /// The data set aside that the approval puts back in place of the present one.
     pub aside: Option<String>,
+    /// The version that must still be in service when the card is made: one prepared from its
+    /// program, then bound to a newer one, would bring the older program and its rights back.
+    pub prepared_on: Option<i64>,
 }
 
 /// What an extension's card holds, checked against its digests.

@@ -91,6 +91,15 @@ describe("the administration shell", () => {
     }
   })
 
+  it("says nothing of the settings' last writing under the data set aside", async () => {
+    serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, last_change: { revision: 3, at: "2026-12-24T10:00:00Z" } } } : readState(call)))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    expect(document.querySelector("[data-section=admin-last-change]")).toBeTruthy()
+    nav("Données de côté")
+    expect(document.querySelector("[data-section=admin-last-change]")).toBeNull()
+  })
+
   it("opens the devices from their own address", async () => {
     location.hash = "#administration/appareils"
     try {

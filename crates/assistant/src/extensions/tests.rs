@@ -81,6 +81,7 @@ impl Home {
             evidence: Evidence::default(),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
             aside: None,
+            prepared_on: None,
             conversation: None,
         };
         match self.engine.propose_extension(new).await.unwrap() {

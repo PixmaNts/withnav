@@ -13,7 +13,13 @@ const weight = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.rou
 const day = (at: string) => {
   const [y, m, d] = at.slice(0, 10).split("-").map(Number)
   const said = new Date(Date.UTC(y, m - 1, d, 12))
-  return Number.isNaN(said.getTime()) ? at : `${said.toLocaleDateString("fr-FR", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })} à ${at.slice(11, 16)}`
+  return Number.isNaN(said.getTime()) ? at : `${said.toLocaleDateString("fr-FR", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })} à ${at.slice(11, 19)}`
+}
+
+/** When it was set aside, numbered as its folder is when two fell in one second: nobody erases one for the other. */
+const when = (item: Aside) => {
+  const n = /T\d\dh\d\dh\d\d-(\d+)$/.exec(item.folder)?.[1]
+  return `${day(item.at)}${n ? ` (n° ${n})` : ""}`
 }
 
 /** The data set aside by removals and returns: he takes it, erases it, or asks for it back. */
@@ -37,7 +43,7 @@ export function AsideScreen() {
       {items?.length === 0 && <p className="m-0">Aucune donnée de côté.</p>}
       <ul className="m-0 flex list-none flex-col gap-3 p-0">{items?.map((item) => (
         <li key={item.folder} className="flex min-w-0 flex-col gap-2 rounded-xl border bg-card px-3.5 py-3">
-          <p className="m-0 [overflow-wrap:anywhere]"><b className="font-medium">{visible(item.title)}</b> <span className="text-muted-foreground">{typo(`Mises de côté le ${day(item.at)}, ${weight(item.size)}.`)}</span></p>
+          <p className="m-0 [overflow-wrap:anywhere]"><b className="font-medium">{visible(item.title)}</b> <span className="text-muted-foreground">{typo(`Mises de côté le ${when(item)}, ${weight(item.size)}. ${item.version ? `Version ${item.version}.` : "Origine inconnue."}`)}</span></p>
           <span className="flex flex-wrap gap-2">
             <Download href={at(item, "/export")}>Tout, en SQLite</Download>
             {item.tables.map(([name, rows]) => <Download key={name} href={at(item, `/export/${encodeURIComponent(name)}`)}>{`${name}, en CSV (${plural(rows, "ligne")})`}</Download>)}
@@ -51,7 +57,7 @@ export function AsideScreen() {
           </span>
           {erasing === item.folder && (
             <div role="group" aria-label="Confirmer l’effacement" className="flex flex-col gap-2 rounded-md bg-warn/10 px-3 py-2">
-              <p className="m-0">{typo("Effacer ces données ? Bosco ne pourra plus les remettre ; seules les sauvegardes déjà faites les gardent.")}</p>
+              <p className="m-0">{typo(`Effacer les données de « ${visible(item.title)} » mises de côté le ${when(item)} ? Bosco ne pourra plus les remettre ; seules les sauvegardes déjà faites les gardent.`)}</p>
               <span className="flex flex-wrap gap-2">
                 <Button size="sm" variant="destructive" disabled={busy} onClick={() => void ask(eraseAside(item.folder))}>Oui, effacer</Button>
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => setErasing("")}>Annuler</Button>

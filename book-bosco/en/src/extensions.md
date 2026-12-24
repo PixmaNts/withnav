@@ -85,9 +85,9 @@ At the bottom of its page, open « Gérer cette extension » (Manage this extens
 
 ### Data set aside
 
-Administration, « Données de côté » (data set aside), lists the data of removed extensions and the data a return replaced: the extension, the day, the size, the rows of each table. You can download it (SQLite, or CSV table by table) or erase it for good, after a confirmation.
+Administration, « Données de côté » (data set aside), lists the data of removed extensions and the data a return replaced: the extension, the version it came from, the day and time, the size, the rows of each table. You can download it (SQLite, or CSV table by table) or erase it for good, after a confirmation.
 
-« Remettre ces données » (bring this data back) prepares a card, if an extension of the same name is in service. Otherwise ask the Coordinateur to write it again, or go back to a former version Bosco still holds. The card says, table by table, what is replaced. Today’s data is set aside in turn, never erased.
+« Remettre ces données » (bring this data back) prepares a card, if an extension of the same name is in service. Otherwise ask the Coordinateur to write it again, or go back to a former version Bosco still holds. The card says where this data comes from, whether the program in service is another one and whether it could send it outside, then, table by table, what is replaced. Data set aside by Bosco 0.13.0 has no known origin. Today’s data is set aside in turn, never erased.
 
 - Data of an older shape takes, on a copy, the steps of the version in service. Data of a later shape, or with different steps, is refused.
 - If either data changed since the card, the approval is refused.

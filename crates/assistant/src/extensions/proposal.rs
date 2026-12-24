@@ -414,6 +414,7 @@ impl Extensions {
             evidence,
             options: options.iter().map(|option| (*option).to_owned()).collect(),
             aside: None,
+            prepared_on: None,
             conversation: match by {
                 By::Conversation { id, .. } => Some(id.to_owned()),
                 By::Owner => None,

@@ -4,6 +4,7 @@
 //! per extension, the host's ([`crate::ports::extensions`]).
 #![allow(clippy::disallowed_macros)]
 
+use assistant_api::web::Diagnostic;
 use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, ExtensionVersion};
@@ -126,6 +127,17 @@ fn propose(
         deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
     let id = proposed.id.as_str();
     let base = active_version(tx, id)?;
+    if proposed
+        .prepared_on
+        .is_some_and(|version| base != Some(version))
+    {
+        return Ok(Proposed::Invalid(vec![Diagnostic {
+            code: "stale_base".into(),
+            path: "/id".into(),
+            step_id: None,
+            message: "La version en service a changé pendant la préparation de la carte : aucune carte n’a été faite. Redemandez-la.".into(),
+        }]));
+    }
     let base_hash = match base {
         Some(version) => stored(tx, id, version)?.map(|(_, hash)| hash),
         None => None,

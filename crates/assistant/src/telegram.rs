@@ -3619,6 +3619,7 @@ mod tests {
                 assistant_engine::cards::APPROVE.into(),
             ],
             aside: None,
+            prepared_on: None,
             conversation: None,
         };
         engine.propose_extension(new.clone()).await.unwrap();

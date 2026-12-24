@@ -17,7 +17,7 @@ export type Shown = { label: string; view: string; from: string; display: Displa
 export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
 export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; unproven: string[]; data?: DataEffect }
 export type FileChange = { name: string; text?: string; old?: string }
-export type Aside = { folder: string; id: string; title: string; at: string; size: number; tables: [string, number][]; state: string; reason?: string; back?: number }
+export type Aside = { folder: string; id: string; title: string; at: string; size: number; version?: number; tables: [string, number][]; state: string; reason?: string; back?: number }
 export type ExtensionCard = {
   restores: boolean
   card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
@@ -80,7 +80,7 @@ const counts = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is [string, n
 
 export async function readAside(): Promise<Aside[]> {
   const o = await get("/api/v1/extensions-aside")
-  return list(o.items, (a) => ({ folder: text(a.folder), id: text(a.id), title: text(a.title), at: text(a.at), size: num(a.size) ?? 0, tables: counts(a.tables), state: text(a.state), reason: str(a.reason), back: num(a.back) }))
+  return list(o.items, (a) => ({ folder: text(a.folder), id: text(a.id), title: text(a.title), at: text(a.at), size: num(a.size) ?? 0, version: num(a.version), tables: counts(a.tables), state: text(a.state), reason: str(a.reason), back: num(a.back) }))
 }
 const aside = (folder: string, what: string) => `/api/v1/extensions-aside/${encodeURIComponent(folder)}${what}`
 export const askRestore = (folder: string) => post(aside(folder, "/restore")).then(read).then((o) => text(o.card_id))

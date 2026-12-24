@@ -447,6 +447,22 @@ describe("the data set aside", () => {
     expect(sent).toEqual(["restore", "erase"])
   })
 
+  it("tells apart two of the same minute, in the list and before erasing, with where each comes from", async () => {
+    const at = "2026-12-24T10:00:07"
+    answers["/api/v1/extensions-aside"] = () => ({ body: { items: [
+      { ...ASIDE, folder: "budget-2026-12-24T10h00h07-2", at, version: 3 },
+      { ...ASIDE, folder: "budget-2026-12-24T10h00h07", at },
+    ] } })
+    await admin()
+    const [second, first] = await screen.findAllByRole("listitem")
+    expect(second.textContent).toContain("10:00:07 (n° 2)")
+    expect(second.textContent).toContain("Version 3")
+    expect(first.textContent).not.toContain("n°")
+    expect(first.textContent).toContain("Origine inconnue")
+    fireEvent.click(within(second).getByRole("button", { name: "Effacer pour de bon" }))
+    expect(within(second).getByRole("group").textContent).toContain("10:00:07 (n° 2)")
+  })
+
   it("says what to do without an extension in service", async () => {
     answers["/api/v1/extensions-aside"] = () => ({ body: { items: [{ ...ASIDE, state: "none", back: 3 }] } })
     await admin()

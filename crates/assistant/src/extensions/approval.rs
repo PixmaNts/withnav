@@ -4,6 +4,7 @@
 use assistant_api::extension::{DataEffect, Evidence};
 use serde::{Deserialize, Serialize};
 
+use super::aside::Origin;
 use super::*;
 
 /// What the engine's record of an approval leaves to do on the files, written before it answers.
@@ -13,6 +14,9 @@ use super::*;
 pub(super) struct Unfinished {
     version: i64,
     work: Work,
+    /// Where the data about to be set aside comes from.
+    #[serde(default)]
+    from: Option<Origin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,6 +165,9 @@ impl Extensions {
         let todo = Unfinished {
             version: approval.version,
             work,
+            from: approval
+                .base
+                .and_then(|base| self.origin_of(&approval.id, base)),
         };
         write_down(&self.root(), &approval.id, &todo)
             .map_err(|error| format!("Bosco n’a pas pu noter ce qu’il va faire : {error}"))
@@ -249,6 +256,7 @@ impl Extensions {
                     if next.exists() {
                         let to = self.aside().join(name);
                         crate::dirs::create_private(&to).map_err(|error| error.to_string())?;
+                        Self::keep_origin(&to, todo.from.as_ref())?;
                         // Stopped between the two moves, the one there is gone already and this
                         // only puts the new one in.
                         replace(&next, &self.data(id), Some(&to.join("data.sqlite")))
@@ -259,6 +267,7 @@ impl Extensions {
                 Work::Aside(name) if dir.exists() => {
                     let aside = self.aside();
                     crate::dirs::create_private(&aside).map_err(|error| error.to_string())?;
+                    Self::keep_origin(&dir, todo.from.as_ref())?;
                     fs::rename(&dir, aside.join(name)).map_err(words)?;
                 }
                 Work::Erase if dir.exists() => fs::remove_dir_all(&dir).map_err(words)?,
@@ -354,6 +363,7 @@ impl Extensions {
             evidence,
             options: vec![assistant_engine::cards::APPROVE.to_owned()],
             aside: None,
+            prepared_on: None,
             conversation: None,
         })
         .await
@@ -381,6 +391,7 @@ impl Extensions {
                 APPROVE_ERASE.to_owned(),
             ],
             aside: None,
+            prepared_on: None,
             conversation: None,
         })
         .await

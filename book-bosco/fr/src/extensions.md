@@ -85,9 +85,9 @@ En bas de sa page, ouvrez « Gérer cette extension ».
 
 ### Les données de côté
 
-Administration, « Données de côté », liste les données des extensions retirées et celles qu’un retour a remplacées : l’extension, le jour, la taille, le nombre de lignes par table. Vous pouvez les télécharger (SQLite, ou CSV table par table) ou les effacer pour de bon, après confirmation.
+Administration, « Données de côté », liste les données des extensions retirées et celles qu’un retour a remplacées : l’extension, la version d’où elles viennent, le jour et l’heure, la taille, le nombre de lignes par table. Vous pouvez les télécharger (SQLite, ou CSV table par table) ou les effacer pour de bon, après confirmation.
 
-« Remettre ces données » prépare une carte, si une extension du même nom est en service. Sinon, demandez au Coordinateur de la réécrire, ou revenez à une version d’avant que Bosco garde encore. La carte dit, table par table, ce qui est remplacé. Les données d’aujourd’hui sont mises de côté à leur tour, jamais effacées.
+« Remettre ces données » prépare une carte, si une extension du même nom est en service. Sinon, demandez au Coordinateur de la réécrire, ou revenez à une version d’avant que Bosco garde encore. La carte dit d’où viennent ces données, si le programme en service est un autre et s’il pourrait les envoyer à l’extérieur, puis, table par table, ce qui est remplacé. Des données mises de côté par Bosco 0.13.0 n’ont pas d’origine connue. Les données d’aujourd’hui sont mises de côté à leur tour, jamais effacées.
 
 - Des données d’une forme plus ancienne reçoivent, sur une copie, les étapes de la version en service. D’une forme plus récente, ou avec des étapes différentes, Bosco les refuse.
 - Si l’une ou l’autre a changé depuis la carte, l’approbation est refusée.

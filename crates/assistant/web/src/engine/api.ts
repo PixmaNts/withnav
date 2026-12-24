@@ -1793,6 +1793,9 @@ export type EngineNotice = {
   created_by: Party
   conversation?: string
   acknowledged_at?: string
+  /** A message of an extension: `label` is its title, `text` its words. */
+  extension?: { id: string; title: string }
+  text?: string
 }
 
 function timerOf(v: unknown): EngineTimer | null {
@@ -1807,6 +1810,8 @@ function noticeOf(v: unknown): EngineNotice | null {
   return {
     id: v.id, timer_id: v.timer_id, label: v.label, due_at: str(v.due_at) ?? "", fired_at: str(v.fired_at) ?? "",
     occurrences: Math.max(1, num(v.occurrences) ?? 1), created_by: party(v.created_by), conversation: str(v.conversation), acknowledged_at: str(v.acknowledged_at),
+    extension: isObject(v.extension) ? { id: str(v.extension.id) ?? "", title: str(v.extension.title) ?? "" } : undefined,
+    text: str(v.text),
   }
 }
 

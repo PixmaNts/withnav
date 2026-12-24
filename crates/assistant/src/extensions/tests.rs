@@ -10,9 +10,12 @@ use assistant_engine::{CardAnswered, Proposal};
 
 use super::*;
 
-/// The fenced block that follows the line naming `file` in the author's guide.
+/// The fenced block that follows the line naming `file` in the author's guides.
 fn block(file: &str) -> String {
-    let guide = include_str!("../../assets/skills/extension-authoring/SKILL.md");
+    let guide = concat!(
+        include_str!("../../assets/skills/extension-authoring/SKILL.md"),
+        include_str!("../../assets/skills/extension-meetings/SKILL.md")
+    );
     let (_, after) = guide.split_once(&format!("\n`{file}`")).expect(file);
     let (_, code) = after.split_once("```").unwrap();
     let (_, code) = code.split_once('\n').unwrap();

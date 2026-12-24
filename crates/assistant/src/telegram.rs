@@ -51,6 +51,11 @@
 //! when notifications were first switched on is never announced.
 
 mod admin;
+mod messages;
+
+pub(crate) use messages::reaches_him;
+#[cfg(test)]
+pub(crate) use messages::{test_channel, test_press_silence};
 
 pub use admin::{OuterSource, OuterToken, SetupError, TelegramRuntime, outer_token};
 
@@ -1004,6 +1009,7 @@ impl TelegramChannel {
             self.inner.notify().await;
             self.inner.digest().await;
             self.inner.announce_asks().await;
+            self.inner.send_messages().await;
         }
     }
 
@@ -1019,6 +1025,7 @@ impl TelegramChannel {
         self.inner.notify().await;
         self.inner.digest().await;
         self.inner.announce_asks().await;
+        self.inner.send_messages().await;
         Ok(handled)
     }
 
@@ -1809,6 +1816,9 @@ impl Inner {
             self.answer_callback(&query_id, None).await;
             return Ok(());
         };
+        if let Some(extension) = data.strip_prefix(messages::SILENCE) {
+            return self.silence(extension, &query_id, message).await;
+        }
         let Some((card_id, choice)) = parse_ask(data) else {
             self.answer_callback(&query_id, None).await;
             return Ok(());

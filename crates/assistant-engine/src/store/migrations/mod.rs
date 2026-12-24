@@ -193,6 +193,10 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 37,
+        sql: include_str!("extension_message.sql"),
+    },
+    Migration {
+        version: 38,
         sql: include_str!("extension_answer.sql"),
     },
 ];

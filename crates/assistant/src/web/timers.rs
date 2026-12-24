@@ -152,17 +152,27 @@ pub(super) async fn acknowledge(
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let Some(id) = id
+    // « m12 » is a message of an extension, a bare number a reminder's firing.
+    let Some((message, id)) = id
         .ok()
-        .and_then(|Path(id)| id.parse::<i64>().ok())
-        .filter(|id| *id > 0)
+        .and_then(|Path(id)| {
+            let digits = id.strip_prefix('m');
+            let number = digits.unwrap_or(&id).parse::<i64>().ok()?;
+            Some((digits.is_some(), number))
+        })
+        .filter(|(_, id)| *id > 0)
     else {
         return problem::not_found();
     };
     if let Err(refused) = super::conversations::empty_body(body) {
         return *refused;
     }
-    match state.engine.acknowledge_notice(id).await {
+    let read = if message {
+        state.engine.acknowledge_message(id).await
+    } else {
+        state.engine.acknowledge_notice(id).await
+    };
+    match read {
         Ok(Some(notice)) => Json(notice).into_response(),
         Ok(None) => problem::not_found(),
         Err(error) => failure(error, "acknowledging a notice"),

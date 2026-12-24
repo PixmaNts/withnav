@@ -248,6 +248,23 @@ describe("the rendez-vous of an extension", () => {
   })
 })
 
+describe("the messages of an extension", () => {
+  it("says on a rendez-vous that it may write, and lets him silence it", async () => {
+    let silenced = false
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, meetings: [{ name: "soir", title: "Humeur", when: "chaque jour à 18:00", paused: false, running: false, waiting: 0, writes: true }] }] } })
+    answers["/api/v1/extensions/budget"] = () => ({ body: { item: BUDGET, abilities: [], tables: [], versions: [], copies: [], silenced } })
+    answers["/api/v1/extensions/budget/messages"] = () => { silenced = true; return { status: 204 } }
+    await open()
+    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    expect(section.textContent).toContain("Peut vous écrire.")
+    const manage = document.querySelector<HTMLDetailsElement>("[data-section=extension-manage]")!
+    await act(async () => { manage.open = true; fireEvent(manage, new Event("toggle")) })
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Ne plus recevoir ses messages" })) })
+    expect(sent.filter((s) => s.path.endsWith("/messages")).map((s) => s.body)).toEqual([{ silenced: true }])
+    expect(await screen.findByRole("button", { name: "Recevoir de nouveau ses messages" })).toBeTruthy()
+  })
+})
+
 describe("Aujourd’hui", () => {
   it("shows the cards of extensions, nothing for one with nothing to say, and names a suspended one", async () => {
     answers["/api/v1/extensions"] = () => ({ body: { items: [BUDGET, { ...BUDGET, id: "vide", title: "Vide" }, { ...BUDGET, id: "casse", title: "Voitures", state: "suspended", reason: "Ses données ne s’ouvrent pas." }] } })

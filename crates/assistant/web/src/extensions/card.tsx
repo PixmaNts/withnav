@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { BookOpenIcon, CheckIcon, DatabaseIcon, FileIcon, HardDrivesIcon, KeyIcon, PaperPlaneTiltIcon, PlugsIcon, ProhibitIcon, SquaresFourIcon, SunHorizonIcon, WarningIcon, type Icon } from "@phosphor-icons/react"
+import { BookOpenIcon, ChatCircleTextIcon, CheckIcon, DatabaseIcon, FileIcon, HardDrivesIcon, KeyIcon, PaperPlaneTiltIcon, PlugsIcon, ProhibitIcon, SquaresFourIcon, SunHorizonIcon, WarningIcon, type Icon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Seg } from "@/components/seg"
 import { Button } from "@/components/ui/button"
@@ -12,7 +12,7 @@ import { why } from "./ask"
 import { picturesOf, readCard, type Ability, type DataEffect, type ExtensionCard, type FileChange, type Shown } from "./client"
 import { Reason } from "./words"
 
-const ICONS: Record<string, Icon> = { risk: WarningIcon, page: SquaresFourIcon, today: SunHorizonIcon, web: BookOpenIcon, machine: HardDrivesIcon, tool: PlugsIcon, send: PaperPlaneTiltIcon, none: ProhibitIcon, key: KeyIcon, file: FileIcon, data: DatabaseIcon }
+const ICONS: Record<string, Icon> = { risk: WarningIcon, page: SquaresFourIcon, today: SunHorizonIcon, web: BookOpenIcon, machine: HardDrivesIcon, tool: PlugsIcon, send: PaperPlaneTiltIcon, none: ProhibitIcon, key: KeyIcon, message: ChatCircleTextIcon, file: FileIcon, data: DatabaseIcon }
 
 /** What an extension may do, in the sentences Bosco writes from its manifest. */
 export function Abilities({ all }: { all: Ability[] }) {

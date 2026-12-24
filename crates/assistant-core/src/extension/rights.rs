@@ -6,7 +6,7 @@ use assistant_api::extension::Ability;
 use super::act::Sends;
 use super::input::Kind;
 use super::manifest::{Header, Manifest, Place, origin};
-use super::meeting::Meeting;
+use super::meeting::{self, Meeting};
 use super::{Files, ModelNow, PROGRAM, Tools};
 use crate::display::exact;
 
@@ -91,6 +91,12 @@ fn reads_for(meeting: &Meeting) -> Option<String> {
     ))
 }
 
+fn writes_to_him(meeting: &Meeting) -> Option<String> {
+    meeting
+        .writes
+        .then(|| format!("vous écrire quand « {} » passe", meeting.title))
+}
+
 /// The rendez-vous that changed their name and kept their words: each old one with the one new one
 /// of which the card would say the same. What they do may differ ([`changed_meetings`]).
 fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, &'a Meeting)> {
@@ -103,9 +109,11 @@ fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, 
         .iter()
         .filter(|meeting| new.meeting(&meeting.name).is_none())
         .filter_map(|had| {
-            let at = left
-                .iter()
-                .position(|now| runs(now) == runs(had) && reads_for(now) == reads_for(had))?;
+            let at = left.iter().position(|now| {
+                runs(now) == runs(had)
+                    && reads_for(now) == reads_for(had)
+                    && now.writes == had.writes
+            })?;
             Some((had, left.remove(at)))
         })
         .collect()
@@ -131,7 +139,13 @@ pub fn renamed_meetings(old: &Manifest, new: &Manifest) -> Vec<Ability> {
 /// dropped beside theirs. One renamed reads as the old one dropped and the new one added; one that
 /// keeps its words and does something else is said to change.
 pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
-    let said = |meeting: &Meeting| [Some(runs(meeting)), reads_for(meeting)];
+    let said = |meeting: &Meeting| {
+        [
+            Some(runs(meeting)),
+            reads_for(meeting),
+            writes_to_him(meeting),
+        ]
+    };
     let alone: Vec<&str> = renamed_alone(old, new)
         .into_iter()
         .flat_map(|(had, now)| [had.name.as_str(), now.name.as_str()])
@@ -245,6 +259,7 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
     for meeting in &manifest.meetings {
         out.push(runs(meeting));
         out.extend(reads_for(meeting));
+        out.extend(writes_to_him(meeting));
     }
     if takes_files(manifest) {
         out.push("lire les fichiers que vous lui donnez".to_owned());
@@ -297,13 +312,18 @@ pub fn abilities(
     .into_iter()
     .filter_map(|(is, words)| is.then_some(words))
     .collect();
-    if !outside.is_empty() && !private.is_empty() {
+    // A message leaves for Telegram's servers, though the program itself reaches nothing.
+    let mut ways = outside.clone();
+    if manifest.meetings.iter().any(|meeting| meeting.writes) {
+        ways.push("Telegram".to_owned());
+    }
+    if !ways.is_empty() && !private.is_empty() {
         say(
             "risk",
             format!(
                 "Elle {} et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers {}.",
                 private.join(", "),
-                outside.join(", ")
+                ways.join(", ")
             ),
             true,
         );
@@ -330,6 +350,18 @@ pub fn abilities(
             ),
             false,
         );
+        if meeting.writes {
+            say(
+                "message",
+                format!(
+                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré et ses notifications activées, le texte part aussi vers ses serveurs : {} par heure au plus, hors des heures calmes.",
+                    meeting.title,
+                    meeting.when.words(),
+                    meeting::MESSAGES_AN_HOUR
+                ),
+                false,
+            );
+        }
         if let Some(model) = &meeting.model {
             let now = models(&model.persona);
             let mut lead = reader(&model.persona, now.as_ref());

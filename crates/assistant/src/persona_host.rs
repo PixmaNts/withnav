@@ -1151,10 +1151,14 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
 
 /// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
 /// every start, so an upgrade replaces them and a local edit does not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 7] = [
+pub const COORDINATOR_SKILLS: [(&str, &str); 8] = [
     (
         "extension-authoring",
         include_str!("../assets/skills/extension-authoring/SKILL.md"),
+    ),
+    (
+        "extension-meetings",
+        include_str!("../assets/skills/extension-meetings/SKILL.md"),
     ),
     (
         "display-authoring",
@@ -1533,6 +1537,7 @@ mod tests {
                     [
                         "display-authoring",
                         "extension-authoring",
+                        "extension-meetings",
                         "persona-authoring",
                         "workflow-authoring",
                         "workflow-steps",
@@ -1694,6 +1699,7 @@ mod tests {
             [
                 "display-authoring",
                 "extension-authoring",
+                "extension-meetings",
                 "persona-authoring",
                 "workflow-authoring",
                 "workflow-steps",

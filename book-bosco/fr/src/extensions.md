@@ -116,6 +116,18 @@ S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. S
 
 Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois par jour au plus ; la carte dit combien d’essais et d’appels ont été faits. La carte et la page nomment le modèle qui lit et son fournisseur, tels qu’ils sont réglés aujourd’hui : changer le modèle d’un persona ne demande pas de nouvelle carte. Si une nouvelle version change le programme qu’un rendez-vous lance, la carte le dit. Une pause vaut aussi pour un passage qu’un arrêt a laissé en route ; seul « Lancer maintenant » passe outre.
 
+## Quand elle vous écrit
+
+Un rendez-vous peut vous envoyer un message court, par exemple « Notez votre humeur » chaque jour à 18 h. La carte le dit avant que vous approuviez : quand, et au plus combien.
+
+- Il arrive sur Aujourd’hui et, si Telegram est configuré avec les notifications, dans votre conversation privée avec le bot. Il nomme l’extension, et son texte est cité.
+- Au plus un message par passage ; un message non lu est remplacé par le suivant.
+- Sur Telegram, son texte part vers les serveurs de Telegram : deux par heure au plus pour une extension, dans votre limite par heure, après ce que Bosco a lui-même à vous dire et jamais sur la dernière place de l’heure, hors des heures calmes. Un message publié quand Telegram n’était pas configuré, ou resté plus d’un jour en attente, reste sur Aujourd’hui.
+- Il ne part plus si, entre-temps, vous l’avez lu, coupé ou mis le rendez-vous en pause, ou si une autre version est en service.
+- « Ne plus recevoir ses messages », sous le message Telegram ou dans « Gérer cette extension », la fait taire. Ses rendez-vous continuent.
+- Sur un rendez-vous en pause, « Lancer maintenant » met la page à jour sans vous écrire.
+- Si Telegram le refuse ou si la confirmation manque, il reste sur Aujourd’hui et la page de l’extension le dit. Bosco ne renvoie pas ce qui a peut-être été reçu.
+
 ## Les boutons qui agissent à l’extérieur
 
 Un bouton peut agir avec un outil capable d’agir, ou envoyer lui-même une demande à une adresse que la carte d’approbation nomme. Il ne part pas tout de suite. Bosco affiche « Envoyer ? » : l’extension, le bouton, l’outil ou la méthode et l’adresse entière, le nom de vos secrets qui partent avec (jamais leur valeur), et tout le contenu, en entier. Les caractères invisibles ou qui inversent le texte y sont écrits par leur code.

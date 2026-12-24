@@ -101,8 +101,10 @@ mod tests {
             // No terminating chunk: returning before EOF proves the read cap.
             std::future::pending::<()>().await;
         });
+        // Under the client's own timeout, which would end the wait too and prove nothing. One second
+        // was missed on a loaded GitHub runner on 2026-12-24 and stopped a release.
         let error = tokio::time::timeout(
-            Duration::from_secs(1),
+            HEALTH_TIMEOUT - Duration::from_millis(300),
             check_health(&format!("http://{address}")),
         )
         .await

@@ -1,4 +1,4 @@
--- Registered migration 37; never edit it, add a new migration instead.
+-- Registered migration 38; never edit it, add a new migration instead.
 -- The HTTP status an address answered a request of an extension with: « accepted » is not « done »,
 -- and a redirection, which Bosco never follows, is neither. Beside extension_action, whose states
 -- are checked and fixed.

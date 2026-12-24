@@ -112,6 +112,18 @@ If there is nothing new and nothing waiting, no model is called. If Bosco was as
 
 While it is writing the extension, the trials ask a model at most ten times a day; the card says how many trials and requests were made. The card and the page name the model that reads and its provider, as set today: changing a persona’s model asks for no new card. If a new version changes the program a rendez-vous runs, the card says so. A pause also holds for a run a stop left unfinished; only « Lancer maintenant » passes it.
 
+## When it writes to you
+
+A rendez-vous may send you one short message, for example a reminder to note your mood each day at 18:00. The card says so before you approve: when, and at most how often.
+
+- It arrives on Aujourd’hui and, if Telegram is set up with notifications, in your private chat with the bot. It names the extension, and its text is quoted.
+- At most one message per run; an unread one is replaced by the next.
+- On Telegram, its text goes to Telegram’s servers: at most two an hour for one extension, within your limit per hour, after what Bosco itself has to tell you and never in the last place of the hour, outside quiet hours. A message published while Telegram was not set up, or left waiting for more than a day, stays on Aujourd’hui.
+- It no longer leaves if meanwhile you have read it, silenced it or paused the rendez-vous, or another version is in service.
+- « Ne plus recevoir ses messages » (stop its messages), under the Telegram message or in « Gérer cette extension », silences it. Its rendez-vous go on.
+- On a paused rendez-vous, « Lancer maintenant » updates the page without writing to you.
+- If Telegram refuses it or no confirmation comes back, it stays on Aujourd’hui and the extension’s page says so. Bosco does not resend what may have arrived.
+
 ## A PDF or another file
 
 Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 MB, by handing it to a tool of an MCP server that reads it, declared read-only and granted to the Coordinator. The card says so, in French: « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Before the card, the Coordinator asks whether, for his trials, your files and the data the extension keeps may be handed to that tool. He can use for this every file you have given him, whatever the conversation. Without such a tool, Bosco refuses the file and says that one is needed.

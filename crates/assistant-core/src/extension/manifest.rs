@@ -537,7 +537,7 @@ impl Faults {
             &at,
             table,
             &["title", "before", "after"],
-            &["at", "on", "every", "model"],
+            &["at", "on", "every", "model", "message"],
         );
         let title = self.words(&at, table, "title", 60).unwrap_or_default();
         let mut function = |key: &str| {
@@ -560,7 +560,16 @@ impl Faults {
                 None
             }
         };
+        let writes = match table.get("message") {
+            None => false,
+            Some(Value::Boolean(writes)) => *writes,
+            Some(_) => {
+                self.say(format!("{at}: message is true or false"));
+                false
+            }
+        };
         Some(Meeting {
+            writes,
             name: name.to_owned(),
             title,
             when: when?,

@@ -277,16 +277,79 @@ pub(super) async fn export_table(
         Err(response) => return *response,
     };
     match extensions.export_table(&id, &table).await {
-        Ok(csv) => {
-            let safe: String = table.chars().filter(char::is_ascii_alphanumeric).collect();
-            attachment(
-                &format!("{id}-{safe}.csv"),
-                "text/csv; charset=utf-8",
-                csv.into_bytes(),
-            )
-        }
+        Ok(csv) => csv_attachment(&id, &table, csv),
         Err(why) => refused(why),
     }
+}
+
+/// `GET /api/v1/extensions-aside`: the data set aside.
+pub(super) async fn aside(State(state): State<HostState>) -> Response {
+    let items = blocking(&state, |extensions| extensions.aside_list()).await;
+    found(items.map(|items| Some(json!({"items": items}))))
+}
+
+pub(super) async fn aside_export(
+    State(state): State<HostState>,
+    Path(folder): Path<String>,
+) -> Response {
+    let extensions = match extensions(&state) {
+        Ok(extensions) => extensions,
+        Err(response) => return *response,
+    };
+    match extensions.aside_export(&folder).await {
+        Ok(body) => attachment(&format!("{folder}.sqlite"), "application/vnd.sqlite3", body),
+        Err(why) => refused(why),
+    }
+}
+
+pub(super) async fn aside_table(
+    State(state): State<HostState>,
+    Path((folder, table)): Path<(String, String)>,
+) -> Response {
+    let extensions = match extensions(&state) {
+        Ok(extensions) => extensions,
+        Err(response) => return *response,
+    };
+    match extensions.aside_table(&folder, &table).await {
+        Ok(csv) => csv_attachment(&folder, &table, csv),
+        Err(why) => refused(why),
+    }
+}
+
+/// `POST /api/v1/extensions-aside/{folder}/erase`: for good.
+pub(super) async fn aside_erase(
+    State(state): State<HostState>,
+    Path(folder): Path<String>,
+) -> Response {
+    let extensions = match extensions(&state) {
+        Ok(extensions) => extensions,
+        Err(response) => return *response,
+    };
+    match extensions.aside_erase(&folder).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(why) => refused(why),
+    }
+}
+
+/// `POST /api/v1/extensions-aside/{folder}/restore`: a card that brings the data back.
+pub(super) async fn aside_restore(
+    State(state): State<HostState>,
+    Path(folder): Path<String>,
+) -> Response {
+    match extensions(&state) {
+        Ok(extensions) => proposed(extensions.propose_restore(&folder).await),
+        Err(response) => *response,
+    }
+}
+
+/// The table's name stays out of the header as written: it is the program's own.
+fn csv_attachment(of: &str, table: &str, csv: String) -> Response {
+    let safe: String = table.chars().filter(char::is_ascii_alphanumeric).collect();
+    attachment(
+        &format!("{of}-{safe}.csv"),
+        "text/csv; charset=utf-8",
+        csv.into_bytes(),
+    )
 }
 
 pub(super) async fn media(State(state): State<HostState>, Path(key): Path<String>) -> Response {

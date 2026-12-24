@@ -4,6 +4,7 @@
 //! per extension, the host's ([`crate::ports::extensions`]).
 #![allow(clippy::disallowed_macros)]
 
+use assistant_api::web::Diagnostic;
 use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, ExtensionVersion};
@@ -64,6 +65,9 @@ fn definition(proposed: &NewExtension) -> Value {
     if let Some(trial) = &proposed.trial {
         value["trial"] = json!(trial);
     }
+    if let Some(aside) = &proposed.aside {
+        value["aside"] = json!(aside);
+    }
     value
 }
 
@@ -123,6 +127,17 @@ fn propose(
         deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
     let id = proposed.id.as_str();
     let base = active_version(tx, id)?;
+    if proposed
+        .prepared_on
+        .is_some_and(|version| base != Some(version))
+    {
+        return Ok(Proposed::Invalid(vec![Diagnostic {
+            code: "stale_base".into(),
+            path: "/id".into(),
+            step_id: None,
+            message: "La version en service a changé pendant la préparation de la carte : aucune carte n’a été faite. Redemandez-la.".into(),
+        }]));
+    }
     let base_hash = match base {
         Some(version) => stored(tx, id, version)?.map(|(_, hash)| hash),
         None => None,
@@ -279,6 +294,7 @@ fn change(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<Option<Change
             sentence,
             evidence,
             files: new,
+            aside: definition["aside"].as_str().map(str::to_owned),
             tools: tools(&definition),
             old,
             old_tools,
@@ -379,6 +395,7 @@ impl Store {
                 files: change.proposal.files,
                 option,
                 trial: change.definition["trial"].as_str().map(str::to_owned),
+                aside: change.proposal.aside.clone(),
                 compared: change.proposal.evidence.data.and_then(|data| data.digest),
             }))
         })

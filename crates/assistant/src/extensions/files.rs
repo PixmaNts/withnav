@@ -6,8 +6,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rusqlite::Connection;
 use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{Connection, OpenFlags};
 
 /// Every extension's data and the engine's record of versions, at one moment: a commit holds it
 /// shared for the time of the commit, a backup alone for the time of its copies. It is a lock on
@@ -93,20 +93,30 @@ pub(super) fn gone(path: &Path) -> std::io::Result<()> {
 /// integer key (SQLite's documentation, read 2026-12-23), and a program that kept one would then
 /// point to another row. Only the owner's account reads the copy, and a failure leaves none.
 pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    copy_as(from, to, OpenFlags::default())
+}
+
+/// [`copy`] of data that is only read: the file at `from` is not written, its journal not folded
+/// into it.
+pub(super) fn copy_unchanged(from: &Path, to: &Path) -> Result<(), String> {
+    copy_as(from, to, OpenFlags::SQLITE_OPEN_READ_ONLY)
+}
+
+fn copy_as(from: &Path, to: &Path, source: OpenFlags) -> Result<(), String> {
     erase(to);
     if !from.exists() {
         return Ok(());
     }
-    let copied = back_up(from, to);
+    let copied = back_up(from, to, source);
     if copied.is_err() {
         erase(to);
     }
     copied
 }
 
-fn back_up(from: &Path, to: &Path) -> Result<(), String> {
+fn back_up(from: &Path, to: &Path, flags: OpenFlags) -> Result<(), String> {
     let words = |error: rusqlite::Error| format!("the copy of the data: {error}");
-    let source = Connection::open(from).map_err(words)?;
+    let source = Connection::open_with_flags(from, flags).map_err(words)?;
     source.busy_timeout(Duration::from_secs(5)).map_err(words)?;
     let mut new = fs::OpenOptions::new();
     new.write(true).create_new(true);

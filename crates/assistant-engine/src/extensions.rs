@@ -29,6 +29,11 @@ pub struct NewExtension {
     pub options: Vec<String>,
     /// The conversation it was proposed in.
     pub conversation: Option<String>,
+    /// The data set aside that the approval puts back in place of the present one.
+    pub aside: Option<String>,
+    /// The version that must still be in service when the card is made: one prepared from its
+    /// program, then bound to a newer one, would bring the older program and its rights back.
+    pub prepared_on: Option<i64>,
 }
 
 /// What an extension's card holds, checked against its digests.
@@ -43,6 +48,8 @@ pub struct ProposedExtension {
     pub evidence: Evidence,
     /// `None` for a removal.
     pub files: Option<Files>,
+    /// The data set aside it puts back.
+    pub aside: Option<String>,
     pub tools: Tools,
     /// The files of the version it replaces, and the tools it was approved with.
     pub old: Option<Files>,

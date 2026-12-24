@@ -220,6 +220,11 @@ const EXTENSION_BACK: &str = "/api/v1/extensions/{id}/back";
 const EXTENSION_REMOVAL: &str = "/api/v1/extensions/{id}/removal";
 const EXTENSION_EXPORT: &str = "/api/v1/extensions/{id}/export";
 const EXTENSION_TABLE: &str = "/api/v1/extensions/{id}/export/{table}";
+const ASIDE: &str = "/api/v1/extensions-aside";
+const ASIDE_EXPORT: &str = "/api/v1/extensions-aside/{folder}/export";
+const ASIDE_TABLE: &str = "/api/v1/extensions-aside/{folder}/export/{table}";
+const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
+const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
 const EXTENSION_FILES: &str = "/api/v1/extension-files";
 const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
 
@@ -363,6 +368,11 @@ pub const ROUTES: &[Route] = &[
     route("POST", EXTENSION_REMOVAL, Class::Owner),
     route("GET", EXTENSION_EXPORT, Class::Owner),
     route("GET", EXTENSION_TABLE, Class::Owner),
+    route("GET", ASIDE, Class::Owner),
+    route("GET", ASIDE_EXPORT, Class::Owner),
+    route("GET", ASIDE_TABLE, Class::Owner),
+    route("POST", ASIDE_ERASE, Class::Owner),
+    route("POST", ASIDE_RESTORE, Class::Owner),
     route("POST", EXTENSION_FILES, Class::Owner),
     route("GET", EXTENSION_MEDIA, Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
@@ -838,6 +848,11 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", EXTENSION_REMOVAL) => post(extensions::removal),
         ("GET", EXTENSION_EXPORT) => get(extensions::export),
         ("GET", EXTENSION_TABLE) => get(extensions::export_table),
+        ("GET", ASIDE) => get(extensions::aside),
+        ("GET", ASIDE_EXPORT) => get(extensions::aside_export),
+        ("GET", ASIDE_TABLE) => get(extensions::aside_table),
+        ("POST", ASIDE_ERASE) => post(extensions::aside_erase),
+        ("POST", ASIDE_RESTORE) => post(extensions::aside_restore),
         ("POST", EXTENSION_FILES) => {
             // Room past the limit, so that the refusal names the file.
             let limit = crate::extensions::MAX_BINARY + (1 << 20);

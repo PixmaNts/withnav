@@ -114,8 +114,11 @@ impl Extensions {
             base_version: proposed.base.and_then(|v| u64::try_from(v).ok()),
             sentence: proposed.sentence.clone(),
             removal: proposed.files.is_none(),
+            restores: proposed.aside.is_some(),
+            // A return of data changes nothing of what it may do.
             abilities: new
                 .as_ref()
+                .filter(|_| proposed.aside.is_none())
                 .map(|manifest| {
                     let mut all = rules::abilities(manifest, &proposed.tools, &models);
                     if let Some(old) = &old {

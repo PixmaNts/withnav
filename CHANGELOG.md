@@ -13,6 +13,13 @@ requests land in `develop`.
   and after; nothing changes until you press « Enregistrer ». On a home installed earlier, tick
   « Réglages de Bosco » in the Coordinator's permissions.
 
+- Bosco: the data an extension left aside is listed in Administration, « Données de côté », to download, erase, or
+  bring back by a card that says what it replaces; the present data is then set aside. The Coordinator can list it
+  and prepare that card.
+
+### Fixed
+
+- Bosco: a removed extension can be installed again from a version Bosco still holds.
 ### Fixed
 
 - Bosco: in a new installation, the description and role of the four built-in personas are in French.

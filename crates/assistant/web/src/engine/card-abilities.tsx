@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
-import { extensionOf, agentAsks, agentToolActsOutside, allSteps, callableContract, decisions, sourceCard, taskWaits, type AgentAsk, type CardChange } from "./api"
+import { extensionOf, agentAsks, agentToolActsOutside, agentToolWords, allSteps, callableContract, decisions, sourceCard, taskWaits, type AgentAsk, type CardChange } from "./api"
 import { typo, words } from "../display/values"
 import { loopTotals } from "./loop-words"
 import { nameOf } from "./persona-names"
@@ -68,8 +68,8 @@ function abilities(change: CardChange): Ability[] {
     } else if (tool) add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>Appelle l’outil <B>{String(tool.name)}</B> du serveur <B>{String(tool.server)}</B>, au nom de {persona}, si une règle écrite l’autorise.</>)
     const agent = asks.get(id)
     if (agent) {
-      const outside = agent.tools.filter(agentToolActsOutside)
-      if (agent.tools.length) add(`agent:${id}`, RobotIcon, <>Fait travailler {persona} avec {agent.tools.length > 1 ? "les outils" : "l’outil"} {agent.tools.join(", ")}{typo(" : ")}{ceilings(agent)}.{outside.length > 0 && <span className="text-destructive"> Avec {list(outside)}, il peut agir à l’extérieur.</span>}</>)
+      const outside = agent.tools.filter((tool) => agentToolActsOutside(tool) && !change.reading_tools?.includes(tool))
+      if (agent.tools.length) add(`agent:${id}`, RobotIcon, <>Fait travailler {persona} avec {agent.tools.length > 1 ? "les outils" : "l’outil"} {agent.tools.map(agentToolWords).join(", ")}{typo(" : ")}{ceilings(agent)}.{outside.length > 0 && <span className="text-destructive"> Avec {list(outside.map(agentToolWords))}, il peut agir à l’extérieur.</span>}</>)
       else add(`agent:${id}`, RobotIcon, `Demande une réponse à ${persona}, sans lui donner d’outil : ${ceilings(agent)}.`)
     }
     const decision = models.get(id)

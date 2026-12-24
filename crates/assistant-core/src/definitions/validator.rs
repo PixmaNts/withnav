@@ -66,9 +66,9 @@ pub const MAX_AGENT_GOAL: usize = 2_000;
 /// The most arguments an `agent` step projects.
 pub const MAX_AGENT_ARGUMENTS: usize = 8;
 /// The highest output limit an `agent` step may set, in tokens.
-pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 4_096;
+pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 16_384;
 /// The longest timeout an `agent` step may set, in seconds.
-pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
+pub const MAX_AGENT_TIMEOUT_S: i64 = 1_800;
 /// The most tools one `agent` step may list: the approval card names each one, so the list has to
 /// stay readable at a glance.
 pub const MAX_AGENT_TOOLS: usize = 16;
@@ -98,6 +98,9 @@ pub const MAX_TOOL_TEXT_BYTES: i64 = 32_000;
 /// What an `agent` step's tool entry starts with to name a callable workflow instead of a native
 /// tool.
 pub const AGENT_WORKFLOW_TOOL_PREFIX: &str = "workflow:";
+/// What starts the name of one MCP tool an agent step lists: `mcp:<server>/<tool>`, never a whole
+/// server.
+pub const AGENT_MCP_TOOL_PREFIX: &str = "mcp:";
 
 /// The longest an `ask` step's option label may be, in characters: an option is a short choice
 /// the owner reads at a glance, never a sentence.
@@ -1999,6 +2002,26 @@ fn agent_tools(
                 Some(id),
                 &format!("the tool {name:?} is listed twice"),
             ));
+            continue;
+        }
+        if let Some(target) = name.strip_prefix(AGENT_MCP_TOOL_PREFIX) {
+            let held = target.split_once('/').is_some_and(|(server, tool)| {
+                walker
+                    .context
+                    .tools
+                    .iter()
+                    .any(|known| known.server == server && known.name == tool)
+            });
+            if !held {
+                errors.push(diag(
+                    "unavailable_tool",
+                    &tool_path,
+                    Some(id),
+                    &format!(
+                        "the workflow's persona has no tool {name:?} now: write it \"mcp:<server>/<tool>\" with the exact names mcp_servers lists, and if the persona is not granted it, prepare that grant with persona_draft, wait until the owner has saved it, then propose again"
+                    ),
+                ));
+            }
             continue;
         }
         let Some(target) = name.strip_prefix(AGENT_WORKFLOW_TOOL_PREFIX) else {

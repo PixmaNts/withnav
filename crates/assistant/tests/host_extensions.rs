@@ -1398,3 +1398,6 @@ mod sending;
 
 #[path = "host_extension_workflow/mod.rs"]
 mod workflows;
+
+#[path = "host_extension_research/mod.rs"]
+mod research;

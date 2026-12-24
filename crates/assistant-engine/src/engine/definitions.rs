@@ -68,6 +68,32 @@ pub enum CardAnswered {
 }
 
 impl Engine {
+    /// The MCP tools the agent steps of `definition` list that the host knows to only read.
+    fn reading_tools(&self, definition: &str) -> Vec<String> {
+        use assistant_core::definitions::{blocks, validator::AGENT_MCP_TOOL_PREFIX};
+        let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let (Some(tools), Ok(definition)) = (tools, serde_json::from_str::<Value>(definition))
+        else {
+            return Vec::new();
+        };
+        let persona = definition["persona"].as_str().unwrap_or_default();
+        let mut reading: Vec<String> = blocks::all(&definition["steps"])
+            .into_iter()
+            .filter_map(|step| step["agent"]["tools"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|tool| {
+                tool.strip_prefix(AGENT_MCP_TOOL_PREFIX)
+                    .and_then(|target| target.split_once('/'))
+                    .is_some_and(|(server, name)| tools.only_reads(persona, server, name))
+            })
+            .map(str::to_owned)
+            .collect();
+        reading.sort();
+        reading.dedup();
+        reading
+    }
+
     /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow or as a
     /// new version of the existing workflow its id names. The bytes go to the strict parser as
     /// they are: duplicate keys and fractional numbers are refused there, never folded by an
@@ -325,6 +351,7 @@ impl Engine {
         };
         let definition = serde_json::from_str(&change.definition)
             .map_err(|_| EngineError::Store("a card's definition is not JSON".into()))?;
+        change.reading_tools = self.reading_tools(&change.definition);
         change.withdrawn_rights = self
             .store
             .withdrawn_workflow_rights(change.target_id.clone(), definition)?;
@@ -563,6 +590,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,
         withdrawn_rights: Vec::new(),
+        reading_tools: Vec::new(),
         base_definition: base.and_then(|base| serde_json::to_string_pretty(&base).ok()),
         test_report: None,
     })
@@ -603,6 +631,7 @@ fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Optio
         schedule: None,
         definition: serde_json::to_string_pretty(value).ok()?,
         withdrawn_rights: Vec::new(),
+        reading_tools: Vec::new(),
         base_definition: None,
         test_report: None,
     })

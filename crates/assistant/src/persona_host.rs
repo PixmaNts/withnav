@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use assistant_core::definitions::validator::AGENT_MCP_TOOL_PREFIX;
 use assistant_engine::ports::agents::{AgentCallObserver, AgentCallOutcome, BoundedAgentRequest};
 use assistant_engine::{AutoTaskLimits, Engine, PersonaAutoTaskLimits};
 use withnav_harness::agent::actor::AgentActor;
@@ -829,6 +830,22 @@ impl PersonaHost {
             )
             .await
             .map_err(|_| OneShotError::Unprepared)?;
+            for (server, name) in request
+                .tools
+                .iter()
+                .filter_map(|tool| tool.strip_prefix(AGENT_MCP_TOOL_PREFIX)?.split_once('/'))
+            {
+                tools.push(
+                    crate::persona_tools::agent_step_mcp(
+                        &self.core,
+                        persona,
+                        &request.run_id,
+                        server,
+                        name,
+                    )
+                    .await,
+                );
+            }
             if request.tools.iter().any(|tool| tool == "fetch") {
                 // Takes the place of the harness's own, which trusts a decision nobody made here.
                 tools.push(crate::persona_tools::agent_step_fetch(

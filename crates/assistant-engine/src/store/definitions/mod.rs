@@ -171,14 +171,27 @@ fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
         return Vec::new();
     };
     let persona = definition["persona"].as_str().unwrap_or_default();
-    blocks::all(&definition["steps"])
-        .into_iter()
-        .filter_map(|step| {
-            let tool = step.get("tool")?;
-            let (server, name) = match tool.get("native") {
-                Some(native) => (rights::NATIVE_SERVER, native.as_str()?),
-                None => (tool["server"].as_str()?, tool["name"].as_str()?),
-            };
+    let steps = blocks::all(&definition["steps"]);
+    let called = steps.iter().filter_map(|step| {
+        let tool = step.get("tool")?;
+        match tool.get("native") {
+            Some(native) => Some((rights::NATIVE_SERVER, native.as_str()?)),
+            None => Some((tool["server"].as_str()?, tool["name"].as_str()?)),
+        }
+    });
+    // Those a persona's turn may call, each by its exact name.
+    let listed = steps
+        .iter()
+        .filter_map(|step| step["agent"]["tools"].as_array())
+        .flatten()
+        .filter_map(|tool| {
+            tool.as_str()?
+                .strip_prefix(validator::AGENT_MCP_TOOL_PREFIX)?
+                .split_once('/')
+        });
+    called
+        .chain(listed)
+        .filter_map(|(server, name)| {
             let described = tools.describe(persona, server, name)?;
             Some(DescribedTool {
                 server: server.to_owned(),

@@ -211,6 +211,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "path" => "chemin",
         "persona" => "persona",
         "problem" => "problème",
+        "reading_tools" => "outils qui ne font que lire",
         "proposed_hash" => "empreinte proposée",
         "provenance" => "provenance",
         "ran_at" => "testé le",

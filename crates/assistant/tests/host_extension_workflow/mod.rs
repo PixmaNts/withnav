@@ -453,6 +453,11 @@ async fn talking_to_notes(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home
         1,
     );
     std::fs::write(&file, text).unwrap();
+    // The workflows' persona holds the search tool the guide's example lists.
+    let file = home.path().join("config/personas/budget.md");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text = text.replacen("tool: theirs", "tool: searxng_web_search", 1);
+    std::fs::write(&file, text).unwrap();
     let _ = talk.bosco.child.kill();
     let _ = talk.bosco.child.wait();
     talk.bosco = home.serve();

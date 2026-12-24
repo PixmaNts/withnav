@@ -569,9 +569,9 @@ async fn an_agent_step_outside_its_contract_is_refused_before_any_card() {
         (
             "/steps/0/agent/tools",
             json!(["mcp:searxng/search"]),
-            "unknown_agent_tool",
+            "unavailable_tool",
         ),
-        ("/steps/0/agent/max_turns", json!(21), "schema"),
+        ("/steps/0/agent/max_turns", json!(41), "schema"),
         ("/steps/0/agent/goal", json!("   "), "agent_goal_bounds"),
         (
             "/steps/0/agent/timeout_s",

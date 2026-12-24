@@ -84,6 +84,8 @@ export type AutoTasksStatus = {
 }
 /** The structural change a change card binds, rendered by the server from the stored version an approval activates. */
 export type CardChange = {
+  /** The MCP tools its steps list that are known to only read; the others may act outside. */
+  reading_tools?: string[]
   target_kind: string
   target_id: string
   version: number
@@ -563,7 +565,7 @@ function change(v: unknown): CardChange | undefined {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
     affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", does: str(v.does), starts: str(v.starts), base_sentence: str(v.base_sentence), retired: v.retired === true, schedule: str(v.schedule), definition: v.definition,
-    base_definition: str(v.base_definition), test_report: testReport(v.test_report),
+    base_definition: str(v.base_definition), test_report: testReport(v.test_report), reading_tools: Array.isArray(v.reading_tools) ? v.reading_tools.filter((tool): tool is string => typeof tool === "string") : undefined,
   }
 }
 
@@ -921,14 +923,21 @@ export type AgentAsk = { step: string; goal: string; arguments: [string, string]
 const AGENT_NATIVE_TOOLS = new Set(["read", "grep", "glob", "fetch", "write", "edit", "bash"])
 const AGENT_OUTSIDE_NATIVE_TOOLS = new Set(["fetch", "write", "edit", "bash"])
 const AGENT_WORKFLOW_TOOL = /^workflow:[A-Za-z0-9_-]{1,200}$/
+const AGENT_MCP_TOOL = /^mcp:([a-z0-9_-]+)\/(.+)$/s
 const MAX_AGENT_TOOLS = 16
-const MAX_AGENT_TURNS = 20
+const MAX_AGENT_TURNS = 40
 
 /**
  * Whether a listed agent tool can act outside the run: the native tools that write, run commands or reach the
  * network, and every workflow tool, whose own steps decide what it touches.
  */
-export const agentToolActsOutside = (tool: string) => AGENT_OUTSIDE_NATIVE_TOOLS.has(tool) || tool.startsWith("workflow:")
+export const agentToolActsOutside = (tool: string) => AGENT_OUTSIDE_NATIVE_TOOLS.has(tool) || tool.startsWith("workflow:") || AGENT_MCP_TOOL.test(tool)
+
+/** A tool a step lists as the owner reads it: « tool (server) » for one of an MCP server. */
+export const agentToolWords = (tool: string) => {
+  const mcp = AGENT_MCP_TOOL.exec(tool)
+  return mcp ? `${mcp[2]} (${mcp[1]})` : tool
+}
 export type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
 export type TransformAsk = { step: string; program: string; arguments: [string, string][]; result: [string, string][]; limits: { cpu_ms: number; memory_bytes: number; output_bytes: number } }
 const TRANSFORM_NAME = /^[a-z_][a-z0-9_]{0,31}$/
@@ -990,7 +999,7 @@ export function agentAsk(step: unknown): AgentAsk | null {
   const agent = step.agent
   if (!isObject(agent) || typeof agent.goal !== "string" || !agent.goal.trim() || !isObject(agent.arguments)
     || Object.values(agent.arguments).some((v) => typeof v !== "string") || !Array.isArray(agent.tools) || agent.tools.length > MAX_AGENT_TOOLS
-    || !agent.tools.every((tool): tool is string => typeof tool === "string" && (AGENT_NATIVE_TOOLS.has(tool) || AGENT_WORKFLOW_TOOL.test(tool)))
+    || !agent.tools.every((tool): tool is string => typeof tool === "string" && (AGENT_NATIVE_TOOLS.has(tool) || AGENT_WORKFLOW_TOOL.test(tool) || AGENT_MCP_TOOL.test(tool)))
     || new Set(agent.tools).size !== agent.tools.length
     || !Number.isSafeInteger(agent.max_turns) || (agent.max_turns as number) < 1 || (agent.max_turns as number) > MAX_AGENT_TURNS
     || !Number.isSafeInteger(agent.max_output_tokens) || (agent.max_output_tokens as number) < 1

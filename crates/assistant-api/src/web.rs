@@ -510,6 +510,10 @@ pub struct CardChange {
     /// it (memory only: a restart forgets it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_report: Option<TestCasesReport>,
+    /// The MCP tools its agent steps list that are known to change nothing; the others may act
+    /// outside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reading_tools: Vec<String>,
 }
 
 /// `POST /api/v1/cards/{id}/answer` body: the option chosen (`approve`) or `refuse`, and the

@@ -52,6 +52,17 @@ fn transform_arguments(step: &Value) -> String {
 
 /// A step in a few words: an output step names each value it writes and its expression.
 /// A task step names its category and the expression of its title.
+/// A tool a step lists as the owner reads it: « tool (server) » for one of an MCP server.
+fn agent_tool_words(tool: &str) -> String {
+    match tool
+        .strip_prefix(assistant_core::definitions::validator::AGENT_MCP_TOOL_PREFIX)
+        .and_then(|target| target.split_once('/'))
+    {
+        Some((server, name)) => format!("{name} ({server})"),
+        None => tool.to_owned(),
+    }
+}
+
 fn label(step: &Value, persona: &str) -> String {
     if let Some(agent) = step.get("agent") {
         let tools = agent["tools"]
@@ -59,6 +70,7 @@ fn label(step: &Value, persona: &str) -> String {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
+            .map(agent_tool_words)
             .collect::<Vec<_>>();
         let turns = agent["max_turns"].as_u64().unwrap_or(1);
         let capability = if tools.is_empty() && turns == 1 {
@@ -417,10 +429,29 @@ fn step_sentence(step: &Value) -> String {
                 step["tool"]["server"].as_str().unwrap_or("?")
             ),
         },
-        "agent" => format!(
-            "demande à son persona {}",
-            quoted(clip(step["agent"]["goal"].as_str().unwrap_or("?"), 160).trim_end_matches('.'))
-        ),
+        "agent" => {
+            let mcp: Vec<String> = step["agent"]["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|tool| {
+                    tool.starts_with(assistant_core::definitions::validator::AGENT_MCP_TOOL_PREFIX)
+                })
+                .map(agent_tool_words)
+                .collect();
+            let with = match mcp.len() {
+                0 => String::new(),
+                1 => format!(", avec l’outil {}", mcp[0]),
+                _ => format!(", avec les outils {}", names(&mcp, "et")),
+            };
+            format!(
+                "demande à son persona {}{with}",
+                quoted(
+                    clip(step["agent"]["goal"].as_str().unwrap_or("?"), 160).trim_end_matches('.')
+                )
+            )
+        }
         "transform" => "fait un calcul".to_owned(),
         "seen" => if step["seen"]["mode"] == "add" {
             "retient ce qu’il a vu"

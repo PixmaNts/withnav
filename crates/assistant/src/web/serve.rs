@@ -62,6 +62,8 @@ pub async fn serve(
     // without the file), parsed before the engine opens so every card it creates follows them.
     let quiet =
         crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    // Before the engine opens: its file is what tells a used home from a new one.
+    crate::persona_lifecycle::begin_new_home(&dirs).map_err(anyhow::Error::msg)?;
     let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
     // bosco.json is what the owner chose; engine.db follows it before anything reads a day.
     let (zone, _) =

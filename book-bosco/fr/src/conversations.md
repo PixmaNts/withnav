@@ -8,6 +8,8 @@
 
 ## À qui parler
 
+Une nouvelle installation n’a que le Coordinateur. Les trois autres s’ajoutent dans « Personas », sous « Ajouter un persona fourni », et sont servis au prochain démarrage de Bosco.
+
 | Persona | Pour quoi |
 |---|---|
 | Coordinateur | Presque tout : créer des tâches, proposer des workflows, lire l’état du travail. |

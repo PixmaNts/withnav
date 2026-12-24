@@ -43,7 +43,7 @@ The card waits for seven days. On Telegram, when it is too long for one message,
 
 ## Use it
 
-The page is in the bar, or under « Plus » (More) on a phone.
+The page is among your applications, on the left, or under the « Apps » tab on a phone.
 
 - **Touch** a month, a bar or a coloured line to see its detail. « Retour » (Back) returns to the page.
 - **Drop** a file anywhere on the page if it reads any. Only a file you give yourself is read as a file. The same file given twice must not count double: the Coordinateur sees to it, and the card shows its tests.
@@ -55,7 +55,19 @@ Bosco does not keep the file dropped on the page. It keeps what the extension pu
 
 You may also give the file to the Coordinateur, or ask it a question: it opens the extension to answer.
 
+## Your applications
+
+Your pages are gathered in a column on the left, which the button at its top folds to its icons. The theme button can put them in a second bar at the top instead.
+
+« Organiser » (organise) makes folders, renames, empties or deletes them, moves a page into or out of one, and changes the order: by dragging the lines, or with their buttons. Deleting a folder deletes no page. Each page and folder has an icon and a colour: your choice wins over the extension’s, even after a new version; « D’origine » (original) takes it back.
+
+Bosco keeps this arrangement: the same on your computer and on your phone, and in the backups. If two devices change it at once, the second is told and starts again from the present state. A removed page leaves no hole; if it comes back, it finds its place.
+
+A badge counts what the page calls new since your last visit, and a folder adds up its pages, up to « 99+ ». A page that names nothing new has none. Reading it calls no model. It is apart from what waits for you on Aujourd’hui.
+
 ## Change it
+
+On the page of an extension, « Modifier avec le Coordinateur » (change with the Coordinator) opens a conversation, on the side when the screen is wide enough, full screen otherwise (on a phone), which names the extension above your message. You can remove that line; nothing is sent before you write.
 
 Tell the Coordinateur what is wrong: “put restaurants apart”. A card shows the difference, and the added rights if there are any.
 

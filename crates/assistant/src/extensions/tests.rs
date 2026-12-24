@@ -680,9 +680,46 @@ async fn the_data_leaves_as_sqlite_or_csv() {
     assert!(refused.is_err());
 }
 
+// Given a view that names what it calls new
+// When it is read
+// Then the page gets at most 200 keys, each once; a view that names none gets none, and a key
+//   over 80 characters or something that is not a list of texts is a fault of the program
+#[tokio::test]
+async fn a_view_names_what_is_new_in_a_bounded_list_of_keys() {
+    let home = Home::new();
+    let with = |new: &str| {
+        let mut files = garden();
+        let program = files[PROGRAM].replace(
+            "def page(plant=None):\n",
+            &format!("def page(plant=None):\n    return {{{new}\"title\": \"Jardin\", \"summary\": \"s\", \"blocks\": []}}\n"),
+        );
+        files.insert(PROGRAM.into(), program);
+        files.retain(|name, _| !name.starts_with("tests/"));
+        files
+    };
+    home.approve(with("")).await;
+    assert_eq!(home.page().await.new, None);
+    home.approve(with(
+        "\"new\": [\"a\", \"a\", \"x\" * 80] + [str(i) for i in range(300)], ",
+    ))
+    .await;
+    let new = home.page().await.new.unwrap();
+    assert_eq!(new.len(), 200);
+    assert_eq!(new[..3], ["a".to_owned(), "x".repeat(80), "0".to_owned()]);
+    for wrong in ["[1]", "[\"x\" * 81]", "[\"\"]"] {
+        home.approve(with(&format!("\"new\": {wrong}, "))).await;
+        assert_eq!(
+            home.page().await.error.as_deref(),
+            Some("new: a list of keys, each a text of 1 to 80 characters"),
+            "{wrong}"
+        );
+    }
+}
+
 mod changes;
 mod guards;
 mod meetings;
+mod news;
 mod refusals;
 mod trials;
 mod unfinished;

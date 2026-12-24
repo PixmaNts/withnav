@@ -218,12 +218,19 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
 }
 
 function changeText(c: PersonaChange) {
-  if (c.state === "created") return c.builtin ? "est rétabli avec sa définition d’origine : il sera servi au prochain démarrage de Bosco." : "est créé : il sera servi au prochain démarrage de Bosco."
+  if (c.state === "created") return c.builtin ? "est ajouté avec sa définition d’origine : il sera servi au prochain démarrage de Bosco." : "est créé : il sera servi au prochain démarrage de Bosco."
   if (c.state === "pending_restart") return "est supprimé : ses conversations, sa mémoire et ses fichiers seront effacés au prochain démarrage de Bosco."
   if (c.state === "failed") return `est supprimé, mais sa suppression n’est pas terminée (${c.error ?? "raison inconnue"}). Le prochain démarrage réessaie.`
   if (c.state === "unmatched") return `est marqué comme supprimé, mais cette suppression n’a pas été confirmée dans cette installation : la marque vient d’une sauvegarde restaurée, ou d’un fichier écrit à la main${c.error ? ` (${c.error})` : ""}. Rien n’est effacé, et ce persona n’est pas servi. Gardez-le, ou gardez-le puis supprimez-le de nouveau après le redémarrage.`
   if (c.state === "kept") return "est supprimé."
   return "est un persona fourni que vous avez supprimé."
+}
+
+/** What each built-in persona is for, for someone who never had it. */
+const FOR: Record<string, string> = {
+  budget: "Raisonne sur les chiffres que vous lui donnez.",
+  ops: "Prépare un travail technique : il planifie, il n’exécute rien.",
+  shopper: "Compare des achats : il n’achète jamais.",
 }
 
 /** What the running assistant does not reflect yet: personas created, restored or deleted, and those to restore. */
@@ -249,7 +256,7 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
         : `${nameOf(c.persona)} : rien n’a changé (${reasonOf(e)}).`)
     } finally { busy.current = false }
   }
-  const restore = async (persona: string) => {
+  const restore = async (persona: string, failed = "rétabli") => {
     if (busy.current) return
     busy.current = true
     setError(null)
@@ -258,26 +265,49 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
       onChanged()
     } catch (e) {
       if (signedOut(e)) { onUnauthorized(); return }
-      setError(`${nameOf(persona)} n’a pas été rétabli (${reasonOf(e)}).`)
+      setError(`${nameOf(persona)} n’a pas été ${failed} (${reasonOf(e)}).`)
     } finally { busy.current = false }
   }
+  const offered = changes.filter((c) => c.state === "available")
+  const waiting = changes.filter((c) => c.state !== "available")
+  const title = `Ajouter un persona fourni : ${offered.map((c) => nameOf(c.persona)).join(", ")}`
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-2 border-b bg-muted/40 px-4 py-3">
-      <h2 id={id} className="m-0 flex items-center gap-2 font-medium"><ClockCountdownIcon aria-hidden className="size-4 shrink-0" />Changements en attente</h2>
-      <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {changes.map((c) => (
-          <li key={c.persona} data-change={c.state} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]"><span className="font-mono font-medium">{c.persona}</span> <span className={c.state === "failed" ? "text-destructive" : c.state === "unmatched" ? "text-warn" : undefined}>{changeText(c)}</span>
-              {c.kept.length > 0 && <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-5">{c.kept.map((k) => <KeptLine key={k.path} kept={k} />)}</ul>}
-            </span>
-            {c.state === "unmatched" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>Garder {nameOf(c.persona)}</Button>}
-            {c.kept.length > 0 && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>J’ai lu, pour {nameOf(c.persona)}</Button>}
-            {c.state === "deleted" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void restore(c.persona)}><ArrowCounterClockwiseIcon aria-hidden />Rétablir {nameOf(c.persona)}</Button>}
-          </li>
-        ))}
-      </ul>
-      {error && <p role="alert" className="m-0 text-destructive">{error}</p>}
-      {said}
-    </section>
+    <>
+      {waiting.length > 0 && (
+      <section aria-labelledby={id} className="flex flex-col gap-2 border-b bg-muted/40 px-4 py-3">
+        <h2 id={id} className="m-0 flex items-center gap-2 font-medium"><ClockCountdownIcon aria-hidden className="size-4 shrink-0" />Changements en attente</h2>
+        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          {waiting.map((c) => (
+            <li key={c.persona} data-change={c.state} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]"><span className="font-mono font-medium">{c.persona}</span> <span className={c.state === "failed" ? "text-destructive" : c.state === "unmatched" ? "text-warn" : undefined}>{changeText(c)}</span>
+                {c.kept.length > 0 && <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-5">{c.kept.map((k) => <KeptLine key={k.path} kept={k} />)}</ul>}
+              </span>
+              {c.state === "unmatched" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>Garder {nameOf(c.persona)}</Button>}
+              {c.kept.length > 0 && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>J’ai lu, pour {nameOf(c.persona)}</Button>}
+              {c.state === "deleted" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void restore(c.persona)}><ArrowCounterClockwiseIcon aria-hidden />Rétablir {nameOf(c.persona)}</Button>}
+            </li>
+          ))}
+        </ul>
+        {error && <p role="alert" className="m-0 text-destructive">{error}</p>}
+        {said}
+      </section>
+      )}
+      {waiting.length === 0 && (said || error) && (
+        <div className="border-b bg-muted/40 px-4 py-3">{said}{error && <p role="alert" className="m-0 text-destructive">{error}</p>}</div>
+      )}
+      {offered.length > 0 && (
+        <details aria-label={title} className="more border-b px-4 py-1.5">
+          <summary className="inline-flex min-h-7 items-center gap-1 rounded text-meta text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11">{title}</summary>
+          <ul className="m-0 flex max-w-2xl list-none flex-col gap-2 p-0 py-2">
+            {offered.map((c) => (
+              <li key={c.persona} data-change={c.state} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <span className="min-w-0 flex-[1_1_16rem]"><b className="font-medium">{nameOf(c.persona)}</b> <span className="text-muted-foreground">{FOR[c.persona]}</span></span>
+                <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void restore(c.persona, "ajouté")}>Ajouter {nameOf(c.persona)}</Button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   )
 }

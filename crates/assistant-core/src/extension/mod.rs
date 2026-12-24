@@ -6,6 +6,7 @@
 //! Bosco, because its owner has data in it.
 
 mod input;
+pub mod look;
 mod manifest;
 mod meeting;
 mod rights;

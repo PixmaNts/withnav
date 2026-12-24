@@ -165,6 +165,20 @@ impl Server {
         answer.json().await.unwrap()
     }
 
+    async fn put(&self, path: &str, body: &Value) -> (u16, Value) {
+        let request = self.client.put(format!("{}{path}", self.address));
+        let request = request
+            .header("origin", &self.address)
+            .header("x-assistant-request", "1")
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        let answer = request.send().await.unwrap();
+        (
+            answer.status().as_u16(),
+            answer.json().await.unwrap_or_default(),
+        )
+    }
+
     async fn post(&self, path: &str, body: impl Into<reqwest::Body>) -> (u16, Value) {
         let request = self.client.post(format!("{}{path}", self.address));
         let request = request
@@ -1045,6 +1059,199 @@ async fn a_replaced_draft_never_acts_and_new_results_raise_no_question() {
     assert_eq!(results.len(), 4, "{results:?}");
     assert!(results[3].to_string().contains("5 notes"), "{results:?}");
     assert_eq!(support::calls(&mcp).await, ["mine"]);
+}
+
+/// The owner's bar of pages: kept by the host, so that every device reads the same one.
+#[tokio::test]
+async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
+    let home = Home::new();
+    let toml = TOML.replace("api = 1\n", "api = 1\nicon = \"book\"\ncolor = \"green\"\n");
+    std::fs::write(home.folder().join("extension.toml"), toml).unwrap();
+    let program = PROGRAM.replace(
+        r#"return {"title": "Notes","#,
+        r#"return {"new": [r["text"] for r in rows], "title": "Notes","#,
+    );
+    std::fs::write(home.folder().join("main.py"), program).unwrap();
+    let server = home.serve();
+    let proposed = home.ext("propose", &["--sentence", "Des notes."]);
+    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
+    let cards = server.get("/api/v1/cards").await;
+    let card = &cards["items"][0];
+    let answer = json!({"option": "approve", "binding": card["binding"]});
+    let id = card["id"].as_str().unwrap();
+    let (status, _) = server
+        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
+        .await;
+    assert_eq!(status, 200);
+
+    let view = server.get("/api/v1/extensions").await["items"][0]["views"][0].clone();
+    assert_eq!(
+        (&view["icon"], &view["color"]),
+        (&json!("book"), &json!("green"))
+    );
+
+    let bar = server.get("/api/v1/apps").await;
+    assert_eq!((&bar["items"], &bar["looks"]), (&json!([]), &json!({})));
+    assert_eq!(bar.get("damaged"), None);
+
+    let badges = || async { server.get("/api/v1/apps/badges").await["badges"].clone() };
+    assert_eq!(badges().await, json!({}), "the page was never read");
+    server.page().await;
+    assert_eq!(badges().await, json!({"notes/page": 0}));
+    server
+        .press("add", json!({"text": "Lait"}), "press-0001")
+        .await;
+    server
+        .press("add", json!({"text": "Pain"}), "press-0002")
+        .await;
+    assert_eq!(badges().await, json!({"notes/page": 2}));
+    let page = server.page().await;
+    assert_eq!(page["new"], json!(["Lait", "Pain"]));
+    let seen = json!({"page": "notes/page", "keys": page["new"], "install": page["install"]});
+    let other = json!({"page": "notes/page", "keys": page["new"], "install": "an-earlier-one"});
+    for (body, left) in [(other, 2), (seen, 0)] {
+        let (status, _) = server.post("/api/v1/apps/seen", body.to_string()).await;
+        assert_eq!((status, badges().await), (204, json!({"notes/page": left})));
+    }
+    assert_eq!(badges().await, json!({"notes/page": 0}));
+    server
+        .press("add", json!({"text": "Sel"}), "press-0003")
+        .await;
+    assert_eq!(badges().await, json!({"notes/page": 1}));
+
+    let write = json!({
+        "revision": bar["revision"],
+        "items": [{"folder": "f1", "name": "Maison", "pages": ["notes/page", "gone/page"]}],
+        "looks": {"notes/page": {"icon": "money", "color": "gold"}},
+    });
+    let (status, kept) = server.put("/api/v1/apps", &write).await;
+    assert_eq!(status, 200, "{kept}");
+    assert_ne!(kept["revision"], bar["revision"]);
+    assert_eq!(server.get("/api/v1/apps").await, kept);
+
+    // A second device that read before this change is told, and nothing of it is written.
+    let (status, stale) = server.put("/api/v1/apps", &write).await;
+    assert_eq!((status, &stale["code"]), (409, &json!("apps_changed")));
+    for refused in [
+        json!([{"page": "a/b"}, {"folder": "f", "name": "F", "pages": ["a/b"]}]),
+        json!([{"folder": "f", "name": " ", "pages": []}]),
+        json!([{"folder": "f", "name": "F", "pages": []}, {"folder": "f", "name": "G", "pages": []}]),
+    ] {
+        let write = json!({"revision": kept["revision"], "items": refused, "looks": {}});
+        let (status, said) = server.put("/api/v1/apps", &write).await;
+        assert_eq!((status, &said["code"]), (400, &json!("invalid")), "{write}");
+    }
+    let looks = json!({"notes/page": {"icon": "rocket"}});
+    let write = json!({"revision": kept["revision"], "items": [], "looks": looks});
+    assert_eq!(server.put("/api/v1/apps", &write).await.0, 400);
+    assert_eq!(server.get("/api/v1/apps").await, kept);
+
+    let target = home.root.path().join("backup");
+    let backup = home.command().arg("backup").arg(&target).output().unwrap();
+    assert!(backup.status.success(), "{}", text(&backup.stderr));
+    for name in ["apps.json", "apps-seen.json"] {
+        assert_eq!(
+            std::fs::read(target.join("data").join(name)).unwrap(),
+            std::fs::read(home.data().join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    drop(server);
+
+    std::fs::write(home.data().join("apps.json"), "{\"items\": [").unwrap();
+    let server = home.serve();
+    let bar = server.get("/api/v1/apps").await;
+    assert_eq!((&bar["items"], &bar["damaged"]), (&json!([]), &json!(true)));
+    let write =
+        json!({"revision": bar["revision"], "items": [{"page": "notes/page"}], "looks": {}});
+    let (status, mended) = server.put("/api/v1/apps", &write).await;
+    assert_eq!((status, mended.get("damaged")), (200, None), "{mended}");
+    let aside = std::fs::read_to_string(home.data().join("apps.json.damaged")).unwrap();
+    assert_eq!(aside, "{\"items\": [");
+}
+
+/// Proposes the notes and approves them.
+async fn approved(home: &Home, server: &Server) {
+    let proposed = home.ext("propose", &["--sentence", "Des notes."]);
+    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
+    let cards = server.get("/api/v1/cards").await;
+    let card = &cards["items"][0];
+    let answer = json!({"option": "approve", "binding": card["binding"]});
+    let id = card["id"].as_str().unwrap();
+    let (status, _) = server
+        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
+        .await;
+    assert_eq!(status, 200);
+}
+
+/// The two documents of the bar are bounded, mean one thing, and never forget more than they must.
+#[tokio::test]
+async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
+    let home = Home::new();
+    let program = PROGRAM.replace(
+        r#"return {"title": "Notes","#,
+        r#"return {"new": ["a", "b"], "title": "Notes","#,
+    );
+    std::fs::write(home.folder().join("main.py"), program).unwrap();
+    let server = home.serve();
+    approved(&home, &server).await;
+    server.page().await;
+
+    let bar = server.get("/api/v1/apps").await;
+    for items in [
+        json!([{"page": "a/b", "colour": "red"}]),
+        json!([{"page": "a/b", "folder": "f", "name": "F", "pages": []}]),
+        json!([{"page": "a/b"}, {"folder": "a/b", "name": "F", "pages": []}]),
+    ] {
+        let write = json!({"revision": bar["revision"], "items": items, "looks": {}});
+        let (status, _) = server.put("/api/v1/apps", &write).await;
+        assert_eq!(status, 400, "{write}");
+    }
+    assert_eq!(server.get("/api/v1/apps").await, bar);
+
+    let badge =
+        || async { server.get("/api/v1/apps/badges").await["badges"]["notes/page"].clone() };
+    let install = server.page().await["install"].clone();
+    let seen = |keys: Value| {
+        let body = json!({"page": "notes/page", "keys": keys, "install": install}).to_string();
+        let server = &server;
+        async move { server.post("/api/v1/apps/seen", body).await.0 }
+    };
+    // Five hundred pages that are gone: they are forgotten before one that is there.
+    let gone: serde_json::Map<String, Value> = (0..499)
+        .map(|n| (format!("gone-{n}/page"), json!(["a"])))
+        .chain([("z-gone/page".to_owned(), json!(["a"]))])
+        .collect();
+    let file = home.data().join("apps-seen.json");
+    std::fs::write(&file, Value::Object(gone).to_string()).unwrap();
+    assert_eq!(seen(json!(["a", "b"])).await, 204);
+    assert_eq!(badge().await, json!(0));
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept, json!({"notes/page": ["a", "b"]}));
+
+    let large = |bytes: usize, text: &str| format!("{text}{}", " ".repeat(bytes));
+    let layout = large(2 << 20, r#"{"items": [], "looks": {}}"#);
+    std::fs::write(home.data().join("apps.json"), &layout).unwrap();
+    let seen_file = large(9 << 20, r#"{"notes/page": ["a", "b"]}"#);
+    std::fs::write(home.data().join("apps-seen.json"), &seen_file).unwrap();
+    drop(server);
+    let server = home.serve();
+    let bar = server.get("/api/v1/apps").await;
+    assert_eq!((&bar["items"], &bar["damaged"]), (&json!([]), &json!(true)));
+    assert_eq!(
+        server.get("/api/v1/apps/badges").await["badges"]["notes/page"],
+        json!(2),
+        "what cannot be read is not seen"
+    );
+    let write = json!({"revision": bar["revision"], "items": [], "looks": {}});
+    assert_eq!(server.put("/api/v1/apps", &write).await.0, 200);
+    let install = server.page().await["install"].clone();
+    let body = json!({"page": "notes/page", "keys": ["a"], "install": install}).to_string();
+    assert_eq!(server.post("/api/v1/apps/seen", body).await.0, 204);
+    for (name, old) in [("apps.json", layout), ("apps-seen.json", seen_file)] {
+        let aside = std::fs::read_to_string(home.data().join(format!("{name}.damaged"))).unwrap();
+        assert!(aside == old, "{name}");
+    }
 }
 
 // Given an extension whose rendez-vous calls a tool that acts, in `before` and in `after`

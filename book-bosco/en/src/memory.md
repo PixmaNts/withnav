@@ -44,7 +44,7 @@ On the same page:
 - **« Apprendre de mes conversations »** (learn from my conversations): off, Bosco reads nothing again, and a reading under way stops. What you say meanwhile is never read, even once you turn it back on.
 - **« S’en servir dans les nouvelles conversations »** (use it in new conversations): off, everything stays there and no conversation reads it.
 
-To keep one persona from reading any of this, turn off its **« Mémoire activée »** (memory enabled) in **« Personas »**. Bosco still reads its conversations. The four original personas have it on. For a persona you create, you turn it on.
+To keep one persona from reading any of this, turn off its **« Mémoire activée »** (memory enabled) in **« Personas »**. Bosco still reads its conversations. The personas that come with Bosco have it on. For a persona you create, you turn it on.
 
 ## Choose the model that reads
 

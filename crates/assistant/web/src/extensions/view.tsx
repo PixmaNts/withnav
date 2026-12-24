@@ -1,10 +1,11 @@
-import { Component, useCallback, useEffect, useState, type ReactNode } from "react"
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowClockwiseIcon, ArrowLeftIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Buttons, DisplayView, type Acts } from "../display/display"
 import type { Open, Press, With } from "../display/read"
 import { typo } from "../display/values"
+import { markSeen } from "../apps/client"
 import { createTask } from "../engine/api"
 import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
@@ -43,10 +44,34 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [task, setTask] = useState<Press["task"]>()
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
+  const bar = of.views.some((v) => v.name === view && v.place === "bar")
+  // A slow reading may end after the one asked later, such as what follows a rendez-vous: only the last one asked counts.
+  const reading = useRef(0)
   const load = useCallback(async (again = false) => {
+    const mine = ++reading.current
     setBusy(true)
-    try { setShown(await openView(of.id, view, JSON.parse(key) as With, again)); setError(null) } catch (e) { setError(why(e)) } finally { setBusy(false) }
+    try {
+      const read = await openView(of.id, view, JSON.parse(key) as With, again)
+      if (mine !== reading.current) return
+      setShown(read)
+      setError(null)
+    } catch (e) { if (mine === reading.current) setError(why(e)) } finally { if (mine === reading.current) setBusy(false) }
   }, [of.id, view, key])
+  // The page of the bar opened on itself: what it calls new is seen once it is drawn under his eyes. An answer that
+  // arrives after he left draws nothing.
+  const news = page && bar && key === "{}" && shown?.display ? shown.new : undefined
+  const install = shown?.install
+  useEffect(() => {
+    if (!news || !install) return
+    const see = () => {
+      if (document.visibilityState !== "visible") return
+      document.removeEventListener("visibilitychange", see)
+      void markSeen(`${of.id}/${view}`, news, install)
+    }
+    document.addEventListener("visibilitychange", see)
+    see()
+    return () => document.removeEventListener("visibilitychange", see)
+  }, [news, install, of.id, view])
   // A rendez-vous that ran changed its data: what is shown is read again.
   const ran = of.meetings?.map((m) => `${m.running} ${m.last_at} ${m.published_at} ${m.waiting}`).join()
   useEffect(() => { void load() }, [load, of.version, ran])

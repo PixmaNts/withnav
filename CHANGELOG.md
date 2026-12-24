@@ -8,6 +8,16 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: your own pages have a bar of their own, apart from Bosco's screens: a column on the left that
+  folds to its icons, or a second bar at the top, chosen with the theme button. On a phone, an « Apps »
+  tab opens them as tiles. « Organiser » makes folders and puts them in your order, by drag or by
+  buttons, and chooses each one's icon and colour. Bosco keeps this for all your devices and in its
+  backups.
+- Bosco, extensions: a page may show how many new things it has since you last opened it, and may
+  propose an icon and a colour. « Modifier avec le Coordinateur » on its page starts a conversation
+  about it, beside when there is room, full screen on a phone; nothing is sent before you write.
+- Bosco: a new installation has the Coordinator only. Budget, Ops and Shopper are offered in Personas,
+  one button each, and served from the next start. A home already used keeps the personas it has.
 - Bosco, extensions: a file that is no text, such as a PDF, can be handed to an MCP tool that reads it.
   Bosco reads no format itself. The tool is read-only, granted to the Coordinator and listed under `files`
   in the extension's `[reach]`; the card says « Confie les fichiers que vous lui donnez à l’outil « … » du

@@ -13,7 +13,7 @@ La page a six écrans, dans la barre de navigation.
 
 **Commencez par « Aujourd’hui ».** Le nombre à côté de son nom compte ce qui attend une action de vous. « À débloquer » montre ce qui est coincé. « En panne » montre les services extérieurs qui ne répondent plus. « L’équipe s’en occupe » montre ce qui est confié aux personas.
 
-Une réponse [gardée sur sa propre page](conversations.md#garder-une-réponse) s’ajoute à la barre, après les six écrans. À partir de la troisième, elles passent sous « Plus ».
+Vos pages, celles d’une [extension](extensions.md) comme les réponses [gardées sur leur propre page](conversations.md#garder-une-réponse), ont leur propre barre, à part des six écrans : voir [« Vos applications »](extensions.md#vos-applications).
 
 La page se relit toutes les 30 secondes. Le bouton « Actualiser » le fait tout de suite.
 
@@ -23,12 +23,12 @@ Sur un écran large, cliquez sur « Chat à côté ». La conversation reste o
 
 ## Changer l’apparence
 
-Le bouton du thème, en forme de palette, règle les couleurs, le mode clair ou sombre et la place de la barre de navigation. Ces choix restent dans ce navigateur.
+Le bouton du thème, en forme de palette, règle les couleurs, le mode clair ou sombre, la place de la barre de navigation et celle de la barre des applications (colonne à gauche, ou en haut). Ces choix restent dans ce navigateur.
 
 ## Sur un téléphone
 
 Les six écrans sont des onglets en bas. « Conversation » s’y appelle « Chat » et « Administration », « Admin ».
 
-Dès que vous avez une page à vous, le dernier onglet devient « Plus » : vos pages et « Administration » y sont.
+Dès que vous avez une page à vous, le dernier onglet devient « Apps » : vos pages y sont en tuiles. « Administration » passe en haut de l’écran, sous la forme d’une roue dentée.
 
 Suite : [parler à un persona](conversations.md).

@@ -2,7 +2,7 @@ import { ownerZone, dayOf } from "./owner-zone"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
-import { ArrowRightIcon, FlowArrowIcon, ListIcon, PlusIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
+import { ArrowRightIcon, FlowArrowIcon, ListIcon, PlusIcon, PuzzlePieceIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import {
   ChatLabelsContext, CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, ImageProvider, keys, ModelPicker, PermissionHoldContext, SessionClientContext,
@@ -16,7 +16,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { setLayout, useLayout } from "./layout"
-import { goThread, threadNow, useThread, type Thread } from "./chat-route"
+import { aboutNow, goThread, setAbout, threadNow, useAbout, useThread, type Thread } from "./chat-route"
 import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
 import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
@@ -186,7 +186,11 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     if (!current.current) return
     const docked = inDock.current
     const thread = threadNow(docked)
-    if (thread.persona === persona && thread.id === null) goThread({ persona, id: created }, { docked, replace: true })
+    if (thread.persona === persona && thread.id === null) {
+      const about = aboutNow()
+      if (about && persona === DEFAULT_PERSONA && about.thread === null) setAbout({ ...about, thread: created })
+      goThread({ persona, id: created }, { docked, replace: true })
+    }
   }, [persona])
   // What the open conversation offers its model changes with an applied MCP refresh, an agent or model switch, a start
   // or a stop: each bumps the revision the context panel reads the tools again on.
@@ -309,6 +313,13 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
   const context = <Context missionDrafts={missionDrafts} missionOutcome={missionOutcome} onOpenMissionDraft={(call) => { setSheet(null); setMissionDraftOpen(call) }} delegations={delegations} tasks={work?.tasks ?? null} drafts={id ? drafts : []} draftOutcome={(d) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)} onOpenDraft={(call) => { setSheet(null); setDraftOpen(call) }} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const about = useAbout()
+  const mention = about && persona === DEFAULT_PERSONA && id === about.thread ? about : null
+  // Gone to another conversation, the line is not kept for a later one.
+  useEffect(() => {
+    const kept = aboutNow()
+    if (kept && !(persona === DEFAULT_PERSONA && id === kept.thread)) setAbout(null)
+  }, [persona, id])
   const layout = useLayout()
   // Hidden to leave the room to the conversation, in the dock and on its own screen apart.
   const listShown = !(docked ? layout.hideDockList : layout.hideFullList)
@@ -347,6 +358,13 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
           </Button>
         </header>
         {workflow && <WorkflowPrompt key={`${workflow}:${id ?? ""}`} workflow={workflow} composer={composer} host={host} />}
+        {mention && (
+          <div role="status" data-section="about-extension" className="flex shrink-0 items-center gap-2 border-b bg-tint/60 px-4 py-2 text-meta @max-[40rem]:px-2">
+            <PuzzlePieceIcon aria-hidden className="size-4 shrink-0 text-accent-text" />
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">À propos de l’extension « {mention.title} » : votre message le dira au Coordinateur.</span>
+            <Button size="icon-sm" variant="ghost" aria-label="Retirer la mention de l’extension" className="pointer-coarse:size-11" onClick={() => setAbout(null)}><XIcon aria-hidden /></Button>
+          </div>
+        )}
         <ShadowScope style={identity} host={host} outside={id && <Drawings view={chat.view} host={host} persona={persona} conversation={id} />}>
           <div className="wn-chat">
             {/* The page's own <main> holds this tab: one main landmark. */}
@@ -386,7 +404,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
                 onToggleAgent={() => {}}
                 onSend={async (content, carried = []) => {
-                  const ok = await chat.send(content, carried)
+                  const ok = await chat.send(mention ? mentioned(mention, content) : content, carried)
+                  if (ok && mention) setAbout(null)
                   stored.sent(carried, ok)
                   return ok
                 }}
@@ -427,6 +446,20 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
       </Sheet>
     </div>
   )
+}
+
+const EXTENSION_ID = /^[a-z][a-z0-9-]{1,39}$/
+
+/**
+ * His message with the extension it is about named first. It goes out as his own words, so only the checked id enters
+ * it, in Bosco's words: a title is written by the program and could read as an order.
+ */
+function mentioned<B extends { type: string; text?: string }>(about: { id: string }, content: B[]): B[] {
+  if (!EXTENSION_ID.test(about.id)) return content
+  const said = `À propos de l’extension « ${about.id} ».`
+  const at = content.findIndex((b) => b.type === "text")
+  if (at < 0) return [{ type: "text", text: said } as B, ...content]
+  return content.map((b, i) => (i === at ? { ...b, text: `${said}\n\n${b.text}` } : b))
 }
 
 /** The request a « Change it » link prepares: the workflow by its id, for the owner to finish and send. */

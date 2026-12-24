@@ -126,8 +126,9 @@ def run(report, world):
     def runs(state):
         return assistant.items(f"runs?workflow={WORKFLOW}&state={state}&limit=100")
 
-    # What the owner sets up once: Budget may search; Shopper may order, once the owner agrees to
+    # What the owner sets up once: he adds Budget and Shopper; Budget may search; Shopper may order, once the owner agrees to
     # each order, and takes its tasks by itself.
+    assistant.add_personas("budget", "shopper")
     assistant.grant("budget", mcp=("shop", "search_offers"))
     assistant.grant("shopper", mcp=("orders", "place_order"), auto_tasks=True)
     assistant.stop()

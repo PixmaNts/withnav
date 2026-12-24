@@ -929,7 +929,10 @@ end. See [`API.md`](API.md) for the routes, bodies and status codes.
 
 ## Personas
 
-The Coordinator, Budget, Ops and Shopper, and every persona the owner adds, each run in their own
+A new home has the Coordinator alone: Budget, Ops and Shopper are set apart at its first `serve` (a
+`<id>.deleted` marker with `never`, before `engine.db` exists), and the owner adds each in Personas.
+A definition he wrote before that start stays. The Coordinator, those built-ins and every persona
+the owner adds each run in their own
 session service, over their own conversation database `data/personas/<persona>.db`, with their own
 contract and tool ceiling.
 

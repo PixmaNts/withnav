@@ -144,12 +144,14 @@ async function keptAnswer(page, errors) {
   await kept.getByText("Rendre les livres").waitFor()
   check("« Actualiser » reads what changed since", true)
   await kept.getByRole("button", { name: "Donner une page à Mes tâches du jour" }).click()
-  await page.locator("[data-own-page]").click()
+  await page.locator("[data-section=apps-column] a").click()
   await page.getByRole("heading", { level: 1, name: "Mes tâches du jour" }).waitFor()
   await page.setViewportSize({ width: 360, height: 800 })
-  await page.locator("[data-action=more-tab]").click()
-  const more = page.getByRole("dialog", { name: "Plus" })
-  check("on a phone its page and Administration are under « Plus »", (await more.getByRole("link").allInnerTexts()).join() === "Mes tâches du jour,Administration")
+  await page.getByRole("link", { name: "Apps" }).click()
+  await page.locator("[data-section=apps-grid] a").first().waitFor()
+  const grid = await page.locator("[data-section=apps-grid] a").allInnerTexts()
+  const gear = await page.getByRole("link", { name: "Administration", exact: true }).isVisible()
+  check("on a phone its page is under « Apps » and Administration in the header", grid.join() === "Mes tâches du jour" && gear, `${grid} ${gear}`)
   check("the page logs no console error", errors.length === 0, errors.join(" | "))
 }
 

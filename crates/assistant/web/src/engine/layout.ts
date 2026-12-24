@@ -13,7 +13,11 @@ export const NAV_POSITIONS = [
 ] as const
 export type NavPos = (typeof NAV_POSITIONS)[number]["id"]
 /** `dockW`, in px, is absent until the owner sets it: the dock then has the width the stylesheet gives. */
-export type Layout = { nav: NavPos; dock: boolean; dockW?: number; hideDockList?: boolean; hideFullList?: boolean }
+export type Layout = {
+  nav: NavPos; dock: boolean; dockW?: number; hideDockList?: boolean; hideFullList?: boolean
+  /** The bar of the owner's applications: a column on the left when absent, else a second bar at the top. */
+  apps?: "top"; appsFolded?: boolean
+}
 
 export const LAYOUT_KEY = "assistant.layout"
 /** From this width the dock is on by default and 680 px wide, with room for the thread list (an ultrawide screen). */
@@ -39,6 +43,7 @@ export function readLayout(): Layout {
     return {
       nav: isNav(o.nav) ? o.nav : d.nav, dock: typeof o.dock === "boolean" ? o.dock : d.dock,
       ...(isWidth(o.dockW) && { dockW: o.dockW }), ...(o.hideDockList === true && { hideDockList: true }), ...(o.hideFullList === true && { hideFullList: true }),
+      ...(o.apps === "top" && { apps: "top" as const }), ...(o.appsFolded === true && { appsFolded: true }),
     }
   } catch { return d }
 }

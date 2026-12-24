@@ -869,6 +869,25 @@ pub(crate) fn deletion_marker(personas_dir: &Path, id: &str) -> PathBuf {
     personas_dir.join(format!("{id}.deleted"))
 }
 
+/// How many personas of the owner's own the folder holds, served or not yet, those whose deletion
+/// is not settled included: what the next start would count.
+pub(crate) fn own_personas(personas_dir: &Path) -> std::io::Result<usize> {
+    let mut ids = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(personas_dir)? {
+        let path = entry?.path();
+        let kind = path.extension().and_then(|e| e.to_str());
+        if let (Some("md" | "deleted"), Some(stem)) = (kind, path.file_stem()) {
+            // `<id>.md.deleted` is the definition a deletion set aside.
+            let id = stem.to_string_lossy();
+            let id = id.strip_suffix(".md").unwrap_or(&id);
+            if Persona::conversational(id).is_none() {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(ids.len())
+}
+
 /// Whether the owner deleted `persona`. Never the Coordinator, whatever files are there.
 fn is_deleted(personas_dir: &Path, persona: &Persona) -> bool {
     !persona.is_coordinator()

@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react"
+import { setLayout } from "./layout"
 import { DEFAULT_PERSONA } from "./persona"
 
 /**
@@ -106,4 +107,26 @@ export function goThread(t: Thread, { docked, replace = false }: { docked: boole
   if (!replace) { location.hash = hash; return }
   history.replaceState(history.state, "", hash)
   window.dispatchEvent(new HashChangeEvent("hashchange"))
+}
+
+/**
+ * The extension the owner asked to change with the Coordinator: the new conversation names it above its composer, and
+ * his first message carries the mention. `thread` is the conversation that message opened, so that the line stays if
+ * the sending failed after it was made.
+ */
+export type About = { id: string; title: string; thread: string | null }
+let about: About | null = null
+export const aboutNow = () => about
+export function setAbout(next: About | null) {
+  about = next
+  listeners.forEach((l) => l())
+}
+export const useAbout = () => useSyncExternalStore(subscribe, aboutNow, aboutNow)
+
+/** Opens a new conversation with the Coordinator about this extension: beside the page when there is room. */
+export function discuss(extension: { id: string; title: string }) {
+  const docked = typeof matchMedia !== "function" || matchMedia("(min-width: 1024px)").matches
+  if (docked) setLayout({ dock: true })
+  goThread({ persona: DEFAULT_PERSONA, id: null }, { docked })
+  setAbout({ ...extension, thread: null })
 }

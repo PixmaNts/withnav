@@ -194,6 +194,14 @@ class Assistant:
     def items(self, route):
         return self.get(route)["items"]
 
+    def add_personas(self, *personas):
+        """Adds built-in personas, as the owner does in Personas: a new home has the Coordinator
+        alone, and serves one added from its next start."""
+        for persona in personas:
+            self.request("POST", f"personas/{persona}/restore")
+        self.stop()
+        self.start()
+
     def grant(self, persona, mcp=None, tool_group=None, **settings):
         """Saves a persona's definition as its page does: `mcp` is `(server, tool)`, `tool_group`
         `(group, tool)`, `settings` any other field of the definition."""

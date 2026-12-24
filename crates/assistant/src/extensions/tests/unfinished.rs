@@ -25,7 +25,7 @@ impl ExtensionHost for Killed {
 
 impl Home {
     /// Bosco is killed at the next answer; what starts again after it.
-    fn killed(&self) -> Arc<Extensions> {
+    pub(super) fn killed(&self) -> Arc<Extensions> {
         let port = Port(Arc::downgrade(&self.extensions));
         self.engine.set_extensions(Arc::new(Killed(port)));
         let worker = crate::n1::test_worker().worker();

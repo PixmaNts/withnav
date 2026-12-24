@@ -217,6 +217,9 @@ impl Extensions {
         let _moment = Moment::shared(&root).map_err(words)?;
         let dir = self.dir(id);
         if approved {
+            if !matches!(todo.work, Work::Put) {
+                crate::apps::forget(&self.dirs.data_dir, id)?;
+            }
             match &todo.work {
                 Work::Put => {
                     let next = self.next(id, todo.version);

@@ -142,6 +142,8 @@ pub async fn provision(
     dirs.check_apart_from_withnav()?;
     dirs.create()?;
     let file = token_path(token_file, &dirs)?;
+    // The engine opened below makes a home pass for one already used.
+    crate::persona_lifecycle::begin_new_home(&dirs).map_err(|why| anyhow!(why))?;
     // Held until the end: a server cannot start on the home meanwhile, nor this run while one
     // serves.
     let engine = Engine::open(dirs.engine_db())?;

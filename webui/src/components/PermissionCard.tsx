@@ -13,6 +13,12 @@ type Decision = "allow_once" | "allow_always" | "reject";
  */
 export const PermissionHoldContext = createContext<{ hold: (requestId: string) => Promise<void> } | null>(null);
 
+/**
+ * Whether a card that appears may take the keyboard. A product showing two chats at once turns it off in the one the
+ * user is not in.
+ */
+export const PermissionFocusContext = createContext(true);
+
 /** What the call would do, as the Captain reviews it: path and content, or the command. */
 function preview(perm: Permission, words: ChatWords["permission"]): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string } {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -65,6 +71,7 @@ export function PermissionCard({
 }) {
   const words = useChatWords().permission;
   const holder = useContext(PermissionHoldContext);
+  const takesFocus = useContext(PermissionFocusContext);
   const [sending, setSending] = useState<Decision | "hold" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -116,7 +123,7 @@ export function PermissionCard({
       {waiting && perm.review && <ReviewLine review={perm.review} />}
       {waiting && !readOnly && (
         <div className="actions">
-          <button type="button" className="btn" disabled={!!sending} onClick={() => answer("allow_once")} autoFocus>
+          <button type="button" className="btn" disabled={!!sending} onClick={() => answer("allow_once")} autoFocus={takesFocus}>
             {words.once}
           </button>
           {offersAlways && (

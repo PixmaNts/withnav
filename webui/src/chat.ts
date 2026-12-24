@@ -12,7 +12,7 @@ export { ConfirmDialog } from "./components/ConfirmDialog";
 export { ImageProvider, ImageView, type ShownImage } from "./components/ImageScope";
 export { Markdown } from "./components/Markdown";
 export { ModelPicker } from "./components/ModelPicker";
-export { PermissionHoldContext } from "./components/PermissionCard";
+export { PermissionFocusContext, PermissionHoldContext } from "./components/PermissionCard";
 export { SessionRows } from "./components/SessionRows";
 export { EmptySession, Transcript } from "./components/Transcript";
 export { sessionTitle, type ClientCommand } from "./lib/compose";

@@ -9,10 +9,10 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
-import { EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, reasonOf, type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
+import { EngineError, INVOICE_KIND, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, reasonOf, type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
-import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
+import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, EXTENSION_LIMITS, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
 import { loopLimits } from "./loop-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { RunCancel, RunEnd } from "./run-cancel"
@@ -477,6 +477,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               {w.cron && <CronStatus workflow={w} show={showRun} />}
               {w.owner_done && <OwnerDoneStatus workflow={w} show={showRun} />}
             </>}
+            {w.problem && <p role="alert" data-workflow-problem className="m-0 text-meta font-medium text-destructive [overflow-wrap:anywhere]">Ne fonctionne pas tant qu’il n’est pas revu. {w.problem}</p>}
             {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
           </div>
           <ChangeLink id={w.id} />
@@ -694,7 +695,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
               : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
                 <McpCallFacts call={call} />
-                <p className="m-0 text-muted-foreground">{TOOL_LIMITS}</p>
+                <p className="m-0 text-muted-foreground">{extensionOf(call.server) ? EXTENSION_LIMITS : TOOL_LIMITS}</p>
               </div>
               : node.kind === "if" && typeof step?.if === "string" ? <>
                 <Facts rows={[["Condition", <code className="font-mono">{step.if}</code>]]} />

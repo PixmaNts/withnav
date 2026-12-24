@@ -11,7 +11,7 @@ import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
 import { answeredWords, ChooseList, chosenWords, listOf } from "./cards-choose"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -123,10 +123,14 @@ function rightsFr(c: NonNullable<EngineCard["change"]>) {
 
 /** One MCP call as the card asks for it: the server and tool, what it sends and the fields the run keeps. */
 export function McpCallFacts({ call }: { call: McpCall }) {
+  const extension = extensionOf(call.server)
   return (
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
-      <dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
-      <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd>
+      {extension === undefined
+        ? <><dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
+          <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd></>
+        : <><dt className="text-muted-foreground">Extension</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{extension}</dd>
+          <dt className="text-muted-foreground">Action</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code> : {call.access === "write" ? "écrit dans ses données" : "lit ses données"}</dd></>}
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
       <dt className="text-muted-foreground">Envoie</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
@@ -189,6 +193,9 @@ function TextRequest({ card, part }: RequestProps) {
 
 /** What activating a workflow that calls MCP tools does and does not allow. */
 export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
+
+/** What activating a workflow that calls an extension does: the approval is the whole grant. */
+export const EXTENSION_LIMITS = "Activer autorise cette version à lire ou écrire dans les données de ces extensions, par ces actions seulement. Rien ne part vers l’extérieur. Si une extension change et que l’appel ne convient plus, l’exécution ne le fait pas et dit pourquoi."
 
 export const TRANSFORM_LIMITS = "Le programme tourne dans le sous-ensemble Python de Monty, sans fichier, réseau, horloge, hasard non seedé ni variable d’environnement. Il n’y a pas d’isolation système complète. Une erreur ou un dépassement de limite échoue l’étape sans réessai. Les données autorisées sont les seules transmises."
 const transformLimits = (limits: TransformAsk["limits"]) => `${limits.cpu_ms / 1000} s de calcul, ${limits.memory_bytes / 1_048_576} Mio de mémoire, ${limits.output_bytes / 1_048_576} Mio de résultat`
@@ -575,14 +582,16 @@ function ToolRequest({ card, part }: RequestProps) {
   if (part === "alert" || !card.change?.rights_delta || card.change.target_kind !== "workflow") return null
   const check = rightsCheck(card)
   if (check.kind !== "tools" || !check.calls.length) return null
+  const title = check.calls.every((call) => extensionOf(call.server)) ? "Appels à vos extensions demandés" : "Appels d’outils MCP demandés"
   return (
-    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label="Appels d’outils MCP demandés" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
-      <p className="m-0 font-medium">Appels d’outils MCP demandés</p>
+    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">{title}</p>
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>
+      {check.calls.some((call) => !extensionOf(call.server)) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
+      {check.calls.some((call) => extensionOf(call.server)) && <p className="m-0 text-meta text-muted-foreground">{EXTENSION_LIMITS}</p>}
     </section>
   )
 }

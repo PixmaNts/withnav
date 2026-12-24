@@ -327,3 +327,40 @@ describe("the workflow inspector of a tool step", () => {
     expect(settings.textContent).toContain("lookup.offers (liste de : title (string), url (string), price (number), note (string, facultatif))")
   })
 })
+
+describe("a step on an extension", () => {
+  const step = { id: "put", tool: { server: "extension:watch", name: "add", access: "write", arguments: { title: "found.title" }, result: { count: { type: "integer" } } } }
+  const calls = { ...definition, steps: [step] }
+  const card = cardWith(["mcp:extension:watch/add"], { definition: calls })
+
+  it("can be approved, and says which extension, which action and that it writes", async () => {
+    expect(rightsCheck(card).kind).toBe("tools")
+    expect(activatable(card)).toBe(true)
+    render(<CardView card={card} onAnswer={async () => {}} />)
+    await settle()
+    const section = document.querySelector<HTMLElement>("[data-section=card-mcp-calls]")!
+    expect(section.textContent).toContain("Extension")
+    expect(section.textContent).toContain("watch")
+    expect(section.textContent).toContain("écrit dans ses données")
+    expect(section.textContent).toContain("Rien ne part vers l’extérieur")
+    expect(section.textContent).not.toContain("règle écrite")
+    expect(document.body.textContent).toContain("Écrit dans l’extension watch (action add).")
+  })
+
+  it("is not approvable when it claims an access that is no access", () => {
+    const bad = { ...definition, steps: [{ id: "put", tool: { ...step.tool, access: "both" } }] }
+    expect(rightsCheck(cardWith(["mcp:extension:watch/add"], { definition: bad })).kind).toBe("mismatch")
+  })
+})
+
+describe("a workflow whose extension no longer fits", () => {
+  it("says so on its page, in words", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => path.startsWith("/api/v1/workflows/fixture-note")
+      ? jsonReply({ ...workflow, problem: "L’action « add » de l’extension « Veille » demande maintenant « day »." })
+      : path.startsWith("/api/v1/workflows") ? jsonReply({ items: [workflow] }) : jsonReply({ items: [] })))
+    window.location.hash = "#workflows/fixture-note"
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle()
+    expect(document.querySelector("[data-workflow-problem]")?.textContent).toContain("demande maintenant « day »")
+  })
+})

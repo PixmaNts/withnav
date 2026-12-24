@@ -634,3 +634,16 @@ describe("a request of the extension’s own", () => {
     expect(said).toContain("Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres.")
   })
 })
+
+describe("a page a workflow writes in", () => {
+  it("is read again, without a reload, when the list says something was written", async () => {
+    let written = 1, views = 0
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, written }] } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { ...PAGE, summary: `lecture ${++views}` } } })
+    await open()
+    expect(await screen.findByText("lecture 1")).toBeTruthy()
+    written = 2
+    await act(async () => { await refreshExtensions() })
+    expect(await screen.findByText("lecture 2")).toBeTruthy()
+  })
+})

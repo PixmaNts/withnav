@@ -739,10 +739,13 @@ export async function getCard(id: string): Promise<EngineCard | null> {
 }
 
 /** One MCP call a workflow's `tool` step makes: the exact server and tool, what it sends, the fields it keeps. */
-export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; result: [string, string][] }
+export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; result: [string, string][]; access?: "read" | "write" }
+
+/** The extension a step's `server` names, when it names one rather than an MCP server. */
+export const extensionOf = (server: string) => /^extension:([a-z0-9_-]+)$/.exec(server)?.[1]
 
 /** A server id never holds `/` (assistant-core definitions::rights), so the first `/` after `mcp:` ends it. */
-const MCP_RIGHT = /^mcp:([a-z0-9_-]+)\/(.+)$/s
+const MCP_RIGHT = /^mcp:((?:extension:)?[a-z0-9_-]+)\/(.+)$/s
 const SERVER_ID = /^[a-z0-9_-]+$/
 
 /** One declared `tool` or `transform` result field, read from the JSON Schema subset the engine admits. */
@@ -854,7 +857,10 @@ const isExecuteRight = (right: string) => right.startsWith("execute:") && right.
 export function toolCall(step: unknown): McpCall | null {
   if (!isObject(step) || typeof step.id !== "string") return null
   const tool = step.tool
-  if (!isObject(tool) || typeof tool.server !== "string" || !SERVER_ID.test(tool.server) || typeof tool.name !== "string" || !tool.name) return null
+  if (!isObject(tool) || typeof tool.server !== "string" || typeof tool.name !== "string" || !tool.name) return null
+  // An extension's step says whether it reads or writes; an MCP one says nothing of it.
+  const extension = extensionOf(tool.server) !== undefined
+  if (extension ? tool.access !== "read" && tool.access !== "write" : tool.access !== undefined || !SERVER_ID.test(tool.server)) return null
   const args = tool.arguments ?? {}
   const result = tool.result
   if (!isObject(args) || !isObject(result) || Object.values(args).some((v) => typeof v !== "string")) return null
@@ -864,7 +870,7 @@ export function toolCall(step: unknown): McpCall | null {
     if (text === null) return null
     fields.push([name, text])
   }
-  return { step: step.id, server: tool.server, name: tool.name,
+  return { step: step.id, server: tool.server, name: tool.name, ...(extension ? { access: tool.access as "read" | "write" } : {}),
     arguments: Object.entries(args).map(([k, v]) => [k, v as string]),
     result: fields }
 }
@@ -1431,6 +1437,8 @@ export type GraphEdge = { from: string; to: string; label?: string }
 /** One set of a workflow's cross-run memory: its key count and last key added. */
 export type SeenSet = { set: string; count: number; last_key: string }
 export type WorkflowDetail = WorkflowItem & {
+  /** Why it cannot run as it is: an extension it calls no longer fits. */
+  problem?: string
   definition_hash?: string
   graph?: { nodes: GraphNode[]; edges: GraphEdge[] }
   outputs: { name: string; type: string }[]
@@ -1506,7 +1514,7 @@ function workflowDetail(v: Record<string, unknown>): WorkflowDetail | null {
     nodes: objects(v.graph.nodes).map((n) => ({ id: str(n.id) ?? "", kind: str(n.kind) ?? "", label: str(n.label) ?? "" })),
     edges: objects(v.graph.edges).map((e) => ({ from: str(e.from) ?? "", to: str(e.to) ?? "", label: str(e.label) })),
   } : undefined
-  return { ...item, definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })),
+  return { ...item, problem: str(v.problem), definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })),
     seen: objects(v.seen).map((s) => ({ set: str(s.set) ?? "", count: num(s.count) ?? 0, last_key: str(s.last_key) ?? "" })) }
 }
 

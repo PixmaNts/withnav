@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""A scripted ACP agent for the client's tests. argv[1] names the scenario.
+
+Writes what it receives to `received.jsonl` in its working directory.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+SCENARIO = sys.argv[1]
+SESSION = "s1"
+
+
+def send(message):
+    message["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def reply(request, result):
+    send({"id": request["id"], "result": result})
+
+
+def fail(request, code, message):
+    send({"id": request["id"], "error": {"code": code, "message": message}})
+
+
+def update(body, session=SESSION):
+    send({"method": "session/update", "params": {"sessionId": session, "update": body}})
+
+
+def say(text, session=SESSION, kind="agent_message_chunk"):
+    update({"sessionUpdate": kind, "content": {"type": "text", "text": text}}, session)
+
+
+def read():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    with open("received.jsonl", "a") as log:
+        log.write(line)
+    return json.loads(line)
+
+
+def modes():
+    ids = {
+        "bypass": ["default", "bypassPermissions"],
+        "set-fails": ["default", "bypassPermissions"],
+        "codex": ["read-only", "agent-full-access"],
+    }.get(SCENARIO, ["default", "plan"])
+    return {
+        "currentModeId": ids[0],
+        "availableModes": [{"id": i, "name": i} for i in ids],
+    }
+
+
+def options(bypass="off"):
+    select = lambda i, c, v, values: {
+        "id": i, "name": i, "category": c, "type": "select", "currentValue": v,
+        "options": [{"value": x, "name": x} for x in values],
+    }
+    return [
+        select("model", "model", "m", ["m"]),
+        select("agent", "mode", "build", ["build", "plan"]),
+        select("bypass", "mode", bypass, ["off", "on"]),
+    ]
+
+
+def ask(options, request_id="p1", session=SESSION):
+    send({"id": request_id, "method": "session/request_permission", "params": {
+        "sessionId": session,
+        "toolCall": {"toolCallId": "t1", "title": "rm " + os.environ.get("TOKEN", "x"),
+                     "status": "pending"},
+        "options": options,
+    }})
+
+
+ALLOW_REJECT = [
+    {"optionId": "a", "name": "Allow once", "kind": "allow_once"},
+    {"optionId": "r", "name": "Reject", "kind": "reject_once"},
+]
+
+
+def grandchild():
+    child = subprocess.Popen(["sleep", "60"])
+    with open("grandchild.pid", "w") as pid:
+        pid.write(str(child.pid))
+
+
+def prompt(request):
+    end = lambda reason="end_turn": reply(request, {"stopReason": reason})
+    if SCENARIO in ("permission", "permission-unknown-option"):
+        ask(ALLOW_REJECT)
+        outcome = read()["result"]["outcome"]
+        say(outcome.get("optionId", outcome["outcome"]))
+        end()
+    elif SCENARIO == "permission-no-reject":
+        ask(ALLOW_REJECT[:1])
+        say(read()["result"]["outcome"]["outcome"])
+        end()
+    elif SCENARIO == "cancel-answered":
+        ask(ALLOW_REJECT)
+        seen = [read(), read()]
+        methods = [m.get("method", m.get("result", {}).get("outcome", {}).get("outcome"))
+                   for m in seen]
+        say(",".join(sorted(methods)))
+        end("cancelled")
+    elif SCENARIO == "cancel-ignored":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        grandchild()
+        say("working")
+        while True:
+            time.sleep(1)
+    elif SCENARIO == "slow-after-permission":
+        ask(ALLOW_REJECT)
+        read()
+        say("done")
+        end()
+    elif SCENARIO == "dies-after":
+        say("half")
+        sys.stderr.write("boom " + os.environ.get("TOKEN", "") + "\n")
+        sys.exit(3)
+    elif SCENARIO == "long-line":
+        sys.stdout.write("x" * (5 * 1024 * 1024) + "\n")
+        sys.stdout.flush()
+        end()
+    elif SCENARIO == "noise":
+        print("not json", flush=True)
+        say("replayed", kind="user_message_chunk")
+        say("other", session="s2")
+        say("thought", kind="agent_thought_chunk")
+        update({"sessionUpdate": "tool_call", "toolCallId": "f", "title": "foreign"}, "s2")
+        send({"id": "f1", "method": "fs/read_text_file", "params": {"sessionId": SESSION}})
+        say(str(read()["error"]["code"]))
+        ask(ALLOW_REJECT, "p2", "s2")
+        say(" " + read()["result"]["outcome"]["outcome"])
+        end()
+    elif SCENARIO == "much":
+        for _ in range(40):
+            say("y" * 10000)
+        for i in range(150):
+            update({"sessionUpdate": "tool_call", "toolCallId": str(i), "title": "z" * 1000})
+        end()
+    elif SCENARIO == "refusal":
+        end("refusal")
+    elif SCENARIO == "error":
+        fail(request, -32603, "model failed")
+    elif SCENARIO == "env":
+        say(json.dumps(sorted(os.environ)) + " " + os.environ.get("TOKEN", ""))
+        end()
+    else:
+        say("Hello ")
+        update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "read a.txt",
+                "kind": "read", "status": "pending"})
+        update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})
+        say("world")
+        end()
+
+
+while True:
+    message = read()
+    method = message.get("method")
+    if method == "initialize":
+        if SCENARIO == "hang-start":
+            time.sleep(60)
+        reply(message, {"protocolVersion": 1, "agentCapabilities": {},
+                        "agentInfo": {"name": "fake", "version": "1.2"}, "authMethods": []})
+    elif method == "session/new":
+        if SCENARIO == "dies-before":
+            sys.exit(3)
+        if SCENARIO == "sign-in":
+            fail(message, -32000, "sign in first")
+            continue
+        if SCENARIO == "early":
+            say("before")
+            update({"sessionUpdate": "available_commands_update", "availableCommands": []})
+            send({"id": "e1", "method": "terminal/create", "params": {}})
+            ask(ALLOW_REJECT, "e2")
+            read()
+            read()
+        result = {"sessionId": SESSION}
+        if SCENARIO == "nav":
+            result["configOptions"] = options()
+        elif SCENARIO != "no-modes":
+            result["modes"] = modes()
+        reply(message, result)
+    elif method == "session/set_mode":
+        if SCENARIO == "set-fails":
+            fail(message, -32603, "not allowed")
+        else:
+            reply(message, {})
+    elif method == "session/set_config_option":
+        reply(message, {"configOptions": options(message["params"]["value"])})
+    elif method == "session/prompt":
+        prompt(message)

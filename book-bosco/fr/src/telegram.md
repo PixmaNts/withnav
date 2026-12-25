@@ -39,7 +39,7 @@ Pour parler aux autres personas, créez un groupe Telegram avec des sujets, ajou
 
 ## Envoyer des images
 
-Envoyez une photo, avec ou sans légende, en privé ou dans un sujet : le persona la voit, comme une image jointe sur la page. La légende est votre message.
+Envoyez une photo, avec ou sans légende, en privé ou dans un sujet : le persona la voit, comme une image jointe sur la page. La légende est votre message. Une phrase envoyée juste après un album fait partie du même message.
 
 - Un album compte pour un seul message, avec huit images au plus. Les autres sont nommées.
 - Une image envoyée comme fichier (PNG, JPEG, WebP ou GIF) est prise de la même façon.
@@ -47,7 +47,7 @@ Envoyez une photo, avec ou sans légende, en privé ou dans un sujet : le person
 - Le modèle du persona doit lire les images : sinon le bot le nomme et rien n’est enregistré.
 - Si Bosco redémarre pendant la réception, l’envoi est perdu : le bot le dit au démarrage, renvoyez-le.
 
-Bosco ne lit pas encore ici les messages vocaux, les vidéos, les autres fichiers, les autocollants, les positions ni ce qui est transféré. Le bot le dit, et la page prend les fichiers.
+Bosco ne lit pas encore ici les messages vocaux, les vidéos, les autres fichiers, les autocollants, les positions ni ce qui est transféré. Le bot le dit, et la page prend les fichiers, si ce persona a le droit de lire. Ce qu’un autre bot écrit par votre compte est ignoré en silence.
 
 ## Ce que vous devez faire dans la page
 

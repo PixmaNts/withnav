@@ -39,7 +39,7 @@ To talk to the other personas, create a Telegram group with topics, add the bot 
 
 ## Send images
 
-Send a photo, with or without a caption, in private or in a topic: the persona sees it, like an image attached in the page. The caption is your message.
+Send a photo, with or without a caption, in private or in a topic: the persona sees it, like an image attached in the page. The caption is your message. A sentence sent right after an album is part of the same message.
 
 - An album counts as one message, with eight images at most. The others are named.
 - An image sent as a file (PNG, JPEG, WebP or GIF) is taken the same way.
@@ -47,7 +47,7 @@ Send a photo, with or without a caption, in private or in a topic: the persona s
 - The persona’s model must read images: otherwise the bot names it and nothing is stored.
 - If Bosco restarts while receiving, what you sent is lost: the bot says so at start, send it again.
 
-Bosco does not read voice messages, videos, other files, stickers, locations or forwarded content here yet. The bot says so, and the page takes files.
+Bosco does not read voice messages, videos, other files, stickers, locations or forwarded content here yet. The bot says so, and the page takes files if that persona may read them. What another bot writes through your account is ignored without a reply.
 
 ## What you must do in the page
 

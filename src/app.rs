@@ -64,6 +64,8 @@ pub enum Commands {
     Auth(AuthArgs),
     /// Terminal chat client; what `nav` runs when no command is given.
     Tui(TuiArgs),
+    /// Agent Client Protocol on stdin and stdout, for an editor or another ACP client.
+    Acp(AcpArgs),
     /// Serves the browser client of the conversation and opens it.
     Web(WebArgs),
     /// Converts HTML from stdin to text on stdout; run by the `fetch` tool in
@@ -152,6 +154,7 @@ pub struct HtmlConvertArgs {
     pub format: crate::tools::fetch::ConvertFormat,
 }
 
+pub mod acp;
 pub mod connect;
 pub mod doctor;
 mod embedded;
@@ -208,6 +211,13 @@ pub struct TuiArgs {
     /// bearer token, set WITHNAV_SERVER_TOKEN.
     #[arg(long, conflicts_with = "models")]
     pub url: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct AcpArgs {
+    /// Path of the models file: the background owner must have been started with the same one.
+    #[arg(long)]
+    pub models: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -336,6 +346,7 @@ pub async fn dispatch(command: Commands) -> anyhow::Result<i32> {
         Commands::Serve(args) => serve_command(args).await,
         Commands::Auth(args) => auth_command(args),
         Commands::Tui(args) => tui::run(args).await,
+        Commands::Acp(args) => acp::run(args).await,
         Commands::Web(args) => web::run(args).await,
         Commands::InternalHtmlConvert(args) => Ok(crate::tools::fetch::convert_stdio(args.format)),
     }

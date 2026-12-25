@@ -278,7 +278,7 @@ in
       example = literalExpression "[ pkgs.nodejs pkgs.uv pkgs.python3 ]";
       description = ''
         Packages whose programs the shell of the personas and the MCP servers find, in addition to
-        Git, ripgrep and the usual tools.
+        Git, ssh, ripgrep and the usual tools.
       '';
     };
 
@@ -391,6 +391,7 @@ in
         pkgs.bash
         pkgs.coreutils
         pkgs.git
+        pkgs.openssh
         pkgs.ripgrep
       ]
       ++ cfg.extraPackages;

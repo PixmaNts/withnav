@@ -2985,7 +2985,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .iter()
         .map(|s| s["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["python"], "{skills}");
+    assert_eq!(names, ["python", "remote-machine"], "{skills}");
     let requests = host
         .turn_all("budget", &id, "call bash python3 -c 'print(6*7)'")
         .await;

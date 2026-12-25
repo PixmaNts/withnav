@@ -13,6 +13,9 @@ requests land in `develop`.
   and the language, and can ask for nothing. Bosco's display stays the fallback, and is what shows
   on Aujourd'hui and in the chat. The approval card shows the HTML and says that the page receives
   the view's data and what is typed in it, and could send them elsewhere.
+- Bosco: a persona with the shell learns to work on another machine through `ssh`: look before changing,
+  never run a command again blindly after a cut, leave keys to you. The NixOS module provides `ssh`,
+  and the guide says how to open a machine to it.
 - Bosco, Telegram: a photo or an image sent as a file, with its caption, reaches the persona as on the
   page; an album is one message. Voice, video, other files, stickers, locations and forwarded content
   are answered with one line instead of being ignored.

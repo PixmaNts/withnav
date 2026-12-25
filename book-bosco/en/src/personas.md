@@ -28,6 +28,8 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 
 **Be careful with `bash`.** It runs commands with your user account. The persona’s folder does not confine it.
 
+**Act on another machine.** With **« Shell »**, a persona also works through `ssh` on the machines that Bosco’s account can already reach, with nothing to install there. Write for example “look at the disk space of `my-server`”. It neither creates nor reads any key: you open the access, one machine at a time ([on NixOS](nixos.md#open-another-machine-to-them)).
+
 **« Accès »** (access) set to **« Lecture seule »** (read only) removes the persona’s writing tools and `bash`, but changes nothing for the tools of MCP servers.
 
 ## After an update

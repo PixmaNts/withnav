@@ -28,6 +28,8 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 
 **Attention à `bash`.** Il exécute des commandes avec votre compte utilisateur. Le dossier du persona ne l’enferme pas.
 
+**Agir sur une autre machine.** Avec « Shell », un persona travaille aussi par `ssh` sur les machines que le compte de Bosco sait déjà joindre, sans rien y installer. Écrivez par exemple « regarde l’espace disque de `mon-serveur` ». Il ne crée ni ne lit aucune clé : c’est vous qui ouvrez l’accès, machine par machine ([sur NixOS](nixos.md#lui-ouvrir-une-autre-machine)).
+
 « Accès » sur « Lecture seule » retire au persona ses outils d’écriture et `bash`, mais ne change rien aux outils des serveurs MCP.
 
 ## Après une mise à jour

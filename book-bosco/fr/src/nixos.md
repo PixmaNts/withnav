@@ -196,7 +196,7 @@ Il est inutile de mettre aussi Authelia devant Bosco (`forward_auth`) : Bosco v
 
 ## Ce que les personas peuvent faire
 
-Un persona qui a le shell trouve Git, ripgrep et les outils habituels. Ajoutez les autres, aussi pour vos serveurs MCP :
+Un persona qui a le shell trouve Git, `ssh`, ripgrep et les outils habituels. Ajoutez les autres, aussi pour vos serveurs MCP :
 
 ```nix
 services.bosco.extraPackages = [ pkgs.nodejs pkgs.uv pkgs.python3 ];
@@ -211,6 +211,24 @@ services.bosco.readWritePaths = [ "/srv/notes" ];
 Le dossier doit exister, et l’utilisateur `bosco` doit avoir le droit d’y écrire.
 
 Cela protège le reste du serveur. Cela ne protège pas Bosco de ses propres personas : un shell peut lire tout ce que Bosco lit, la clé du coffre comprise. Ne donnez le shell qu’à un persona à qui vous confieriez cela.
+
+### Lui ouvrir une autre machine
+
+Bosco tourne sous son propre compte, `bosco`, qui n’a aucune clé SSH. Créez-lui la sienne, puis affichez-la :
+
+```bash
+sudo -u bosco mkdir -p -m 700 /var/lib/bosco/.ssh
+sudo -u bosco ssh-keygen -t ed25519 -N '' -C bosco -f /var/lib/bosco/.ssh/id_ed25519
+sudo cat /var/lib/bosco/.ssh/id_ed25519.pub
+```
+
+Ajoutez cette ligne au fichier `~/.ssh/authorized_keys` du compte choisi sur l’autre machine, de préférence un compte sans droits d’administration. Connectez-vous ensuite une fois, pour comparer et accepter l’empreinte de la machine :
+
+```bash
+sudo -u bosco ssh vous@machine true
+```
+
+Si vous avez changé `stateDir`, remplacez `/var/lib/bosco` par votre dossier. Cette clé fait partie des sauvegardes de Bosco. Pour retirer l’accès, effacez la ligne de `authorized_keys`.
 
 ## Les sauvegardes
 

@@ -1591,10 +1591,17 @@ pub const COORDINATOR_SKILLS: [(&str, &str); 9] = [
     ),
 ];
 
-/// The skill of every persona granted the shell: running Python through `bash`.
-pub const PYTHON_SKILL: (&str, &str) = ("python", include_str!("../assets/skills/python/SKILL.md"));
+/// The skills of every persona granted the shell: running Python through `bash`, and working on
+/// another machine through `ssh`.
+pub const SHELL_SKILLS: [(&str, &str); 2] = [
+    ("python", include_str!("../assets/skills/python/SKILL.md")),
+    (
+        "remote-machine",
+        include_str!("../assets/skills/remote-machine/SKILL.md"),
+    ),
+];
 
-/// The skills `persona` loads with `definition`: the Coordinator's, and Python's for a persona
+/// The skills `persona` loads with `definition`: the Coordinator's, and the shell's for a persona
 /// granted `bash`.
 pub(crate) fn shipped_skills(
     persona: &Persona,
@@ -1605,7 +1612,7 @@ pub(crate) fn shipped_skills(
         skills.extend(COORDINATOR_SKILLS);
     }
     if definition.is_some_and(|d| d.tools.iter().any(|t| t == "bash")) {
-        skills.push(PYTHON_SKILL);
+        skills.extend(SHELL_SKILLS);
     }
     skills
 }
@@ -1639,7 +1646,7 @@ pub(crate) fn sync_skills(
         std::fs::write(&staged, text).map_err(|e| io(&staged, e))?;
         std::fs::rename(&staged, &path).map_err(|e| io(&path, e))?;
     }
-    for (id, _) in COORDINATOR_SKILLS.into_iter().chain([PYTHON_SKILL]) {
+    for (id, _) in COORDINATOR_SKILLS.into_iter().chain(SHELL_SKILLS) {
         let dir = skills.join(id);
         if wanted.iter().any(|(w, _)| *w == id) || !dir.exists() {
             continue;
@@ -1654,7 +1661,7 @@ pub(crate) fn sync_skills(
 }
 
 /// [`sync_skills`] for a persona whose definition was saved, and the validation of what it now
-/// ships, so its next sessions load them: Python's skill comes and goes with its `bash` grant.
+/// ships, so its next sessions load them: the shell's skills come and go with its `bash` grant.
 pub(crate) fn resync_skills(
     dirs: &AssistantDirs,
     persona: &Persona,

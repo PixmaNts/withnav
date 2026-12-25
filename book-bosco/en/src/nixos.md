@@ -196,7 +196,7 @@ You do not need Authelia in front of Bosco as well (`forward_auth`): Bosco alrea
 
 ## What personas can do
 
-A persona with the shell finds Git, ripgrep and the usual tools. Add the others, also for your MCP servers:
+A persona with the shell finds Git, `ssh`, ripgrep and the usual tools. Add the others, also for your MCP servers:
 
 ```nix
 services.bosco.extraPackages = [ pkgs.nodejs pkgs.uv pkgs.python3 ];
@@ -211,6 +211,24 @@ services.bosco.readWritePaths = [ "/srv/notes" ];
 The folder must exist, and the user `bosco` must have the right to write there.
 
 This protects the rest of the server. It does not protect Bosco from its own personas: a shell can read all that Bosco reads, the vault’s key included. Give the shell only to a persona you would trust with it.
+
+### Open another machine to them
+
+Bosco runs under its own account, `bosco`, which has no SSH key. Create one for it, then show it:
+
+```bash
+sudo -u bosco mkdir -p -m 700 /var/lib/bosco/.ssh
+sudo -u bosco ssh-keygen -t ed25519 -N '' -C bosco -f /var/lib/bosco/.ssh/id_ed25519
+sudo cat /var/lib/bosco/.ssh/id_ed25519.pub
+```
+
+Add that line to the `~/.ssh/authorized_keys` file of the account you choose on the other machine, preferably one without administration rights. Then connect once, to compare and accept the machine’s fingerprint:
+
+```bash
+sudo -u bosco ssh you@machine true
+```
+
+If you changed `stateDir`, replace `/var/lib/bosco` with your folder. This key is part of Bosco’s backups. To take the access back, delete the line from `authorized_keys`.
 
 ## Backups
 

@@ -94,7 +94,7 @@ impl std::fmt::Debug for Attempt {
     }
 }
 
-/// The calls refused to one delegated or task turn before the next one stops it on its card.
+/// The calls refused to one delegated or task turn before the next one ends it.
 const MAX_REFUSALS: usize = 3;
 /// What a persona starts its answer with when the refusals leave it no way to do the job.
 const CANNOT_GO_ON: &str = "BLOQUÉ";
@@ -119,8 +119,6 @@ struct Work {
     /// The request the permission flow judges this turn's calls against, if it has one.
     request: Option<SuppliedRequest>,
     refused: Vec<Refused>,
-    /// The budget of refusals ended the turn.
-    stopped: bool,
     /// A call was refused and nothing has succeeded since.
     stuck: bool,
     /// The shell and fetch calls being run, by call id, as written.
@@ -464,9 +462,7 @@ impl Confinement {
                 if refused.is_empty() {
                     DelegationEnd::Blocked { reason, evidence }
                 } else {
-                    // The card the budget stopped on asks for nothing more than is listed.
-                    let said = if work.stopped { "" } else { &reason };
-                    blocked(said, evidence)
+                    blocked(&reason, evidence)
                 }
             }
             DelegationEnd::Failed {
@@ -661,6 +657,10 @@ impl GrantGate {
 
 impl ToolGate for GrantGate {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
+        // The calls behind the refusal that spent the budget, in the same answer.
+        if query.point != GatePoint::Offer && self.closed(query.session) {
+            return GateVerdict::Refuse("the turn has ended".into());
+        }
         let verdict = self.policy(query);
         if verdict != GateVerdict::Run || query.point != GatePoint::Dispatch {
             return verdict;
@@ -723,22 +723,16 @@ impl ToolGate for GrantGate {
             return (!refusal.asks)
                 .then(|| format!("{said} Accepted instead: {}.", accepted(&refusal.by)));
         };
-        // Past the budget the next call that would be asked stops the turn on its card.
-        let stops = refusal.asks && work.refused.len() >= MAX_REFUSALS;
         work.refused.push(Refused {
             tool: tool.to_owned(),
             what: command_of(args).map(str::to_owned),
             why: owner,
         });
         work.stuck = true;
-        if stops {
-            work.stopped = true;
-            return None;
-        }
         if work.refused.len() > MAX_REFUSALS {
             return Some(format!(
-                "{said} No more refused calls are accepted in this turn: end now with \
-                 « {CANNOT_GO_ON} : », what you did and what the owner must do."
+                "{said} Nothing else runs in this turn and no tool is offered any more: answer \
+                 now with « {CANNOT_GO_ON} : », what you did and what the owner must do."
             ));
         }
         Some(format!(
@@ -746,6 +740,18 @@ impl ToolGate for GrantGate {
              the job, start your final answer with « {CANNOT_GO_ON} : ».",
             accepted(&refusal.by)
         ))
+    }
+
+    fn closed(&self, session: &str) -> bool {
+        self.persona
+            .as_ref()
+            .and_then(|p| p.files.as_ref())
+            .is_some_and(|files| {
+                files
+                    .work()
+                    .get(session)
+                    .is_some_and(|work| work.refused.len() > MAX_REFUSALS)
+            })
     }
 
     fn request(&self, session: &str) -> Option<SuppliedRequest> {
@@ -835,6 +841,10 @@ impl GrantGate {
         let ok = result.status == ToolStatus::Ok;
         work.stuck &= !ok;
         let message = result.error.as_ref().map_or("", |e| e.message.as_str());
+        if work.refused.len() > MAX_REFUSALS {
+            work.running.remove(call_id);
+            return;
+        }
         // Refusals made past the decision: by this gate, or by a shell that cannot be used.
         let refused = if message.contains("bash tool unavailable") {
             Some(("bash", "le shell n'est pas utilisable sur cette machine"))

@@ -136,9 +136,9 @@ can try another way.
 - **Nobody to ask.** A call the order would put to him is refused to the agent, which is told what
   judged it, why and what would be accepted, never a score, and the turn goes on. It suggests no
   way the judge cannot verify (a copy) and no splitting of the command. One budget of
-  three refusals per turn covers every refusal, a written deny included; past it the agent is told
-  to stop, the next call that would be asked stops the turn, and the task is `blocked`. A turn also
-  ends `blocked` when it says it cannot go on (`BLOQUÉ :`) or nothing succeeded after its last
+  three refusals per turn covers every refusal, a written deny included; the fourth ends the turn:
+  no further call runs, the agent gives one last answer with no tool, and the task is `blocked`. A
+  turn also ends `blocked` when it says it cannot go on (`BLOQUÉ :`) or nothing succeeded after its last
   refusal (an unusable shell included). Otherwise the calls cannot tell whether what was done
   replaces what was refused, so the task is `done` and its answer lists the refusals. A refused
   call never runs. A blocked task says what was done, what was refused, and the refused commands,

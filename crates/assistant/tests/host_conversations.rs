@@ -10690,7 +10690,7 @@ async fn a_refused_command_says_why_and_the_agent_succeeds_another_way() {
 }
 
 // When the agent keeps trying what is refused
-// Then after three refusals the next such call ends the task blocked with what and why
+// Then the fourth refusal ends the turn: the task is blocked with what and why
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_ends_blocked_after_three_refusals() {
     let commands = [
@@ -10706,8 +10706,8 @@ async fn a_task_ends_blocked_after_three_refusals() {
     assert_eq!(task["state"], "blocked", "{task}");
     assert_eq!(
         results.len(),
-        4,
-        "the fourth call stops the turn: {results:?}"
+        5,
+        "the fourth refusal ends the turn: {results:?}"
     );
     let reason = task["block_reason"].as_str().unwrap();
     assert!(
@@ -11150,5 +11150,85 @@ async fn the_flow_receives_his_words_and_none_of_boscos() {
     );
     assert_eq!(delegation, "[]");
     assert!(!ours);
+    host.personas.close().await;
+}
+
+impl Host {
+    /// Saves a deny rule of the shell on `pattern` for Budget's root.
+    fn deny_shell(&self, pattern: &str) {
+        use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+        let root = self.personas.workspace(Persona::Budget).to_path_buf();
+        withnav_harness::permission::store::PermissionStore::open(&self.dirs.data_dir)
+            .unwrap()
+            .add(
+                "bash",
+                pattern,
+                Effect::Deny,
+                RuleScope::Project(root),
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+    }
+}
+
+// Given a deny rule on some commands
+// When the model is refused four times, then calls a command nothing forbids
+// Then the host has ended the turn: its last request offers no tool, the command never runs
+//   and the task is blocked with what was refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_call_runs_after_the_fourth_refusal() {
+    let commands = [
+        "touch a",
+        "touch b",
+        "touch c",
+        "touch d",
+        "echo x > late.txt",
+        "echo y > later.txt",
+    ];
+    let host = shell_host(shell_model(&commands, "fait").await, true, true).await;
+    host.deny_shell("touch *");
+    let (task, _) = run_shell_task(&host).await;
+    let root = host.personas.workspace(Persona::Budget);
+    assert!(!root.join("late.txt").exists(), "a call ran past the bound");
+    assert_eq!(task["state"], "blocked", "{task}");
+    assert!(
+        task["block_reason"].as_str().unwrap().contains("touch d"),
+        "{task}"
+    );
+    let requests = support::model_requests(&host.provider).await;
+    assert_eq!(requests.len(), 5, "one last answer, nothing after it");
+    assert!(support::offered(&requests[4]).is_empty(), "{requests:?}");
+    host.personas.close().await;
+}
+
+// Given a stored secret, and a deny rule whose pattern holds it
+// When the rule refuses a command
+// Then neither what the agent reads about it nor what the task keeps holds the secret
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_that_holds_a_stored_secret_is_masked() {
+    use withnav_harness::secrets::{SecretScope, SecretStore, SecretTtl};
+    const SECRET: &str = "sentinel-value-0042";
+    let model = shell_model(&["echo sentinel-value-0042"], "fait").await;
+    let host = shell_host(model, true, true).await;
+    let root = host.personas.workspace(Persona::Budget).to_path_buf();
+    SecretStore::open(&host.dirs.data_dir)
+        .put(
+            ulid::Ulid::generate(),
+            &root,
+            "API_TOKEN",
+            SECRET,
+            SecretTtl::Day,
+            SecretScope::Workspace,
+        )
+        .unwrap();
+    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
+    host.set_auto_tasks("budget", true).await;
+    host.deny_shell(&format!("*{SECRET}*"));
+    let (task, results) = run_shell_task(&host).await;
+    assert_eq!(task["state"], "blocked", "{task}");
+    assert!(results[0].contains("written rule"), "{results:?}");
+    assert!(!results[0].contains(SECRET), "{results:?}");
+    assert!(!task["block_reason"].to_string().contains(SECRET), "{task}");
+    assert!(!task["evidence"].to_string().contains(SECRET), "{task}");
     host.personas.close().await;
 }

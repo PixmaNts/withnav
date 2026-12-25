@@ -187,6 +187,12 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// Whether the host has ended `session`'s turn: the model is asked one last time, offered
+    /// no tool, and nothing it calls in that answer runs.
+    fn closed(&self, _session: &str) -> bool {
+        false
+    }
+
     /// Observes a tool result before the runtime publishes it. A result can
     /// represent a refusal or cancellation, not necessarily a dispatched call.
     fn tool_finished(&self, _session: &str, _call_id: &str, _result: &crate::tools::ToolResult) {}

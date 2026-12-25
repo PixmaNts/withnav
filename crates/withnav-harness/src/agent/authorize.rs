@@ -595,7 +595,15 @@ pub(super) async fn authorize_bound(
         }
         Verdict::Deny { message, rule } => {
             let by = match &rule {
-                Some(rule) => RefusedBy::Rule(format!("{} {}", rule.action, rule.resource)),
+                Some(rule) => {
+                    // A rule's pattern may itself hold a secret, and the host keeps this text.
+                    let mut named =
+                        decisions::redact_text(&format!("{} {}", rule.action, rule.resource));
+                    if let Some(secrets) = &actor.tool_context.secrets {
+                        secrets.redact_in_place(&mut named);
+                    }
+                    RefusedBy::Rule(named)
+                }
                 None => RefusedBy::Judgement(findings(&decision)),
             };
             let message = actor

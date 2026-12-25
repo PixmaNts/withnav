@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-25
+
 ### Added
 
 - Bosco: the Coordinator can entrust a work to a declared outside agent you tick in its sheet

@@ -867,6 +867,23 @@ mod tests {
         );
     }
 
+    // Given the message of the turn now running
+    // When that turn is given to something else (a replacement, a background completion)
+    // Then a cancel that still names the message finds it over and cancels nothing
+    #[tokio::test]
+    async fn a_cancel_does_not_reach_the_turn_that_took_over() {
+        use crate::bus::runtime::CancelOutcome;
+        let (tx, mut inbox) = ActorInbox::channel();
+        let command = text_command(DeliveryMode::NextTurn, "first");
+        let id = command.command_id;
+        send(&tx, command);
+        inbox.drain_transport();
+        inbox.apply_batch_to_actor(&mut test_actor());
+        assert_eq!(inbox.cancel(id), CancelOutcome::Cancelled);
+        inbox.forget_turn();
+        assert_eq!(inbox.cancel(id), CancelOutcome::Over);
+    }
+
     // Given a parked next_batch() call with one command already queued
     // When a second command arrives before the wait is served
     // Then the buffer refills with BOTH commands in arrival order and

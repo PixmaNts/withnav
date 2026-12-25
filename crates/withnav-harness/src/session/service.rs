@@ -2275,9 +2275,6 @@ impl Service {
         })
     }
 
-    /// Sets the bypass of a root session, then of each of its live children,
-    /// under the root's bypass gate. A child that ended meanwhile is skipped;
-    /// any other child failure is reported after the rest were tried.
     /// Cancels the work of the message `command` in `id`: its running turn, or what that turn
     /// waits for, its child agents' requests included; a queued message is withdrawn. The
     /// session, its streams, its secrets and its bypass stay.
@@ -2291,13 +2288,8 @@ impl Service {
             return Err(ServerError::ChildReadOnly);
         }
         let outcome = handle.status.cancel_turn(command).await;
-        let outcome = outcome.ok_or(ServerError::SessionStopping)?;
+        let (outcome, since) = outcome.ok_or(ServerError::SessionStopping)?;
         if outcome == runtime::CancelOutcome::Cancelled {
-            let since = *handle
-                .status
-                .cancelled_since
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
             let waiting: Vec<SessionId> = self
                 .lock_sessions()
                 .iter()
@@ -2318,6 +2310,9 @@ impl Service {
         Ok(outcome)
     }
 
+    /// Sets the bypass of a root session, then of each of its live children,
+    /// under the root's bypass gate. A child that ended meanwhile is skipped;
+    /// any other child failure is reported after the rest were tried.
     pub async fn set_bypass(
         &self,
         id: SessionId,

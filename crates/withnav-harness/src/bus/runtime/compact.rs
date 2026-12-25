@@ -116,7 +116,7 @@ pub enum Control {
     Steer,
     Interrupt(ulid::Ulid),
     /// Cancel the work of one message, and nothing else; the session stays.
-    CancelTurn(ulid::Ulid, tokio::sync::oneshot::Sender<CancelOutcome>),
+    CancelTurn(ulid::Ulid, oneshot::Sender<(CancelOutcome, ulid::Ulid)>),
     DeliverySteer,
     DeliveryInterrupt(ulid::Ulid),
     Compact(CompactRequest),

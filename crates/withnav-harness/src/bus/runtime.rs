@@ -263,8 +263,6 @@ pub struct RuntimeStatus {
     initial_watchdog_barrier: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     boundary_eligible: Mutex<Option<delivery::EligibleCell>>,
     queued_captain: Arc<std::sync::atomic::AtomicUsize>,
-    /// When the last cancelled turn began.
-    pub(crate) cancelled_since: std::sync::Mutex<Ulid>,
     boundary_deferred: std::sync::atomic::AtomicBool,
     pending_notice: Mutex<Option<delivery::NoticeCell>>,
     steering: Arc<steering::Steering>,
@@ -631,8 +629,8 @@ impl RuntimeStatus {
             .is_ok()
     }
     /// Asks the runtime to cancel the work of `command`; `None` when the runtime is gone.
-    /// The turn it cancelled is marked in `cancelled_since`.
-    pub(crate) async fn cancel_turn(&self, command: Ulid) -> Option<CancelOutcome> {
+    /// With the outcome comes when that turn began.
+    pub(crate) async fn cancel_turn(&self, command: Ulid) -> Option<(CancelOutcome, Ulid)> {
         let (reply, answer) = tokio::sync::oneshot::channel();
         self.controls
             .tx
@@ -1803,6 +1801,8 @@ async fn runtime_loop(
                 let (transcript,claimed)=status.steering.claim_replacements(actor.transcript.clone());
                 if !claimed && !restart { continue; }
                 if claimed {
+                    // The turn is the replacement's now: an earlier message no longer names it.
+                    inbox.forget_turn();
                     // A claimed replacement supersedes the old turn's progress doubt.
                     status.watchdog.resume();
                     if let Some(request)=actor.pending_permission().cloned() {
@@ -1837,16 +1837,15 @@ async fn runtime_loop(
                     Control::CancelTurn(command, reply) => {
                         let outcome = inbox.cancel(command);
                         if outcome == CancelOutcome::Cancelled {
-                            *status.cancelled_since.lock().unwrap_or_else(|e| e.into_inner()) = inbox.turn_since();
                             if actor.has_pending() && !status.progress_parked() {
                                 withdraw_pending(&mut actor, &status, &sequencer, active_task_id);
                                 snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
-                                let _ = reply.send(outcome);
+                                let _ = reply.send((outcome, inbox.turn_since()));
                             } else {
-                                let _ = reply.send(CancelOutcome::Over);
+                                let _ = reply.send((CancelOutcome::Over, inbox.turn_since()));
                             }
                         } else {
-                            let _ = reply.send(outcome);
+                            let _ = reply.send((outcome, inbox.turn_since()));
                         }
                         continue;
                     }
@@ -1963,7 +1962,11 @@ async fn runtime_loop(
             crate::agent::permissions::PermissionOrigin,
         )> = match inbound {
             Inbound::Continue => {
-                let (transcript, _) = status.steering.claim_replacements(actor.transcript.clone());
+                let (transcript, claimed) =
+                    status.steering.claim_replacements(actor.transcript.clone());
+                if claimed {
+                    inbox.forget_turn();
+                }
                 actor.transcript = transcript;
                 None
             }
@@ -2235,9 +2238,8 @@ async fn runtime_loop(
                             Control::Steer => {}
                             Control::CancelTurn(command, reply) => {
                                 let outcome = inbox.cancel(command);
-                                let _ = reply.send(outcome);
+                                let _ = reply.send((outcome, inbox.turn_since()));
                                 if outcome != CancelOutcome::Cancelled { continue; }
-                                *status.cancelled_since.lock().unwrap_or_else(|e| e.into_inner()) = inbox.turn_since();
                                 turn_cancelled = true;
                                 actor_cancel.cancel();
                                 break (&mut turn_fut).await;
@@ -2765,7 +2767,6 @@ fn publish_resolved_with_review(
     let _ = sequencer.publish(candidate);
 }
 
-/// The next compaction request; waits forever once there is no channel.
 /// Ends the question or permission a cancelled turn waits on.
 fn withdraw_pending(
     actor: &mut AgentActor,
@@ -2796,6 +2797,7 @@ fn withdraw_pending(
     let _ = sequencer.publish(Candidate::new(EventKind::AgentState, to_value(&idle)));
 }
 
+/// The next compaction request; waits forever once there is no channel.
 async fn recv_control(
     control: &mut Option<tokio::sync::mpsc::UnboundedReceiver<Control>>,
 ) -> Option<Control> {

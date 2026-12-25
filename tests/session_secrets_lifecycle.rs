@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::server::{TestServerConfig, collect_until, send_text, text_command};
 use common::sse::{http_sse, spawn_mock_provider, sse_body, text_chunk, tool_call_chunk};
 use withnav::agent::actor::AgentActor;
 use withnav::error::ServerError;
@@ -581,7 +581,11 @@ async fn failed_routing_after_storage_preserves_secret() {
 
         // Terminate the runtime actor task; drops the inbox receiver while leaving session active
         session_cancel.cancel();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Nothing announces the dropped inbox but a refused message. A fixed 50 ms was too short on
+        // GitHub's Windows machine (2026-12-25), and the secret was then delivered.
+        while state.send(text_command(id, "anyone there?")).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
 
         let err = state
             .submit_secret(

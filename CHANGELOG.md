@@ -22,6 +22,13 @@ requests land in `develop`.
 - Bosco, Telegram: a permission a persona needs is answered by buttons (allow once, refuse, always
   where the page offers it), with the call shown whole; the turn then resumes there.
 
+### Changed
+
+- nav and Bosco: the permission judgement is less cautious with what you asked for. A command that does
+  what your request names runs even if its effect is final, such as deleting the photos you said to
+  delete. A vague request (« tidy my downloads ») can now let more through: write a `deny` rule for what
+  must never run.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added

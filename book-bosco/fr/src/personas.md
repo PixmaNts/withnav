@@ -87,4 +87,6 @@ Dans le formulaire d’Administration, le champ « Jeton » range aussi le jeton
 
 Il n’y a rien à redémarrer : le persona a les outils à son prochain message. Si Bosco ne joint pas la nouvelle adresse d’un serveur, il le dit et garde l’ancienne connexion.
 
-Suite : [ce que Bosco retient de vous](memory.md).
+Le Coordinateur peut aussi confier un travail à nav, Claude Code ou Codex : voyez [Agents extérieurs](outside-agents.md).
+
+Suite : [les agents extérieurs](outside-agents.md).

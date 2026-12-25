@@ -117,6 +117,7 @@ async fn one_answer_allows_once_or_refuses() {
     for (allow, got, expected) in [(true, "q1=a", true), (false, "q1=r", false)] {
         let (host, _folder, id) = asking("ask", json!([question("ls /srv")])).await;
         let ask = waiting(&host, 1).await.remove(0);
+        assert_eq!(shown(&ask, "Nature"), "commande");
         assert_eq!(ask["task_id"], id);
         assert_eq!(ask["agent"], "Helper");
         assert_eq!(ask["can_allow"], true, "{ask}");

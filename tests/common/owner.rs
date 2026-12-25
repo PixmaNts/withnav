@@ -83,10 +83,9 @@ impl OwnerGuard {
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok())
     }
-}
 
-impl Drop for OwnerGuard {
-    fn drop(&mut self) {
+    /// Kills the published owner at once, as a crash would.
+    pub fn kill(&self) {
         let Some(pid) = self.pid() else { return };
         #[cfg(unix)]
         let _ = std::process::Command::new("kill")
@@ -96,5 +95,11 @@ impl Drop for OwnerGuard {
         let _ = std::process::Command::new("taskkill")
             .args(["/F", "/PID", &pid.to_string()])
             .status();
+    }
+}
+
+impl Drop for OwnerGuard {
+    fn drop(&mut self) {
+        self.kill();
     }
 }

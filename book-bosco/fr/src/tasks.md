@@ -23,6 +23,8 @@ Le persona travaille seul, dans sa propre conversation. Sa réponse s’affiche 
 
 « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée.
 
+Une tâche confiée à un [agent extérieur](outside-agents.md#confier-un-travail-et-le-suivre) se suit ici, mais ne se relance jamais.
+
 ## Laisser un persona prendre ses tâches
 
 1. Ouvrez « Personas » et choisissez le persona.

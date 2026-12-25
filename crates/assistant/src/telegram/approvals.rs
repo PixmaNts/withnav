@@ -498,6 +498,23 @@ pub(crate) struct Shown {
     pub misleading: bool,
 }
 
+/// The Agent Client Protocol's kinds of call. An unknown one is the agent's own word.
+fn kind_in_words(kind: &str) -> &str {
+    match kind {
+        "read" => "lecture",
+        "edit" => "modification",
+        "delete" => "suppression",
+        "move" => "déplacement",
+        "search" => "recherche",
+        "execute" => "commande",
+        "think" => "réflexion",
+        "fetch" => "lecture sur Internet",
+        "switch_mode" => "changement de mode",
+        "other" => "autre",
+        kind => kind,
+    }
+}
+
 /// Every field of `call` in parts: nothing is left out, credentials are hidden and hidden
 /// characters written out.
 pub(crate) fn shown_call(call: &Value) -> Shown {
@@ -523,6 +540,11 @@ pub(crate) fn shown_call(call: &Value) -> Shown {
     }
     for (key, label) in [("title", "Titre"), ("kind", "Nature")] {
         if let Some(Value::String(text)) = fields.get(key) {
+            let text = if key == "kind" {
+                kind_in_words(text)
+            } else {
+                text
+            };
             add(label, text, false);
             fields.remove(key);
         }

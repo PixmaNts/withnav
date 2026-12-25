@@ -27,7 +27,7 @@ pub(super) struct Choice {
 pub(super) struct Modes {
     modes: Value,
     options: Value,
-    /// Mode updates the agent sent.
+    /// Updates of the agent that told its mode.
     pub updates: u64,
 }
 
@@ -44,12 +44,19 @@ impl Modes {
 
     /// From a `session/update`.
     pub fn update(&mut self, update: &Value) {
-        match update["sessionUpdate"].as_str() {
-            Some("current_mode_update") => self.set_current(&update["currentModeId"]),
-            Some("config_option_update") => self.read(update),
-            _ => return,
-        }
-        self.updates += 1;
+        let told = match update["sessionUpdate"].as_str() {
+            Some("current_mode_update") => {
+                self.set_current(&update["currentModeId"]);
+                update["currentModeId"].is_string()
+            }
+            // One about the model, say, tells nothing of the mode.
+            Some("config_option_update") => {
+                self.read(update);
+                list(&update["configOptions"]).any(|o| o["category"] == "mode")
+            }
+            _ => false,
+        };
+        self.updates += u64::from(told);
     }
 
     pub fn set_current(&mut self, id: &Value) {

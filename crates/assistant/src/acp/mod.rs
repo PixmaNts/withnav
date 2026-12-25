@@ -165,7 +165,7 @@ where
     let secrets = session.link.secrets.clone();
     let mode_note = session.mode_note();
     let mut outcome = Outcome {
-        answer: if session.truncated {
+        answer: if session.answer_cut {
             redact_cut(&session.answer, &secrets)
         } else {
             redact(&session.answer, &secrets)

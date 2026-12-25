@@ -68,7 +68,8 @@ pub(super) struct Session {
     refused: Option<String>,
     calls: Calls,
     message_id: Option<String>,
-    answer_full: bool,
+    /// The answer itself was cut, here or by the agent's own limits.
+    pub answer_cut: bool,
     pub agent_name: Option<String>,
     pub agent_version: Option<String>,
     pub answer: String,
@@ -95,7 +96,7 @@ impl Session {
             refused: None,
             calls: Calls::default(),
             message_id: None,
-            answer_full: false,
+            answer_cut: false,
             agent_name: None,
             agent_version: None,
             answer: String::new(),
@@ -255,6 +256,11 @@ impl Session {
             let stop = tokio::select! {
                 biased;
                 _ = work.cancel.cancelled(), if stopping.is_none() => Some(false),
+                // A new timer is never ready at once: time already spent is checked here.
+                _ = std::future::ready(()), if stopping.is_some() && started >= until => {
+                    return cut(stopping.is_some_and(|(timed_out, _)| timed_out), false);
+                }
+                _ = std::future::ready(()), if working && left.is_zero() => Some(true),
                 _ = tokio::time::sleep_until(until), if stopping.is_some() => {
                     return cut(stopping.is_some_and(|(timed_out, _)| timed_out), false);
                 }
@@ -342,6 +348,7 @@ impl Session {
         match result["stopReason"].as_str() {
             Some("end_turn") => End::Finished,
             Some("max_tokens" | "max_turn_requests") => {
+                self.answer_cut = true;
                 self.truncated = true;
                 End::Finished
             }
@@ -463,7 +470,7 @@ impl Session {
 
     /// Adds a chunk to the answer, a blank line apart from another message.
     fn say(&mut self, chunk: &Value) {
-        if self.answer_full {
+        if self.answer_cut {
             return;
         }
         let mut text = chunk["content"]["text"]
@@ -480,8 +487,8 @@ impl Session {
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        self.answer_full = end < text.len();
-        self.truncated |= self.answer_full;
+        self.answer_cut = end < text.len();
+        self.truncated |= self.answer_cut;
         self.answer.push_str(&text[..end]);
     }
 

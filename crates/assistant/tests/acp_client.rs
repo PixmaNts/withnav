@@ -581,3 +581,39 @@ async fn dropping_the_run_kills_the_agent_and_its_children() {
     running.abort();
     assert!(gone(&pid).await);
 }
+
+#[tokio::test]
+async fn an_update_about_the_model_says_nothing_of_the_mode() {
+    let (outcome, _) = simple("settles-model", Mode::Bypass).await;
+    assert_eq!(outcome.mode.as_deref(), Some("bypassPermissions"));
+    assert_eq!(outcome.mode_note, None);
+}
+
+#[tokio::test]
+async fn a_cut_list_of_tools_leaves_the_answer_as_it_is() {
+    let (outcome, _) = simple("many-tools", Mode::Own).await;
+    assert!(outcome.truncated);
+    // "s" begins the declared secret.
+    assert_eq!(outcome.answer, "yes");
+}
+
+#[tokio::test]
+async fn an_endless_flood_does_not_delay_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut short = work(Mode::Own);
+    short.deadline = Duration::from_millis(100);
+    let agent = agent(dir.path(), "flood-ahead");
+    // The deadline, then the grace of a cancel that is never answered.
+    let outcome = tokio::time::timeout(Duration::from_secs(8), run(&agent, short, refuse)).await;
+    let outcome = outcome.expect("the deadline was missed");
+    assert_eq!(outcome.end, End::TimedOut { confirmed: false });
+}
+
+#[tokio::test]
+async fn no_time_left_fires_before_anything_waiting_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spent = work(Mode::Own);
+    spent.deadline = Duration::ZERO;
+    run(&agent(dir.path(), "answered-ahead"), spent, refuse).await;
+    assert!(sent(&received(dir.path()), "session/cancel").is_some());
+}

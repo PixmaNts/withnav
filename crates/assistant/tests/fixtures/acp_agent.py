@@ -170,7 +170,7 @@ def prompt(request):
         ask_for({"toolCallId": "c1", "status": "pending", "title": None}, "q1")
         call("tool_call_update", "c1", status="completed")
         ask_for({"toolCallId": "c1"}, "q2")
-        call("tool_call", "c3", title="big", rawInput={"data": "x" * 100000})
+        call("tool_call", "c3", title="big", rawInput={"data": "x" * 600000})
         ask_for({"toolCallId": "c3"}, "q3")
         end()
     elif SCENARIO.startswith("secret-cut"):
@@ -202,6 +202,13 @@ def prompt(request):
         for _ in range(2):
             answer = read()
             say(answer["id"] + "=" + answer["result"]["outcome"]["optionId"] + " ")
+        end()
+    elif SCENARIO == "answered-ahead":
+        pass
+    elif SCENARIO == "many-tools":
+        for i in range(150):
+            call("tool_call", str(i), title="t")
+        say("yes")
         end()
     elif SCENARIO == "secret-inner":
         say(os.environ["TOKEN"].split()[1])
@@ -243,6 +250,9 @@ while True:
         reply(message, {"protocolVersion": 1, "agentCapabilities": {},
                         "agentInfo": {"name": name, "version": "1.2"}, "authMethods": []})
     elif method == "session/new":
+        if SCENARIO == "flaky" and os.path.exists("broken"):
+            sys.stderr.write("broke " + os.environ.get("API_KEY", "") * 100 + "\n")
+            sys.exit(3)
         if SCENARIO == "dies-before":
             sys.exit(3)
         if SCENARIO == "sign-in":
@@ -259,18 +269,32 @@ while True:
         if SCENARIO.startswith("settles-"):
             result["modes"] = {"currentModeId": "default", "availableModes": [
                 {"id": i, "name": i} for i in ("default", "bypassPermissions", "plan")]}
-            if SCENARIO != "settles-mode":
+            if SCENARIO not in ("settles-mode", "settles-model"):
                 result["configOptions"] = [select_mode("default")]
         elif SCENARIO == "nav":
             result["configOptions"] = options()
         elif SCENARIO != "no-modes" and not SCENARIO.startswith("settles-"):
             result["modes"] = modes()
+        if SCENARIO == "answered-ahead":
+            # One write: the answer to the prompt is already there when it is sent.
+            opened = {"jsonrpc": "2.0", "id": message["id"], "result": result}
+            early = {"jsonrpc": "2.0", "id": message["id"] + 1, "result": {"stopReason": "end_turn"}}
+            sys.stdout.write(json.dumps(opened) + "\n" + json.dumps(early) + "\n")
+            sys.stdout.flush()
+            continue
         reply(message, result)
+        if SCENARIO == "flood-ahead":
+            os.execvp("yes", ["yes", '{"jsonrpc":"2.0","method":"x"}'])
         if SCENARIO == "flood":
             for _ in range(20000):
                 say("o" * 100, session="s2")
     elif method == "session/set_mode":
-        if SCENARIO == "settles-mode":
+        if SCENARIO == "settles-model":
+            update({"sessionUpdate": "config_option_update", "configOptions": [
+                {"id": "model", "name": "model", "category": "model", "type": "select",
+                 "currentValue": "m", "options": [{"value": "m", "name": "m"}]}]})
+            reply(message, {})
+        elif SCENARIO == "settles-mode":
             update({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})
             reply(message, {})
         elif SCENARIO == "set-fails":

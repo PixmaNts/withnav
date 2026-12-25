@@ -21,6 +21,7 @@ const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Messages waiting either way.
 const QUEUE: usize = 64;
 /// Time the agent gets to stop on SIGTERM.
+#[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// Characters of the agent's standard error kept in a reason.
 const STDERR_CHARS: usize = 500;

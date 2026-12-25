@@ -39,9 +39,9 @@ To talk to the other personas, create a Telegram group with topics, add the bot 
 
 ## Allow from Telegram
 
-When a persona needs your consent, the bot says who wants what, with the whole call, and buttons **« Autoriser une fois »** (allow once) and **« Refuser »** (refuse). **« Toujours »** (always) appears only when the page’s card offers it. Only you can press; what you write answers nothing.
+When a persona needs your consent, the bot says who wants what, with the whole call, and buttons **« Autoriser une fois »** (allow once) and **« Refuser »** (refuse). **« Toujours »** (always) appears only when the page’s card offers it and its reach (which calls, which personas, which folder) fits one sentence, written before you press. Only you can press; what you write answers nothing.
 
-A call that is too long, or holds hidden or misleading characters, can only be refused from here: allow it on the page. After a restart, or once the request was settled on the page, a press says so and nothing runs. A sub-agent’s requests and a persona’s questions are settled on the page.
+A call that is too long, or holds hidden or misleading characters, can only be refused from here: allow it on the page. After a restart, or once the request was settled on the page, a press says so and nothing runs. A persona’s questions are settled on the page.
 
 ## Send images
 

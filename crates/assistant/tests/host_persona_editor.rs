@@ -4504,6 +4504,8 @@ struct FakeBot {
     /// How many of the next `sendMessage` calls fail for good.
     mute: Arc<std::sync::atomic::AtomicUsize>,
     gone: Arc<std::sync::atomic::AtomicI64>,
+    /// How long, in milliseconds, a message with buttons takes to be answered.
+    slow_cards: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FakeBot {
@@ -4519,6 +4521,8 @@ impl FakeBot {
             Arc::default();
         let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let gone: Arc<std::sync::atomic::AtomicI64> = Arc::default();
+        let slow_cards: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let held = Arc::clone(&slow_cards);
         let deleted = Arc::clone(&gone);
         let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
         let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
@@ -4593,7 +4597,14 @@ impl FakeBot {
                     }
                 } else if request.url.path().ends_with("/sendMessage") {
                     let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let wait = if body["reply_markup"].is_object() {
+                        held.load(std::sync::atomic::Ordering::SeqCst)
+                    } else {
+                        0
+                    };
                     ResponseTemplate::new(200)
+                        .set_delay(Duration::from_millis(wait))
                         .set_body_json(json!({"ok": true, "result": {"message_id": id}}))
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
@@ -4610,6 +4621,7 @@ impl FakeBot {
             slow,
             mute,
             gone,
+            slow_cards,
         }
     }
 

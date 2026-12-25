@@ -125,6 +125,11 @@ fn budget(id: i64, text: &str) -> Value {
 }
 
 /// The files `touch` would make, under the test's own home.
+fn folder(host: &Host) -> std::path::PathBuf {
+    let found = host.personas.roster().persona("budget").cloned().unwrap();
+    host.personas.workspace(&found)
+}
+
 fn marker(host: &Host, name: &str) -> std::path::PathBuf {
     host._root.path().join(name)
 }
@@ -174,8 +179,11 @@ async fn the_card_says_the_whole_call_and_one_press_runs_it_once() {
     assert_eq!(
         asked.text(),
         format!(
-            "Le persona Budget demande à exécuter une commande.\nCommande : touch {}",
-            ran.display()
+            "Le persona Budget demande à exécuter une commande.\nCommande :\ntouch {}\n\
+             Dossier : {}\n\
+             Aucune règle ne dit si cet appel est permis : à vous de décider.",
+            ran.display(),
+            folder(&host).display()
         )
     );
     assert_eq!(asked.buttons(), ["Autoriser une fois", "Refuser"]);
@@ -374,8 +382,9 @@ async fn always_is_offered_and_taken_only_where_the_page_offers_it() {
     for part in [
         "demande à écrire un fichier.",
         "Chemin : notes.md",
-        "Contenu : un\n    deux",
-        "« Toujours » enregistre : write",
+        "Contenu :\nun\ndeux",
+        "« Toujours » autorisera sans redemander cet outil sur le seul fichier /",
+        "pour le persona Budget seulement, dans le dossier /",
     ] {
         assert!(asked.text().contains(part), "{part}: {}", asked.text());
     }
@@ -476,4 +485,278 @@ async fn a_stored_secret_is_hidden_on_the_card() {
     let asked = card(&bot).await;
     assert!(!asked.text().contains(SECRET), "{}", asked.text());
     assert!(asked.text().contains("API_KEY"), "{}", asked.text());
+}
+
+/// A command that writes one more line in `path` each time it runs.
+fn count(path: &std::path::Path) -> String {
+    bash(&format!("echo x >> {}", path.display()))
+}
+
+fn runs(path: &std::path::Path) -> usize {
+    std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+/// The texts of `card`'s `pre` blocks.
+fn blocks(card: &Card) -> Vec<String> {
+    let units: Vec<u16> = card.text().encode_utf16().collect();
+    let number = |value: &Value| value.as_u64().unwrap() as usize;
+    card.body["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entity| entity["type"] == "pre")
+        .map(|entity| {
+            let from = number(&entity["offset"]);
+            String::from_utf16(&units[from..from + number(&entity["length"])]).unwrap()
+        })
+        .collect()
+}
+
+/// The channel that takes over once the settings hold `file`.
+fn saved(
+    host: &Host,
+    bot: &FakeBot,
+    former: &assistant::telegram::TelegramChannel,
+    file: &Value,
+) -> assistant::telegram::TelegramChannel {
+    host.telegram_file(file);
+    let mut next = host.channel(bot);
+    next.succeed(former);
+    next
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pressed_twice_or_both_ways_at_once_a_call_runs_once() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let ran = marker(&host, "count");
+    say(&bot, &channel, budget(10, &count(&ran))).await;
+    let asked = card(&bot).await;
+    bot.queue(vec![asked.press(11, "o"), asked.press(12, "o")]);
+    channel.poll_once().await.unwrap();
+    say(&bot, &channel, asked.press(13, "o")).await;
+    assert_eq!(runs(&ran), 1);
+    say(&bot, &channel, budget(14, "/new")).await;
+    say(&bot, &channel, budget(15, &count(&ran))).await;
+    let asked = card(&bot).await;
+    bot.queue(vec![asked.press(16, "o"), asked.press(17, "r")]);
+    channel.poll_once().await.unwrap();
+    assert!(runs(&ran) <= 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_does_not_outlive_its_place_in_the_settings() {
+    let mut moved = forum_file();
+    moved["forum"]["topics"]["3"] = json!("shopper");
+    let mut removed = forum_file();
+    removed["forum"]["topics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("3");
+    let mut forumless = forum_file();
+    forumless.as_object_mut().unwrap().remove("forum");
+    let mut another_owner = forum_file();
+    another_owner["owner_user_id"] = json!(999);
+    another_owner["chat_id"] = json!(999);
+    for file in [moved, removed, forumless, another_owner] {
+        let (bot, host) = with_shell().await;
+        let channel = host.channel(&bot);
+        let ran = marker(&host, "count");
+        say(&bot, &channel, budget(10, &count(&ran))).await;
+        let asked = card(&bot).await;
+        let next = saved(&host, &bot, &channel, &file);
+        // Whoever owns the bot now presses.
+        let owner = file["owner_user_id"].as_i64().unwrap();
+        say(&bot, &next, press(11, owner, &asked, &asked.data("o"))).await;
+        assert_eq!(runs(&ran), 0, "{file}");
+        for toast in toasts(&bot).await {
+            assert!(toast.starts_with("Cette demande n’attend plus"), "{toast}");
+        }
+        // Set back as before, the card stays gone.
+        let back = saved(&host, &bot, &next, &forum_file());
+        say(&bot, &back, asked.press(12, "o")).await;
+        assert_eq!(runs(&ran), 0, "{file}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_does_not_outlive_its_bot() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let ran = marker(&host, "count");
+    say(&bot, &channel, budget(10, &count(&ran))).await;
+    let asked = card(&bot).await;
+    let mut next = host
+        .personas
+        .telegram_at(Some("999:other".into()), &bot.server.uri(), Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    next.succeed(&channel);
+    // A bot's first poll skips what waited before it.
+    say(&bot, &next, budget(11, "/new")).await;
+    say(&bot, &next, asked.press(12, "o")).await;
+    assert_eq!(runs(&ran), 0);
+    assert!(toasts(&bot).await[0].starts_with("Cette demande n’attend plus"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_before_the_card_has_its_number_is_asked_again() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let ran = marker(&host, "count");
+    bot.slow_cards
+        .store(1500, std::sync::atomic::Ordering::SeqCst);
+    let mut jobs = tokio::task::JoinSet::new();
+    bot.queue(vec![budget(10, &count(&ran))]);
+    channel.poll_detached(&mut jobs).await.unwrap();
+    while cards(&bot).await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let asked = card(&bot).await;
+    let mut early = asked.press(11, "o");
+    early["callback_query"]["message"]["message_id"] = json!(999);
+    bot.queue(vec![early]);
+    channel.poll_detached(&mut jobs).await.unwrap();
+    while jobs.join_next().await.is_some() {}
+    assert_eq!(runs(&ran), 0);
+    let said = toasts(&bot).await;
+    assert!(said[0].contains("réessayez"), "{said:?}");
+    say(&bot, &channel, asked.press(12, "o")).await;
+    assert_eq!(runs(&ran), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_is_shown_to_the_letter_with_its_folder() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let command = "cat <<'FIN'\n  deux  espaces\n\tune tabulation\nFIN";
+    model_runs(&host, "Plusieurs lignes", command, 1).await;
+    say(&bot, &channel, budget(10, "Plusieurs lignes")).await;
+    let asked = card(&bot).await;
+    assert_eq!(blocks(&asked), [command]);
+    let found = host.personas.roster().persona("budget").cloned().unwrap();
+    let folder = host.personas.workspace(&found);
+    assert_eq!(
+        asked.text(),
+        format!(
+            "Le persona Budget demande à exécuter une commande.\nCommande :\n{command}\n\
+             Dossier : {}\nAucune règle ne dit si cet appel est permis : à vous de décider.",
+            folder.display()
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_arguments_of_a_tool_keep_their_types() {
+    let bot = FakeBot::start().await;
+    let server = fixture(&[support::SEARCH]).await;
+    let declared = support::declaration(&server);
+    let host = Host::with_provider(support::scripted_model().await, Some(declared)).await;
+    host.telegram_file(&forum_file());
+    host.channel(&bot).poll_once().await.unwrap();
+    let mut edit = edit_of(&host.definition_of("budget").await);
+    edit["mcp"] = json!([{"server": "searxng", "tools": [support::SEARCH]}]);
+    host.save("budget", &edit).await;
+    host.ready().await;
+    let channel = host.channel(&bot);
+    let call = format!(
+        r#"call mcp__searxng__{} {{"query": "true", "deep": true, "in": {{"n": "1", "m": [1, null]}}}}"#,
+        support::SEARCH
+    );
+    say(&bot, &channel, budget(10, &call)).await;
+    let asked = card(&bot).await;
+    let shown: Value = serde_json::from_str(&blocks(&asked)[0]).expect("typed JSON");
+    assert_eq!(
+        shown,
+        json!({"query": "true", "deep": true, "in": {"n": "1", "m": [1, null]}})
+    );
+    assert_eq!(
+        asked.buttons(),
+        ["Autoriser une fois", "Toujours", "Refuser"]
+    );
+    assert!(
+        asked.text().contains(
+            "« Toujours » autorisera sans redemander tous les appels à cet outil, pour tous \
+             les personas, dans tous les dossiers."
+        ),
+        "{}",
+        asked.text()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_call_says_the_file_it_reaches_and_that_it_leaves_the_folder() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let call = r#"call write {"path": "../dehors.md", "content": "un"}"#;
+    say(&bot, &channel, budget(10, call)).await;
+    let asked = card(&bot).await;
+    let found = host.personas.roster().persona("budget").cloned().unwrap();
+    let folder = host.personas.workspace(&found).canonicalize().unwrap();
+    let target = folder.parent().unwrap().join("dehors.md");
+    for part in [
+        format!("Fichier visé : {}", target.display()),
+        "⚠️ Hors du dossier du persona.".to_owned(),
+    ] {
+        assert!(asked.text().contains(&part), "{part}: {}", asked.text());
+    }
+    assert_eq!(asked.buttons(), ["Autoriser une fois", "Refuser"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_that_was_not_saved_is_not_said_saved() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let write = r#"call write {"path": "notes.md", "content": "un"}"#;
+    say(&bot, &channel, budget(10, write)).await;
+    let asked = card(&bot).await;
+    rusqlite::Connection::open(host.dirs.data_dir.join("withnav.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_rule BEFORE INSERT ON permission_rules \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    say(&bot, &channel, asked.press(11, "a")).await;
+    let edits = calls(&bot, "/editMessageText").await;
+    let said = edits[0]["text"].as_str().unwrap();
+    assert!(
+        said.ends_with(
+            "✅ Autorisé cette fois seulement : la règle « Toujours » n’a pas pu être enregistrée."
+        ),
+        "{said}"
+    );
+    let found = host.personas.roster().persona("budget").cloned().unwrap();
+    assert!(host.personas.workspace(&found).join("notes.md").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_answer_keeps_its_indentation() {
+    let (bot, host) = opened().await;
+    let answer = "    let x = 1;\n    let y = 2;";
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_string_contains("Du code"))
+        .respond_with(support::text(answer))
+        .with_priority(1)
+        .mount(&host.provider)
+        .await;
+    say(&bot, &host.channel(&bot), owners(10, "Du code")).await;
+    assert_eq!(bot.sent().await, [answer]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_has_no_sub_agent_that_could_ask_him_anything() {
+    let (bot, host) = with_shell().await;
+    let mut edit = edit_of(&host.definition_of("budget").await);
+    set_group(&mut edit, "agentic", false, &["task"]);
+    host.save("budget", &edit).await;
+    let channel = host.channel(&bot);
+    for (id, agent) in [(10, "build"), (11, "budget"), (12, "mousse")] {
+        let call = format!(r#"call task {{"agent": "{agent}", "prompt": "x"}}"#);
+        say(&bot, &channel, budget(id, &call)).await;
+        let requests = support::model_requests(&host.provider).await;
+        let result = tool_result(requests.last().unwrap());
+        assert!(result.contains("subagent_error"), "{agent}: {result}");
+    }
+    assert!(cards(&bot).await.is_empty());
 }

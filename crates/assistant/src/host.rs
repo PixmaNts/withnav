@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::oneshot;
+
 use serde_json::{Value, json};
 use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav_harness::bus::event::ROOT_ACTOR_ID;
@@ -194,7 +196,7 @@ async fn send_and_wait_inner(
         .map_err(not_started)?;
     submitted();
     let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
-    wait_turn(live, timeout, observe_close).await
+    wait_turn(live, timeout, observe_close, None).await
 }
 
 /// Answers the permission request `ask` of session `id` and waits for the resumed turn to end.
@@ -206,7 +208,7 @@ pub(crate) async fn answer_and_wait(
     ask: &PermissionAsk,
     decision: withnav_harness::agent::permissions::PermissionDecision,
     timeout: Duration,
-    submitted: impl FnOnce() + Send,
+    resolved: oneshot::Sender<bool>,
 ) -> Result<TurnEnd, HostError> {
     let parse = |value: &str| {
         value
@@ -242,14 +244,14 @@ pub(crate) async fn answer_and_wait(
             withnav_harness::error::ServerError::PermissionStale,
         ));
     }
-    submitted();
-    wait_turn(live, timeout, false).await
+    wait_turn(live, timeout, false, Some((&ask.request_id, resolved))).await
 }
 
 async fn wait_turn(
     mut live: tokio::sync::mpsc::Receiver<withnav_harness::bus::event::EventEnvelope>,
     timeout: Duration,
     observe_close: bool,
+    mut resolved: Option<(&str, oneshot::Sender<bool>)>,
 ) -> Result<TurnEnd, HostError> {
     let mut text = String::new();
     let mut permission = None;
@@ -285,6 +287,15 @@ async fn wait_turn(
                         call_digest: field("call_digest"),
                         turn_id: field("turn_id"),
                     });
+                }
+                // Told as soon as the answer took effect, with whether its rule was saved.
+                "permission.resolved" => {
+                    let answered = resolved
+                        .as_ref()
+                        .is_some_and(|(id, _)| event.payload["request_id"] == *id);
+                    if answered && let Some((_, resolved)) = resolved.take() {
+                        let _ = resolved.send(event.payload["always_saved"] == true);
+                    }
                 }
                 "turn.end" => {
                     let outcome = event.payload["outcome"]

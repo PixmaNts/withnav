@@ -666,12 +666,13 @@ impl PersonaHost {
                 message: Some("The owner declined this.".into()),
             }
         };
-        self.decide(persona.borrow(), session, ask, decision, timeout, || {})
+        let unheard = tokio::sync::oneshot::channel().0;
+        self.decide(persona.borrow(), session, ask, decision, timeout, unheard)
             .await
     }
 
-    /// [`Self::answer_permission`] with any decision; `submitted` runs once the session has
-    /// taken it.
+    /// [`Self::answer_permission`] with any decision; `resolved` is told once it has taken
+    /// effect, with whether an Always rule was saved.
     pub(crate) async fn decide(
         &self,
         persona: &Persona,
@@ -679,10 +680,10 @@ impl PersonaHost {
         ask: &PermissionAsk,
         decision: withnav_harness::agent::permissions::PermissionDecision,
         timeout: Duration,
-        submitted: impl FnOnce() + Send,
+        resolved: tokio::sync::oneshot::Sender<bool>,
     ) -> Result<PersonaReply, HostError> {
         let service = self.service_of(persona)?;
-        let end = answer_and_wait(&service, session, ask, decision, timeout, submitted).await?;
+        let end = answer_and_wait(&service, session, ask, decision, timeout, resolved).await?;
         Ok(PersonaReply {
             session_id: session,
             outcome: end.outcome,

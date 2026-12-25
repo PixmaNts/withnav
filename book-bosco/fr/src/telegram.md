@@ -39,9 +39,9 @@ Pour parler aux autres personas, créez un groupe Telegram avec des sujets, ajou
 
 ## Autoriser depuis Telegram
 
-Quand un persona a besoin de votre accord, le bot dit qui veut quoi, avec l’appel en entier, et des boutons « Autoriser une fois » et « Refuser ». « Toujours » n’apparaît que si la carte de la page le propose. Vous seul pouvez appuyer ; ce que vous écrivez ne répond à rien.
+Quand un persona a besoin de votre accord, le bot dit qui veut quoi, avec l’appel en entier, et des boutons « Autoriser une fois » et « Refuser ». « Toujours » n’apparaît que si la carte de la page le propose et que sa portée (quels appels, quels personas, quel dossier) tient en une phrase, écrite avant que vous appuyiez. Vous seul pouvez appuyer ; ce que vous écrivez ne répond à rien.
 
-Un appel trop long, ou qui contient des caractères cachés ou trompeurs, ne peut qu’être refusé d’ici : autorisez-le sur la page. Après un redémarrage, ou si la demande a été réglée sur la page, un appui le dit et rien n’est exécuté. Les demandes d’un sous-agent et les questions d’un persona se règlent sur la page.
+Un appel trop long, ou qui contient des caractères cachés ou trompeurs, ne peut qu’être refusé d’ici : autorisez-le sur la page. Après un redémarrage, ou si la demande a été réglée sur la page, un appui le dit et rien n’est exécuté. Les questions d’un persona se règlent sur la page.
 
 ## Envoyer des images
 

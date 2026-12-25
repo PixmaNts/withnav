@@ -5,12 +5,14 @@
 //! The cards are kept in memory: after a restart, a press finds none and nothing runs.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use assistant_core::display;
+use assistant_core::{confinement, display};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use withnav_harness::agent::permissions::PermissionDecision;
+use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::session::SessionId;
 
 use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target};
@@ -26,6 +28,7 @@ pub(super) const STILL_WAITING: &str = "Pas reçu : la conversation attend votre
     page de Bosco, puis réécrivez. Un message écrit ne répond à rien.";
 const GONE: &str = "Cette demande n’attend plus (déjà réglée, remplacée, ou Bosco a redémarré) : \
     rien n’est exécuté.";
+const NOT_YET: &str = "La demande n’est pas encore prête : réessayez.";
 const NOT_HERE: &str = "Ce bouton ne répond pas à cette demande : rien n’est exécuté.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,9 +54,9 @@ pub(super) struct Card {
     /// The request's id, which the buttons carry.
     pub id: String,
     pub text: String,
-    /// The part that comes from the call, in UTF-16 units: drawn as a quotation, so no line of
-    /// it passes for a sentence of Bosco.
-    quoted: (usize, usize),
+    /// The parts that come from the call, in UTF-16 units: drawn as `pre` blocks, which keep
+    /// every space and which no line of Bosco's can be taken for.
+    blocks: Vec<(usize, usize)>,
     /// The whole call is in `text`: it may be allowed from here.
     approving: bool,
     always: bool,
@@ -62,6 +65,10 @@ pub(super) struct Card {
 /// One card whose buttons wait.
 pub(super) struct Open {
     key: String,
+    /// Whose request it is, and the owner and bot it was put to.
+    persona: Persona,
+    owner: i64,
+    bot: String,
     target: Target,
     message: Option<i64>,
     approving: bool,
@@ -72,6 +79,34 @@ pub(super) struct Open {
 pub(super) type Cards = Arc<Mutex<HashMap<String, Open>>>;
 
 impl Inner {
+    /// The bot the token is for: the digits before `:`, never the secret.
+    fn bot(&self) -> String {
+        self.token.split(':').next().unwrap_or_default().to_owned()
+    }
+
+    /// Whether the settings still give the card's place to the persona that asked, with the
+    /// same owner and bot.
+    fn still_placed(&self, open: &Open) -> bool {
+        let forum = self.config.forum.as_ref().map(|forum| forum.chat_id);
+        let chat = Some(open.target.chat_id);
+        let persona = match open.target.topic {
+            Some(topic) if chat == forum => self.topics.get(&topic),
+            None if open.key == super::PRIVATE && chat == self.config.private_chat => {
+                Some(&Persona::Coordinator)
+            }
+            None if open.key == super::GENERAL && chat == forum => Some(&Persona::Coordinator),
+            _ => None,
+        };
+        persona == Some(&open.persona)
+            && open.owner == self.config.owner_user_id
+            && open.bot == self.bot()
+    }
+
+    pub(super) fn drop_moved_cards(&self) {
+        let mut cards = self.cards.lock().unwrap_or_else(|e| e.into_inner());
+        cards.retain(|_, open| self.still_placed(open));
+    }
+
     /// Puts `card` in `place` and yields what he presses there: the owner only, once. The
     /// receiver closes without a press when a later card of the place replaces this one. It
     /// takes the place of the card waiting there.
@@ -96,10 +131,12 @@ impl Inner {
             "reply_markup": {"inline_keyboard": [row]},
             "link_preview_options": {"is_disabled": true},
         });
-        if card.quoted.1 > 0 {
-            body["entities"] = json!([
-                {"type": "blockquote", "offset": card.quoted.0, "length": card.quoted.1}
-            ]);
+        if !card.blocks.is_empty() {
+            body["entities"] = card
+                .blocks
+                .iter()
+                .map(|(offset, length)| json!({"type": "pre", "offset": offset, "length": length}))
+                .collect();
         }
         if let Some(topic) = place.target.topic {
             body["message_thread_id"] = json!(topic);
@@ -110,6 +147,9 @@ impl Inner {
                 card.id.clone(),
                 Open {
                     key: place.key.clone(),
+                    persona: place.persona.clone(),
+                    owner: self.config.owner_user_id,
+                    bot: self.bot(),
                     target: place.target,
                     message: None,
                     approving: card.approving,
@@ -142,26 +182,30 @@ impl Inner {
         let (id, choice) = data.rsplit_once(':').unwrap_or((data, ""));
         let taken = {
             let mut cards = self.cards.lock().unwrap_or_else(|e| e.into_inner());
+            // Settings saved since may have given the place away, under a card put meanwhile.
+            cards.retain(|_, open| self.still_placed(open));
             let fits = cards.get(id).map(|open| {
                 let topic = (message["is_topic_message"] == true)
                     .then(|| message["message_thread_id"].as_i64())
                     .flatten();
                 let here = message.pointer("/chat/id").and_then(Value::as_i64)
                     == Some(open.target.chat_id)
-                    && topic == open.target.topic
-                    && open
-                        .message
-                        .is_none_or(|id| message["message_id"].as_i64() == Some(id));
+                    && topic == open.target.topic;
+                // Until the send returns, nothing says which message the card is.
+                let Some(sent) = open.message else {
+                    return Err(if here { NOT_YET } else { NOT_HERE });
+                };
+                let here = here && message["message_id"].as_i64() == Some(sent);
                 match choice {
-                    "o" if here && open.approving => Some(Choice::Once),
-                    "a" if here && open.approving && open.always => Some(Choice::Always),
-                    "r" if here => Some(Choice::Refuse),
-                    _ => None,
+                    "o" if here && open.approving => Ok(Choice::Once),
+                    "a" if here && open.approving && open.always => Ok(Choice::Always),
+                    "r" if here => Ok(Choice::Refuse),
+                    _ => Err(NOT_HERE),
                 }
             });
             match fits {
-                Some(Some(choice)) => Ok(cards.remove(id).map(|open| (open, choice))),
-                Some(None) => Err(NOT_HERE),
+                Some(Ok(choice)) => Ok(cards.remove(id).map(|open| (open, choice))),
+                Some(Err(why)) => Err(why),
                 None => Ok(None),
             }
         };
@@ -276,25 +320,28 @@ impl Inner {
             inner: Arc::clone(self),
             key: place.key.clone(),
         });
-        let (decision, said) = match press.choice {
-            Choice::Once => (PermissionDecision::AllowOnce, "✅ Autorisé une fois."),
-            Choice::Always => (PermissionDecision::AllowAlways, "✅ Toujours autorisé."),
-            Choice::Refuse => (
-                PermissionDecision::Reject {
-                    message: Some("The owner declined this.".into()),
-                },
-                "❌ Refusé.",
-            ),
+        let decision = match press.choice {
+            Choice::Once => PermissionDecision::AllowOnce,
+            Choice::Always => PermissionDecision::AllowAlways,
+            Choice::Refuse => PermissionDecision::Reject {
+                message: Some("The owner declined this.".into()),
+            },
         };
-        let (taken, took) = oneshot::channel();
-        let turn = host.decide(persona, session, ask, decision, TURN, || {
-            let _ = taken.send(());
-        });
+        let (resolved, took) = oneshot::channel();
+        let turn = host.decide(persona, session, ask, decision, TURN, resolved);
         let settle = async {
-            if took.await.is_ok() {
-                self.answer_callback(&press.query, None).await;
-                self.settle(&press.message, said).await;
-            }
+            let Ok(saved) = took.await else { return };
+            let said = match press.choice {
+                Choice::Once => "✅ Autorisé une fois.",
+                Choice::Always if saved => "✅ Toujours autorisé.",
+                Choice::Always => {
+                    "✅ Autorisé cette fois seulement : la règle « Toujours » n’a pas pu être \
+                     enregistrée."
+                }
+                Choice::Refuse => "❌ Refusé.",
+            };
+            self.answer_callback(&press.query, None).await;
+            self.settle(&press.message, said).await;
         };
         let (reply, ()) = tokio::join!(turn, settle);
         if matches!(reply, Err(HostError::NotStarted(_))) {
@@ -369,137 +416,252 @@ fn misleads(c: char) -> bool {
         && (display::invisible(c) || display::visible(&c.to_string()) != c.to_string())
 }
 
-/// `text` with every character that [`misleads`] written out.
-fn shown(text: &str, command: bool) -> String {
-    text.chars()
-        .map(|c| {
-            if misleads(c) || command && c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t') {
-                format!("⟨U+{:04X}⟩", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+/// A space a reader takes for the plain one, which a shell and a file system do not.
+fn odd_space(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t')
 }
 
-/// Every argument of the call, one field a line; a value's own lines are set in, so none passes
-/// for another field.
-fn fields(arguments: &Value) -> String {
-    let field = |name: &str, value: &Value| {
-        let label = match name {
-            "command" => "Commande",
-            "path" => "Chemin",
-            "url" => "Adresse",
-            "content" => "Contenu",
-            "old_string" => "Texte remplacé",
-            "new_string" => "Nouveau texte",
-            other => other,
-        };
-        let label = label.replace('\n', "\n    ");
-        let value = value
-            .as_str()
-            .map_or_else(|| value.to_string(), str::to_owned);
-        format!("{label} : {}", value.replace('\n', "\n    "))
-    };
-    match arguments.as_object() {
-        Some(object) if object.is_empty() => "(aucun argument)".to_owned(),
-        Some(object) => object
-            .iter()
-            .map(|(name, value)| field(name, value))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        None => arguments.to_string(),
+/// The card's words as they are written: Bosco's lines, and the call's own text in blocks that
+/// keep every space and line.
+#[derive(Default)]
+struct Written {
+    text: String,
+    /// The blocks, in UTF-16 units.
+    blocks: Vec<(usize, usize)>,
+    misleading: bool,
+}
+
+impl Written {
+    /// `text` with every misleading character written out, odd spaces too when `strict`.
+    fn push(&mut self, text: &str, strict: bool) {
+        for c in text.chars() {
+            if misleads(c) || strict && odd_space(c) {
+                self.misleading = true;
+                self.text.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+            } else {
+                self.text.push(c);
+            }
+        }
+    }
+
+    fn line(&mut self, text: &str, strict: bool) {
+        self.text.push('\n');
+        self.push(text, strict);
+    }
+
+    /// A line naming a path: one that runs over lines could pass for Bosco's next one.
+    fn path(&mut self, label: &str, path: &str) {
+        self.misleading |= path.contains(['\n', '\t']);
+        self.line(
+            &format!("{label} : {}", path.replace('\n', "⟨U+000A⟩")),
+            true,
+        );
+    }
+
+    fn block(&mut self, label: &str, text: &str, strict: bool) {
+        self.line(&format!("{label} :"), false);
+        self.text.push('\n');
+        let from = units(&self.text);
+        self.push(text, strict);
+        self.blocks.push((from, units(&self.text) - from));
     }
 }
 
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The harness's reason as the page's card says it (`permissionReasonFr` in `chat-words.ts`).
+fn reason_words(reason: &str) -> String {
+    if reason == "no permission rule covers this call" {
+        return "Aucune règle ne dit si cet appel est permis : à vous de décider.".to_owned();
+    }
+    let again = reason
+        .strip_suffix(" times in a row with the same arguments")
+        .and_then(|rest| rest.split_once(" was called "));
+    match again {
+        Some((tool, times)) => format!(
+            "« {tool} » est appelé pour la {times}e fois de suite avec les mêmes paramètres : la \
+             réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » \
+             l’arrête, avec ceux prévus juste après lui."
+        ),
+        None => reason.to_owned(),
+    }
+}
+
+/// What « Toujours » would allow, in one short sentence, from the harness's label: `None` when
+/// that does not say it whole, and then it is not offered here.
+fn reach(label: &str, tool: &str, persona: &str, folder: &str) -> Option<String> {
+    let (scope, rule) = label.strip_prefix("Always (")?.split_once("): ")?;
+    let resource = rule.strip_prefix(tool)?.strip_prefix(' ')?;
+    let calls = match resource {
+        "*" => "tous les appels à cet outil".to_owned(),
+        // One file, by its whole path: a pattern or a second rule would say more than it reads.
+        file if matches!(tool, "write" | "edit") && !file.contains(['*', '?', ';', '\n']) => {
+            format!("cet outil sur le seul fichier {file}")
+        }
+        _ => return None,
+    };
+    let whom = match scope {
+        "global" => "pour tous les personas, dans tous les dossiers".to_owned(),
+        "project" => format!("pour tous les personas qui travaillent dans le dossier {folder}"),
+        "agent" => format!("pour le persona {persona}, dans tous les dossiers"),
+        "this agent in this workspace" => {
+            format!("pour le persona {persona} seulement, dans le dossier {folder}")
+        }
+        _ => return None,
+    };
+    let said = format!("« Toujours » autorisera sans redemander {calls}, {whom}.");
+    (units(&said) <= 400).then_some(said)
+}
+
+/// The file or folder a file call reaches, links followed, as the harness binds it.
+fn reached(path: &str, folder: &Path) -> Option<PathBuf> {
+    let cx = FloorContext {
+        workspace: folder.to_path_buf(),
+        home: std::env::var_os("HOME").map(PathBuf::from),
+        ..FloorContext::default()
+    };
+    floor::resolve_path(path, &cx)
+}
+
 /// The card of `ask`, stored secrets hidden. It approves only a call it holds whole and shows as
-/// it is, and offers Always where the page's card does.
+/// it is, and offers Always only when it can say all that Always would allow.
 fn permission_card(
     host: &PersonaHost,
     persona: &Persona,
     session: SessionId,
     ask: &PermissionAsk,
 ) -> Card {
+    let folder = host.workspace(persona);
     let secrets = host
         .service(persona)
-        .map(|service| service.secret_access(session, &host.workspace(persona)));
-    let hide = |text: &mut String| {
+        .map(|service| service.secret_access(session, &folder));
+    let hide = |text: &str| {
+        let mut text = text.to_owned();
         if let Some(secrets) = &secrets {
-            secrets.redact_in_place(text);
+            secrets.redact_in_place(&mut text);
         }
+        text
     };
-    // Shortened by the harness, the arguments are no JSON any more.
+    let name = persona_name(host, persona);
+    let mut card = Written::default();
+    card.push(
+        &format!("Le persona {name} demande à {}.", tool_words(&ask.tool)),
+        false,
+    );
+    let head = units(&card.text);
+    // Shortened by the harness, the arguments are no JSON any more, and half a stored secret
+    // would pass the redaction: nothing of such a call is written.
     let parsed = serde_json::from_str::<Value>(&ask.arguments).ok();
     let cut = parsed.is_none();
-    let mut call = match parsed {
-        Some(mut arguments) => {
-            if let Some(secrets) = &secrets {
-                secrets.redact_json(&mut arguments);
-            }
-            fields(&arguments)
+    let command = ask.tool == "bash";
+    let mut unresolved = false;
+    if let Some(mut arguments) = parsed {
+        let target = arguments["path"]
+            .as_str()
+            .filter(|_| {
+                matches!(
+                    ask.tool.as_str(),
+                    "read" | "write" | "edit" | "grep" | "glob"
+                )
+            })
+            .map(|path| (path.to_owned(), reached(path, &folder)));
+        if let Some(secrets) = &secrets {
+            secrets.redact_json(&mut arguments);
         }
-        // Half a stored secret would pass the redaction: nothing of a cut call is written.
-        None => String::new(),
-    };
-    hide(&mut call);
-    let always =
-        ask.always_label.is_some() && crate::web::conversations::always_may_answer(&ask.tool, true);
-    if always && let Some(label) = &ask.always_label {
-        let mut rules = label
-            .split_once(": ")
-            .map_or(label.as_str(), |(_, rules)| rules)
-            .to_owned();
-        hide(&mut rules);
-        call.push_str(&format!("\n« Toujours » enregistre : {rules}"));
+        // The texts of a call, each in its own block; all else as typed JSON.
+        let texts: &[(&str, &str)] = match ask.tool.as_str() {
+            "bash" => &[("command", "Commande")],
+            "write" => &[("content", "Contenu")],
+            "edit" => &[
+                ("old_string", "Texte remplacé"),
+                ("new_string", "Nouveau texte"),
+            ],
+            _ => &[],
+        };
+        if let Some(object) = arguments.as_object_mut() {
+            if matches!(ask.tool.as_str(), "write" | "edit")
+                && let Some(Value::String(path)) = object.get("path")
+            {
+                card.path("Chemin", path);
+                object.remove("path");
+            }
+            for (field, label) in texts {
+                if let Some(Value::String(text)) = object.get(*field) {
+                    card.block(label, text, command);
+                    object.remove(*field);
+                }
+            }
+        }
+        if !arguments.as_object().is_some_and(serde_json::Map::is_empty) {
+            let json = serde_json::to_string_pretty(&arguments).unwrap_or_default();
+            card.block("Arguments", &json, true);
+        }
+        match target {
+            Some((asked, Some(target))) => {
+                let root = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+                if target != root.join(&asked) {
+                    card.path("Fichier visé", &hide(&target.to_string_lossy()));
+                }
+                if !confinement::confined(&target, &root) {
+                    card.text.push_str("\n⚠️ Hors du dossier du persona.");
+                }
+            }
+            Some((_, None)) => unresolved = true,
+            None => {}
+        }
+        if command {
+            card.path("Dossier", &folder.to_string_lossy());
+        }
     }
-    if ask.reason != "no permission rule covers this call" && !ask.reason.is_empty() {
-        let mut reason = ask.reason.clone();
-        hide(&mut reason);
-        call.push_str(&format!("\nMotif : {reason}"));
+    if !ask.reason.is_empty() {
+        card.line(&hide(&reason_words(&ask.reason)), false);
     }
-    // A shell reads any other space as part of a word.
-    let misleading = call.chars().any(misleads)
-        || ask.tool == "bash"
-            && call
-                .chars()
-                .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t'));
-    let call = shown(&call, ask.tool == "bash");
-    let head = format!(
-        "Le persona {} demande à {}.\n",
-        shown(&persona_name(host, persona), false),
-        shown(&tool_words(&ask.tool), false),
-    );
-    let units = |text: &str| text.encode_utf16().count();
-    let fits = units(&head) + units(&call) <= CHUNK;
+    let mut always = false;
+    if crate::web::conversations::always_may_answer(&ask.tool, true)
+        && let Some(label) = &ask.always_label
+        && let Some(said) = reach(&hide(label), &ask.tool, &name, &folder.to_string_lossy())
+    {
+        card.line(&said, true);
+        always = true;
+    }
+    let fits = units(&card.text) <= CHUNK;
     let why = if cut || !fits {
         Some("L’appel ne tient pas en entier dans un message")
-    } else if misleading {
+    } else if unresolved {
+        Some("Le fichier que vise cet appel ne peut pas être établi")
+    } else if card.misleading {
         Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
     } else {
         None
     };
-    let mut kept = 0;
-    let mut used = units(&head);
-    // The room of the line that sends him to the page.
-    let room = if why.is_some() { CHUNK - 200 } else { CHUNK };
-    for (index, c) in call.char_indices() {
-        used += c.len_utf16();
-        if used > room {
-            break;
-        }
-        kept = index + c.len_utf8();
-    }
-    let call = &call[..kept];
-    let mut text = format!("{head}{call}");
+    let mut text = card.text;
     if let Some(why) = why {
+        // Room for the line that sends him to the page.
+        let mut used = 0;
+        text = text
+            .chars()
+            .take_while(|c| {
+                used += c.len_utf16();
+                used <= (CHUNK - 200).max(head)
+            })
+            .collect();
         text.push_str(&format!(
             "\n\n{why} : pour l’autoriser, ouvrez la page de Bosco. D’ici, vous pouvez seulement \
              refuser."
         ));
     }
+    let kept = units(&text);
     Card {
         id: ask.request_id.clone(),
-        quoted: (units(&head), units(call)),
+        blocks: card
+            .blocks
+            .into_iter()
+            .filter(|(from, _)| *from < kept)
+            .map(|(from, length)| (from, length.min(kept - from)))
+            .filter(|(_, length)| *length > 0)
+            .collect(),
         approving: why.is_none(),
         always,
         text,

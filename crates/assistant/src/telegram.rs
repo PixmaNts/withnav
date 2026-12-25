@@ -1082,12 +1082,14 @@ impl TelegramChannel {
     }
 
     /// Takes over what `former`, which reads no more, shares with this channel.
-    fn succeed(&mut self, former: &TelegramChannel) {
+    #[doc(hidden)]
+    pub fn succeed(&mut self, former: &TelegramChannel) {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.io = Arc::clone(&former.inner.io);
             inner.busy = Arc::clone(&former.inner.busy);
             inner.albums = Arc::clone(&former.inner.albums);
             inner.cards = Arc::clone(&former.inner.cards);
+            inner.drop_moved_cards();
             inner.ours = Arc::clone(&former.inner.ours);
         }
     }
@@ -1553,7 +1555,7 @@ impl Inner {
         };
         // A turn that only asks says it in the card alone.
         if request.is_none() || !answer.trim().is_empty() {
-            self.send(&place.target, answer.trim()).await?;
+            self.send(&place.target, &answer).await?;
         }
         Ok(request)
     }

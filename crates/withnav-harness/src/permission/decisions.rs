@@ -652,7 +652,7 @@ fn cut(text: &mut String, limit: usize) -> bool {
 
 /// Secrets are redacted before anything is cut, so a cut never leaves part
 /// of a token behind.
-fn redact_text(text: &str) -> String {
+pub fn redact_text(text: &str) -> String {
     let mut value = Value::String(text.to_owned());
     if !crate::flows::redaction::contains_secret(&value) {
         return text.to_owned();

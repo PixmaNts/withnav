@@ -32,8 +32,8 @@ Call `persona_draft` with only what the owner asked to change. Everything else (
 - A new persona: `{"persona": "bibliothecaire", "create": true, "description": "...", "role": "...", "model": "...", "add_tools": ["read", "grep", "glob"], "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}`.
   An id is lowercase letters, digits, `-` and `_`. Some names are taken by WithNav itself: `librarian`, `explore`, `review`, `oracle`, `explorer`, `vigie`, `lux`, `mousse`, `build`, `plan`, `assistant`. For a librarian, use `bibliothecaire`.
 - Web pages: `fetch` reads one address at a time (`add_tools: ["fetch"]`); web search is an MCP server's tool.
-- A shell: `bash` runs any command, Python included, with the owner's account; it is not a sandbox. Grant it only when the owner asks for it by name. A persona holding `bash` gets the `python` skill, which it can load only if it also holds `skill` (grant both: `add_tools: ["bash", "skill"]`).
-- `fetch` and `bash` run only in the owner's conversations, through the same permission flow as the other tools.
+- A shell: `bash` runs any command, Python included, with the owner's account; it is not a sandbox. Grant it only when the owner asks for it by name. A persona holding `bash` gets the `python` and `remote-machine` (ssh) skills, which it can load only if it also holds `skill` (grant both: `add_tools: ["bash", "skill"]`).
+- `fetch` and `bash` work in the owner's conversations and also on the persona's own in a delegated turn or a task, through the same permission flow as the other tools. With nobody there, a call that would be asked is refused with its reason. This needs the « Décision » role set (Administration > Rôles) or a written rule.
 - The workflow tools and the introspection tools stay the Coordinator's.
 
 A refused draft names the field and why: fix it and draft again.

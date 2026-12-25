@@ -1,6 +1,6 @@
 # Limites connues
 
-Ce qui peut surprendre dans la version 0.15.0, et quoi faire à la place.
+Ce qui peut surprendre dans la version 0.16.0, et quoi faire à la place.
 
 ## Workflows
 
@@ -44,13 +44,19 @@ Ce qui peut surprendre dans la version 0.15.0, et quoi faire à la place.
 **L’heure d’une réponse redemandée ne se change pas.**\
 → Retirez-la, puis gardez de nouveau la réponse depuis sa conversation.
 
+**Une commande ou une lecture web lancée sans vous est jugée par un modèle.** Il peut se tromper, et `bash` n’est pas un bac à sable. Sans modèle pour « Décision », seul ce qu’une règle autorise est lancé.\
+→ Pour une limite certaine, écrivez une règle de refus, ou ne donnez pas le droit.
+
+**Bosco n’enferme pas un agent extérieur.** nav, Claude Code ou Codex gardent leurs propres règles et leur propre modèle.\
+→ Lisez [ce qu’il faut savoir](outside-agents.md#ce-quil-faut-savoir) avant d’en déclarer un.
+
 ## Rappels et Telegram
 
 **Un rappel ne s’affiche que dans la page.**\
 → Pour être prévenu sur votre téléphone, demandez au Coordinateur un workflow à la même heure. Il confie une tâche automatique à un persona, qui vous envoie son résultat sur Telegram. Les alertes Telegram et les [tâches automatiques](tasks.md#laisser-un-persona-prendre-ses-tâches) de ce persona doivent être activées.
 
-**Le bot ignore les photos, les fichiers et les messages vocaux, sans le dire.**\
-→ Envoyez du texte, ou passez par la page.
+**Sur Telegram, le bot ne lit que le texte et les images : ni voix, ni vidéo, ni autre fichier.**\
+→ Passez par la page.
 
 **Une partie des messages est en anglais** : [leur sens est ici](telegram.md#les-messages-en-anglais). Les commandes du terminal sont en anglais aussi, comme le bouton `Always`.
 

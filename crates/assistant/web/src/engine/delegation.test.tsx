@@ -178,3 +178,38 @@ describe("a delegated task in Travail", () => {
     expect(document.querySelector('[data-section="delegation-note"]')).toBeNull()
   })
 })
+
+describe("a task entrusted to an outside agent", () => {
+  const AGENT_TASK = {
+    ...DONE_TASK, id: "t-shelf", title: "Ranger l'étagère", category: "agent", state: "failure", assignee: { kind: "persona", id: "coordinator" }, provenance: "external",
+    agent: { id: "helper", name: "Helper", mode_wanted: "bypass", mode: "bypassPermissions", version: "1.2" },
+    result: { error: "Résultat inconnu : lien perdu", answer: "<b>à moitié</b>", tools: [{ title: "read a.txt", kind: "read", status: "completed" }, { kind: "execute", status: "failed" }, { title: "x", status: "constructor" }], notes: ["Le travail peut continuer."] },
+  }
+
+  it("shows on the board to whom it was given, and on its page the answer as text, the tools and no relaunch", async () => {
+    host({ board: [AGENT_TASK] })
+    await open("taches")
+    await screen.findByRole("link", { name: /Ranger l'étagère/ })
+    expect(document.querySelector('[data-section="task-agent-name"]')?.textContent).toBe("Confiée à l’agent Helper")
+    await go("taches/t-shelf")
+    const section = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="task-agent"]'); expect(el).toBeTruthy(); return el! })
+    expect(section.textContent).toContain("Mode : bypassPermissions · version 1.2")
+    expect(within(section).getByText("<b>à moitié</b>")).toBeTruthy()
+    expect(within(section).getByRole("list", { name: "Outils utilisés" }).textContent).toBe("read a.txt · terminécommande · échouéx · constructor")
+    expect(within(section).getByText("Résultat inconnu : lien perdu")).toBeTruthy()
+    expect(within(section).getByText("Le travail peut continuer.")).toBeTruthy()
+    expect(section.textContent).toContain("Bosco ne relance jamais")
+    expect(document.querySelector('[data-action="task-relaunch"]')).toBeNull()
+    expect(document.querySelector('[data-action="task-reopen"]')).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
+  it("says the agent works, not the Coordinator, while it runs", async () => {
+    host({ board: [{ ...AGENT_TASK, state: "running", result: undefined }] })
+    await open("taches")
+    expect((await screen.findByRole("article")).textContent).toContain("Un agent extérieur y travaille")
+    await go("taches/t-shelf")
+    await waitFor(() => expect(document.querySelector('[data-section="task-turn-running"]')?.textContent).toBe("L’agent Helper travaille en arrière-plan. Le résultat apparaîtra ici."))
+    expect(document.body.textContent).not.toContain("Une conversation d’un persona la tient")
+  })
+})

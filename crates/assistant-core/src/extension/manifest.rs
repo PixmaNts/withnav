@@ -87,6 +87,8 @@ pub struct View {
     pub title: Option<String>,
     /// Without one, the view opens only from another.
     pub place: Option<Place>,
+    /// The extension's own page for this view, in the bar only; its display stays the fallback.
+    pub html: Option<String>,
     /// Read again when what is shown is older than this, in seconds; at every opening without it.
     pub every: Option<i64>,
     pub input: Vec<Input>,
@@ -483,7 +485,7 @@ impl Faults {
             &at,
             table,
             &[],
-            &["place", "title", "every", "input", "labels"],
+            &["place", "title", "every", "input", "labels", "html"],
         );
         let place = match table.get("place").map(|place| place.as_str()) {
             None => None,
@@ -520,7 +522,23 @@ impl Faults {
                 ));
             }
         }
+        let html = table.get("html").and_then(|html| {
+            if place != Some(Place::Bar) {
+                self.say(format!(
+                    "{at}: html is for a view with place = \"bar\": a page of its own is never on Aujourd'hui nor in the chat"
+                ));
+            }
+            let read = html.as_str().filter(|name| *name == super::PAGE);
+            if read.is_none() {
+                self.say(format!(
+                    "{at}: html is the name of a file of the extension: \"{}\"",
+                    super::PAGE
+                ));
+            }
+            read.map(str::to_owned)
+        });
         View {
+            html,
             name: name.to_owned(),
             title: self.words(&at, table, "title", 60),
             place,

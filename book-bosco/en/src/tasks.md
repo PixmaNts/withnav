@@ -19,9 +19,11 @@ You can also ask the Coordinator to create it.
 1. Open the task.
 2. Click **« Lancer »** (launch), then confirm.
 
-The persona works alone, in its own conversation. Its answer appears on the task. During this time, it cannot ask you a question, read the web or run a command. If it needs your agreement, the task becomes **« Bloquée »** (blocked).
+The persona works alone, in its own conversation. Its answer appears on the task. During this time, it cannot ask you a question. It reads the web or runs a command only if you gave it these rights ([what is judged](personas.md)). If it cannot go on without you, the task becomes **« Bloquée »** (blocked).
 
 **« Arrêter »** (stop) interrupts the work, without undoing what is done. **« Relancer »** (launch again) retries a failed task.
+
+A task given to an [outside agent](outside-agents.md#give-work-and-follow-it) is followed here, but is never relaunched.
 
 ## Let a persona take its tasks
 

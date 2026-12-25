@@ -6,6 +6,65 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-25
+
+### After updating
+
+- Bosco: a persona that already holds « Shell » or `fetch` can now use them with nobody there: in work
+  the Coordinator hands it, in a task you start, and in an automatic task if they are on for it.
+  A task you wrote counts as your request, so what it asks for may run without a card, a deletion
+  included. To prevent it, untick the right or write a `deny` rule; turning off its automatic tasks
+  stops only those.
+  With no model set for « Décision » (Administration › Rôles), only your written rules let such a call
+  run.
+- Bosco: version 0.15.0 cannot open the database once 0.16.0 has started. Make a backup
+  first: going back needs it, and what happened since is lost. The NixOS module makes one itself.
+- Bosco: new permissions of the Coordinator are offered on Aujourd'hui. To let it entrust work to an
+  outside agent, tick the agent in its sheet, then open a new conversation.
+
+### Added
+
+- Bosco: the Coordinator can entrust a work to a declared outside agent you tick in its sheet
+  (Personas). It runs in the background as a board task, 30 minutes of work at most and one at a
+  time per agent; the task shows the agent, the answer, the tools used and the mode, and you can
+  stop it. Bosco never starts it again: after a restart the result is unknown. When the agent
+  asks a permission, you answer on the task's page or in your private Telegram chat, « Autoriser
+  une fois » or « Refuser » (Telegram may offer only « Refuser », for a call it cannot show as
+  it is); without an answer within a card's deadline it is refused, and the
+  task keeps what was allowed and refused.
+- Bosco: declare an outside agent that speaks the Agent Client Protocol (for example `nav acp`, here
+  or through `ssh`) in Administration › Agents extérieurs, try it, edit it, pause it or remove it,
+  or ask the Coordinator to prepare its sheet. On an existing home,
+  the Coordinator gets the new permission from the update offered on Aujourd'hui.
+- Bosco: a persona holding the shell or `fetch` now uses them on its own in a delegated turn and in a
+  task, judged like a command in nav. A refused call says why, so the persona tries another way; the
+  task keeps what ran and what was refused. Without a « Décision » model only your written rules let
+  them run.
+- `nav acp`: nav as an Agent Client Protocol (version 1) agent for Zed and other ACP clients, over
+  stdin and stdout, or over SSH. Conversations stay in the WithNav server, so a cut connection does
+  not stop the work.
+- Bosco: an extension may bring its own HTML page for a view of the bar, for sliders, filters and
+  layouts Bosco's displays do not have. The page only reads: it receives the view's data, the theme
+  and the language, and can ask for nothing. Bosco's display stays the fallback, and is what shows
+  on Aujourd'hui and in the chat. The approval card shows the HTML and says that the page receives
+  the view's data and what is typed in it, and could send them elsewhere.
+- Bosco: a persona with the shell learns to work on another machine through `ssh`: look before changing,
+  never run a command again blindly after a cut, leave keys to you. The NixOS module provides `ssh`,
+  and the guide says how to open a machine to it.
+- Bosco, Telegram: a photo or an image sent as a file, with its caption, reaches the persona as on the
+  page; an album is one message. Voice, video, other files, stickers, locations and forwarded content
+  are answered with one line instead of being ignored.
+- Bosco, Telegram: a permission a persona needs is answered by buttons (allow once, refuse, always
+  where the page offers it), with the call shown whole; the turn then resumes there.
+
+### Changed
+
+- nav and Bosco: the permission judgement is less cautious with what you asked for. A command that does
+  what your request names runs even if its effect is final, such as deleting the photos you said to
+  delete. A vague request (« tidy my downloads », « back up my notes ») can now let more through, a
+  deletion or a copy to another machine included: write a `deny` rule for what must never run. A copy of
+  the built-in flow keeps the old question.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added

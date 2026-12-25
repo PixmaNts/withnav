@@ -48,6 +48,7 @@ function host(opts: { personas?: Listed[]; changes?: unknown[]; override?: (c: C
     if (r) return json(r.status, r.body)
     if (c.path === "/api/v1/session") return json(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
     if (c.path === "/api/v1/tasks" || c.path === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
+    if (c.path === "/api/v1/agent-asks") return json(200, { asks: [], decided: [] })
     if (c.path === "/api/v1/personas") return json(200, { personas: state.personas })
     if (c.path === "/api/v1/persona-changes") return json(200, { changes: state.changes })
     const m = c.path.match(/^\/api\/v1\/personas\/([\w-]+)\/(\w+)$/)

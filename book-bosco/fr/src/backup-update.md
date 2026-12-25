@@ -85,7 +85,7 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
    ```sh
    mkdir ~/bosco-restore
-   tar -xzf ~/bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
+   tar -xzf ~/bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
    ~/bosco-restore/bosco restore CHEMIN --home ~/bosco-home
    ```
 
@@ -104,7 +104,8 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
 1. Ouvrez « Administration », puis « Mises à jour ».
 2. Lisez les nouveautés.
-3. Cliquez sur le bouton « Installer » suivi du numéro de version.
+3. Faites une [sauvegarde](#sauvegarder) : une ancienne version ne peut pas ouvrir une base qu’une nouvelle a mise à jour.
+4. Cliquez sur le bouton « Installer » suivi du numéro de version.
 
 Bosco vérifie la signature, redémarre et recharge la page. Si la nouvelle version ne répond pas, il remet l’ancienne.
 
@@ -113,6 +114,8 @@ Si la machine a perdu le courant pendant l’installation et que Bosco ne démar
 ```sh
 ln -sfn ANCIENNE_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
+
+Si l’ancienne version refuse la base, parce que la nouvelle l’a déjà mise à jour, [restaurez](#restaurer-sur-la-même-machine) une sauvegarde faite avant l’installation. Ce qui s’est passé depuis est perdu.
 
 La page cherche une nouvelle version une fois par jour et n’installe jamais rien sans vous. Les mises à jour ne sont proposées que si Bosco tourne comme [service](install.md#4-préparer-le-service).
 

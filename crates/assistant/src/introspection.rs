@@ -144,7 +144,7 @@ fn grants(host: &HostCore, persona: &Persona) -> Value {
             tools.push(json!(grant.tool));
         }
     }
-    json!({"native": definition.tools, "mcp": mcp})
+    json!({"native": definition.tools, "mcp": mcp, "agents": definition.agents})
 }
 
 fn personas(host: &Arc<HostCore>) -> Value {
@@ -362,6 +362,7 @@ fn draft_schema() -> Value {
                 "model": {"type": ["string", "null"], "description": "a model name from models_list, or null for the default"},
                 "access": {"type": "string", "enum": ["full", "read-only"]},
                 "only_model": {"type": "boolean", "description": "true: only this persona's model may read what it reads (« N'utiliser que ce modèle »); give it only when the owner asks"},
+                "agents": {"type": "array", "items": {"type": "string"}, "description": "the ids of the declared outside agents this persona may entrust work to (the Coordinator only), replacing the current ones (personas_list shows them in grants.agents: keep those the owner did not ask to remove); give it only when the owner asks"},
                 "add_tools": names.clone(),
                 "remove_tools": names,
                 "mcp": {"type": "array", "items": {"type": "object", "properties": {
@@ -389,6 +390,7 @@ struct DraftArgs {
     model: Option<Option<String>>,
     only_model: Option<bool>,
     access: Option<String>,
+    agents: Option<Vec<String>>,
     #[serde(default)]
     add_tools: Vec<String>,
     #[serde(default)]
@@ -464,6 +466,28 @@ async fn draft(host: &Arc<HostCore>, args: Value) -> Result<Value, Refused> {
     if let Some(model) = args.model {
         changes.insert("model".into(), json!(model));
         edit.model = model;
+    }
+    if let Some(agents) = args.agents {
+        // The list is replaced whole: the owner is shown what each side of it changes.
+        let held = existing
+            .as_ref()
+            .and_then(|persona| {
+                host.live
+                    .current()
+                    .definition(persona)
+                    .map(|d| d.agents.clone())
+            })
+            .unwrap_or_default();
+        for (key, of, without) in [
+            ("add_agents", &agents, &held),
+            ("remove_agents", &held, &agents),
+        ] {
+            let changed: Vec<&String> = of.iter().filter(|id| !without.contains(id)).collect();
+            if !changed.is_empty() {
+                changes.insert(key.into(), json!(changed));
+            }
+        }
+        edit.agents = Some(agents);
     }
     if let Some(only) = args.only_model {
         changes.insert("only_model".into(), json!(only));

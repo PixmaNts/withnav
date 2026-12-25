@@ -14,8 +14,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useHashArg } from "../app"
 import { Loading, Observed } from "../ui"
-import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
+import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch, type AgentQuestion } from "./api"
 import { TimersPanel } from "./reminder-views"
+import { AgentAsksPanel } from "./agent-asks"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
 import { nameOf, usePersonaIds } from "./persona-names"
@@ -29,7 +30,7 @@ import {
   canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
-type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
+type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; at: Date; reread: () => void; onSignedOut: () => void }
 
 // The tab survives a visit to a task's detail and back, and Aujourd'hui can open the done ones.
 type Tab = "open" | "done" | "all"
@@ -68,7 +69,7 @@ export function EngineWork(props: Props) {
 
 const WHO_ALL = "all"
 
-function WorkList({ tasks, at, reread, onSignedOut }: Props) {
+function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
   const current = useSyncExternalStore(subscribeTab, () => tab, () => "open" as Tab)
   const shownView = useSyncExternalStore(subscribeTab, () => view, () => "board" as View)
   const [state, setState] = useState("all")
@@ -112,7 +113,7 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
           <AlarmIcon aria-hidden className="size-4" />Rappels et missions
         </button>
       </div>
-      {board ? <WorkBoard tasks={tasks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
+      {board ? <WorkBoard tasks={tasks} asks={asks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
       <div className="flex flex-wrap items-center gap-2">
         <Tabs value={current} onValueChange={(v) => { if (v === "open" || v === "done" || v === "all") setTab(v) }}>
           <TabsList aria-label="Tâches affichées">
@@ -177,6 +178,43 @@ function NoTasks() {
   )
 }
 
+const texts = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
+
+/** The Agent Client Protocol's words for a tool call. An unknown one is the agent's own, shown as it is. */
+const CALL_STATUS: Record<string, string> = { pending: "pas commencé", in_progress: "pas terminé", completed: "terminé", failed: "échoué" }
+const CALL_KIND: Record<string, string> = { read: "lecture", edit: "modification", delete: "suppression", move: "déplacement", search: "recherche", execute: "commande", think: "réflexion", fetch: "lecture sur Internet", switch_mode: "changement de mode", other: "autre" }
+const wordOf = (words: Record<string, string>, v: unknown) => { const raw = String(v ?? ""); return Object.hasOwn(words, raw) ? words[raw] : raw }
+
+/** What an outside agent was given and said: its own words are text to read, never markup or an order. */
+function AgentWork({ task }: { task: EngineTaskDetail }) {
+  const agent = task.agent!
+  const result = (task.result && typeof task.result === "object" ? task.result : {}) as Record<string, unknown>
+  const answer = typeof result.answer === "string" ? result.answer : null
+  const error = typeof result.error === "string" ? result.error : null
+  const notes = texts(result.notes)
+  const tools = (Array.isArray(result.tools) ? result.tools : []).flatMap((t) => (t && typeof t === "object" ? [t as Record<string, unknown>] : []))
+  const heading = "m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase"
+  return (
+    <section aria-label="Agent extérieur" data-section="task-agent" className="flex min-w-0 flex-col gap-1.5">
+      <h2 className={heading}>Agent extérieur</h2>
+      <p className="m-0 [overflow-wrap:anywhere]">Confiée à {agent.name}{task.state === "running" ? ", qui travaille en arrière-plan" : ""}.</p>
+      {(agent.mode || agent.version) && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+        {[agent.mode && `Mode : ${agent.mode}`, agent.version && `version ${agent.version}`].filter(Boolean).join(" · ")}
+      </p>}
+      {error !== null && <p data-section="task-error" className="m-0 rounded-md border border-destructive/30 bg-destructive/6 px-2.5 py-1.5 whitespace-pre-wrap text-destructive [overflow-wrap:anywhere]">{error}</p>}
+      {answer !== null && <div data-section="task-answer"><Observed label={`Réponse de ${agent.name}, son texte`}><span className="whitespace-pre-wrap">{answer}</span></Observed></div>}
+      {tools.length > 0 && <>
+        <h3 className={heading}>Outils utilisés</h3>
+        <ul aria-label="Outils utilisés" className="m-0 flex list-none flex-col gap-0.5 p-0 text-meta">
+          {tools.map((t, i) => <li key={i} className="[overflow-wrap:anywhere]">{t.title ? String(t.title) : wordOf(CALL_KIND, t.kind)} <span className="text-muted-foreground">· {wordOf(CALL_STATUS, t.status)}</span></li>)}
+        </ul>
+      </>}
+      {notes.map((n, i) => <p key={i} data-section="agent-note" className="m-0 text-meta text-warn [overflow-wrap:anywhere]">{n}</p>)}
+      {task.state !== "running" && task.state !== "done" && <p className="m-0 text-meta text-muted-foreground">Bosco ne relance jamais un travail confié à un agent : redemandez-le dans la conversation.</p>}
+    </section>
+  )
+}
+
 function TaskRow({ task, who }: { task: EngineTask; who: string }) {
   const due = dateFr(task.due_at)
   const after = afterWords(task)
@@ -189,7 +227,7 @@ function TaskRow({ task, who }: { task: EngineTask; who: string }) {
           {task.title}
         </span>
         <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">
-          {[task.kind !== "task" && KIND_FR[task.kind], task.category, `créée par ${partyInline(task.creator)}`, task.source_label].filter(Boolean).join(" · ")}
+          {[task.agent && `confiée à l’agent ${task.agent.name}`, task.kind !== "task" && KIND_FR[task.kind], task.category, `créée par ${partyInline(task.creator)}`, task.source_label].filter(Boolean).join(" · ")}
         </span>
         {after && <span data-section="task-after" className="text-meta text-muted-foreground [overflow-wrap:anywhere]">{after}</span>}
       </span>
@@ -483,13 +521,13 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const parent = task.parent_id ? tasks.find((t) => t.id === task.parent_id) : undefined
   const delegated = isDelegated(task)
   // A delegated turn's result is `{answer}`: the persona's text, shown as such rather than as data.
-  const answer = task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
+  const answer = !task.agent && task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
     && typeof (task.result as { answer?: unknown }).answer === "string" ? (task.result as { answer: string }).answer : null
   // A turn may record its reason as `{error}`, including when cancelled rather than failed.
-  const failed = task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
+  const failed = !task.agent && task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
     && typeof (task.result as { error?: unknown }).error === "string" ? (task.result as { error: string }).error : null
   const cancellation = task.state === "cancelled" ? task.block_reason ?? failed : null
-  const showRawResult = task.result !== undefined && answer === null && (failed === null || (cancellation !== null && cancellation !== failed))
+  const showRawResult = !task.agent && task.result !== undefined && answer === null && (failed === null || (cancellation !== null && cancellation !== failed))
   const mission = task.category === "mission" && task.creator.kind === "owner" ? missionIdOf(task) : null
   const ranIn = task.evidence.map(evidenceOf).find((e) => e.kind === "conversation")
   // Each relaunch appends its own conversation: the interruption belongs to the latest one.
@@ -503,7 +541,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   // claims it directly from failure. It is never reopened to todo first: the board dispatcher
   // could claim that todo before confirmation or after a cancel, and a failed attempt may
   // already have called an outside tool (owner decision, 2026-12-20).
-  const relaunchable = task.state === "failure" && canRelaunch(task, personas)
+  const relaunchable = task.state === "failure" && !task.agent && canRelaunch(task, personas)
 
   return (
     <article aria-labelledby="task-title" data-task-id={task.id} className="@container mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 @3xl:p-6">
@@ -515,6 +553,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           {task.kind !== "task" && <Badge variant="outline">{KIND_FR[task.kind] ?? task.kind}</Badge>}
           {delegated && <Badge variant="outline" data-section="delegated-badge">Délégation</Badge>}
           {mission && <Badge variant="outline" data-section="mission-badge">Mission programmée</Badge>}
+          {task.agent && <Badge variant="outline" data-section="agent-badge">Agent extérieur</Badge>}
         </div>
         <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-muted-foreground">
           <span className="inline-flex items-center gap-1.5"><PartyMark party={task.assignee} />Pour {partyInline(task.assignee)}</span>
@@ -544,10 +583,11 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
 
       <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="flex min-w-0 flex-col gap-4">
+          {task.agent && <AgentAsksPanel task={task} onAnswered={reread} onSignedOut={onSignedOut} />}
           <section ref={next} tabIndex={-1} aria-labelledby="t-next" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
             <dl className="m-0 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 @max-[30rem]:grid-cols-1">
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>
-              <dt className="text-muted-foreground">État</dt><dd className="m-0">{held ? "Attente manuelle" : task.state === "waiting" ? "Attente automatique : un reçu, une date ou une réponse." : STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
+              <dt className="text-muted-foreground">État</dt><dd className="m-0">{held ? "Attente manuelle" : task.state === "waiting" ? "Attente automatique : un reçu, une date ou une réponse." : task.agent && task.state === "running" ? "Un agent extérieur y travaille." : STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
               {delegated && <><dt className="text-muted-foreground">Délégation</dt><dd className="m-0" data-section="delegation-note">Le Coordinateur a confié ce but à {partyFr(task.assignee)}, dont un tour a tourné dans sa propre conversation, sans vous. Une tâche simplement attribuée, elle, ne démarre aucun travail.</dd></>}
               {mission && (
                 <><dt className="text-muted-foreground">Mission</dt><dd className="m-0" data-section="mission-note">
@@ -573,7 +613,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                   : task.state === "waiting" && task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.wake_reason && <><dt className="text-muted-foreground">Réveillée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.wake_reason}</dd></>}
               {task.expires_at && <><dt className="text-muted-foreground">Expire</dt><dd className="m-0">{dateTimeFr(task.expires_at)}, sans rappel</dd></>}
-               {following && <><dt className="text-muted-foreground">Exécution</dt><dd className="m-0" data-section="task-turn-running" role={currentStop ? (currentStop.phase === "verify" ? "alert" : "status") : undefined}>{currentStop?.text ?? `${partyFr(task.assignee)} travaille en arrière-plan. Le résultat apparaîtra ici.`}</dd></>}
+               {following && <><dt className="text-muted-foreground">Exécution</dt><dd className="m-0" data-section="task-turn-running" role={currentStop ? (currentStop.phase === "verify" ? "alert" : "status") : undefined}>{currentStop?.text ?? `${task.agent ? `L’agent ${task.agent.name}` : partyFr(task.assignee)} travaille en arrière-plan. Le résultat apparaîtra ici.`}</dd></>}
             </dl>
             {can || held || !!pairs ? (
               <div className="flex flex-wrap gap-2 border-t pt-3">
@@ -582,7 +622,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 {(task.state === "todo" || task.state === "blocked" || held || !!pairs) && <Button disabled={unavailable} data-action="task-finish" onClick={() => void move("done")}><CheckIcon aria-hidden />Terminer</Button>}
                 {relaunchable
                   ? <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable || editing} data-action="task-relaunch" onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setStart(task) } }}><PlayIcon aria-hidden />Relancer</Button>
-                  : task.state !== "todo" && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
+                  : task.state !== "todo" && !task.agent && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
                 {(canStartWait(task) || held) && <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable} data-action={held ? "task-wait-edit" : "task-wait"} onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setWait(task) } }}>{held ? <PencilSimpleIcon aria-hidden /> : <AlarmIcon aria-hidden />}{held ? "Modifier le motif" : "Mettre en attente"}</Button>}
                 {task.state !== "cancelled" && task.state !== "done" && <Button variant="ghost" disabled={unavailable} data-action="task-cancel" onClick={() => void move("cancelled")}><XIcon aria-hidden />Annuler la tâche</Button>}
                 {can && !editing && <Button variant="ghost" className="ml-auto" disabled={unavailable} data-action="task-edit" onClick={() => setEditing(true)}><PencilSimpleIcon aria-hidden />Modifier</Button>}
@@ -676,6 +716,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
             ...(task.parent_id ? [["Tâche parente", <a key="p" href={taskHref(task.parent_id)} className="text-info">{parent?.title ?? task.parent_id}</a>] as [string, ReactNode]] : []),
             ["Identifiant", <span key="i" className="font-mono [overflow-wrap:anywhere]">{task.id} · rév. {task.revision}</span>],
           ]} />
+          {task.agent && <AgentWork task={task} />}
           {answer !== null && (
             <section aria-label="Réponse" data-section="task-answer" className="flex flex-col gap-1.5">
               <h2 className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Réponse</h2>

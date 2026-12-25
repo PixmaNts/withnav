@@ -2,7 +2,7 @@
   "name": "withnav",
   "displayName": "WithNav",
   "description": "WithNav pair-programming companion: a language server watches your edits and offers short end-of-line remarks.",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "publisher": "pixmants",
   "repository": {
     "type": "git",
@@ -217,7 +217,7 @@
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
     "micromark-extension-gfm": "^3.0.0",
-    "vscode-languageclient": "^11.0.0"
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
@@ -226,5 +226,10 @@
     "esbuild": "^0.28.2",
     "jsdom": "^31.3.0",
     "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.8"
+    }
   }
 }

@@ -45,7 +45,7 @@ const accented = (char: string) => /^[œŒæÆ]$/.test(char) || (char.normalize(
  * `value` as JSON, exact, where only printable ASCII and accented letters are drawn as they are. Anything else could be
  * invisible, reorder the line or look like another letter, and the owner approves a command by reading it.
  */
-const visible = (value: unknown) => (JSON.stringify(value) ?? "").replace(/[^\x20-\x7e]/gu, (char) => accented(char)
+export const visible = (value: unknown) => (JSON.stringify(value) ?? "").replace(/[^\x20-\x7e]/gu, (char) => accented(char)
   ? char : Array.from({ length: char.length }, (_, at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`).join(""))
 const visibleName = (name: string) => visible(name).slice(1, -1)
 

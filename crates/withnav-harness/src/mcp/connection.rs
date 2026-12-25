@@ -90,25 +90,13 @@ mod windows_command_tests {
     }
 }
 
-use super::{Ready, Server, tool::McpTool};
 #[cfg(unix)]
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use super::process::Group;
+use super::{Ready, Server, tool::McpTool};
 use rmcp::ServiceExt;
 use std::{collections::HashSet, process::Stdio, sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
-
-#[cfg(unix)]
-struct Group(Pid);
-#[cfg(unix)]
-impl Drop for Group {
-    fn drop(&mut self) {
-        let _ = killpg(self.0, Signal::SIGKILL);
-    }
-}
 
 /// Hears `notifications/tools/list_changed`: the supervisor rereads the list on wake-up.
 /// One stored wake-up is enough, so changes close together are read once.
@@ -215,13 +203,7 @@ async fn run(
             server.redact(&format!("cannot spawn MCP command in process job: {error}"))
         })?;
     #[cfg(unix)]
-    let pid = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .filter(|id| *id > 0)
-        .ok_or("MCP child has no process id")?;
-    #[cfg(unix)]
-    let group = Group(Pid::from_raw(pid));
+    let group = Group::of(&child).ok_or("MCP child has no process id")?;
     let stdin = child.stdin.take().ok_or("MCP stdin unavailable")?;
     let stdout = child.stdout.take().ok_or("MCP stdout unavailable")?;
     let stderr = child.stderr.take();
@@ -269,23 +251,19 @@ async fn run(
     .await;
     // Initialization futures own only stdio, not the child. Dropping them closes stdin;
     // give both cooperative EOF and SIGTERM handlers time before the group kill fallback.
-    let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
     #[cfg(unix)]
+    group
+        .stop(
+            &mut child,
+            Duration::from_millis(crate::tools::bash_grace_ms()),
+        )
+        .await;
+    #[cfg(windows)]
     {
-        let _ = killpg(group.0, Signal::SIGTERM);
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_millis(crate::tools::bash_grace_ms());
-        // The launcher may already be gone while descendants still run SIGTERM cleanup.
-        // Reap the launcher but use group existence, not its exit, to end the grace period.
-        while !matches!(killpg(group.0, None), Err(nix::errno::Errno::ESRCH))
-            && tokio::time::Instant::now() < deadline
-        {
-            let _ = child.try_wait();
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
+        drop(group);
+        let _ = child.wait().await;
     }
-    drop(group);
-    let _ = child.wait().await;
     if let Some(mut drain) = drain
         && tokio::time::timeout(Duration::from_secs(1), &mut drain)
             .await

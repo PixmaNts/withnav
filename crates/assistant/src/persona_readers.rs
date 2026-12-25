@@ -192,6 +192,29 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
             );
         }
     }
+    if !definition.agents.is_empty() {
+        let declared = crate::acp_agents::Agents::read(config)
+            .map(|(_, declared)| declared.agents)
+            .unwrap_or_default();
+        for agent in declared
+            .iter()
+            .filter(|agent| agent.enabled && definition.agents.contains(&agent.id))
+        {
+            if only {
+                not_run.push(format!(
+                    "Le travail confié à l’agent « {} » : rien ne lui est confié, il appelle son \
+                     propre modèle.",
+                    agent.name
+                ));
+                continue;
+            }
+            read(
+                &Some(format!("Agent « {} », son propre modèle", agent.name)),
+                "Un travail que vous lui faites confier : le but et vos mots de ce message."
+                    .to_owned(),
+            );
+        }
+    }
     if !persona.is_coordinator()
         && live.definition(&Persona::Coordinator).is_some_and(|d| {
             d.tools
@@ -210,4 +233,14 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
         note: CHANGED,
         coordinator_note: (only && !persona.is_coordinator()).then_some(STILL_READ),
     }
+}
+
+/// Whether the host has a model for the « Décision » role.
+pub(crate) fn decision_model(core: &HostCore) -> bool {
+    let config = &core.dirs.config_dir;
+    ModelsConfig::load(&core.dirs.models_path())
+        .ok()
+        .is_some_and(|models| {
+            withnav_harness::provider::layers::assigned(&models, config, Layer::Instinct).is_ok()
+        })
 }

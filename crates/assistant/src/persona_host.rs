@@ -33,6 +33,7 @@ use std::time::Duration;
 use assistant_core::definitions::validator::AGENT_MCP_TOOL_PREFIX;
 use assistant_engine::ports::agents::{AgentCallObserver, AgentCallOutcome, BoundedAgentRequest};
 use assistant_engine::{AutoTaskLimits, Engine, PersonaAutoTaskLimits};
+use withnav_client_api::command::ContentBlock;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition, AgentId, Agents};
 use withnav_harness::agent::host::{BoundedCallObserver, CallRecord, HostComposition};
@@ -48,7 +49,7 @@ use withnav_harness::tools::ToolStatus;
 
 use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, PersonaGrants, Presence};
-use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
+use crate::host::{HostError, PermissionAsk, answer_and_wait, send_content_and_wait};
 use crate::persona_mcp::PersonaService;
 use crate::personas::{Persona, Roster};
 
@@ -142,11 +143,21 @@ pub struct PersonaReply {
 /// ([`crate::persona_editor`]); a revoked grant thus reaches every session's next action, while
 /// a widened one reaches only sessions built after the edit, the others keeping their ceiling.
 #[derive(Debug)]
-pub struct LiveRoster(std::sync::RwLock<Arc<Roster>>);
+pub struct LiveRoster(
+    std::sync::RwLock<Arc<Roster>>,
+    /// Where the outside agents are declared, read at each action.
+    Option<std::path::PathBuf>,
+);
 
 impl LiveRoster {
     pub fn new(roster: Arc<Roster>) -> Self {
-        Self(std::sync::RwLock::new(roster))
+        Self(std::sync::RwLock::new(roster), None)
+    }
+
+    /// [`Self::new`] offering `agent_delegate` only while one of the persona's agents is
+    /// declared and enabled in `config_dir`.
+    pub(crate) fn reading_agents(roster: Arc<Roster>, config_dir: std::path::PathBuf) -> Self {
+        Self(std::sync::RwLock::new(roster), Some(config_dir))
     }
 
     /// The definitions in effect now.
@@ -161,7 +172,20 @@ impl LiveRoster {
 
 impl PersonaGrants for LiveRoster {
     fn granted(&self, persona: &Persona) -> Result<std::collections::BTreeSet<String>, String> {
-        Ok(self.current().granted(persona))
+        let roster = self.current();
+        let mut granted = roster.granted(persona);
+        if let (Some(config), Some(definition)) = (&self.1, roster.definition(persona))
+            && granted.contains(crate::agent_work::AGENT_DELEGATE)
+            && !crate::acp_agents::Agents::read(config).is_ok_and(|(_, declared)| {
+                declared
+                    .agents
+                    .iter()
+                    .any(|agent| agent.enabled && definition.agents.contains(&agent.id))
+            })
+        {
+            granted.remove(crate::agent_work::AGENT_DELEGATE);
+        }
+        Ok(granted)
     }
 
     fn whole_servers(
@@ -308,6 +332,8 @@ pub(crate) struct HostCore {
     pub(crate) deletions: tokio::sync::Mutex<()>,
     /// Counts the times the learning was switched off; a reading under way ends at the next.
     pub(crate) learning_stops: tokio::sync::watch::Sender<u64>,
+    /// The works entrusted to outside agents running here.
+    pub(crate) agent_runs: crate::agent_work::AgentRuns,
     /// The kept displays being read again now.
     pub(crate) refreshing: crate::displays::refresh::Running,
 }
@@ -390,7 +416,10 @@ impl PersonaHost {
         {
             tracing::warn!(%error, "what updates bring to the personas is not recorded");
         }
-        let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
+        let live = Arc::new(LiveRoster::reading_agents(
+            Arc::clone(&roster),
+            dirs.config_dir.clone(),
+        ));
         let withnav = crate::dirs::withnav_dirs();
         let roots = roster.roots_below(dirs, &withnav, boundary)?;
         let serves_new = personas.is_none();
@@ -466,6 +495,7 @@ impl PersonaHost {
             failed_deletion: Default::default(),
             learning_stops: tokio::sync::watch::Sender::new(0),
             refreshing: Default::default(),
+            agent_runs: Default::default(),
         });
         for persona in personas {
             let Some(root) = roots.get(persona) else {
@@ -512,6 +542,23 @@ impl PersonaHost {
     /// The host over `core`, for a channel that holds it weakly between its turns.
     pub(crate) fn from_core(core: Arc<HostCore>) -> Self {
         Self { core }
+    }
+
+    /// Shortens how long an agent's permission question waits, for a test.
+    pub fn set_agent_ask_limit(&self, limit: std::time::Duration) {
+        self.core.agent_runs.asks.set_limit(limit);
+    }
+
+    /// Shortens the deadline and lock of the outside agents' works, for a test that cannot
+    /// wait them out.
+    #[doc(hidden)]
+    pub fn set_agent_limits(&self, deadline: std::time::Duration, lease: std::time::Duration) {
+        self.core.agent_runs.set_limits(deadline, lease);
+    }
+
+    /// Ends the outside agents' processes and records their tasks' end, as a stopping host does.
+    pub async fn stop_agent_works(&self) {
+        self.core.agent_runs.stop_all().await;
     }
 
     pub fn service(&self, persona: impl std::borrow::Borrow<Persona>) -> Option<Service> {
@@ -579,6 +626,20 @@ impl PersonaHost {
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
         let persona = persona.borrow();
+        let id = self.open_conversation(persona, session).await?;
+        let content = vec![ContentBlock::Text {
+            text: text.as_str().to_owned(),
+        }];
+        self.say_in(&self.service_of(persona)?, id, content, timeout, || {})
+            .await
+    }
+
+    /// The conversation `session` of `persona`, continued, or a new one.
+    pub(crate) async fn open_conversation(
+        &self,
+        persona: &Persona,
+        session: Option<SessionId>,
+    ) -> Result<SessionId, HostError> {
         let service = self.service_of(persona)?;
         let model = self.core.model.clone();
         let workspace = &self.workspace(persona);
@@ -606,7 +667,21 @@ impl PersonaHost {
                 .await
                 .map_err(|e| HostError::NotStarted(Box::new(e.into())))?,
         };
-        let end = send_and_wait(service, id, OWNER_SOURCE, text.as_str(), timeout).await?;
+        Ok(id)
+    }
+
+    /// Sends the owner's `content` to conversation `id` and waits for the turn to end;
+    /// `submitted` runs once the conversation has accepted it.
+    pub(crate) async fn say_in(
+        &self,
+        service: &Service,
+        id: SessionId,
+        content: Vec<ContentBlock>,
+        timeout: Duration,
+        submitted: impl FnOnce() + Send,
+    ) -> Result<PersonaReply, HostError> {
+        let end =
+            send_content_and_wait(service, id, OWNER_SOURCE, content, timeout, submitted).await?;
         Ok(PersonaReply {
             session_id: id,
             outcome: end.outcome,
@@ -630,7 +705,6 @@ impl PersonaHost {
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
         use withnav_harness::agent::permissions::PermissionDecision;
-        let service = self.service_of(persona.borrow())?;
         let decision = if allow {
             PermissionDecision::AllowOnce
         } else {
@@ -638,7 +712,24 @@ impl PersonaHost {
                 message: Some("The owner declined this.".into()),
             }
         };
-        let end = answer_and_wait(&service, session, ask, decision, timeout).await?;
+        let unheard = tokio::sync::oneshot::channel().0;
+        self.decide(persona.borrow(), session, ask, decision, timeout, unheard)
+            .await
+    }
+
+    /// [`Self::answer_permission`] with any decision; `resolved` is told once it has taken
+    /// effect, with whether an Always rule was saved.
+    pub(crate) async fn decide(
+        &self,
+        persona: &Persona,
+        session: SessionId,
+        ask: &PermissionAsk,
+        decision: withnav_harness::agent::permissions::PermissionDecision,
+        timeout: Duration,
+        resolved: tokio::sync::oneshot::Sender<bool>,
+    ) -> Result<PersonaReply, HostError> {
+        let service = self.service_of(persona)?;
+        let end = answer_and_wait(&service, session, ask, decision, timeout, resolved).await?;
         Ok(PersonaReply {
             session_id: session,
             outcome: end.outcome,
@@ -1471,6 +1562,7 @@ impl SessionHooks for PersonaHooks {
             crate::mcp_sheet::install(host, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
+                crate::agent_work::install(host, engine, session, actor);
                 crate::mission_tools::install(engine, actor);
                 crate::note_runs::install(engine, actor);
                 let owner = self.engine.as_ref().is_some_and(|hooks| {
@@ -1523,7 +1615,7 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
 
 /// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
 /// every start, so an upgrade replaces them and a local edit does not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 8] = [
+pub const COORDINATOR_SKILLS: [(&str, &str); 9] = [
     (
         "extension-authoring",
         include_str!("../assets/skills/extension-authoring/SKILL.md"),
@@ -1531,6 +1623,10 @@ pub const COORDINATOR_SKILLS: [(&str, &str); 8] = [
     (
         "extension-meetings",
         include_str!("../assets/skills/extension-meetings/SKILL.md"),
+    ),
+    (
+        "extension-pages",
+        include_str!("../assets/skills/extension-pages/SKILL.md"),
     ),
     (
         "display-authoring",
@@ -1558,10 +1654,17 @@ pub const COORDINATOR_SKILLS: [(&str, &str); 8] = [
     ),
 ];
 
-/// The skill of every persona granted the shell: running Python through `bash`.
-pub const PYTHON_SKILL: (&str, &str) = ("python", include_str!("../assets/skills/python/SKILL.md"));
+/// The skills of every persona granted the shell: running Python through `bash`, and working on
+/// another machine through `ssh`.
+pub const SHELL_SKILLS: [(&str, &str); 2] = [
+    ("python", include_str!("../assets/skills/python/SKILL.md")),
+    (
+        "remote-machine",
+        include_str!("../assets/skills/remote-machine/SKILL.md"),
+    ),
+];
 
-/// The skills `persona` loads with `definition`: the Coordinator's, and Python's for a persona
+/// The skills `persona` loads with `definition`: the Coordinator's, and the shell's for a persona
 /// granted `bash`.
 pub(crate) fn shipped_skills(
     persona: &Persona,
@@ -1572,7 +1675,7 @@ pub(crate) fn shipped_skills(
         skills.extend(COORDINATOR_SKILLS);
     }
     if definition.is_some_and(|d| d.tools.iter().any(|t| t == "bash")) {
-        skills.push(PYTHON_SKILL);
+        skills.extend(SHELL_SKILLS);
     }
     skills
 }
@@ -1606,7 +1709,7 @@ pub(crate) fn sync_skills(
         std::fs::write(&staged, text).map_err(|e| io(&staged, e))?;
         std::fs::rename(&staged, &path).map_err(|e| io(&path, e))?;
     }
-    for (id, _) in COORDINATOR_SKILLS.into_iter().chain([PYTHON_SKILL]) {
+    for (id, _) in COORDINATOR_SKILLS.into_iter().chain(SHELL_SKILLS) {
         let dir = skills.join(id);
         if wanted.iter().any(|(w, _)| *w == id) || !dir.exists() {
             continue;
@@ -1621,7 +1724,7 @@ pub(crate) fn sync_skills(
 }
 
 /// [`sync_skills`] for a persona whose definition was saved, and the validation of what it now
-/// ships, so its next sessions load them: Python's skill comes and goes with its `bash` grant.
+/// ships, so its next sessions load them: the shell's skills come and go with its `bash` grant.
 pub(crate) fn resync_skills(
     dirs: &AssistantDirs,
     persona: &Persona,
@@ -1919,6 +2022,7 @@ mod tests {
                         "display-authoring",
                         "extension-authoring",
                         "extension-meetings",
+                        "extension-pages",
                         "persona-authoring",
                         "workflow-authoring",
                         "workflow-steps",
@@ -2108,6 +2212,7 @@ mod tests {
                 "display-authoring",
                 "extension-authoring",
                 "extension-meetings",
+                "extension-pages",
                 "persona-authoring",
                 "workflow-authoring",
                 "workflow-steps",

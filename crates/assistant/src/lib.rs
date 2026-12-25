@@ -1,6 +1,7 @@
 //! The personal assistant: a second product on the WithNav session harness, with its own
 //! executable, directories and session composition, and no editor.
 //!
+//! - [`acp`]: drive a declared outside agent over the Agent Client Protocol.
 //! - [`dirs`]: where it keeps its configuration and data, apart from WithNav's.
 //! - [`web`]: the engine host: the embedded web app and the owner's `/api/v1/` routes over
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
@@ -21,7 +22,11 @@
 //!   and its task creation; [`grants`]: the tool gate that checks each of their actions against
 //!   the persona's grants.
 
+pub mod acp;
+pub mod acp_agents;
 pub mod admin;
+mod agent_asks;
+mod agent_work;
 pub(crate) mod apps;
 pub mod assets;
 pub mod auth;

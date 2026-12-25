@@ -68,6 +68,12 @@ pub struct ActorInbox {
     /// answer the ask or cancel the request. Released by
     /// [`release_held`](Self::release_held) once nothing is pending.
     held: Option<Command>,
+    /// The commands of the turn now running or waiting.
+    turn: Vec<Ulid>,
+    /// When that turn's commands were applied: its child agents are younger.
+    turn_since: Ulid,
+    applied: std::collections::HashSet<Ulid>,
+    withdrawn: std::collections::HashSet<Ulid>,
     _rx: mpsc::Receiver<Command>,
     answers_tx: mpsc::Sender<PermissionAnswer>,
     answers_rx: mpsc::Receiver<PermissionAnswer>,
@@ -101,11 +107,41 @@ impl ActorInbox {
                 queued_captain: None,
                 commands: Vec::new(),
                 held: None,
+                turn: Vec::new(),
+                turn_since: Ulid::nil(),
+                applied: Default::default(),
+                withdrawn: Default::default(),
                 _rx: rx,
                 answers_tx,
                 answers_rx,
             },
         )
+    }
+
+    /// What cancelling the work of `command` comes to; a queued one is withdrawn here.
+    pub(crate) fn cancel(&mut self, command: Ulid) -> crate::bus::runtime::CancelOutcome {
+        use crate::bus::runtime::CancelOutcome;
+        if self.turn.contains(&command) {
+            if self.turn.len() > 1 {
+                CancelOutcome::Shared
+            } else {
+                CancelOutcome::Cancelled
+            }
+        } else if self.applied.contains(&command) {
+            CancelOutcome::Over
+        } else {
+            self.withdrawn.insert(command);
+            CancelOutcome::Withdrawn
+        }
+    }
+
+    pub(crate) fn turn_since(&self) -> Ulid {
+        self.turn_since
+    }
+
+    /// A turn no message asked for follows: an earlier command names nothing in it.
+    pub(crate) fn forget_turn(&mut self) {
+        self.turn.clear();
     }
 
     /// The sender of permission decisions for this actor. The inbox keeps
@@ -223,6 +259,9 @@ impl ActorInbox {
                     |n| Some(n.saturating_sub(1)),
                 );
             }
+            if self.withdrawn.remove(&cmd.command_id) {
+                continue;
+            }
             if actor
                 .role
                 .as_ref()
@@ -262,7 +301,11 @@ impl ActorInbox {
             if outcome.first_applied.is_none() {
                 actor.begin_skill_turn();
                 outcome.first_applied = Some(cmd.command_id);
+                self.turn.clear();
+                self.turn_since = Ulid::generate();
             }
+            self.turn.push(cmd.command_id);
+            self.applied.insert(cmd.command_id);
             outcome.applied += 1;
             let mut text = cmd.text_content();
             if cmd.from_captain() {
@@ -822,6 +865,23 @@ mod tests {
             vec!["first", "halt", "third"],
             "mode never reorders or drops the FIFO batch"
         );
+    }
+
+    // Given the message of the turn now running
+    // When that turn is given to something else (a replacement, a background completion)
+    // Then a cancel that still names the message finds it over and cancels nothing
+    #[tokio::test]
+    async fn a_cancel_does_not_reach_the_turn_that_took_over() {
+        use crate::bus::runtime::CancelOutcome;
+        let (tx, mut inbox) = ActorInbox::channel();
+        let command = text_command(DeliveryMode::NextTurn, "first");
+        let id = command.command_id;
+        send(&tx, command);
+        inbox.drain_transport();
+        inbox.apply_batch_to_actor(&mut test_actor());
+        assert_eq!(inbox.cancel(id), CancelOutcome::Cancelled);
+        inbox.forget_turn();
+        assert_eq!(inbox.cancel(id), CancelOutcome::Over);
     }
 
     // Given a parked next_batch() call with one command already queued

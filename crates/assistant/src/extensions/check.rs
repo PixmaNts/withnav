@@ -91,6 +91,25 @@ pub(super) fn as_text(display: &Display) -> String {
     display::text(display, zone, 40_000)
 }
 
+/// The most a view hands to its page, written as JSON.
+const PAGE_DATA: usize = 256 * 1024;
+
+/// Takes out of what a view returned the `data` of its own page. Only a view with a page has one:
+/// for any other the key stays, and the display's reader refuses it.
+pub(super) fn page_data(value: &mut Value, view: Option<&View>) -> Result<Option<Value>, String> {
+    if view.is_none_or(|view| view.html.is_none()) {
+        return Ok(None);
+    }
+    let data = value.as_object_mut().and_then(|all| all.remove("data"));
+    match data {
+        Some(data) if data.to_string().len() > PAGE_DATA => Err(format!(
+            "data: a page receives at most {} KiB",
+            PAGE_DATA / 1024
+        )),
+        data => Ok(data),
+    }
+}
+
 /// What a view returned as a display, or its faults on one line each. The pictures' addresses are
 /// left as they are: [`super::Extensions::pictures`] gave them Bosco's names before.
 pub(super) fn shown(value: &Value, manifest: &Manifest) -> Result<Option<Display>, String> {
@@ -180,7 +199,11 @@ impl Version<'_> {
             let mut world = Silence::default();
             let done = self.call(&view.name, opened(view), NOW, None, path, &mut world);
             let name = &view.name;
-            match done.result.and_then(|value| shown(&value, self.manifest)) {
+            let drawn = done.result.and_then(|mut value| {
+                page_data(&mut value, Some(view))?;
+                shown(&value, self.manifest)
+            });
+            match drawn {
                 // A view that reads outside may fail when nobody answers: Bosco says so there.
                 Err(_) if world.asked => {}
                 Err(why) => out
@@ -429,6 +452,9 @@ impl Version<'_> {
             }
             (Ok(value), None) => value,
         };
+        // What a page receives is not what he is shown: `expect` is about the display.
+        let mut value = value;
+        page_data(&mut value, self.manifest.view(name)).map_err(one)?;
         let display = match (&value, tool) {
             (Value::Object(_), _) => shown(&value, self.manifest).map_err(one)?,
             (Value::Null, _) | (_, true) => None,

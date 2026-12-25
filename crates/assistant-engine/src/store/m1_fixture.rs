@@ -60,6 +60,8 @@ pub(crate) fn seed(path: &Path) {
         include_str!("migrations/node_effect_output.sql"),
         include_str!("migrations/definition_grant_settings.sql"),
         include_str!("migrations/task.sql"),
+        // Every state change of a task asks whether it was entrusted to an outside agent.
+        include_str!("migrations/task_agent.sql"),
         include_str!("migrations/effect_checkpoint.sql"),
         // Finishing a run as cancelled or timed out also cancels the child of a nested
         // workflow call, so the journey's timeout stage needs the link table to exist.

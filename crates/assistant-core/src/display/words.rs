@@ -222,6 +222,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "required_rights" => "droits requis",
         "result" => "résultat",
         "result_request" => "résultat demandé",
+        "agent" => "agent extérieur",
         "retired" => "retiré",
         "revision" => "révision",
         "right_withdrawn" => "droit retiré",

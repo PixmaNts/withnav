@@ -73,6 +73,9 @@ pub struct ConversationLimits {
     pub keep_free: u64,
 }
 
+/// The free space an upload or a received file leaves on the disk.
+pub(crate) const KEEP_FREE: u64 = 500_000_000;
+
 impl Default for ConversationLimits {
     fn default() -> Self {
         Self {
@@ -80,7 +83,7 @@ impl Default for ConversationLimits {
             uploads: 2,
             wait: std::time::Duration::from_secs(10),
             // The engine stops admitting work below this much.
-            keep_free: 500_000_000,
+            keep_free: KEEP_FREE,
         }
     }
 }
@@ -1052,14 +1055,8 @@ pub(super) async fn answer_permission(
             .waiting_request()
             .filter(|waiting| waiting.request_id == request_id);
         let write = match &waiting {
-            // A file write's card that offers Always was found eligible by the persona's gate
-            // from its bound target (a file in the root): Always, and nothing wider, may answer it.
-            Some(waiting)
-                if matches!(waiting.tool.as_str(), "write" | "edit")
-                    && waiting.reusable
-                    && request.decision == DecisionKind::AllowAlways =>
-            {
-                false
+            Some(waiting) if request.decision == DecisionKind::AllowAlways => {
+                !always_may_answer(&waiting.tool, waiting.reusable)
             }
             Some(waiting) => once_only(&waiting.tool),
             // Not this conversation's own waiting request (claimed, a child's, or none): the
@@ -1120,6 +1117,18 @@ fn once_only(tool: &str) -> bool {
         || crate::personas::OUTSIDE_TOOLS.contains(&tool)
         || crate::note_runs::TOOLS.contains(&tool)
         || crate::extensions::OWNER_ASKED.contains(&tool)
+}
+
+/// Whether Always may answer a waiting request of `tool`, `reusable` when its card offers a
+/// rule: the one rule of the page and of Telegram. A file write's card that offers Always was
+/// found eligible by the persona's gate from its bound target (a file in the root): Always, and
+/// nothing wider, may answer it.
+pub(crate) fn always_may_answer(tool: &str, reusable: bool) -> bool {
+    if matches!(tool, "write" | "edit") {
+        reusable
+    } else {
+        !once_only(tool)
+    }
 }
 
 fn lasting(decision: DecisionKind) -> bool {

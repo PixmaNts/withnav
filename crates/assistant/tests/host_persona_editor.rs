@@ -407,6 +407,9 @@ use std::sync::Arc;
 #[path = "support/vault.rs"]
 mod vault_support;
 
+#[path = "host_persona_editor/acp_agents.rs"]
+mod acp_agents;
+
 #[path = "host_persona_editor/live_changes.rs"]
 mod live_changes;
 
@@ -418,6 +421,11 @@ mod settings_tools;
 
 #[path = "host_persona_editor/updates.rs"]
 mod updates;
+
+#[path = "host_persona_editor/telegram_approvals.rs"]
+mod telegram_approvals;
+#[path = "host_persona_editor/telegram_media.rs"]
+mod telegram_media;
 
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
@@ -2980,7 +2988,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .iter()
         .map(|s| s["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["python"], "{skills}");
+    assert_eq!(names, ["python", "remote-machine"], "{skills}");
     let requests = host
         .turn_all("budget", &id, "call bash python3 -c 'print(6*7)'")
         .await;
@@ -3276,7 +3284,7 @@ fn of_model<'a>(requests: &'a [Value], model: &str) -> Vec<&'a Value> {
 //   role and memory, with its own tools (no delegation of its own), calls the granted search,
 //   and its answer comes back as the Coordinator's tool result with the task's id; the task is
 //   the Coordinator's, assigned to Shopper, done, with the conversation and the search as its
-//   evidence; the shell and the task creation are refused in the delegated turn; the owner's
+//   evidence; the shell runs and the task creation is refused in the delegated turn; the owner's
 //   earlier task is untouched; bibliothecaire is delegated to the same way
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
@@ -3394,21 +3402,15 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
         ])
     );
 
-    // Granted to Shopper, refused in a delegated turn all the same.
+    // Granted to Shopper, the shell runs in a delegated turn too, judged by the flow.
     let marker = root.join("delegated.txt");
-    let requests = host
-        .turn_all(
-            "coordinator",
-            &id,
-            &Host::delegating("shopper", &format!("call bash touch {}", marker.display())),
-        )
-        .await;
-    let shell = tool_result(of_model(&requests, "other-model").last().unwrap());
-    assert!(
-        shell.contains("only in the owner's own conversations"),
-        "{shell}"
-    );
-    assert!(!marker.exists());
+    host.turn_all(
+        "coordinator",
+        &id,
+        &Host::delegating("shopper", &format!("call bash touch {}", marker.display())),
+    )
+    .await;
+    assert!(marker.exists());
     let creation = r#"call task_create {"title": "x", "description": "", "category": "c", "assignee": "owner"}"#;
     let requests = host
         .turn_all("coordinator", &id, &Host::delegating("shopper", creation))
@@ -4490,6 +4492,17 @@ struct FakeBot {
     server: MockServer,
     updates: Arc<std::sync::Mutex<Vec<Value>>>,
     throttled: Arc<std::sync::Mutex<std::collections::VecDeque<u64>>>,
+    /// What `getFile` and the file download serve, by `file_id`; any other is gone.
+    files: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// The `file_id`s whose download never ends, and those that answer a redirect.
+    odd: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>>,
+    /// The `file_id`s whose download takes this long.
+    slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>>,
+    /// How many of the next `sendMessage` calls fail for good.
+    mute: Arc<std::sync::atomic::AtomicUsize>,
+    gone: Arc<std::sync::atomic::AtomicI64>,
+    /// How long, in milliseconds, a message with buttons takes to be answered.
+    slow_cards: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FakeBot {
@@ -4497,6 +4510,38 @@ impl FakeBot {
         let server = MockServer::start().await;
         let updates: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
         let throttled: Arc<std::sync::Mutex<std::collections::VecDeque<u64>>> = Arc::default();
+        let files: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+            Arc::default();
+        let odd: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
+            Arc::default();
+        let slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>> =
+            Arc::default();
+        let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let gone: Arc<std::sync::atomic::AtomicI64> = Arc::default();
+        let slow_cards: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let held = Arc::clone(&slow_cards);
+        let deleted = Arc::clone(&gone);
+        let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
+        let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
+        Mock::given(method("GET"))
+            .respond_with(move |request: &wiremock::Request| {
+                let file = request.url.path().rsplit('/').next().unwrap().to_owned();
+                let bytes = served.lock().unwrap().get(&file).cloned();
+                let answer = ResponseTemplate::new(200).set_body_bytes(bytes.unwrap_or_default());
+                match strange.lock().unwrap().get(&file) {
+                    Some(Some(to)) => ResponseTemplate::new(302)
+                        .insert_header("location", format!("{to}/{file}").as_str()),
+                    Some(None) => answer.set_delay(Duration::from_secs(60)),
+                    None => match late.lock().unwrap().get(&file) {
+                        Some(wait) => answer.set_delay(*wait),
+                        None => answer,
+                    },
+                }
+            })
+            .mount(&server)
+            .await;
+        let ids = Arc::new(std::sync::atomic::AtomicI64::new(1));
+        let known = Arc::clone(&files);
         let listed = Arc::clone(&updates);
         let scripted = Arc::clone(&throttled);
         Mock::given(method("POST"))
@@ -4514,6 +4559,50 @@ impl FakeBot {
                         "description": format!("Too Many Requests: retry after {wait}"),
                         "parameters": {"retry_after": wait}
                     }))
+                } else if request.url.path().ends_with("/sendMessage")
+                    && muted
+                        .try_update(
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                            |left| left.checked_sub(1),
+                        )
+                        .is_ok()
+                {
+                    ResponseTemplate::new(403).set_body_json(json!({
+                        "ok": false, "error_code": 500, "description": "Internal Server Error"
+                    }))
+                } else if request.url.path().ends_with("/sendMessage")
+                    && serde_json::from_slice::<Value>(&request.body).unwrap()["message_thread_id"]
+                        == json!(deleted.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    ResponseTemplate::new(400).set_body_json(json!({
+                        "ok": false, "error_code": 400,
+                        "description": "Bad Request: message thread not found"
+                    }))
+                } else if request.url.path().ends_with("/getFile") {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let id = body["file_id"].as_str().unwrap();
+                    if known.lock().unwrap().contains_key(id) {
+                        ResponseTemplate::new(200).set_body_json(
+                            json!({"ok": true, "result": {"file_path": format!("photos/{id}")}}),
+                        )
+                    } else {
+                        ResponseTemplate::new(400).set_body_json(json!({
+                            "ok": false, "error_code": 400,
+                            "description": "Bad Request: file is temporarily unavailable"
+                        }))
+                    }
+                } else if request.url.path().ends_with("/sendMessage") {
+                    let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let wait = if body["reply_markup"].is_object() {
+                        held.load(std::sync::atomic::Ordering::SeqCst)
+                    } else {
+                        0
+                    };
+                    ResponseTemplate::new(200)
+                        .set_delay(Duration::from_millis(wait))
+                        .set_body_json(json!({"ok": true, "result": {"message_id": id}}))
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
                 }
@@ -4524,7 +4613,41 @@ impl FakeBot {
             server,
             updates,
             throttled,
+            files,
+            odd,
+            slow,
+            mute,
+            gone,
+            slow_cards,
         }
+    }
+
+    /// The download of `file_id` never ends.
+    fn stalls(&self, file_id: &str) {
+        self.odd.lock().unwrap().insert(file_id.to_owned(), None);
+    }
+
+    /// The download of `file_id` answers a redirect to `to`.
+    fn redirects(&self, file_id: &str, to: &str) {
+        self.odd
+            .lock()
+            .unwrap()
+            .insert(file_id.to_owned(), Some(to.to_owned()));
+    }
+
+    /// The download of `file_id` takes `wait`.
+    fn slows(&self, file_id: &str, wait: Duration) {
+        self.slow.lock().unwrap().insert(file_id.to_owned(), wait);
+    }
+
+    /// The next `count` calls of `sendMessage` fail for good.
+    fn fails_sends(&self, count: usize) {
+        self.mute.store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Forum topic `topic` is deleted: what is sent there is refused.
+    fn deletes_topic(&self, topic: i64) {
+        self.gone.store(topic, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Replaces what `getUpdates` answers.
@@ -5028,18 +5151,12 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     host.channel(&bot).poll_once().await.unwrap();
     let waiting = bot.sent().await.last().unwrap().clone();
     assert!(
-        waiting.contains("Waiting for your approval of tasks_read"),
+        waiting.contains("demande à utiliser vos tâches"),
         "{waiting}"
     );
     bot.queue(vec![owners(216, "oui")]);
     host.channel(&bot).poll_once().await.unwrap();
-    assert!(
-        bot.sent()
-            .await
-            .last()
-            .unwrap()
-            .starts_with("Not delivered")
-    );
+    assert!(bot.sent().await.last().unwrap().starts_with("Pas reçu"));
     assert_eq!(host.asked("oui").await, 0);
     let found = host
         .personas
@@ -5219,8 +5336,8 @@ async fn each_forum_topic_talks_to_its_persona_in_a_thread_of_its_own() {
 // Given a forum with the Coordinator in General and Budget in topic 3, and a scripted model
 // When the owner's request to the Coordinator stops on a permission card and the owner writes
 //   "oui" in the same topic
-// Then the card is never answered from Telegram and the owner is told, in that topic, that the
-//   conversation waits for a card in the web app and what to do there
+// Then nothing written answers the card and the owner is told, in that topic, that the
+//   conversation waits for his answer, by the buttons or on the page
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
     let bot = FakeBot::start().await;
@@ -5232,9 +5349,7 @@ async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
     let waiting = bot.deliveries().await.pop().unwrap();
     assert_eq!((waiting.0, waiting.1), (FORUM, None));
     assert!(
-        waiting
-            .2
-            .contains("Waiting for your approval of tasks_read"),
+        waiting.2.contains("demande à utiliser vos tâches"),
         "{}",
         waiting.2
     );
@@ -5242,12 +5357,7 @@ async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
     let told = bot.deliveries().await.pop().unwrap();
     assert_eq!((told.0, told.1), (FORUM, None));
-    for needed in [
-        "Not delivered",
-        "permission card",
-        "web app",
-        "approve or refuse",
-    ] {
+    for needed in ["Pas reçu", "boutons", "page de Bosco"] {
         assert!(told.2.contains(needed), "{needed}: {}", told.2);
     }
     assert_eq!(host.asked("oui").await, 0, "no text answers a card");

@@ -116,11 +116,82 @@ pub enum GateVerdict {
     Refuse(String),
 }
 
+/// Why the permission decision did not let a call run, for a host that words it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefusedBy {
+    /// A rule the Captain wrote, as `action resource`.
+    Rule(String),
+    /// The fixed floor: a credential.
+    Credential,
+    /// The fixed floor: a path that cannot be resolved, or the product's own files.
+    Floor,
+    /// The same call several times in a row.
+    Loop,
+    /// The permission flow, with what it found; empty when it gave no detail.
+    Judgement(Vec<Finding>),
+    /// No decision model judged the call: none is set, or it failed.
+    NoJudge,
+    /// The Captain's written rules could not be read.
+    UnreadableRules,
+}
+
+/// The request a session's permission flows judge its calls against, when the host knows it
+/// better than the transcript does: a turn whose messages another agent or a task wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuppliedRequest {
+    /// The Captain's own words, or a text he read and started.
+    pub captain: String,
+    /// What an agent made of them: context that identifies the work, never authority.
+    pub wording: Option<String>,
+}
+
+/// One thing the built-in permission flow found against a call. No score nor threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finding {
+    Credential,
+    ExternalEffect,
+    NotRecoverable,
+    BeyondRequest,
+}
+
+/// A call the decision did not let run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The decision would ask a human; false when it denies outright.
+    pub asks: bool,
+    pub by: RefusedBy,
+}
+
 /// A host's policy on the actions of its sessions. Children share their root's composition, so
 /// one gate instance answers for a whole conversation tree. An implementation fails closed: an
 /// error, an unknown session or an unavailable source is a [`GateVerdict::Refuse`].
 pub trait ToolGate: Send + Sync + std::fmt::Debug {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict;
+
+    /// The text the model reads for a call the permission decision did not let run. For a
+    /// refusal that [`Refusal::asks`], `Some` also raises no question: the call is refused and
+    /// the turn goes on, for a session where nobody can answer. `None` keeps the harness's own
+    /// behaviour.
+    fn refused(
+        &self,
+        _session: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+        _refusal: &Refusal,
+    ) -> Option<String> {
+        None
+    }
+
+    /// The request of `session`'s turn; `None` leaves what the transcript says.
+    fn request(&self, _session: &str) -> Option<SuppliedRequest> {
+        None
+    }
+
+    /// Whether the host has ended `session`'s turn: the model is asked one last time, offered
+    /// no tool, and nothing it calls in that answer runs.
+    fn closed(&self, _session: &str) -> bool {
+        false
+    }
 
     /// Observes a tool result before the runtime publishes it. A result can
     /// represent a refusal or cancellation, not necessarily a dispatched call.

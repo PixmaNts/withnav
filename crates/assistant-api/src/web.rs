@@ -50,6 +50,76 @@ pub struct TaskDependencyItem {
     pub state: String,
 }
 
+/// The outside agent a task was entrusted to. `mode` and `version` are what the agent said of
+/// itself: untrusted text, absent until the work ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskAgent {
+    pub id: String,
+    pub name: String,
+    pub mode_wanted: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// What one part of a call shows: its name, and the call's own text with what reads as a
+/// credential hidden and hidden characters written out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAskPart {
+    pub label: String,
+    pub text: String,
+}
+
+/// A permission question of an outside agent, waiting for the owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAsk {
+    pub id: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub agent: String,
+    /// The whole call; left out of the list of every task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<AgentAskPart>,
+    /// Whether it may be allowed; `why_not` says why when it may not.
+    pub can_allow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<String>,
+    /// What the agent calls the option that allowing selects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_name: Option<String>,
+    /// A secret is hidden in `parts`: what runs holds it.
+    pub masked: bool,
+    /// When it is refused for lack of an answer.
+    pub expires_at: String,
+}
+
+/// The answer a running work was given to a question, which does not prove the agent received
+/// it: by « vous », « délai », « retirée », « limite » (too many questions at once) or « appel
+/// changé ».
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDecision {
+    pub task_id: String,
+    pub what: String,
+    pub allowed: bool,
+    pub by: String,
+}
+
+/// `GET /api/v1/agent-asks`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAsks {
+    pub asks: Vec<AgentAsk>,
+    pub decided: Vec<AgentDecision>,
+}
+
+/// `POST /api/v1/agent-asks/{id}/answer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAskAnswer {
+    pub task_id: String,
+    pub allow: bool,
+}
+
 /// A task as every list and the change stream show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskItem {
@@ -100,6 +170,9 @@ pub struct TaskItem {
     /// order; absent when it names no predecessor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<TaskDependencyItem>,
+    /// The outside agent this task was entrusted to; absent for every other task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<TaskAgent>,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
 }
@@ -1879,6 +1952,7 @@ mod tests {
                 auto_start: false,
                 result_request: false,
                 after: vec![],
+                agent: None,
                 revision: 3,
             },
             required_rights: vec![],

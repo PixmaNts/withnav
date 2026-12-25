@@ -82,7 +82,7 @@ describe("the administration shell", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
-    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Appareils", "Connexion", "Données de côté", "Réglages", "Mises à jour"])
+    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Agents extérieurs", "Appareils", "Connexion", "Données de côté", "Réglages", "Mises à jour"])
     expect(menu.getByRole("button", { name: /^Fournisseurs/ }).getAttribute("aria-current")).toBe("page")
     for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Appareils", "Réglages", "Mises à jour", "Fournisseurs"]) {
       nav(title)
@@ -163,7 +163,7 @@ describe("the administration shell", () => {
     render(<div style={{ width: 360 }}><Admin onSignedOut={signedOut} /></div>)
     await screen.findByText("OmniRoute du homelab")
     const menu = screen.getByRole("navigation", { name: "Administration" })
-    expect(within(menu).getAllByRole("button")).toHaveLength(11)
+    expect(within(menu).getAllByRole("button")).toHaveLength(12)
     expect(menu.querySelector("ul")!.className).toContain("overflow-x-auto")
     // The tabs are no-wrap, so their min-content is wide: without a zero-minimum column (and a nav that may shrink) the
     // one-column grid grew to fit them and pushed the screen past the viewport, clipped on the right (seen at 360 px, 2026-12-21).

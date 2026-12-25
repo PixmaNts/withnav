@@ -166,10 +166,11 @@ pub(crate) const EARLIER: [(Persona, &str); 3] = [
 /// ([`crate::persona_update`]). A release that changes a shipped definition adds the former
 /// text here.
 pub(crate) fn shipped_earlier(persona: &Persona) -> impl Iterator<Item = &'static str> + '_ {
-    const COORDINATOR: [&str; 3] = [
+    const COORDINATOR: [&str; 4] = [
         include_str!("../assets/personas/earlier/coordinator-0.12.md"),
         include_str!("../assets/personas/earlier/coordinator-0.13.md"),
         include_str!("../assets/personas/earlier/coordinator-0.14.md"),
+        include_str!("../assets/personas/earlier/coordinator-0.15.md"),
     ];
     let coordinator = persona.is_coordinator().then_some(COORDINATOR);
     coordinator.into_iter().flatten().chain(
@@ -193,8 +194,9 @@ pub const EXCLUDED_TOOLS: [&str; 7] = [
 ];
 
 /// The tools that reach past the persona's files: a general shell and direct network access.
-/// A persona holds one only when its definition names it, and only the owner's conversations
-/// may call it ([`crate::grants`]); every call goes through the permission flow.
+/// A persona holds one only when its definition names it ([`crate::grants`] says in which turns);
+/// every call goes through the permission flow, and one that would ask is refused when nobody is
+/// there.
 pub const OUTSIDE_TOOLS: [&str; 2] = ["bash", "fetch"];
 
 /// A group of native tools, as the owner grants them: whole, or a selection by exact name.
@@ -290,7 +292,7 @@ pub const TOOL_GROUPS: [ToolGroup; 17] = [
         whole: true,
         coordinator_only: true,
     },
-    // The sheet that connects an MCP server, prepared; only the owner's press saves.
+    // The sheets that connect an MCP server or declare an outside agent, prepared; only the owner's press saves.
     ToolGroup {
         id: "connections",
         members: &crate::mcp_sheet::TOOLS,
@@ -393,7 +395,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     }
     if crate::mcp_sheet::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
-            .then(|| format!("{name} prepares MCP servers, granted to the Coordinator only"));
+            .then(|| format!("{name} prepares connections, granted to the Coordinator only"));
     }
     if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;
@@ -524,6 +526,9 @@ pub struct Definition {
     /// The groups granted whole ([`ToolGroup`]), as written; their members are in `tools`.
     pub groups: Vec<String>,
     pub mcp: Vec<McpGrant>,
+    /// The declared outside agents this persona may entrust work to, by id. One no longer
+    /// declared or disabled stays written and grants nothing.
+    pub agents: Vec<String>,
     /// The MCP servers granted whole, as written; a server is granted whole or by name, never
     /// both.
     pub mcp_servers: Vec<String>,
@@ -721,6 +726,10 @@ impl Roster {
                     .iter()
                     .cloned()
                     .chain(definition.mcp.iter().map(McpGrant::wire))
+                    .chain(
+                        (!definition.agents.is_empty())
+                            .then(|| crate::agent_work::AGENT_DELEGATE.to_owned()),
+                    )
                     .collect()
             })
             .unwrap_or_default()
@@ -1060,6 +1069,28 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         .transpose()
         .map_err(|e| refused("mcp_servers", e.to_string()))?
         .unwrap_or_default();
+    let agents: Vec<String> = extra
+        .remove("agents")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("agents", e.to_string()))?
+        .unwrap_or_default();
+    if !agents.is_empty() && !persona.is_coordinator() {
+        return Err(refused(
+            "agents",
+            "entrusting work to an outside agent is granted to the Coordinator only for now".into(),
+        ));
+    }
+    if agents
+        .iter()
+        .enumerate()
+        .any(|(at, id)| !crate::acp_agents::valid_id(id) || agents[..at].contains(id))
+    {
+        return Err(refused(
+            "agents",
+            "each id is a declared agent's, named once".into(),
+        ));
+    }
     let groups: Vec<String> = extra
         .remove("groups")
         .map(serde_json::from_value)
@@ -1070,7 +1101,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         return Err(refused(
             key,
             "not a persona header field; the fields are name, description, model, mode, access, \
-             tools, groups, mcp, mcp_servers, memory, auto_tasks, auto_tasks_concurrent, \
+             tools, groups, mcp, mcp_servers, agents, memory, auto_tasks, auto_tasks_concurrent, \
              auto_tasks_per_hour, only_model and root"
                 .into(),
         ));
@@ -1178,6 +1209,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         groups,
         mcp,
         mcp_servers,
+        agents,
         root,
         memory,
         auto_tasks,

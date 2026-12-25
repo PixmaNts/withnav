@@ -69,7 +69,17 @@ impl HostState {
     /// board change or 30 seconds.
     pub async fn run_auto_tasks(self) {
         loop {
-            match self.engine.fail_expired_delegations(LEASE_MARGIN).await {
+            // An agent's run alive here keeps its task, whatever its lock says after a sleep.
+            let alive = self
+                .conversations
+                .as_ref()
+                .map(|chats| chats.host.agent_runs.alive())
+                .unwrap_or_default();
+            match self
+                .engine
+                .fail_expired_delegations_except(LEASE_MARGIN, alive)
+                .await
+            {
                 Ok(_) => {}
                 Err(error) => tracing::error!(%error, "failing expired task locks failed"),
             }

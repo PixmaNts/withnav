@@ -45,6 +45,10 @@
 //!   A stopped conversation (stopped, or stored only) answers 409
 //!   `{"error", "reason":"resume_required"}`: resume it first.
 //! - `POST /v1/sessions/:id/stop` -> `{accepted:true, actor_state:"stopped"}`
+//! - `POST /v1/sessions/:id/cancel` `{command_id}` -> `{outcome}`: cancels the work of that
+//!   message and nothing else. `cancelled` (its running turn, or what it waits for), `withdrawn`
+//!   (still queued, never runs), `shared` (its turn carries another message too: untouched) or
+//!   `over`. The session stays live, with its secrets and bypass.
 //! - `POST /v1/sessions/:id/permissions/:request_id` `{decision:"allow_once"|"allow_always"|"reject", message?}` (legacy values accepted)
 //!   -> `{accepted:true}`: the typed answer to a `permission.requested`. 404 unknown session or
 //!   malformed id, 409 `{"error","reason":"permission_stale"}` for a request that is not waiting
@@ -149,6 +153,7 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/sessions/{id}", get(get_session).delete(delete_session))
         .route("/v1/sessions/{id}/messages", post(post_message))
         .route("/v1/sessions/{id}/stop", post(stop_session))
+        .route("/v1/sessions/{id}/cancel", post(cancel_turn))
         .route(
             "/v1/sessions/{id}/attachments",
             post(upload_attachment).layer(DefaultBodyLimit::max(
@@ -1061,6 +1066,32 @@ async fn stop_session(State(state): State<AppState>, Path(id): Path<String>) -> 
         .into_response(),
         Err(err) => error_response(err),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelBody {
+    command_id: Ulid,
+}
+
+async fn cancel_turn(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<CancelBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let result = async {
+        use crate::bus::runtime::CancelOutcome;
+        let id = parse_session_id(id)?;
+        let outcome = match state.cancel_turn(id, json_body(body)?.command_id).await? {
+            CancelOutcome::Cancelled => "cancelled",
+            CancelOutcome::Withdrawn => "withdrawn",
+            CancelOutcome::Shared => "shared",
+            CancelOutcome::Over => "over",
+        };
+        Ok(serde_json::json!({ "outcome": outcome }))
+    }
+    .await;
+    json_result(result)
 }
 
 async fn continue_child(

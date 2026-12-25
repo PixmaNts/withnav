@@ -14,12 +14,14 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::actor::{AgentActor, ParentCaptain};
+use crate::agent::flow_hook::RecentMessage;
 use crate::agent::flow_hook::{
     FlowVerdict, PermissionCallContext, PermissionCommand, ProtectedCheck, RuleResult as FlowRule,
     RunScores, TOOL_TRAIL_CALLS, ToolCallContext, ToolCallFlows, ValidatedSkill,
     captain_messages_with_cut, current_request_with_cut, delegation_with_cut, recent_with_cut,
     tool_trail_with_cut,
 };
+use crate::agent::host::{Finding, Refusal, RefusedBy, SuppliedRequest};
 use crate::agent::permissions::{PermissionRequest, Scope};
 use crate::permission::{
     decide::{
@@ -84,6 +86,7 @@ struct SessionFlows<'s> {
     /// The transcript no longer holds the turn's start where it was: the request and the trail
     /// are then reported as cut.
     turn_start_lost: bool,
+    supplied: Option<SuppliedRequest>,
     evidence: OnceLock<Evidence>,
     cancel: CancellationToken,
 }
@@ -163,14 +166,19 @@ impl Evidence {
 impl SessionFlows<'_> {
     fn evidence(&self) -> &Evidence {
         self.evidence.get_or_init(|| {
-            Evidence::read(
+            let mut evidence = Evidence::read(
                 self.transcript,
                 self.parent_captain,
                 self.captain_skill.as_deref(),
                 self.review,
                 self.turn_start,
                 self.turn_start_lost,
-            )
+            );
+            if let Some(supplied) = &self.supplied {
+                (evidence.current_request, evidence.current_request_cut) =
+                    supplied_request(supplied);
+            }
+            evidence
         })
     }
 
@@ -268,6 +276,32 @@ impl PermissionFlows for SessionFlows<'_> {
                 .unwrap_or((ProtectedCheck::Unavailable, None))
         })
     }
+}
+
+/// A supplied request in the shape of one read from a transcript: the agent's wording first, as
+/// the proposal the Captain's words are read against. The Captain's words are never cut.
+fn supplied_request(supplied: &SuppliedRequest) -> (Vec<RecentMessage>, bool) {
+    const BYTES: usize = 8 * 1024;
+    if supplied.captain.len() > BYTES {
+        return (Vec::new(), true);
+    }
+    let mut request = Vec::new();
+    let mut cut = false;
+    if let Some(wording) = &supplied.wording {
+        if wording.len() + supplied.captain.len() > BYTES {
+            cut = true;
+        } else {
+            request.push(RecentMessage {
+                author: "agent",
+                text: wording.clone(),
+            });
+        }
+    }
+    request.push(RecentMessage {
+        author: "captain",
+        text: supplied.captain.clone(),
+    });
+    (request, cut)
 }
 
 /// Where the floor and the rules look for this actor.
@@ -470,6 +504,11 @@ pub(super) async fn authorize_bound(
         review: actor.review,
         turn_start,
         turn_start_lost,
+        supplied: actor
+            .host
+            .gate
+            .as_ref()
+            .and_then(|gate| gate.request(&actor.permission_session)),
         evidence: OnceLock::new(),
         cancel: actor.cancel.clone(),
     };
@@ -554,7 +593,22 @@ pub(super) async fn authorize_bound(
             }
             Authorized::Run(approval(approved_by.as_str(), &decision))
         }
-        Verdict::Deny { message, .. } => {
+        Verdict::Deny { message, rule } => {
+            let by = match &rule {
+                Some(rule) => {
+                    // A rule's pattern may itself hold a secret, and the host keeps this text.
+                    let mut named =
+                        decisions::redact_text(&format!("{} {}", rule.action, rule.resource));
+                    if let Some(secrets) = &actor.tool_context.secrets {
+                        secrets.redact_in_place(&mut named);
+                    }
+                    RefusedBy::Rule(named)
+                }
+                None => RefusedBy::Judgement(findings(&decision)),
+            };
+            let message = actor
+                .host_refusal(call, &Refusal { asks: false, by })
+                .unwrap_or(message);
             settle_row(actor, call, &decision, previous, Outcome::Denied, None);
             let by = if decision.trace.effect == Some(Effect::Deny) {
                 "rule"
@@ -577,6 +631,20 @@ pub(super) async fn authorize_bound(
             if let Some(message) =
                 actor.gate_refusal(super::host::GatePoint::Admission, call, target)
             {
+                return Authorized::Refused(message);
+            }
+            // A host with nobody to ask refuses to the model instead of raising a question.
+            let by = match asked_by(&decision) {
+                RefusedBy::NoJudge
+                    if decision.trace.unreadable || actor.permission_store.is_none() =>
+                {
+                    RefusedBy::UnreadableRules
+                }
+                by => by,
+            };
+            let refusal = Refusal { asks: true, by };
+            if let Some(message) = actor.host_refusal(call, &refusal) {
+                settle_row(actor, call, &decision, None, Outcome::Denied, None);
                 return Authorized::Refused(message);
             }
             let scope = match target {
@@ -956,6 +1024,33 @@ pub(super) async fn save_always(
             tracing::warn!(%error, "the Always rules were not saved");
             decisions::public_reason(&error).to_owned()
         })
+}
+
+/// What the built-in flow found against the call; nothing for another flow.
+fn findings(decision: &Decision) -> Vec<Finding> {
+    decision
+        .trace
+        .flow_runs
+        .iter()
+        .filter(|run| run.flow == "permission-default")
+        .flat_map(|run| crate::flows::builtin::permission_findings(&run.scores))
+        .collect()
+}
+
+/// What would put this call to a human.
+fn asked_by(decision: &Decision) -> RefusedBy {
+    let trace = &decision.trace;
+    let floor = trace.floor.as_deref();
+    if floor.is_some_and(|floor| floor.starts_with("credential")) {
+        return RefusedBy::Credential;
+    }
+    match trace.flow_verdict {
+        Some("ask_captain") => RefusedBy::Judgement(findings(decision)),
+        Some(_) => RefusedBy::NoJudge,
+        None if floor.is_some() => RefusedBy::Floor,
+        None if trace.doom_loop => RefusedBy::Loop,
+        None => RefusedBy::NoJudge,
+    }
 }
 
 /// What the flows answered for this decision, for the decision table and the

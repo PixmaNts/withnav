@@ -15,7 +15,7 @@ from pathlib import Path
 from harness.report import Report, Stop
 from harness.world import World
 
-JOURNEYS = ["first_run", "two_mornings", "backup_restore", "sign_in", "kept_answer"]
+JOURNEYS = ["first_run", "two_mornings", "backup_restore", "sign_in", "kept_answer", "own_page"]
 
 
 def executable(path):

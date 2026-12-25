@@ -63,6 +63,7 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
     auto_tasks_concurrent: null,
     auto_tasks_per_hour: null,
     auto_tasks_note: "SERVER AUTO-TASKS NOTE IN ENGLISH",
+    decision_model: true,
     pending_restart: [],
     ...over,
   }
@@ -561,6 +562,16 @@ describe("Personas", () => {
     expect(lastEdit().mcp).toEqual([{ server: "searxng", whole: false, tools: ["searxng_web_search", "old_search"] }, { server: "docs", whole: true, tools: [] }, { server: "thunderbird", whole: false, tools: ["list_mail"] }])
   })
 
+  it("says where Shell is ticked that it runs without the owner, and links to a missing Décision model", async () => {
+    host()
+    await open("personas/shopper")
+    const shell = await screen.findByRole("group", { name: "Shell" })
+    expect(within(shell).getByText(/Il tourne aussi sans vous, dans les travaux confiés et les tâches/)).toBeTruthy()
+    expect(shell.textContent).not.toMatch(/Seulement dans vos conversations/)
+    fireEvent.click(box(shell, "bash"))
+    expect(shell.querySelector('[data-status="no-judge"]')).toBeNull()
+  })
+
   it("says a granted bash is inactive under read-only access, and loads python with skill", async () => {
     host()
     await open("personas/coordinator")
@@ -578,7 +589,7 @@ describe("Personas", () => {
     await open("personas/coordinator")
     const deleg = await screen.findByRole("group", { name: "Délégation" })
     expect(within(deleg).getByText("Confier un but au tour d’un autre persona")).toBeTruthy()
-    expect(deleg.querySelector('[data-section="delegation-group-note"]')?.textContent).toMatch(/nouvelle conversation à lui.*sans vous.*ce qui demande votre accord bloque la délégation.*Ce n’est pas l’outil task \(un sous-agent\), ni une simple attribution de tâche, qui ne démarre rien\./)
+    expect(deleg.querySelector('[data-section="delegation-group-note"]')?.textContent).toMatch(/nouvelle conversation à lui.*sans vous.*jugé par vos règles puis par le modèle « Décision ».*Ce n’est pas l’outil task \(un sous-agent\), ni une simple attribution de tâche, qui ne démarre rien\./)
     expect(box(deleg, "persona_delegate").getAttribute("aria-checked")).toBe("false")
     fireEvent.click(box(deleg, "persona_delegate"))
     expect(within(deleg).getByText("Par outil · 1 sur 1")).toBeTruthy()
@@ -1030,5 +1041,30 @@ describe("declining after « Choisir »", () => {
     await goTo("personas/coordinator")
     await goTo("personas/shopper")
     expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+  })
+})
+
+describe("the outside agents of the Coordinator", () => {
+  it("says where he ticks that « N’utiliser que ce modèle » keeps everything here", async () => {
+    host({ view: (p, rev) => viewOf(p, rev, { only_model: true, agents: ["helper"], declared_agents: [{ id: "helper", name: "Helper", enabled: true }] }) })
+    await open("personas/coordinator")
+    const card = await screen.findByRole("group", { name: "Agents extérieurs" })
+    expect(card.textContent).toContain("« N’utiliser que ce modèle » est coché : rien ne sera confié")
+  })
+
+  const view = (persona: string, rev: number) => viewOf(persona, rev, persona === "coordinator" ? { agents: [], declared_agents: [{ id: "helper", name: "Helper", enabled: true }, { id: "old", name: "Ancien", enabled: false }] } : {})
+
+  it("ticks one in the sheet and saves it with the definition; another persona has none", async () => {
+    host({ view })
+    await open("personas/coordinator")
+    const card = await screen.findByRole("group", { name: "Agents extérieurs" })
+    expect(card.textContent).toContain("désactivé")
+    fireEvent.click(box(card, "Agent Helper"))
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer/ }))
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(lastEdit().agents).toEqual(["helper"])
+    await goTo("personas/shopper")
+    await screen.findByRole("group", { name: "MCP" })
+    expect(screen.queryByRole("group", { name: "Agents extérieurs" })).toBeNull()
   })
 })

@@ -330,6 +330,15 @@ fn child_variable(key: &str) -> bool {
         || key.starts_with("XDG_")
 }
 
+/// Whether a variable given to a child is to be redacted from what the child says: anything
+/// but a flag or a URL without credentials.
+pub fn is_secret_value(key: &str, value: &str) -> bool {
+    let is_public_url = (key.ends_with("_URL") || key.ends_with("_URI"))
+        && (value.starts_with("http://") || value.starts_with("https://"))
+        && !value.contains('@');
+    !is_non_secret_flag(value) && !is_public_url
+}
+
 pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec<String>), String> {
     let mut env = base_env();
     let mut secrets = vec![];
@@ -341,10 +350,7 @@ pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec
             Some(value)
         })?;
         secrets.extend(parts.into_inner());
-        let is_public_url = (key.ends_with("_URL") || key.ends_with("_URI"))
-            && (resolved.starts_with("http://") || resolved.starts_with("https://"))
-            && !resolved.contains('@');
-        if !is_non_secret_flag(&resolved) && !is_public_url {
+        if is_secret_value(key, &resolved) {
             secrets.push(resolved.clone());
         }
         #[cfg(windows)]

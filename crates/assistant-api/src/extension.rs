@@ -143,6 +143,9 @@ pub struct ViewItem {
     /// Not read by itself after a workflow wrote: it reaches outside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// The extension brings its own page for it; only a view of the bar has one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub html: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,6 +175,9 @@ pub struct ViewShown {
     /// A short key for each thing the view calls new, when it names any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new: Option<Vec<String>>,
+    /// What the view gives the extension's own page, beside its display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 /// One version of an extension, as the owner reads its history.

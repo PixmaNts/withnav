@@ -28,6 +28,10 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 
 **Attention à `bash`.** Il exécute des commandes avec votre compte utilisateur. Le dossier du persona ne l’enferme pas.
 
+**Sans vous.** Un persona qui a `bash` ou `fetch` les utilise aussi quand personne n’est là : un travail confié par le Coordinateur, une tâche automatique, une tâche que vous lancez. Chaque appel est jugé : vos règles, puis s’il ne fait que lire, s’il se défait, s’il touche un secret, s’il agit à l’extérieur et s’il sert l’objectif. Un appel refusé ne part pas ; le persona en lit la raison et essaie autrement, ou la tâche devient « Bloquée » avec la raison. La tâche montre ce qui a été lancé et ce qui l’a autorisé. Il faut un modèle pour « Décision » (**Administration > Rôles**) ; sans lui, seules vos règles écrites laissent passer un appel. Ce qui compte comme votre demande : vos mots du tour qui confie le travail (pas la reformulation du Coordinateur), et une tâche que vous avez écrite ou que vous lancez vous-même. Une tâche créée par un persona et démarrée toute seule n’en donne aucune : seul ce qui lit, se défait ou ne change rien est lancé. Une mission programmée ne fait ni l’un ni l’autre.
+
+**Agir sur une autre machine.** Avec « Shell », un persona travaille aussi par `ssh` sur les machines que le compte de Bosco sait déjà joindre, sans rien y installer. Écrivez par exemple « regarde l’espace disque de `mon-serveur` ». Il ne crée ni ne lit aucune clé : c’est vous qui ouvrez l’accès, machine par machine ([sur NixOS](nixos.md#lui-ouvrir-une-autre-machine)).
+
 « Accès » sur « Lecture seule » retire au persona ses outils d’écriture et `bash`, mais ne change rien aux outils des serveurs MCP.
 
 ## Après une mise à jour
@@ -83,4 +87,6 @@ Dans le formulaire d’Administration, le champ « Jeton » range aussi le jeton
 
 Il n’y a rien à redémarrer : le persona a les outils à son prochain message. Si Bosco ne joint pas la nouvelle adresse d’un serveur, il le dit et garde l’ancienne connexion.
 
-Suite : [ce que Bosco retient de vous](memory.md).
+Le Coordinateur peut aussi confier un travail à nav, Claude Code ou Codex : voyez [Agents extérieurs](outside-agents.md).
+
+Suite : [les agents extérieurs](outside-agents.md).

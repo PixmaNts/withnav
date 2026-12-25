@@ -196,7 +196,7 @@ Il est inutile de mettre aussi Authelia devant Bosco (`forward_auth`) : Bosco v
 
 ## Ce que les personas peuvent faire
 
-Un persona qui a le shell trouve Git, ripgrep et les outils habituels. Ajoutez les autres, aussi pour vos serveurs MCP :
+Un persona qui a le shell trouve Git, `ssh`, ripgrep et les outils habituels. Ajoutez les autres, aussi pour vos serveurs MCP :
 
 ```nix
 services.bosco.extraPackages = [ pkgs.nodejs pkgs.uv pkgs.python3 ];
@@ -211,6 +211,34 @@ services.bosco.readWritePaths = [ "/srv/notes" ];
 Le dossier doit exister, et l’utilisateur `bosco` doit avoir le droit d’y écrire.
 
 Cela protège le reste du serveur. Cela ne protège pas Bosco de ses propres personas : un shell peut lire tout ce que Bosco lit, la clé du coffre comprise. Ne donnez le shell qu’à un persona à qui vous confieriez cela.
+
+### Les agents extérieurs
+
+Pour un [agent extérieur](outside-agents.md) sur ce serveur, le programme doit être dans le `PATH` du service : ajoutez-le, avec `node` s’il en a besoin, à `services.bosco.extraPackages`. Il tourne sous le compte `bosco`, dont le dossier personnel est `stateDir` : c’est ce compte qui doit être connecté au service de l’agent. Son dossier de travail doit être dans `stateDir` ou dans `services.bosco.readWritePaths` s’il doit y écrire.
+
+### Lui ouvrir une autre machine
+
+Bosco tourne sous son propre compte, `bosco`, qui n’a aucune clé SSH. Créez-lui la sienne, puis affichez-la :
+
+```bash
+sudo -u bosco mkdir -p -m 700 /var/lib/bosco/.ssh
+sudo -u bosco ssh-keygen -t ed25519 -N '' -C bosco -f /var/lib/bosco/.ssh/id_ed25519
+sudo cat /var/lib/bosco/.ssh/id_ed25519.pub
+```
+
+Ajoutez cette ligne au fichier `~/.ssh/authorized_keys` du compte choisi sur l’autre machine, de préférence un compte sans droits d’administration. Relevez l’empreinte de cette machine, sur la machine elle-même :
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Puis connectez-vous une fois depuis le serveur de Bosco. N’acceptez que si l’empreinte affichée est la même :
+
+```bash
+sudo -u bosco ssh vous@machine true
+```
+
+Si vous avez changé `stateDir`, remplacez `/var/lib/bosco` par votre dossier. Cette clé n’a pas de mot de passe : qui la copie a le même accès que Bosco. Les sauvegardes faites par Bosco ne la contiennent pas ; après une restauration ailleurs, créez-en une nouvelle. Pour retirer l’accès, effacez la ligne de `authorized_keys`.
 
 ## Les sauvegardes
 

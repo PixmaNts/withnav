@@ -49,7 +49,7 @@ bosco      (the personal assistant: a second product on the same harness, its ow
             no editor; its own engine tools, `crates/assistant/src/engine_tools.rs`; `crates/assistant`)
    └─ withnav-harness (Service::with_composition with Bosco's HostComposition)
 
-nav tui, nav web, nav run, nav permissions, nav doctor
+nav tui, nav web, nav run, nav permissions, nav doctor, nav acp (stdio adapter for ACP clients)
           (clients of `nav serve` through `app/connect.rs`; `nav tui --url` reaches any server)
    └─ withnav-tui → withnav-client (HTTP + SSE) → withnav-client-api (wire contract)
                  └→ withnav-client-state (events → conversation state)
@@ -58,7 +58,7 @@ nav tui, nav web, nav run, nav permissions, nav doctor
 The single binary, `nav` (`src/main.rs`, `src/app.rs`), is a thin CLI over the same library:
 `lsp` (the editor server above, or offline `lsp replay`), `run` (one task in a terminal),
 `serve` (the session server alone), `auth`, `tui` (the terminal
-chat client, a separate crate: see Workspace crates) and `web` (the browser chat client, below). `nav run` exits 3 when permission is required and 130 when interrupted.
+chat client, a separate crate: see Workspace crates) and `web` (the browser chat client, below), `acp` (`app/acp/`: an Agent Client Protocol version 1 adapter on stdin and stdout, one task per open session turning its event stream into `session/update`; it holds no state the server does not have, and writes its own JSON-RPC because the protocol's crates enable `serde_json/preserve_order` for the whole workspace). `POST /v1/sessions/{id}/cancel` (`Service::cancel_turn`) cancels a turn and keeps the session. `nav run` exits 3 when permission is required and 130 when interrupted.
 
 ## Workspace crates
 
@@ -78,7 +78,7 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `withnav-provider` | the model access layer: the `models.json` catalogue and its model-list cache (`config.rs`, `catalog.rs`), canonical identities (`model_name.rs`), keys (`auth.rs`, with `auth/windows.rs` for the credential-file DACL), the config and data directories and their `WITHNAV_CONFIG_DIR` / `WITHNAV_DATA_DIR` overrides (`dirs.rs`), one `ModelClient` per endpoint (`client.rs`, `openai.rs`), the chat SSE adapter over `sse-stream` (`sse.rs`: delivers an unterminated last event, fails an event past `MAX_FRAME_BYTES`, 4 MiB) and the chat-completion accumulator (`lib.rs`), the FIM and System One wire clients (`fim.rs`, `systemone.rs`), the provider errors (`error.rs`). The `test-support` feature exposes `test_support` (scripted SSE bodies) to other crates' tests. | `withnav-client-api`, `instinct-flow`, `reqwest`, `sse-stream`, `tokio`, `serde_json`; no `withnav`, no axum, no rusqlite, no ratatui |
 | `withnav-harness` | the session harness, every module of the Modules table below except `app/`, `navigator/` and `server/`: the agent loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions, memory, secrets, settings, the provider assignments. A host composes its sessions through `agent::host::HostComposition` and passes its own directories in `session::SessionConfig`. The `test-support` feature exposes the test points and the test-only service accessors to the hosts' tests. Its build script computes the same `WITHNAV_VERSION` as the root's. | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow`, `rmcp`, `rusqlite`, `reqwest`, `tokio`; no `withnav`, no axum, no tower-lsp |
 | `withnav-session-http` | the session operations over HTTP that every host of the harness serves the same way: request bodies, the server-assigned sender and a posted message's command (`request.rs`), create and resume validation (`create.rs`), the list body (`listing.rs`), the model catalogue body (`catalog.rs`), the permission answer mapping (`permission.rs`), and a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and keep-alive (`sse.rs`). Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards, session scope and error mapping. Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not already enable. | `withnav-harness`, `withnav-client-api`, `axum`, `futures`; never `withnav` or an `assistant*` crate |
-| `assistant` | Bosco, the personal assistant: the `bosco` program, whose `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, Bosco's configuration, definitions or data, WithNav's directories or the earlier `bosco` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
+| `assistant` | Bosco, the personal assistant: the `bosco` program, whose `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, Bosco's configuration, definitions or data, WithNav's directories or the earlier `bosco` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. `acp/`: the client that drives a declared outside agent over the Agent Client Protocol (version 1, hand-written JSON-RPC like `nav acp`): one process in its own group, one session, one prompt, permission questions relayed to the caller, everything bounded and never retried (`link.rs` the process and its lines, sharing the MCP environment, group stop and stderr redaction; `session.rs` the protocol; `calls.rs` the unfinished tool calls, so a permission request is shown whole or flagged; `mode.rs` the announced modes and the exact ids that are bypass). `acp_agents.rs` holds the agents the owner declares (`config/acp-agents.json`, a damaged file never rewritten) and the Coordinator's `acp_agent_draft`; `web/acp.rs` saves them and tries one on the owner's press (`probe`, no prompt). `agent_work.rs` gives them the Coordinator's work; `agent_asks.rs` holds the permission questions of the running works, answered once through `web/agent_asks.rs` or the cards of `telegram/approvals.rs`. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
 | `assistant-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
 | `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, guard, displays, extensions; no I/O | `assistant-api` |
@@ -423,7 +423,12 @@ Captain messages taken at creation and refreshed when the parent steers it; a de
 steering text never counts as Captain evidence. It is supplied separately as
 `conversation.delegation` (Parent-provenance transcript messages, stripped of attachments, newest
 whole messages within 16 KiB, with a cut flag). The ordinary flow may accept the parent's request;
-the protected check never reads delegation. Both the flow and the protected check also get
+the protected check never reads delegation. A host gate may also supply the
+request a turn is judged against (`ToolGate::request`, in place of what the transcript says), which
+is how Bosco's delegated and task turns are judged against the owner's own words or a task he read,
+never against another agent's goal. It may also word a call the decision does not let run (`ToolGate::refused`): for one that would be
+asked, its answer refuses the call to the model instead of raising a question, which is how Bosco's
+delegated and task turns go on with nobody there. Both the flow and the protected check also get
 `conversation.recent` (`recent_with_cut`): the last 4 Captain and agent messages up to the Captain's last one, labelled
 with their author, so a short Captain answer is read with the proposal it answers. Live request coverage reads
 `conversation.current_request` (`current_request_with_cut`: from `AgentActor::request_start`, the message that began the turn running (not moved by the
@@ -982,6 +987,15 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `execute`, its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 
+- What the owner sends on Telegram that is not text is `telegram/media.rs`: images go to the
+  conversation's attachment store with the page's limits, albums are gathered into one message, the
+  rest is answered with what is not read. A download address holds the bot token: none of its
+  errors is logged or shown.
+- A permission request answered by buttons on Telegram is `telegram/approvals.rs`: `ask_owner`
+  takes a card and a place and yields the owner's press, once; a request from another source goes
+  through it. The cards live in memory. Whether Always may answer is
+  `web/conversations.rs::always_may_answer`, shared with the page.
+
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
   `config/bosco.json`), `admin.rs` (models), `web/mcp.rs` (`persona-mcp.json`),
@@ -1027,6 +1041,15 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
+- A page of its own (`html = "page.html"`, a view of the bar): checked in `assistant-core`
+  `extension/page.rs` (nothing loaded from outside, with the line), served once per address under its
+  own policy by `crates/assistant/src/extensions/page.rs` with the helper it talks through, framed
+  `sandbox="allow-scripts"` by `web/src/extensions/page.tsx`, which gives it the view's `data` and
+  falls back to the display. It only reads. A page that loops freezes the whole tab where the frame
+  shares its process (Firefox, seen 2026-12-25: it offers to stop the page, and Bosco then falls back), and
+  the next opening after a kill shows the display; a bare
+  connection (a navigation, a preconnect) and WebRTC cannot be forbidden, which the card says.
+  nav's MCP Apps (`src/server/mcp_app.rs`) keep their own store: their policy and permissions differ.
 
 - MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
   (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at
@@ -1182,6 +1205,15 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   answered. The task is the engine's: `Engine::start_delegated_task` and `close_delegated_task`
   (`assistant-engine/src/engine/delegation.rs`, store in `store/kanban/delegation.rs`) take the
   kanban's own transitions, fenced by the target session's lock.
+
+- `agent_delegate` (`crates/assistant/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
+  outside agent: no group grants it, the Coordinator's header `agents: [id]` does, read live
+  (`persona_host::LiveRoster`). `Engine::start_agent_task` writes the task, its lock and its
+  `task_agent` row (migration 40) in one transaction, one running work per agent; the run renews
+  the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
+  starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
+  memory with the run (`agent_asks.rs`) and take one answer, from `web/agent_asks.rs` or from the
+  card of `telegram/approvals.rs`, both showing the call as `shown_call` writes it.
 
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
   cancellation, firing and acknowledgement; migration 14 `timer.sql`), `engine/timers.rs`

@@ -25,6 +25,7 @@ mod given;
 mod handover;
 mod meetings;
 mod news;
+mod page;
 mod press;
 mod proposal;
 mod reach;
@@ -75,6 +76,7 @@ pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;
 use handover::Held;
 pub use meetings::Outcome;
+pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::{Agree, Pressed};
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
@@ -140,6 +142,8 @@ pub struct Extensions {
     locks: Mutex<HashMap<String, Locks>>,
     /// What buttons want to send, until the owner answers.
     questions: Questions,
+    /// Pages of extensions waiting for their one load.
+    pages: page::Pages,
     /// Files dropped on a page, until a call reads them.
     given: Mutex<Vec<(String, given::Given)>>,
     /// The Coordinator's folder, where the owner's attachments are.
@@ -194,6 +198,7 @@ impl Extensions {
             host: OnceLock::new(),
             locks: Mutex::default(),
             questions: Questions::default(),
+            pages: page::Pages::default(),
             given: Mutex::default(),
             folder: OnceLock::new(),
             agents: OnceLock::new(),
@@ -647,19 +652,20 @@ impl Extensions {
         } else {
             let data = self.data(id);
             let done = self.real(&version, name, args, None, data, None).await;
-            let shown = done.result.and_then(|value| {
+            let shown = done.result.and_then(|mut value| {
+                let page = check::page_data(&mut value, Some(view))?;
                 let value = self.pictures(value, &version.manifest.reach.fetch);
-                Ok((check::shown(&value, &version.manifest)?, check::news(&value)?))
+                Ok((check::shown(&value, &version.manifest)?, check::news(&value)?, page))
             });
             // Once it named something new, the bar reads it again for its badge.
             let named = had["news"] == true;
             let entry = match shown {
-                Ok((display, new)) => {
+                Ok((display, new, page)) => {
                     let news = named || new.is_some();
-                    json!({"display": display, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": null})
+                    json!({"display": display, "data": page, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": null})
                 }
                 Err(why) => {
-                    json!({"display": had["display"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": why})
+                    json!({"display": had["display"], "data": had["data"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": why})
                 }
             };
             keep_shown(&path, &key, &entry);
@@ -673,6 +679,7 @@ impl Extensions {
             at: entry["at"].as_str().map(str::to_owned),
             error: entry["error"].as_str().map(str::to_owned),
             new: serde_json::from_value(entry["new"].clone()).unwrap_or_default(),
+            data: serde_json::from_value(entry["data"].clone()).unwrap_or_default(),
         })
         })
         .await

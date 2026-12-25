@@ -43,15 +43,18 @@ conversations. The host's own rules (asking the owner before a consequential act
 apart and are not edited here.";
 
 /// What granting `fetch` means.
-const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included, in the owner's \
-conversations only, through the same permission flow as nav (it may run, or ask the owner on a \
-card, which allows that one call). Web search is an MCP server's tool, granted per server below.";
+const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included, through the \
+same permission flow as nav. In the owner's conversations it may run or ask him on a card, which \
+allows that one call. It also runs without him in delegated work and tasks, each call judged by \
+his rules then by the Decision model; without that model only his rules let one run. Web search \
+is an MCP server's tool, granted per server below.";
 
 /// What granting the shell means.
 const SHELL_NOTE: &str = "bash runs any command, starting in the persona's folder, Python \
 included (python3), with the owner's account: it is not confined to the folder and not a \
-sandbox. It runs in the owner's conversations only, through the same permission flow as nav (it \
-may run, or ask the owner on a card, which allows that one call); Bosco's own \
+sandbox. In the owner's conversations it may run or ask him on a card, which allows that one \
+call. It also runs without him in delegated work and tasks, each command judged by his rules \
+then by the Decision model; without that model only his rules let one run. Bosco's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
 const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact the owner asks it \
@@ -71,8 +74,9 @@ owner's save schedules a mission, and each firing then runs a model turn.";
 const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
 owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
 tools, memory and folder), and its answer comes back. The owner is not in that conversation: it \
-gets no shell, fetch, engine write or question to the owner, and a call needing the owner's \
-approval stops it, reported blocked. Each delegation is a task on the board.";
+gets no engine write and no question to the owner. Its shell and fetch run without him, each call \
+judged by his rules then by the Decision model; a call that would need his approval is refused \
+with its reason, and it tries another way or reports blocked. Each delegation is a task on the board.";
 
 /// The editor of the definitions of one running host.
 #[derive(Clone)]
@@ -144,16 +148,30 @@ pub struct DefinitionView {
     pub auto_tasks_per_hour: Option<usize>,
     /// What turning automatic tasks on does, for the owner.
     pub auto_tasks_note: &'static str,
+    /// Whether a « Décision » model is set to judge a command run without the owner.
+    pub decision_model: bool,
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
     /// Whether only the persona's model may read what it reads.
     pub only_model: bool,
+    /// The outside agents granted, and every declared one. Empty for a persona that may not
+    /// be granted any.
+    pub agents: Vec<String>,
+    pub declared_agents: Vec<AgentChoice>,
     /// Who reads what the persona reads, and what does not run, with today's settings.
     pub readers: crate::persona_readers::Readers,
     /// What a save could not put in service, and why; the former connection stays.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) not_in_service: Vec<crate::persona_host::NotInService>,
+}
+
+/// One declared outside agent, as the owner ticks it.
+#[derive(Debug, Serialize)]
+pub struct AgentChoice {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -281,6 +299,9 @@ pub struct DefinitionEdit {
     pub tools: Vec<GroupEdit>,
     /// The exact MCP grants, per server.
     pub mcp: Vec<ServerEdit>,
+    /// The outside agents the persona may entrust work to; absent keeps them as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<String>>,
     /// Turns the persona's memory on or off; absent keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<bool>,
@@ -462,6 +483,7 @@ impl DefinitionView {
                     tools: s.granted.clone(),
                 })
                 .collect(),
+            agents: None,
             memory: None,
             auto_tasks: None,
             auto_tasks_concurrent: None,
@@ -490,6 +512,7 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
             })
             .collect(),
         mcp: Vec::new(),
+        agents: None,
         memory: None,
         auto_tasks: None,
         auto_tasks_concurrent: None,
@@ -537,7 +560,7 @@ impl HostCore {
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 14] = [
     "name",
     "description",
     "role",
@@ -545,6 +568,7 @@ const FIELDS: [&str; 13] = [
     "access",
     "tools",
     "mcp",
+    "agents",
     "root",
     "memory",
     "auto_tasks",
@@ -1161,6 +1185,20 @@ impl PersonaEditor {
         let (mcp, mcp_servers) = edit_mcp(before, &edit.mcp, &declared, offers)?;
         crate::persona_mcp::scope(&self.core.dirs.config_dir, &mcp, &mcp_servers)
             .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
+        let agents = edit.agents.as_ref().unwrap_or(&before.agents);
+        if agents.iter().any(|id| !before.agents.contains(id)) {
+            // A newly ticked agent must be declared; one since removed stays as written.
+            let (_, declared) = crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
+                .map_err(|why| EditError::invalid("agents", why))?;
+            if let Some(unknown) = agents.iter().find(|id| {
+                !before.agents.contains(id) && !declared.agents.iter().any(|a| &a.id == *id)
+            }) {
+                return Err(EditError::invalid(
+                    "agents",
+                    format!("no declared agent has the id {unknown:?}"),
+                ));
+            }
+        }
         let auto_tasks = edit.auto_tasks.unwrap_or(before.auto_tasks);
         let auto_tasks_concurrent = edit_auto_task_limit(
             "auto_tasks_concurrent",
@@ -1226,6 +1264,12 @@ impl PersonaEditor {
             header.push_str("mcp_servers:\n");
             for server in &mcp_servers {
                 header.push_str(&format!("  - {}\n", quoted(server)));
+            }
+        }
+        if !agents.is_empty() {
+            header.push_str("agents:\n");
+            for id in agents {
+                header.push_str(&format!("  - {}\n", quoted(id)));
             }
         }
         if let Some(root) = &edit.root {
@@ -1320,10 +1364,26 @@ impl PersonaEditor {
             mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
             memory: definition.memory,
+            agents: definition.agents.clone(),
+            declared_agents: if persona.is_coordinator() {
+                crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
+                    .map(|(_, declared)| declared.agents)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|agent| AgentChoice {
+                        id: agent.id,
+                        name: agent.name,
+                        enabled: agent.enabled,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             auto_tasks: definition.auto_tasks,
             auto_tasks_concurrent: definition.auto_tasks_concurrent,
             auto_tasks_per_hour: definition.auto_tasks_per_hour,
             auto_tasks_note: AUTO_TASKS_NOTE,
+            decision_model: crate::persona_readers::decision_model(&self.core),
             applied,
             only_model: definition.only_model,
             readers: crate::persona_readers::readers(&self.core, persona, definition),
@@ -1653,6 +1713,7 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "access" => a.agent.access != b.agent.access,
         "tools" => a.tools != b.tools || a.groups != b.groups || a.agent.tools != b.agent.tools,
         "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
+        "agents" => a.agents != b.agents,
         "root" => a.root != b.root,
         "memory" => a.memory != b.memory,
         "only_model" => a.only_model != b.only_model,

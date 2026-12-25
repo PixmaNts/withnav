@@ -68,7 +68,7 @@
         echo "secrets_folder=$(can ls /var/lib/secrets)"
         echo "tokens_in_environment=$(env | grep -c -e TOKEN -e KEY)"
         echo "network=$(curl -s http://127.0.0.1:8900/)"
-        echo "programs=$(can git --version)$(can rg --version)$(can python3 -c 'import ssl')"
+        echo "programs=$(can git --version)$(can rg --version)$(can ssh -V)$(can python3 -c 'import ssl')"
         echo "jit=$(node -e 'console.log([1, 2, 3].reduce((a, b) => a + b))')"
         echo "user_namespace=$(unshare --user --map-root-user id -u)"
         echo "letters=$(printf 'é' | wc -m)"
@@ -124,7 +124,7 @@
 
       with subtest("the state is private and the page's own file is not written"):
           t.assertEqual(machine.succeed(f"stat -c '%U %a' {HOME}").strip(), "bosco 700")
-          t.assertEqual(machine.succeed(f"find {HOME}/config -name '*.json'"), "")
+          t.assertEqual(machine.succeed(f"find {HOME}/config -name '*.json' ! -name persona-defaults.json"), "")
 
       with subtest("the first link: refused to a user, given to root, good for one browser"):
           code, said = machine.execute("runuser -u alice -- bosco pair 2>&1")
@@ -181,7 +181,7 @@
                   "secrets_folder": "no",
                   "tokens_in_environment": "0",
                   "network": "reached",
-                  "programs": "yesyesyes",
+                  "programs": "yesyesyesyes",
                   "jit": "6",
                   "user_namespace": "0",
                   "letters": "1",

@@ -19,6 +19,9 @@ use assistant_core::kanban::Actor;
 
 /// The persona that receives the engine's incidents; only checked for incident tasks.
 const COORDINATOR: &str = "coordinator";
+/// What the owner reads when he tries to start again work given to an outside agent.
+pub const ASK_AGAIN: &str =
+    "Bosco ne relance jamais un travail confié à un agent : redemandez-le dans la conversation.";
 
 use assistant_core::kanban::fits;
 pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE};
@@ -561,6 +564,11 @@ impl Engine {
             return Err(EngineError::Invalid(errors));
         }
         if let Some(target) = target.filter(|target| *target != task.state) {
+            if matches!(target, TaskState::Todo | TaskState::Waiting)
+                && self.task(id)?.is_some_and(|task| task.item.agent.is_some())
+            {
+                return Ok(Edit::Refused(ASK_AGAIN.to_owned()));
+            }
             if (target == TaskState::Waiting && task.state != TaskState::Todo)
                 || !assistant_core::kanban::may_transition(Actor::Owner, task.state, target)
             {

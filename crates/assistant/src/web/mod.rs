@@ -24,7 +24,9 @@
 //! the address then passes for the paired browser, and every route answers only under this host's
 //! own names ([`no_authentication`]). The other checks above stay.
 
+mod acp;
 mod admin;
+mod agent_asks;
 mod apps;
 mod auto_tasks;
 mod backups;
@@ -32,7 +34,8 @@ mod browser;
 mod cancel;
 mod conversation_attachments;
 mod conversation_search;
-mod conversations;
+pub(crate) mod conversations;
+pub(crate) use conversations::KEEP_FREE;
 mod devices;
 mod displays;
 mod events;
@@ -41,6 +44,7 @@ mod handlers;
 mod known;
 mod limit;
 mod mcp;
+pub(crate) use mcp::changes_loading;
 mod mcp_install;
 mod missions;
 pub mod no_authentication;
@@ -184,6 +188,9 @@ const ADMIN_RESTART: &str = "/api/v1/admin/restart";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
+const ADMIN_ACP: &str = "/api/v1/admin/acp-agents";
+const ADMIN_ACP_AGENT: &str = "/api/v1/admin/acp-agents/{id}";
+const ADMIN_ACP_TEST: &str = "/api/v1/admin/acp-agents-test";
 const ADMIN_MCP: &str = "/api/v1/admin/mcp";
 const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
 const ADMIN_MCP_TEST: &str = "/api/v1/admin/mcp-test";
@@ -237,6 +244,8 @@ const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
 const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
 const EXTENSION_FILES: &str = "/api/v1/extension-files";
 const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
+const EXTENSION_PAGE_OPEN: &str = "/api/v1/extensions/{id}/page";
+const EXTENSION_PAGE: &str = "/api/v1/extension-page/{token}";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -260,6 +269,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/tasks/{id}/start", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/relaunch", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
+    route("GET", "/api/v1/agent-asks", Class::Read),
+    route("POST", "/api/v1/agent-asks/{id}/answer", Class::Owner),
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
@@ -329,6 +340,12 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_RETENTION, Class::Owner),
     route("PUT", ADMIN_RETENTION, Class::Owner),
     route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
+    route("GET", ADMIN_ACP, Class::Owner),
+    route("POST", ADMIN_ACP, Class::Owner),
+    route("POST", ADMIN_ACP_TEST, Class::Owner),
+    route("PUT", ADMIN_ACP_AGENT, Class::Owner),
+    route("PATCH", ADMIN_ACP_AGENT, Class::Owner),
+    route("DELETE", ADMIN_ACP_AGENT, Class::Owner),
     route("GET", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP_TEST, Class::Owner),
@@ -393,6 +410,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", ASIDE_RESTORE, Class::Owner),
     route("POST", EXTENSION_FILES, Class::Owner),
     route("GET", EXTENSION_MEDIA, Class::Owner),
+    route("POST", EXTENSION_PAGE_OPEN, Class::Owner),
+    route("GET", EXTENSION_PAGE, Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", WORKFLOW_TOOLS, Class::Owner),
@@ -556,6 +575,8 @@ pub struct HostState {
     auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The tries of outside agents.
+    acp: Arc<acp::Tries>,
     /// At most one offline preview runs at a time per host, bounding the private copy's memory.
     previews: Arc<tokio::sync::Semaphore>,
     /// At most one decision-model test runs at a time per host.
@@ -616,6 +637,7 @@ impl HostState {
             owner_turns: Default::default(),
             auto_turns: Default::default(),
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
+            acp: Default::default(),
             previews: Arc::new(tokio::sync::Semaphore::new(1)),
             decision_tests: Arc::new(tokio::sync::Semaphore::new(1)),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
@@ -750,6 +772,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/tasks/{id}/start") => post(handlers::start_task),
         ("POST", "/api/v1/tasks/{id}/relaunch") => post(handlers::relaunch_task),
         ("POST", "/api/v1/tasks/{id}/stop") => post(handlers::stop_task),
+        ("GET", "/api/v1/agent-asks") => get(agent_asks::list),
+        ("POST", "/api/v1/agent-asks/{id}/answer") => post(agent_asks::answer),
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
@@ -793,6 +817,12 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
         ("GET", ADMIN_SETTINGS) => get(settings::get),
+        ("GET", ADMIN_ACP) => get(acp::get),
+        ("POST", ADMIN_ACP) => post(acp::create),
+        ("POST", ADMIN_ACP_TEST) => post(acp::test),
+        ("PUT", ADMIN_ACP_AGENT) => put(acp::replace),
+        ("PATCH", ADMIN_ACP_AGENT) => patch(acp::toggle),
+        ("DELETE", ADMIN_ACP_AGENT) => delete(acp::remove),
         ("GET", ADMIN_MCP) => get(mcp::get),
         ("POST", ADMIN_MCP) => post(mcp::create),
         ("POST", ADMIN_MCP_TEST) => post(mcp_install::test),
@@ -899,6 +929,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
             post(extensions::file).layer(DefaultBodyLimit::max(limit))
         }
         ("GET", EXTENSION_MEDIA) => get(extensions::media),
+        ("POST", EXTENSION_PAGE_OPEN) => post(extensions::open_page),
+        ("GET", EXTENSION_PAGE) => get(extensions::page),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
         ("GET", WORKFLOW_TOOLS) => get(conversations::workflow_tools),

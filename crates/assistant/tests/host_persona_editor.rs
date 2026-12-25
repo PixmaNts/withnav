@@ -4675,6 +4675,21 @@ impl FakeBot {
             .and(wiremock::matchers::body_string_contains(said))
     }
 
+    /// Every call is cut unanswered until the returned flag says false.
+    async fn offline(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        let off = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cut = Arc::clone(&off);
+        Mock::given(method("POST"))
+            .and(move |_: &wiremock::Request| cut.load(std::sync::atomic::Ordering::SeqCst))
+            .respond_with_err(|_: &wiremock::Request| {
+                std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+            })
+            .with_priority(1)
+            .mount(&self.server)
+            .await;
+        off
+    }
+
     /// Forum topic `topic` is deleted: what is sent there is refused.
     fn deletes_topic(&self, topic: i64) {
         self.gone.store(topic, std::sync::atomic::Ordering::SeqCst);
@@ -6568,6 +6583,37 @@ async fn a_workflow_the_owner_stopped_is_not_recalled() {
         assert!(!sent[1].contains("classify"), "{way}: {}", sent[1]);
         host.personas.close().await;
     }
+}
+
+// Given a serving channel that no longer reaches Telegram
+// When a task whose result was asked for ends meanwhile, then Telegram answers again
+// Then the result arrives
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_ready_while_telegram_is_unreachable_arrives_later() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let offline = bot.offline().await;
+    let running = tokio::spawn(host.notifying_channel(&bot).run());
+    let id = host.budget_todo_marked("Compte", true).await;
+    host.finish_manual_task_with(&id, 0, "TOUT-EST-LA").await;
+    // One failed read and the pause after it.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let before = bot.send_bodies().await.len();
+    offline.store(false, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..400 {
+        if bot.send_bodies().await.len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let sent = bot.send_bodies().await;
+    assert!(sent.len() > before, "the result never left: {sent:?}");
+    assert!(sent[before].to_string().contains("TOUT-EST-LA"), "{sent:?}");
+    running.abort();
+    host.personas.close().await;
 }
 
 // Given notify on with one message an hour, the hour's slot already spent, and three failing

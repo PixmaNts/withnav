@@ -1133,6 +1133,9 @@ impl TelegramChannel {
                 _ = stop.wait_for(|stop| *stop) => break,
                 read = self.inner.read_batch(&mut jobs) => read,
             };
+            // With Telegram out of reach nothing is announced: what is marked as said would be
+            // lost. A refusal of the read alone (another reader of the bot) does not hold it.
+            let unreachable = matches!(read, Err(ChannelError::Request(_)));
             let wait = match read {
                 Ok(_) => None,
                 Err(ChannelError::Stopped) => break,
@@ -1148,6 +1151,9 @@ impl TelegramChannel {
                     _ = stop.wait_for(|stop| *stop) => break,
                     () = tokio::time::sleep(wait) => {}
                 }
+            }
+            if unreachable {
+                continue;
             }
             self.inner.notify().await;
             self.inner.digest().await;

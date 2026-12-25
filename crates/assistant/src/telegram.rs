@@ -51,6 +51,7 @@
 //! when notifications were first switched on is never announced.
 
 mod admin;
+mod approvals;
 mod media;
 mod messages;
 
@@ -83,7 +84,7 @@ use time::format_description::well_known::Rfc3339;
 use tokio::task::JoinSet;
 use withnav_harness::session::{Service, SessionId};
 
-use crate::host::HostError;
+use crate::host::{HostError, PermissionAsk};
 use crate::persona_host::{HostCore, OwnerText, PersonaHost, PersonaReply};
 use crate::personas::Persona;
 
@@ -94,16 +95,6 @@ pub const TOKEN_ENV: &str = "BOSCO_TELEGRAM_BOT_TOKEN";
 
 /// The named secret read when [`TOKEN_ENV`] is not set.
 pub const TOKEN_SECRET: &str = "telegram_bot_token";
-
-/// A tool as the page names it: `mcp__searxng__search` is « search (searxng) ».
-fn said_tool(name: &str) -> String {
-    name.strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-        .map_or_else(
-            || name.to_owned(),
-            |(server, tool)| format!("{tool} ({server})"),
-        )
-}
 
 /// Whether `config/telegram.json` asks for the channel.
 pub(crate) fn configured_channel_enabled(config_dir: &std::path::Path) -> Result<bool, String> {
@@ -814,6 +805,9 @@ struct Inner {
     /// The free space a received file leaves on the disk.
     keep_free: u64,
     before_submit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The permission cards whose buttons wait, by request id; shared with the channel that
+    /// replaces this one.
+    cards: approvals::Cards,
     /// Shared with the channel that replaces this one, which may read the rest of an album.
     albums: Arc<Mutex<media::Albums>>,
     /// The receipts this process wrote: any other was left by one that stopped.
@@ -987,6 +981,7 @@ impl PersonaHost {
                 keep_free: crate::web::KEEP_FREE,
                 before_submit: None,
                 albums: Arc::default(),
+                cards: Default::default(),
                 ours: Arc::default(),
             }),
         }))
@@ -1092,6 +1087,7 @@ impl TelegramChannel {
             inner.io = Arc::clone(&former.inner.io);
             inner.busy = Arc::clone(&former.inner.busy);
             inner.albums = Arc::clone(&former.inner.albums);
+            inner.cards = Arc::clone(&former.inner.cards);
             inner.ours = Arc::clone(&former.inner.ours);
         }
     }
@@ -1479,11 +1475,9 @@ impl Inner {
                 let why = match blocked {
                     Blocked::NotRunning => "this persona is not running".to_owned(),
                     Blocked::Paused => crate::persona_lifecycle::PAUSED.to_owned(),
-                    Blocked::Waiting => format!(
-                        "the {persona} conversation waits for your answer to a permission card or \
-                         a question. Open it in the web app, answer there (approve or refuse), then \
-                         write again here. Nothing written here answers a card"
-                    ),
+                    Blocked::Waiting => {
+                        return self.send(&place.target, approvals::STILL_WAITING).await;
+                    }
                     Blocked::Running => format!(
                         "the {persona} conversation is still working on an earlier turn. Its answer \
                          will be in the web app; write again here once it is done"
@@ -1506,6 +1500,19 @@ impl Inner {
         place: &Place,
         reply: Result<PersonaReply, HostError>,
     ) -> Result<(), ChannelError> {
+        match self.deliver(place, reply).await? {
+            Some((session, ask)) => self.put_permission(place, session, ask).await,
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::answer`] but for the card: yields the request the turn stopped on.
+    async fn deliver(
+        &self,
+        place: &Place,
+        reply: Result<PersonaReply, HostError>,
+    ) -> Result<Option<(SessionId, PermissionAsk)>, ChannelError> {
+        let mut request = None;
         let answer = match reply {
             Ok(reply) => {
                 self.update_state(|state| {
@@ -1526,25 +1533,29 @@ impl Inner {
                     .collect();
                 answer.push_str(&reply.text);
                 if let Some(ask) = reply.permission {
-                    answer.push_str(&format!(
-                        "\n\nWaiting for your approval of {} in the web app; nothing runs until \
-                         you answer there.",
-                        said_tool(&ask.tool)
-                    ));
+                    request = Some((reply.session_id, ask));
+                } else if reply.outcome == "yielded" {
+                    answer.push_str(
+                        "\n\nUne question attend votre réponse : répondez-y sur la page de Bosco.",
+                    );
                 } else if reply.outcome != "done" {
                     answer.push_str(&format!("\n\n(The turn ended: {}.)", reply.outcome));
                 }
                 answer
             }
-            Err(HostError::Timeout(_)) => {
-                "Still working: the answer will be in the web app.".to_owned()
-            }
+            Err(HostError::Timeout(_)) => "Toujours en cours : la réponse, et ce qu’elle vous \
+                demande s’il y a lieu, sera sur la page de Bosco."
+                .to_owned(),
             Err(error) => {
                 tracing::warn!(%error, "a Telegram message was not delivered");
                 "Not delivered: Bosco could not start the turn.".to_owned()
             }
         };
-        self.send(&place.target, &answer).await
+        // A turn that only asks says it in the card alone.
+        if request.is_none() || !answer.trim().is_empty() {
+            self.send(&place.target, answer.trim()).await?;
+        }
+        Ok(request)
     }
 
     /// Announces the failures not announced yet, when `notify` is on and the engine is known.
@@ -1992,7 +2003,7 @@ impl Inner {
     }
 
     /// Sends one ask card's message ([`ask_body`]), retried like any `sendMessage`.
-    async fn send_ask(&self, body: &Value) -> Result<(), ChannelError> {
+    async fn send_ask(&self, body: &Value) -> Result<Value, ChannelError> {
         let mut attempt = 1;
         loop {
             match self.call("sendMessage", body).await {
@@ -2002,7 +2013,7 @@ impl Inner {
                     attempt += 1;
                     tokio::time::sleep(wait).await;
                 }
-                other => return other.map(|_| ()),
+                other => return other,
             }
         }
     }
@@ -2020,7 +2031,7 @@ impl Inner {
     /// Answers one `callback_query` of a question button, if it is the owner's in an expected
     /// chat and the card is still pending. Anything else is ignored; an invalid or stale click
     /// never records an answer and never resumes a run twice.
-    async fn handle_callback(&self, callback: &Value) -> Result<(), ChannelError> {
+    async fn handle_callback(self: &Arc<Self>, callback: &Value) -> Result<(), ChannelError> {
         if !self.callback_is_owners(callback) {
             return Ok(());
         }
@@ -2034,6 +2045,10 @@ impl Inner {
         };
         if let Some(extension) = data.strip_prefix(messages::SILENCE) {
             return self.silence(extension, &query_id, message).await;
+        }
+        if let Some(rest) = data.strip_prefix(approvals::PREFIX) {
+            self.press(rest, &query_id, message).await;
+            return Ok(());
         }
         let Some((card_id, choice)) = parse_ask(data) else {
             self.answer_callback(&query_id, None).await;
@@ -3841,6 +3856,7 @@ mod tests {
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
             albums: Arc::default(),
+            cards: Default::default(),
             ours: Arc::default(),
         };
         let state = inner.load().unwrap();
@@ -3996,7 +4012,7 @@ mod tests {
         let left = body["reply_markup"]["inline_keyboard"].as_array().unwrap();
         assert_eq!((left.len(), &left[0][0]["text"]), (1, &json!("Refuser")));
         // Nor by the button of an older message, or one made by hand.
-        let inner = Inner {
+        let inner = Arc::new(Inner {
             config: TelegramConfig {
                 enabled: true,
                 owner_user_id: 7,
@@ -4024,8 +4040,9 @@ mod tests {
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
             albums: Arc::default(),
+            cards: Default::default(),
             ours: Arc::default(),
-        };
+        });
         assert!(inner.engine.set(engine.clone()).is_ok());
         /// A home whose data always follows, so that only the button can hold the approval.
         struct Follows;
@@ -4350,6 +4367,7 @@ mod tests {
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
             albums: Arc::default(),
+            cards: Default::default(),
             ours: Arc::default(),
         };
         let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
@@ -4480,6 +4498,7 @@ mod tests {
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
             albums: Arc::default(),
+            cards: Default::default(),
             ours: Arc::default(),
         }
     }
@@ -4517,15 +4536,6 @@ mod tests {
     // Given an approval asked for an MCP tool or one of Bosco's own
     // When Telegram names it
     // Then an MCP tool reads as its name and its server, any other as it is
-    #[test]
-    fn a_tool_is_named_as_the_page_names_it() {
-        assert_eq!(
-            said_tool("mcp__searxng__searxng_web_search"),
-            "searxng_web_search (searxng)"
-        );
-        assert_eq!(said_tool("tasks_read"), "tasks_read");
-    }
-
     #[test]
     fn an_old_state_file_without_episode_fields_loads_with_empty_episodes() {
         let dir = tempfile::tempdir().unwrap();

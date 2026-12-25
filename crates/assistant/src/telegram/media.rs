@@ -686,8 +686,8 @@ impl Inner {
                 "ce persona est en pause. Reprenez-le dans « Personas », puis renvoyez."
             }
             Blocked::Waiting => {
-                "la conversation attend votre réponse à une carte. Répondez sur la page de Bosco, \
-                 puis renvoyez."
+                "la conversation attend votre réponse à une carte. Répondez par ses boutons ou sur \
+                 la page de Bosco, puis renvoyez."
             }
             Blocked::Running => {
                 "la conversation travaille encore sur un tour précédent. Renvoyez quand sa \

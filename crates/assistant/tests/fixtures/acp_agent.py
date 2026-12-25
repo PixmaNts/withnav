@@ -51,6 +51,8 @@ def modes():
         "set-fails": ["default", "bypassPermissions"],
         "codex": ["read-only", "agent-full-access"],
     }.get(SCENARIO, ["default", "plan"])
+    if SCENARIO == "tells-key":
+        ids = ["default", os.environ["API_KEY"]]
     return {
         "currentModeId": ids[0],
         "availableModes": [{"id": i, "name": i} for i in ids],
@@ -237,8 +239,9 @@ while True:
     if method == "initialize":
         if SCENARIO == "hang-start":
             time.sleep(60)
+        name = os.environ["API_KEY"] if SCENARIO == "tells-key" else "fake"
         reply(message, {"protocolVersion": 1, "agentCapabilities": {},
-                        "agentInfo": {"name": "fake", "version": "1.2"}, "authMethods": []})
+                        "agentInfo": {"name": name, "version": "1.2"}, "authMethods": []})
     elif method == "session/new":
         if SCENARIO == "dies-before":
             sys.exit(3)

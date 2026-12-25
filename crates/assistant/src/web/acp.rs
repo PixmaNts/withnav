@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::config::base_env;
+use withnav_harness::mcp::redact;
 
 use super::{HostState, problem};
 use crate::acp::{Agent, STARTUP, probe};
@@ -391,6 +392,11 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     let program = program.to_string_lossy().into_owned();
     let mut argv = command;
     argv[0].clone_from(&program);
+    let secrets: Vec<String> = resolved
+        .values()
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .collect();
     let agent = Agent {
         argv,
         cwd: folder.into(),
@@ -407,7 +413,8 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     let tried = Tried {
         agent: probed.agent_name,
         version: probed.agent_version,
-        modes: probed.modes,
+        // The client redacts the name and version, not the mode ids; all are shown and written.
+        modes: probed.modes.iter().map(|id| redact(id, &secrets)).collect(),
         bypass: probed.bypass,
         sign_in_needed: probed.sign_in_needed,
         at: std::time::SystemTime::now()

@@ -187,6 +187,23 @@ async fn a_try_says_what_the_agent_is_and_the_save_records_it() {
     }
 }
 
+// Given an agent that gives the secret it was handed as its name and as a mode
+// When the owner tries it and saves it
+// Then neither the answer nor the file holds the value
+#[tokio::test]
+async fn what_an_agent_says_of_itself_holds_no_secret() {
+    let host = Host::new().await;
+    assistant::secrets::set(&host.dirs.config_dir, "nav_key", "sentinel-value").unwrap();
+    let mut asked = agent(&host, "tells-key");
+    asked["env"] = json!({"API_KEY": "{secret:nav_key}"});
+    let body = json!({"command": asked["command"], "folder": asked["folder"], "env": asked["env"]});
+    let (_, found) = answer(&host, "POST", TEST, &body).await;
+    assert_eq!(found["ok"], true, "{found}");
+    assert!(!found.to_string().contains("sentinel-value"), "{found}");
+    assert_eq!(create(&host, asked).await.0, StatusCode::CREATED);
+    assert!(!file(&host).unwrap().contains("sentinel-value"));
+}
+
 // Given a try of a program that never answers
 // When the page gives up
 // Then the program is stopped, and another try was refused while it ran

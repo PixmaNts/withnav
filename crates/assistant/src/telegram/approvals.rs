@@ -550,12 +550,15 @@ fn permission_card(
     let secrets = host
         .service(persona)
         .map(|service| service.secret_access(session, &folder));
+    // What is masked here still runs as it was asked: such a call is his to see on the page.
+    let masked = std::cell::Cell::new(false);
     let hide = |text: &str| {
-        let mut text = text.to_owned();
+        let mut shown = text.to_owned();
         if let Some(secrets) = &secrets {
-            secrets.redact_in_place(&mut text);
+            secrets.redact_in_place(&mut shown);
         }
-        text
+        masked.set(masked.get() || shown != text);
+        shown
     };
     let name = persona_name(host, persona);
     let mut card = Written::default();
@@ -568,8 +571,6 @@ fn permission_card(
     // would pass the redaction: nothing of such a call is written.
     let parsed = serde_json::from_str::<Value>(&ask.arguments).ok();
     let cut = parsed.is_none();
-    // What is masked here still runs as it was asked: such a call is his to see on the page.
-    let mut masked = false;
     let command = ask.tool == "bash";
     let mut unresolved = false;
     if let Some(mut arguments) = parsed {
@@ -588,9 +589,8 @@ fn permission_card(
             let holds = |text: &str| matches!(secrets.redact(text), std::borrow::Cow::Owned(_));
             if secret_elsewhere(&asked, &holds) {
                 arguments = serde_json::json!({});
-                masked = true;
             }
-            masked |= arguments != asked;
+            masked.set(masked.get() || arguments != asked);
         }
         // The texts of a call, each in its own block; all else as typed JSON.
         let texts: &[(&str, &str)] = match ask.tool.as_str() {
@@ -643,7 +643,12 @@ fn permission_card(
     let mut always = false;
     if crate::web::conversations::always_may_answer(&ask.tool, true)
         && let Some(label) = &ask.always_label
-        && let Some(said) = reach(&hide(label), &ask.tool, &name, &folder.to_string_lossy())
+        && let Some(said) = reach(
+            &hide(label),
+            &ask.tool,
+            &name,
+            &hide(&folder.to_string_lossy()),
+        )
     {
         card.line(&said, true);
         always = true;
@@ -653,7 +658,7 @@ fn permission_card(
         Some("L’appel ne tient pas en entier dans un message")
     } else if unresolved {
         Some("Le fichier que vise cet appel ne peut pas être établi")
-    } else if masked {
+    } else if masked.get() {
         Some("L’appel contient un secret enregistré, masqué ici")
     } else if card.misleading {
         Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")

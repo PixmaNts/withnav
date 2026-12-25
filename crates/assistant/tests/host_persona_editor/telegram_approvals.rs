@@ -455,13 +455,16 @@ async fn a_waiting_card_leaves_the_other_places_served() {
     assert_eq!(delivered, (OWNER_ID, None, "done".to_owned()));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stored_secret_is_hidden_on_the_card() {
+const SECRET: &str = "sk-live-7f3a9c2e1d0b4a68";
+
+/// Starts Budget's conversation from its topic and gives it the secret `API_KEY`.
+async fn keeps_a_secret(
+    bot: &FakeBot,
+    host: &Host,
+    channel: &assistant::telegram::TelegramChannel,
+) {
     use withnav_client_api::secrets::SecretSubmission;
-    const SECRET: &str = "sk-live-7f3a9c2e1d0b4a68";
-    let (bot, host) = with_shell().await;
-    let channel = host.channel(&bot);
-    say(&bot, &channel, budget(10, "Bonjour")).await;
+    say(bot, channel, budget(10, "Bonjour")).await;
     let thread = host.threads()["forum:topic:3"].1.parse().unwrap();
     let found = host.personas.roster().persona("budget").cloned().unwrap();
     let service = host.personas.service(&found).unwrap();
@@ -480,12 +483,36 @@ async fn a_stored_secret_is_hidden_on_the_card() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stored_secret_is_hidden_on_the_card() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    keeps_a_secret(&bot, &host, &channel).await;
     model_runs(&host, "Avec la cle", &format!("echo {SECRET}"), 1).await;
     say(&bot, &channel, budget(11, "Avec la cle")).await;
     let asked = card(&bot).await;
     assert!(!asked.text().contains(SECRET), "{}", asked.text());
     assert!(asked.text().contains("API_KEY"), "{}", asked.text());
     // What runs is the secret itself, which the card does not show.
+    assert_eq!(asked.buttons(), ["Refuser"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_in_the_file_reached_leaves_no_approval_either() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    keeps_a_secret(&bot, &host, &channel).await;
+    let outside = folder(&host).parent().unwrap().join(SECRET);
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, folder(&host).join("lien")).unwrap();
+    let call = r#"call write {"path": "lien/note.md", "content": "un"}"#;
+    say(&bot, &channel, budget(11, call)).await;
+    let asked = card(&bot).await;
+    assert!(!asked.text().contains(SECRET), "{}", asked.text());
+    assert!(asked.text().contains("Fichier visé"), "{}", asked.text());
     assert_eq!(asked.buttons(), ["Refuser"]);
 }
 

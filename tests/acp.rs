@@ -1190,7 +1190,7 @@ async fn a_bad_envelope_and_a_second_initialize_are_refused() {
         .raw(br#"{"id": 90, "method": "initialize", "params": {"protocolVersion": 1}}"#)
         .await;
     assert_eq!(client.read().await["error"]["code"], -32600);
-    for id in ["{}", "1.5", "true"] {
+    for id in ["{}", "1.5", "true", "9223372036854775808"] {
         let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"session/list"}}"#);
         client.raw(line.as_bytes()).await;
         let refused = client.read().await;
@@ -1354,4 +1354,325 @@ async fn what_happened_while_the_stream_was_lost_is_shown_on_rejoining() {
     assert_eq!(said(&seen, "agent_message_chunk"), "missedmine");
     client.leave().await;
     other.leave().await;
+}
+
+fn record(home: &Home) -> Value {
+    let path = home.env.root.join("data/withnav/server/owner.json");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// A request to the server itself, as another of its clients.
+async fn post(home: &Home, path: &str, body: Value) -> Value {
+    let owner = record(home);
+    reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}{path}", owner["port"]))
+        .bearer_auth(owner["token"].as_str().unwrap())
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_cancel_that_names_a_finished_turn_leaves_the_running_one() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (mut client, session) = home.session(json!({})).await;
+    let old = post(
+        &home,
+        &format!("/v1/sessions/{session}/messages"),
+        common::server::text_message("one"),
+    )
+    .await;
+    let (_, answer) = provider.requests.recv().await.unwrap();
+    answer.send(text_chunk("1")).unwrap();
+    drop(answer);
+    client.until(|m| update(m) == "agent_message_chunk").await;
+
+    let id = client
+        .request("session/prompt", prompt(&session, "two"))
+        .await;
+    let (_, answer) = provider.requests.recv().await.unwrap();
+    post(
+        &home,
+        &format!("/v1/sessions/{session}/cancel"),
+        json!({"command_id": old["command_id"]}),
+    )
+    .await;
+    answer.send(text_chunk("2")).unwrap();
+    drop(answer);
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+    client.leave().await;
+}
+
+#[tokio::test]
+async fn cancel_settles_the_permission_of_a_child_agent() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "delegate"))
+        .await;
+    let mut pending = Vec::new();
+    let call = |name: &str, args: Value| tool_call_chunk("call-1", name, &args);
+    let (_, parent) = provider.requests.recv().await.unwrap();
+    parent
+        .send(call("task", json!({"agent": "mousse", "prompt": "CHILD"})))
+        .unwrap();
+    drop(parent);
+    let (_, child) = common::sse::request_matching(&mut provider.requests, &mut pending, |b| {
+        b.contains("CHILD") && !b.contains("delegate")
+    })
+    .await;
+    child
+        .send(call("bash", json!({"command": "touch child"})))
+        .unwrap();
+    drop(child);
+    let ask = client
+        .requested("session/request_permission")
+        .await
+        .pop()
+        .unwrap();
+    cancel(&mut client, &session).await;
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "cancelled");
+    if !seen.iter().any(|m| m["method"] == "$/cancel_request") {
+        client
+            .until(|m| m["method"] == "$/cancel_request" && m["params"]["requestId"] == ask["id"])
+            .await;
+    }
+    // The child ends as a stopped one does, and nothing calls the model again.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let owner = record(&home);
+    let listed: Value = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}/v1/sessions", owner["port"]))
+        .query(&[("workspace", home.ws().to_str().unwrap())])
+        .bearer_auth(owner["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let child = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| !s["parent_session_id"].is_null())
+        .unwrap();
+    assert_eq!(child["child_status"], "stopped", "{child}");
+    let mut calls = 0;
+    while provider.requests.try_recv().is_ok() {
+        calls += 1;
+    }
+    assert!(calls <= 1, "only the cancelled turn's own request: {calls}");
+    client.leave().await;
+}
+
+#[tokio::test]
+async fn a_queued_prompt_cancelled_or_closed_never_runs() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (mut client, session) = home.session(json!({})).await;
+    let running = client
+        .request("session/prompt", prompt(&session, "first"))
+        .await;
+    let (_, answer) = provider.requests.recv().await.unwrap();
+    let mut other = second_client(&home, &session).await;
+    let queued = other
+        .request("session/prompt", prompt(&session, "WITHDRAWN-A"))
+        .await;
+    cancel(&mut other, &session).await;
+    let seen = other.response(queued).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "cancelled");
+    let queued = other
+        .request("session/prompt", prompt(&session, "WITHDRAWN-B"))
+        .await;
+    other
+        .request("session/close", json!({"sessionId": session}))
+        .await;
+    let seen = other.response(queued).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "cancelled");
+    answer.send(text_chunk("1")).unwrap();
+    drop(answer);
+    client.response(running).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "last"))
+        .await;
+    let (body, answer) = provider.requests.recv().await.unwrap();
+    assert!(
+        body.contains("last") && !body.contains("WITHDRAWN"),
+        "{body}"
+    );
+    drop(answer);
+    client.response(id).await;
+    client.leave().await;
+    other.leave().await;
+}
+
+#[tokio::test]
+async fn a_prompt_already_started_with_another_message_is_not_said_cancelled() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (mut client, session) = home.session(json!({})).await;
+    let messages = format!("/v1/sessions/{session}/messages");
+    post(&home, &messages, common::server::text_message("busy")).await;
+    let (_, answer) = provider.requests.recv().await.unwrap();
+    let id = client
+        .request("session/prompt", prompt(&session, "MINE"))
+        .await;
+    // Answered once the server took the prompt: theirs is queued behind it.
+    client
+        .until(|m| update(m) == "user_message_chunk" || update(m) == "usage_update")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    post(&home, &messages, common::server::text_message("THEIRS")).await;
+    drop(answer);
+    let (body, answer) = provider.requests.recv().await.unwrap();
+    assert!(body.contains("MINE") && body.contains("THEIRS"), "{body}");
+    cancel(&mut client, &session).await;
+    client
+        .until(|m| said(std::slice::from_ref(m), "agent_message_chunk").contains("Not cancelled"))
+        .await;
+    answer.send(text_chunk("both")).unwrap();
+    drop(answer);
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+    client.leave().await;
+}
+
+/// Stands between `nav acp` and the server, to fail the event stream on demand.
+struct Proxy {
+    /// 0 forwards, 1 closes every event stream at once, 2 refuses it for good.
+    mode: std::sync::Arc<tokio::sync::watch::Sender<u8>>,
+    task: tokio::task::JoinHandle<()>,
+    real: Vec<u8>,
+}
+
+impl Proxy {
+    /// Takes the server's place in its own record.
+    async fn install(home: &Home) -> Self {
+        use tokio::io::AsyncReadExt;
+        let path = home.env.root.join("data/withnav/server/owner.json");
+        let real = std::fs::read(&path).unwrap();
+        let mut record = record(home);
+        let port = record["port"].as_u64().unwrap() as u16;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let own = listener.local_addr().unwrap().port();
+        record["port"] = json!(own);
+        std::fs::write(&path, record.to_string()).unwrap();
+        let mode = std::sync::Arc::new(tokio::sync::watch::channel(0u8).0);
+        let watched = mode.clone();
+        let task = tokio::spawn(async move {
+            let mut streams = tokio::task::JoinSet::new();
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let mut mode = watched.subscribe();
+                streams.spawn(async move {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if inbound.read_exact(&mut byte).await.is_err() {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8(head).unwrap();
+                    let events = head.lines().next().unwrap().contains("/events");
+                    let answer = match *mode.borrow() {
+                        1 => "200 OK\r\ncontent-type: text/event-stream",
+                        _ => "401 Unauthorized",
+                    };
+                    if events && *mode.borrow() != 0 {
+                        let text = format!(
+                            "HTTP/1.1 {answer}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
+                        );
+                        let _ = inbound.write_all(text.as_bytes()).await;
+                        return;
+                    }
+                    let head = head
+                        .replace(&format!(":{own}\r\n"), &format!(":{port}\r\n"))
+                        .replacen("\r\n", "\r\nconnection: close\r\n", 1);
+                    let mut outbound = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .unwrap();
+                    outbound.write_all(head.as_bytes()).await.unwrap();
+                    let copy = tokio::io::copy_bidirectional(&mut inbound, &mut outbound);
+                    if events {
+                        tokio::select! {
+                            _ = copy => {}
+                            _ = mode.wait_for(|mode| *mode != 0) => {}
+                        }
+                    } else {
+                        let _ = copy.await;
+                    }
+                });
+            }
+        });
+        Self { mode, task, real }
+    }
+
+    /// Gone, and the record names the server again.
+    fn remove(&self, home: &Home) {
+        self.task.abort();
+        let path = home.env.root.join("data/withnav/server/owner.json");
+        std::fs::write(path, &self.real).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_history_that_cannot_be_replayed_fails_every_waiting_request() {
+    let home = Home::scripted(vec![text_response("one")]).await;
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "a"))
+        .await;
+    client.response(id).await;
+    client.leave().await;
+    let proxy = Proxy::install(&home).await;
+    proxy.mode.send_replace(1);
+    let mut client = home.client();
+    client
+        .call("initialize", json!({"protocolVersion": 1}))
+        .await;
+    let load = client
+        .request(
+            "session/load",
+            json!({"sessionId": session, "cwd": home.ws(), "mcpServers": []}),
+        )
+        .await;
+    let queued = client
+        .request("session/prompt", prompt(&session, "b"))
+        .await;
+    let mut seen = client.response(load).await;
+    assert_eq!(seen.last().unwrap()["error"]["code"], -32603);
+    seen.extend(client.response(queued).await);
+    assert!(seen.last().unwrap()["error"].is_object());
+    client.leave().await;
+    proxy.remove(&home);
+}
+
+#[tokio::test]
+async fn a_refused_stream_makes_the_next_request_look_for_the_server_again() {
+    let home = Home::scripted(vec![text_response("found")]).await;
+    // A first client starts the server, so that the proxy can take its place.
+    let (first, _) = home.session(json!({})).await;
+    first.leave().await;
+    let proxy = Proxy::install(&home).await;
+    let (mut client, session) = home.session(json!({})).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    proxy.mode.send_replace(2);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    proxy.remove(&home);
+    let id = client
+        .request("session/prompt", prompt(&session, "a"))
+        .await;
+    let seen = client.response(id).await;
+    assert_eq!(said(&seen, "agent_message_chunk"), "found", "{seen:?}");
+    client.leave().await;
 }

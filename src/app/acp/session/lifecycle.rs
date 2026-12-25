@@ -21,14 +21,17 @@ impl Session {
             .await
             .map_err(|error| Fault::internal(format!("the history cannot be read: {error}")))?;
         (self.show, self.replaying) = (show, true);
+        // One deadline for all of it: a stream that keeps reconnecting is not silent.
+        let deadline = tokio::time::Instant::now() + REPLAY_WAIT;
         while self.last_seq < ledger.through_seq {
-            match tokio::time::timeout(REPLAY_WAIT, self.events.next()).await {
+            match tokio::time::timeout_at(deadline, self.events.next()).await {
                 Ok(Some(StreamEvent::Envelope(event))) => {
                     self.event(event);
                     self.flush().await;
                 }
                 Ok(Some(StreamEvent::Connected | StreamEvent::Reconnecting)) => {}
                 _ => {
+                    (self.show, self.replaying) = (true, false);
                     return Err(Fault::internal("the history could not be replayed whole"));
                 }
             }
@@ -44,19 +47,27 @@ impl Session {
         Ok(())
     }
 
-    /// Cancels this connection's prompt, if it has one. Another client's turn is never
-    /// touched: a prompt still queued behind one is cancelled when its own turn starts.
+    /// Cancels the work of this connection's prompt, and only that: nav says what became of it.
     pub(super) async fn cancel_prompt(&mut self) {
-        let Some(prompt) = &mut self.prompt else {
+        let Some(command) = self.prompt.as_ref().map(|p| p.command_id.clone()) else {
             return;
         };
-        prompt.cancelled = true;
-        if !prompt.started || prompt.sent {
-            return;
-        }
-        prompt.sent = true;
-        if let Err(error) = self.client.cancel_turn(&self.id).await {
-            tracing::warn!(%error, "cancel");
+        let outcome = self.client.cancel_turn(&self.id, &command).await;
+        match (outcome.as_deref(), &mut self.prompt) {
+            (Ok("cancelled"), Some(prompt)) => {
+                prompt.cancelled = true;
+                self.drop_questions();
+            }
+            (Ok("withdrawn"), Some(prompt)) => {
+                prompt.cancelled = true;
+                self.finish("cancelled");
+            }
+            (Ok("shared"), _) => self.say(
+                "Not cancelled: your message already started, in one turn with another \
+                 client's message.\n",
+            ),
+            (Err(error), _) => tracing::warn!(%error, "cancel"),
+            _ => {}
         }
     }
 

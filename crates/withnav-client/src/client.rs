@@ -458,12 +458,13 @@ impl Client {
         self.json(request).await
     }
 
-    /// Cancels the running turn; the session stays live.
-    pub async fn cancel_turn(&self, id: &str) -> Result<(), String> {
+    /// Cancels the work of one message; the session stays live. The answer is `cancelled`,
+    /// `withdrawn`, `shared` or `over`.
+    pub async fn cancel_turn(&self, id: &str, command_id: &str) -> Result<String, String> {
         let path = format!("/v1/sessions/{}/cancel", encode_segment(id));
-        self.json::<serde_json::Value>(self.post(&path))
-            .await
-            .map(drop)
+        let body = serde_json::json!({ "command_id": command_id });
+        let answer: serde_json::Value = self.json(self.post(&path).json(&body)).await?;
+        Ok(answer["outcome"].as_str().unwrap_or_default().to_string())
     }
 
     pub async fn delete_session(&self, id: &str) -> Result<bool, String> {

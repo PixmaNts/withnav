@@ -94,6 +94,19 @@ pub struct CompactRequest {
     pub reply: oneshot::Sender<CompactReply>,
 }
 
+/// What became of the message a cancel named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// Its turn was running or waiting, and is over.
+    Cancelled,
+    /// It was still queued and will never run.
+    Withdrawn,
+    /// Its turn also carries another message: nothing was cancelled.
+    Shared,
+    /// Its turn had already ended.
+    Over,
+}
+
 /// What the session service asks of the runtime between turns.
 #[derive(Debug)]
 pub enum Control {
@@ -102,8 +115,8 @@ pub enum Control {
     Continue,
     Steer,
     Interrupt(ulid::Ulid),
-    /// Cancel the running turn, or withdraw what it waits for; the session stays.
-    CancelTurn,
+    /// Cancel the work of one message, and nothing else; the session stays.
+    CancelTurn(ulid::Ulid, tokio::sync::oneshot::Sender<CancelOutcome>),
     DeliverySteer,
     DeliveryInterrupt(ulid::Ulid),
     Compact(CompactRequest),

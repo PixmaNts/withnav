@@ -188,7 +188,12 @@ impl Session {
                 self.running = state == "running";
                 // A permission or a form keeps the prompt open: the turn goes on once answered.
                 let waiting = state == "yielded" && self.questions.iter().any(|q| q.0.is_some());
-                if !self.running && !waiting && self.prompt.as_ref().is_some_and(|p| p.started) {
+                let cancelled = p["reason"] == "cancelled";
+                let ours = self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|prompt| prompt.started || prompt.cancelled && cancelled);
+                if !self.running && !waiting && ours {
                     self.finish(self.stop_reason);
                 }
             }

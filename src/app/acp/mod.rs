@@ -268,7 +268,7 @@ async fn receive(adapter: &Arc<Adapter>, line: &[u8]) {
     let id = message.get("id").cloned();
     let valid_id = id
         .as_ref()
-        .is_none_or(|id| id.is_null() || id.is_string() || id.is_i64() || id.is_u64());
+        .is_none_or(|id| id.is_null() || id.is_string() || id.is_i64());
     let versioned = message["jsonrpc"] == "2.0";
     let method = message.get("method").and_then(Value::as_str);
     let (result, error) = (message.get("result"), message.get("error"));

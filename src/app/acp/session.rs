@@ -26,8 +26,8 @@ use super::{Adapter, Fault, lock, notification};
 
 /// Reconnections in a row after which a waiting prompt is given up (about a quarter minute).
 const LOST_AFTER: u32 = 7;
-/// Longest wait for the next stored event before opening a session fails.
-const REPLAY_WAIT: Duration = Duration::from_secs(30);
+/// Longest a whole replay may take before opening a session fails.
+const REPLAY_WAIT: Duration = Duration::from_secs(20);
 /// Commands that would act outside this ACP session, or lift the permission questions.
 const HIDDEN_COMMANDS: [&str; 3] = ["new", "stop", "bypass"];
 
@@ -68,9 +68,8 @@ struct Prompt {
     /// The turn of this message has started (an earlier turn may still end first).
     received: bool,
     started: bool,
-    /// The client cancelled it; `sent` once nav was told.
+    /// nav confirmed that its work was cancelled or withdrawn.
     cancelled: bool,
-    sent: bool,
 }
 
 struct Session {
@@ -119,7 +118,14 @@ pub(super) async fn run(
         Open::New => None,
         Open::Load(id) | Open::Resume(id) => Some(id.clone()),
     };
-    let mut session = match Session::open(Arc::clone(&adapter), stored.clone(), &cwd, to).await {
+    let opened = async {
+        let mut session = Session::open(Arc::clone(&adapter), stored.clone(), &cwd, to).await?;
+        if stored.is_some() {
+            session.replay(loading).await?;
+        }
+        Ok::<_, Fault>(session)
+    };
+    let mut session = match opened.await {
         Ok(session) => session,
         Err(fault) => {
             if let Some(id) = &stored {
@@ -137,13 +143,6 @@ pub(super) async fn run(
             return;
         }
     };
-    if stored.is_some()
-        && let Err(fault) = session.replay(loading).await
-    {
-        lock(&adapter.sessions).remove(&session.id);
-        adapter.peer.answer(&request, Err(fault)).await;
-        return;
-    }
     let mut result = json!({});
     if stored.is_none() {
         result["sessionId"] = json!(session.id);
@@ -286,14 +285,6 @@ impl Session {
         let mut attempts = 0;
         loop {
             self.flush().await;
-            // Cancelled while still queued behind another turn: told once it starts.
-            if self
-                .prompt
-                .as_ref()
-                .is_some_and(|p| p.cancelled && p.started && !p.sent)
-            {
-                self.cancel_prompt().await;
-            }
             tokio::select! {
                 // Events first: a settled question is withdrawn before a late answer is read.
                 biased;
@@ -311,6 +302,8 @@ impl Session {
                     Some(StreamEvent::ProtocolError(error)) => tracing::warn!(%error, "event stream"),
                     // Stopped from elsewhere.
                     Some(StreamEvent::Disconnected) | None => {
+                        // Also a refusal: another server may own the data now.
+                        self.adapter.forget_client().await;
                         self.lose("the session was stopped in nav");
                     }
                     Some(StreamEvent::Connected) => attempts = 0,
@@ -340,7 +333,7 @@ impl Session {
                         // Only this client's own work stops; the session stays in nav.
                         self.cancel_prompt().await;
                         self.drop_questions();
-                        self.finish("cancelled");
+                        self.abandon();
                         self.flush().await;
                         self.adapter.peer.answer(&id, Ok(json!({}))).await;
                         return;
@@ -348,13 +341,22 @@ impl Session {
                     Some(Msg::Reply(request, result)) => self.reply(request, result).await,
                     Some(Msg::Replaced) => {
                         self.drop_questions();
-                        self.finish("cancelled");
+                        self.abandon();
                         return self.flush().await;
                     }
                     None => return,
                 },
             }
         }
+    }
+
+    /// This task stops serving the prompt: `cancelled` only if it was.
+    fn abandon(&mut self) {
+        if self.prompt.as_ref().is_some_and(|p| !p.cancelled) {
+            self.turn_error =
+                Some("closed here; this prompt had started and runs on in nav".into());
+        }
+        self.finish("end_turn");
     }
 
     fn finish(&mut self, reason: &str) {
@@ -490,7 +492,6 @@ impl Session {
             received: false,
             started: false,
             cancelled: false,
-            sent: false,
         });
         Ok(())
     }

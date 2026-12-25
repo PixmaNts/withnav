@@ -1376,6 +1376,20 @@ impl Service {
         reason: Option<String>,
         result: String,
     ) -> Result<(), ServerError> {
+        self.record_child_end(parent, child, status, reason, result)
+            .await?;
+        self.wake_for_completions(parent, child).await
+    }
+
+    /// Stores how a child ended and announces it on its parent's stream.
+    pub(super) async fn record_child_end(
+        &self,
+        parent: SessionId,
+        child: SessionId,
+        status: &str,
+        reason: Option<String>,
+        result: String,
+    ) -> Result<(), ServerError> {
         if self
             .history
             .finish_child_link(child, status.to_string(), reason, result)
@@ -1386,6 +1400,14 @@ impl Service {
             self.release_child_slot(parent);
         }
         self.drain_completions(parent).await;
+        Ok(())
+    }
+
+    async fn wake_for_completions(
+        &self,
+        parent: SessionId,
+        child: SessionId,
+    ) -> Result<(), ServerError> {
         if let Some(owner) = self.handle(parent)
             && owner.lifecycle == Lifecycle::Active
         {
@@ -2256,17 +2278,44 @@ impl Service {
     /// Sets the bypass of a root session, then of each of its live children,
     /// under the root's bypass gate. A child that ended meanwhile is skipped;
     /// any other child failure is reported after the rest were tried.
-    /// Cancels the running turn of `id`, or withdraws the permission or question it waits
-    /// for. The session, its streams, its secrets and its bypass stay.
-    pub async fn cancel_turn(&self, id: SessionId) -> Result<(), ServerError> {
+    /// Cancels the work of the message `command` in `id`: its running turn, or what that turn
+    /// waits for, its child agents' requests included; a queued message is withdrawn. The
+    /// session, its streams, its secrets and its bypass stay.
+    pub async fn cancel_turn(
+        &self,
+        id: SessionId,
+        command: Ulid,
+    ) -> Result<runtime::CancelOutcome, ServerError> {
         let handle = self.routable_handle(id).await?;
         if handle.parent_session_id.is_some() {
             return Err(ServerError::ChildReadOnly);
         }
-        if !handle.status.cancel_turn() {
-            return Err(ServerError::SessionStopping);
+        let outcome = handle.status.cancel_turn(command).await;
+        let outcome = outcome.ok_or(ServerError::SessionStopping)?;
+        if outcome == runtime::CancelOutcome::Cancelled {
+            let since = *handle
+                .status
+                .cancelled_since
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let waiting: Vec<SessionId> = self
+                .lock_sessions()
+                .iter()
+                .filter(|(child, handle)| {
+                    handle.parent_session_id == Some(id)
+                        && child.timestamp_ms() >= since.timestamp_ms()
+                        && handle.status.pending_permission().is_some()
+                })
+                .map(|(child, _)| *child)
+                .collect();
+            // A child's whole prompt is its task's: stopping the child settles its request.
+            for child in waiting {
+                if let Err(error) = self.close_session_waking(child, false).await {
+                    tracing::warn!(session_id = %child, %error, "stopping a cancelled turn's child");
+                }
+            }
         }
-        Ok(())
+        Ok(outcome)
     }
 
     pub async fn set_bypass(

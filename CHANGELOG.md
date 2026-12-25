@@ -12,6 +12,9 @@ requests land in `develop`.
   task, judged like a command in nav. A refused call says why, so the persona tries another way; the
   task keeps what ran and what was refused. Without a « Décision » model only your written rules let
   them run.
+- `nav acp`: nav as an Agent Client Protocol (version 1) agent for Zed and other ACP clients, over
+  stdin and stdout, or over SSH. Conversations stay in the WithNav server, so a cut connection does
+  not stop the work.
 - Bosco: an extension may bring its own HTML page for a view of the bar, for sliders, filters and
   layouts Bosco's displays do not have. The page only reads: it receives the view's data, the theme
   and the language, and can ask for nothing. Bosco's display stays the fallback, and is what shows
@@ -25,6 +28,14 @@ requests land in `develop`.
   are answered with one line instead of being ignored.
 - Bosco, Telegram: a permission a persona needs is answered by buttons (allow once, refuse, always
   where the page offers it), with the call shown whole; the turn then resumes there.
+
+### Changed
+
+- nav and Bosco: the permission judgement is less cautious with what you asked for. A command that does
+  what your request names runs even if its effect is final, such as deleting the photos you said to
+  delete. A vague request (« tidy my downloads », « back up my notes ») can now let more through, a
+  deletion or a copy to another machine included: write a `deny` rule for what must never run. A copy of
+  the built-in flow keeps the old question.
 
 ## [0.15.0] - 2026-12-24
 

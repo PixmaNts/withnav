@@ -181,6 +181,10 @@ impl Folder {
                 // resume restores an unanswered question.
                 self.drop_questions(|q| q.kind == QuestionKind::Permission);
             }
+            // A cancelled turn withdraws the question it waited on.
+            EventKind::AgentState if payload["reason"] == "cancelled" => {
+                self.drop_questions(|q| q.kind != QuestionKind::Permission);
+            }
             EventKind::ContextCompacted => self.ledger.compactions += 1,
             // A `data` that does not read (the bounded marker of an oversized result) leaves
             // the earlier check as it was.

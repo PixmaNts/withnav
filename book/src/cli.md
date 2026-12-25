@@ -7,6 +7,7 @@ shows the flags of one.
 | --- | --- |
 | [`nav tui`](#nav-tui) | Terminal chat client. |
 | [`nav web`](#nav-web) | Browser chat client. |
+| [`nav acp`](#nav-acp) | Agent Client Protocol, for Zed and other ACP clients. |
 | [`nav run`](#nav-run) | Run one task and exit. |
 | [`nav serve`](#nav-serve) | The session server alone (HTTP and SSE). |
 | [`nav auth`](#nav-auth) | Store API keys. |
@@ -56,6 +57,52 @@ nav web [--workspace <path>]... [--models <file>] [--port <n>] [--no-open]
 seconds, for its own browser credential (valid 12 hours, kept for that tab only); the server's own
 token never appears in the address. Run `nav web` again to open another tab or after the
 credential expires.
+
+## `nav acp`
+
+```sh
+nav acp [--models <file>]
+```
+
+Lets an [Agent Client Protocol](https://agentclientprotocol.com) client (Zed, for one) drive nav:
+protocol version 1 on stdin and stdout, logs on stderr. It is a client of the same server as
+`nav tui`, so a conversation started in the editor is listed in the other clients, and a closed
+editor or a cut connection does not stop the running turn.
+
+In Zed's `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "nav": { "type": "custom", "command": "nav", "args": ["acp"] }
+  }
+}
+```
+
+A client that starts the command over SSH uses `"command": "ssh"` with
+`"args": ["<machine>", "nav", "acp"]`; the folder it opens is a path on that machine.
+
+The client gets: new, loaded (with history), resumed, listed and closed conversations; prompts with
+text, links, embedded text and images (when the model is declared to take them); answers, reasoning,
+tool calls with their file and the diff of an edit, context use and slash commands; permission
+requests; and the model, reasoning level, agent and bypass as options. Bypass is off unless the
+client switches it on; written denies and the fixed floor still apply. The loop check asks nothing under bypass (a written
+`doom_loop` deny still refuses). Bypass goes off again after a stop or a restart of the server.
+
+What differs from the other clients:
+
+- **Secrets** are never asked over this connection: answer or decline in nav (`nav tui --session
+  <id>`). Until then, prompts from the client are not sent.
+- **Questions** appear as a form if the client has one, otherwise as a message you answer with your
+  next one.
+- **MCP servers** configured in the client are not connected, and nav says so in the conversation.
+  Declare them in [nav's configuration](mcp-servers.md).
+- **Cancel** ends the running turn of a prompt sent from this client, and nothing else: the
+  conversation, its session secrets and bypass stay. Closing a conversation here does not stop it.
+- After the server restarts or the conversation is stopped elsewhere, the next request joins it
+  again. A prompt that was running is never sent again.
+- A permission left unanswered when the client leaves stays pending in nav. Nothing is allowed.
+- `/new`, `/stop`, `/bypass` and MCP prompt commands are not offered.
 
 ## `nav run`
 

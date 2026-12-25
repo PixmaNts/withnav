@@ -243,7 +243,7 @@ export type DefinitionServer = { id: string; declared: boolean; state: string | 
 export type NotInService = { persona: string; server: string | null; why: string; kept_former: boolean }
 
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
-export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour" | "only_model"
+export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "agents" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour" | "only_model"
 /** Who reads what a persona reads, computed by the host with today's settings. */
 export type Readers = { lines: { model: string; provider: string | null; jobs: string[] }[]; not_run: string[]; note: string; coordinator_note?: string | null }
 /**
@@ -276,6 +276,9 @@ export type DefinitionView = {
   decision_model?: boolean
   /** Whether only the persona's model may read what it reads; absent from an older host. */
   only_model?: boolean
+  /** The outside agents granted, and every declared one (the Coordinator's only); absent from an older host. */
+  agents?: string[]
+  declared_agents?: { id: string; name: string; enabled: boolean }[]
   readers?: Readers
   pending_restart: DefinitionField[]
   applied?: { now?: DefinitionField[]; next_message: DefinitionField[] }
@@ -293,6 +296,8 @@ export type DefinitionEdit = {
   tools: { group: string; whole: boolean; granted: string[] }[]
   /** The servers granted whole or by name; a server left out is granted nothing. */
   mcp: { server: string; whole: boolean; tools: string[] }[]
+  /** The outside agents it may entrust work to; left out, they stay as they are. */
+  agents?: string[]
   /** Turns the memory on or off; left out, it stays as it is. */
   memory?: boolean
   /** Turns automatic tasks on or off; left out, it stays as it is. */

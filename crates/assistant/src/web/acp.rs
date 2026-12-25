@@ -415,7 +415,7 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     // Dropped with this request: the agent's process group is then killed.
     let probed = match probe(&agent, CancellationToken::new()).await {
         Ok(probed) => probed,
-        Err(why) if why.starts_with("the agent took too long") => {
+        Err(why) if why.starts_with(crate::acp::TOO_SLOW) => {
             return failed(dir, &now, "no_answer", &why);
         }
         Err(why) => return failed(dir, &now, "not_acp", &why),
@@ -438,7 +438,7 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     Json(json!({"ok": true, "path": program, "tried": tried})).into_response()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::web::HostConfig;
@@ -447,7 +447,6 @@ mod tests {
     // When its try runs out of the time it is given
     // Then the answer says so, and the failure is recorded
     #[tokio::test]
-    #[cfg(unix)]
     async fn a_silent_agent_is_given_up_on() {
         let dir = tempfile::tempdir().unwrap();
         let engine = assistant_engine::Engine::open(dir.path().join("engine.db")).unwrap();

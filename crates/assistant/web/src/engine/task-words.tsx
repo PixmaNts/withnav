@@ -142,6 +142,7 @@ export const autoHoldWords = (t: EngineTaskDetail) =>
  */
 export function nextMove(t: EngineTask): { rank: number; who: string } {
   if (t.state === "done" || t.state === "cancelled") return { rank: 6, who: "—" }
+  if (t.state === "failure" && t.agent) return { rank: 1, who: "Vous : la redemander ou la fermer" }
   if (t.state === "failure") return { rank: 1, who: "Vous : la remettre à faire ou la fermer" }
   if (t.state === "blocked") return { rank: 1, who: t.assignee.kind === "owner" ? "Vous" : "Quelqu’un doit agir" }
   if (manualWait(t)) return { rank: 0, who: "Vous : décider quand reprendre" }

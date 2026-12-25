@@ -32,3 +32,8 @@ describe("« N’utiliser que ce modèle »", () => {
     }
   })
 })
+
+it("names the outside agents a draft removes", () => {
+  const lines = changeLines({ kind: "edit", changes: { add_agents: ["other"], remove_agents: ["helper"] } } as unknown as PersonaDraft)
+  expect(lines).toEqual([{ label: "Agents extérieurs ajoutés", value: "other" }, { label: "Agents extérieurs retirés", value: "helper" }])
+})

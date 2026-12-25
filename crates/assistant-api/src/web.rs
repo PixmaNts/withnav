@@ -50,6 +50,19 @@ pub struct TaskDependencyItem {
     pub state: String,
 }
 
+/// The outside agent a task was entrusted to. `mode` and `version` are what the agent said of
+/// itself: untrusted text, absent until the work ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskAgent {
+    pub id: String,
+    pub name: String,
+    pub mode_wanted: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
 /// A task as every list and the change stream show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskItem {
@@ -100,6 +113,9 @@ pub struct TaskItem {
     /// order; absent when it names no predecessor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<TaskDependencyItem>,
+    /// The outside agent this task was entrusted to; absent for every other task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<TaskAgent>,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
 }
@@ -1879,6 +1895,7 @@ mod tests {
                 auto_start: false,
                 result_request: false,
                 after: vec![],
+                agent: None,
                 revision: 3,
             },
             required_rights: vec![],

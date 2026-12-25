@@ -1033,6 +1033,8 @@ fn quote_task(task: &mut Value) {
         "block_reason",
         "wake_reason",
         "evidence",
+        // The mode and version the agent told of itself.
+        "agent",
     ] {
         if let Some(value) = task.get_mut(field)
             && !value.is_null()

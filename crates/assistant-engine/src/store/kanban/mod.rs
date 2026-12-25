@@ -48,8 +48,8 @@ pub(super) use records::{check_task, insert_task};
 mod delegation;
 mod dependency;
 pub(crate) use delegation::{
-    AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, MISSION_LOCK, OWNER_TASK_LOCK,
-    auto_task_usage_bucket, started_by,
+    AGENT_LOCK, AgentRecord, AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart,
+    MISSION_LOCK, OWNER_TASK_LOCK, auto_task_usage_bucket, started_by,
 };
 pub(in crate::store) use delegation::{block_auto_tasks, start_locked, task_interruption};
 
@@ -286,6 +286,12 @@ impl Store {
             if kind != "task" || locked || state == "running" || edit.state == TaskState::Running {
                 return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
+            if matches!(edit.state, TaskState::Todo | TaskState::Waiting)
+                && state_name(edit.state) != state
+                && delegation::entrusted(tx, &edit.id)?
+            {
+                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
+            }
             if state == "waiting" && !manual_wait && !workflow_wait {
                 return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
@@ -428,6 +434,9 @@ pub(super) fn apply_state_update_inner(
         || (from == TaskState::Running
             && matches!(update.actor, Actor::AssignedPersona | Actor::Recovery))
         || !may_transition_as(update.actor, from, update.target, &creator, acting_persona)
+        // Work given to an outside agent is never asked of it again: it may have been done.
+        || (matches!(update.target, TaskState::Todo | TaskState::Waiting)
+            && delegation::entrusted(tx, &update.task_id)?)
     {
         return Ok(UpdateResult::Refused);
     }

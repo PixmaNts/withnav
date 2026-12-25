@@ -35,6 +35,8 @@ export type EngineTask = {
   result_request?: boolean
   /** Earlier tasks this task waits for; absent when it names none. */
   after?: TaskDependency[]
+  /** The outside agent the task was entrusted to; `mode` and `version` are what it said of itself. */
+  agent?: { id: string; name: string; mode_wanted: string; mode?: string; version?: string }
   revision: number
 }
 /** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */
@@ -534,6 +536,8 @@ function task(v: unknown): EngineTask | null {
     id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
     state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
     wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", started_by: str(v.started_by), result_request: v.result_request === true ? true : undefined, after: dependencies(v.after), revision: typeof v.revision === "number" ? v.revision : 0,
+    agent: isObject(v.agent) && typeof v.agent.id === "string" && typeof v.agent.name === "string"
+      ? { id: v.agent.id, name: v.agent.name, mode_wanted: str(v.agent.mode_wanted) ?? "", mode: str(v.agent.mode), version: str(v.agent.version) } : undefined,
   }
 }
 

@@ -563,6 +563,10 @@ mod tests {
         let ready = ready.ok().unwrap();
         assert!(ready.argv[0].ends_with("/sh"));
         assert_eq!(ready.env["A"], std::env::var("HOME").unwrap());
+        // The rule that decides what is redacted: a value is, a flag is not, for "no" would be
+        // cut out of ordinary words.
+        assert_eq!(ready.redact, [ready.env["A"].clone()]);
+        assert!(!is_secret_value("A", "no"));
         let refused = runnable(
             dir.path(),
             command,

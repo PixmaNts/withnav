@@ -334,18 +334,15 @@ async fn modes_of_an_agent_not_signed_in_are_not_refused() {
     assert_eq!(saved["agents"][0]["mode"], "plan");
 }
 
-// Given a secret held in a variable named like a public address, and a variable of Bosco's that
-//   is only "no"
-// When the agent repeats them in its name, its modes and its errors
-// Then the secret is never shown or written, and "no" is not cut out of a mode
+// Given a secret held in a variable named like a public address
+// When the agent repeats it in its name, its modes and its errors
+// Then the secret is never shown or written
 #[tokio::test]
-async fn what_is_redacted_is_every_secret_and_no_flag() {
-    // Each test is its own process under nextest, and no other thread reads this name.
-    unsafe { std::env::set_var("BOSCO_ACP_TEST_FLAG", "no") };
+async fn a_secret_is_redacted_whatever_its_variable_is_called() {
     let host = Host::new().await;
     let secret = "https://hooks.example/sentinel-value";
     assistant::secrets::set(&host.dirs.config_dir, "hook", secret).unwrap();
-    let env = json!({"API_URL": "{secret:hook}", "FLAG": "{env:BOSCO_ACP_TEST_FLAG}"});
+    let env = json!({"API_URL": "{secret:hook}"});
     let mut asked = agent(&host, "tells-key");
     asked["env"] = env.clone();
     let body = json!({"command": asked["command"], "folder": asked["folder"], "env": env});

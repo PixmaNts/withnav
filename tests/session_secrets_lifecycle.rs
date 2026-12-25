@@ -581,9 +581,16 @@ async fn failed_routing_after_storage_preserves_secret() {
 
         // Terminate the runtime actor task; drops the inbox receiver while leaving session active
         session_cancel.cancel();
-        // Nothing announces the dropped inbox but a refused message. A fixed 50 ms was too short on
-        // GitHub's Windows machine (2026-12-25), and the secret was then delivered.
-        while state.send(text_command(id, "anyone there?")).await.is_ok() {
+        // Nothing announces the dropped inbox but a refused message. It must not come from the owner:
+        // one of his, once accepted, withdraws the question, and the secret then takes the path of a
+        // late answer, which succeeds (GitHub's machines, 2026-12-25).
+        let probe = || {
+            let mut probe = text_command(id, "anyone there?");
+            probe.source_actor_id = "probe".into();
+            probe
+        };
+        assert!(!probe().from_captain());
+        while state.send(probe()).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 

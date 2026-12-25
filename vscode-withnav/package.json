@@ -2,7 +2,7 @@
   "name": "withnav",
   "displayName": "WithNav",
   "description": "WithNav pair-programming companion: a language server watches your edits and offers short end-of-line remarks.",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "publisher": "pixmants",
   "repository": {
     "type": "git",
@@ -205,7 +205,7 @@
   },
   "scripts": {
     "pretest": "npm run compile",
-    "test": "node test-build.mjs && node --test tests/*.test.cjs",
+    "test": "node test-build.mjs && node --test --test-timeout=120000 tests/*.test.cjs",
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p tsconfig.json && node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",

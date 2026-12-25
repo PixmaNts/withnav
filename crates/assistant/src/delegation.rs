@@ -8,7 +8,8 @@
 //! never as the owner's (`delegation:coordinator`). Its
 //! session is marked unattended in its persona's [`crate::grants::Confinement`] before the
 //! first turn, so the gate treats it as a service nobody attends: file tools inside its root
-//! only, no shell, no fetch, no engine write, no question to the owner, no further delegation.
+//! only, a granted shell or fetch judged with nobody to ask, no engine write, no question to the
+//! owner, no further delegation.
 //! And a turn that stops on a permission card is not left waiting: the conversation is stopped
 //! and the delegation reported blocked, with the tool it needed. Nothing here answers a card.
 //!

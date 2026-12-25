@@ -143,11 +143,21 @@ pub struct PersonaReply {
 /// ([`crate::persona_editor`]); a revoked grant thus reaches every session's next action, while
 /// a widened one reaches only sessions built after the edit, the others keeping their ceiling.
 #[derive(Debug)]
-pub struct LiveRoster(std::sync::RwLock<Arc<Roster>>);
+pub struct LiveRoster(
+    std::sync::RwLock<Arc<Roster>>,
+    /// Where the outside agents are declared, read at each action.
+    Option<std::path::PathBuf>,
+);
 
 impl LiveRoster {
     pub fn new(roster: Arc<Roster>) -> Self {
-        Self(std::sync::RwLock::new(roster))
+        Self(std::sync::RwLock::new(roster), None)
+    }
+
+    /// [`Self::new`] offering `agent_delegate` only while one of the persona's agents is
+    /// declared and enabled in `config_dir`.
+    pub(crate) fn reading_agents(roster: Arc<Roster>, config_dir: std::path::PathBuf) -> Self {
+        Self(std::sync::RwLock::new(roster), Some(config_dir))
     }
 
     /// The definitions in effect now.
@@ -162,7 +172,20 @@ impl LiveRoster {
 
 impl PersonaGrants for LiveRoster {
     fn granted(&self, persona: &Persona) -> Result<std::collections::BTreeSet<String>, String> {
-        Ok(self.current().granted(persona))
+        let roster = self.current();
+        let mut granted = roster.granted(persona);
+        if let (Some(config), Some(definition)) = (&self.1, roster.definition(persona))
+            && granted.contains(crate::agent_work::AGENT_DELEGATE)
+            && !crate::acp_agents::Agents::read(config).is_ok_and(|(_, declared)| {
+                declared
+                    .agents
+                    .iter()
+                    .any(|agent| agent.enabled && definition.agents.contains(&agent.id))
+            })
+        {
+            granted.remove(crate::agent_work::AGENT_DELEGATE);
+        }
+        Ok(granted)
     }
 
     fn whole_servers(
@@ -309,6 +332,8 @@ pub(crate) struct HostCore {
     pub(crate) deletions: tokio::sync::Mutex<()>,
     /// Counts the times the learning was switched off; a reading under way ends at the next.
     pub(crate) learning_stops: tokio::sync::watch::Sender<u64>,
+    /// The works entrusted to outside agents running here.
+    pub(crate) agent_runs: crate::agent_work::AgentRuns,
     /// The kept displays being read again now.
     pub(crate) refreshing: crate::displays::refresh::Running,
 }
@@ -391,7 +416,10 @@ impl PersonaHost {
         {
             tracing::warn!(%error, "what updates bring to the personas is not recorded");
         }
-        let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
+        let live = Arc::new(LiveRoster::reading_agents(
+            Arc::clone(&roster),
+            dirs.config_dir.clone(),
+        ));
         let withnav = crate::dirs::withnav_dirs();
         let roots = roster.roots_below(dirs, &withnav, boundary)?;
         let serves_new = personas.is_none();
@@ -467,6 +495,7 @@ impl PersonaHost {
             failed_deletion: Default::default(),
             learning_stops: tokio::sync::watch::Sender::new(0),
             refreshing: Default::default(),
+            agent_runs: Default::default(),
         });
         for persona in personas {
             let Some(root) = roots.get(persona) else {
@@ -513,6 +542,18 @@ impl PersonaHost {
     /// The host over `core`, for a channel that holds it weakly between its turns.
     pub(crate) fn from_core(core: Arc<HostCore>) -> Self {
         Self { core }
+    }
+
+    /// Shortens the deadline and lock of the outside agents' works, for a test that cannot
+    /// wait them out.
+    #[doc(hidden)]
+    pub fn set_agent_limits(&self, deadline: std::time::Duration, lease: std::time::Duration) {
+        self.core.agent_runs.set_limits(deadline, lease);
+    }
+
+    /// Ends the outside agents' processes and records their tasks' end, as a stopping host does.
+    pub async fn stop_agent_works(&self) {
+        self.core.agent_runs.stop_all().await;
     }
 
     pub fn service(&self, persona: impl std::borrow::Borrow<Persona>) -> Option<Service> {
@@ -1516,6 +1557,7 @@ impl SessionHooks for PersonaHooks {
             crate::mcp_sheet::install(host, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
+                crate::agent_work::install(host, engine, session, actor);
                 crate::mission_tools::install(engine, actor);
                 crate::note_runs::install(engine, actor);
                 let owner = self.engine.as_ref().is_some_and(|hooks| {

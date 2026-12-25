@@ -523,6 +523,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
               onChange={(gd) => edit((d) => ({ ...d, groups: { ...d.groups, [g.id]: gd } }))} />
           ))}
           <McpCard view={view} draft={draft} invalid={invalid === "mcp"} onChange={(mcp) => edit((d) => ({ ...d, mcp }))} />
+          <AgentsCard view={view} onlyModel={draft.onlyModel} granted={draft.agents} invalid={invalid === "agents"} onChange={(agents) => edit((d) => ({ ...d, agents }))} />
           <WorkflowTools persona={persona} onUnauthorized={onUnauthorized} />
         </div>
       </Section>
@@ -882,6 +883,36 @@ function OutsideNote({ kind, granted, readOnly, skill, judged }: { kind: "shell"
         <p className="m-0">{flow}</p>
         <p className="m-0">{alone}</p>
       </>}
+    </div>
+  )
+}
+
+/** The declared outside agents the Coordinator may entrust work to, ticked one by one. */
+function AgentsCard({ view, granted, invalid, onlyModel, onChange }: { view: DefinitionView; onlyModel: boolean; granted: string[]; invalid: boolean; onChange: (agents: string[]) => void }) {
+  const declared = view.declared_agents ?? []
+  // A granted agent since removed stays shown, so that it can be unticked.
+  const rows = [...declared, ...granted.filter((id) => !declared.some((a) => a.id === id)).map((id) => ({ id, name: id, enabled: false, gone: true }))]
+  const headId = useId()
+  if (view.persona !== "coordinator") return null
+  return (
+    <div role="group" aria-labelledby={headId} data-section="agents-rights" className={cn("rounded-xl border bg-card", invalid && "border-destructive")}>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">
+        <span id={headId} className="font-semibold">Agents extérieurs</span>
+        <span className="text-meta text-muted-foreground">Leur confier un travail avec <code className="font-mono">agent_delegate</code></span>
+      </div>
+      <div className="flex flex-col gap-1.5 border-t px-3 py-2.5">
+        {rows.length === 0 && <p className="m-0 text-meta text-muted-foreground">Aucun agent déclaré. <a className="underline" href="#administration/acp">Déclarer un agent</a></p>}
+        {rows.map((a) => (
+          <label key={a.id} className="flex min-h-8 min-w-0 items-center gap-2 @max-[40rem]:min-h-11">
+            <Checkbox data-agent={a.id} aria-label={`Agent ${a.name}`} checked={granted.includes(a.id)}
+              onCheckedChange={() => onChange(granted.includes(a.id) ? granted.filter((g) => g !== a.id) : [...granted, a.id])} />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{a.name} <span className="font-mono text-meta text-muted-foreground">{a.id}</span></span>
+            {!a.enabled && <span className="text-meta text-warn">{"gone" in a ? "plus déclaré" : "désactivé"}</span>}
+          </label>
+        ))}
+        {onlyModel && granted.length > 0 && <p className="m-0 text-meta text-warn" data-status="only-model">« N’utiliser que ce modèle » est coché : rien ne sera confié à un agent, qui appelle son propre modèle.</p>}
+        <p className="m-0 text-meta text-muted-foreground">Le travail est une tâche du tableau, qui tourne en arrière-plan 30 minutes au plus, un à la fois par agent. L’agent reçoit le but et vos mots de ce message, suit ses propres règles et appelle son propre modèle. Retirer un agent ne coupe pas un travail en cours.</p>
+      </div>
     </div>
   )
 }

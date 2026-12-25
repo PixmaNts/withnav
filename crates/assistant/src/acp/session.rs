@@ -40,7 +40,7 @@ impl Failure {
 
     pub fn why(self) -> String {
         match self {
-            Self::Agent { message, .. } => format!("the agent answered with an error: {message}"),
+            Self::Agent { message, .. } => format!("l’agent a répondu par une erreur : {message}"),
             Self::Link(why) => why,
         }
     }
@@ -147,7 +147,7 @@ impl Session {
             .await?;
         if hello["protocolVersion"] != PROTOCOL_VERSION {
             return Err(Failure::Link(
-                "the agent does not speak version 1 of the protocol".into(),
+                "l’agent ne parle pas la version 1 du protocole".into(),
             ));
         }
         self.agent_name = hello["agentInfo"]["name"].as_str().map(|s| self.clean(s));
@@ -157,9 +157,9 @@ impl Session {
         let opened = self
             .call("session/new", json!({"cwd": cwd, "mcpServers": []}))
             .await?;
-        let id = opened["sessionId"]
-            .as_str()
-            .ok_or_else(|| Failure::Link("the agent gave no session id".into()))?;
+        let id = opened["sessionId"].as_str().ok_or_else(|| {
+            Failure::Link("l’agent n’a pas donné d’identifiant de session".into())
+        })?;
         self.id = Some(id.into());
         self.modes.read(&opened);
         Ok(())
@@ -214,17 +214,17 @@ impl Session {
         let (name, choice) = self.wanted.as_ref()?;
         let Some(choice) = choice else {
             return Some(format!(
-                "{name} is not offered by this agent, which keeps its own mode"
+                "cet agent n’offre pas le mode {name} et garde le sien"
             ));
         };
         if let Some(why) = &self.refused {
             return Some(format!(
-                "switching to {name} failed, the agent keeps its own mode: {why}"
+                "le passage en mode {name} a échoué, l’agent garde le sien : {why}"
             ));
         }
         (!self.modes.is(choice)).then(|| {
-            let current = self.modes.current().unwrap_or_else(|| "unknown".into());
-            format!("{name} was asked for, but the agent is in {current}")
+            let current = self.modes.current().unwrap_or_else(|| "inconnu".into());
+            format!("le mode {name} était demandé, mais l’agent est en {current}")
         })
     }
 
@@ -355,7 +355,7 @@ impl Session {
             Some("refusal") => End::Refused,
             Some("cancelled") => End::Cancelled { confirmed: true },
             _ => End::Unknown {
-                why: "the agent ended the turn without a known reason".into(),
+                why: "l’agent a fini son tour sans raison connue".into(),
             },
         }
     }

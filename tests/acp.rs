@@ -115,6 +115,13 @@ struct Client {
     backlog: VecDeque<Value>,
 }
 
+/// `path` without the verbatim prefix that canonical Windows paths start with.
+fn plain(path: &std::path::Path) -> String {
+    let path = path.display().to_string();
+    path.strip_prefix(r"\\?\")
+        .map_or(path.clone(), str::to_owned)
+}
+
 fn update(message: &Value) -> &str {
     message["params"]["update"]["sessionUpdate"]
         .as_str()
@@ -536,7 +543,7 @@ async fn load_replays_the_history_once_and_resume_replays_none() {
     assert_eq!(listed["result"]["sessions"][0]["sessionId"], session);
     assert_eq!(
         listed["result"]["sessions"][0]["cwd"],
-        json!(std::fs::canonicalize(home.ws()).unwrap())
+        json!(plain(&std::fs::canonicalize(home.ws()).unwrap()))
     );
     let closed = client
         .call("session/close", json!({"sessionId": session}))
@@ -1166,7 +1173,12 @@ async fn a_client_that_reads_nothing_is_made_to_wait() {
     let mut client = home.client();
     let junk = b"x\n".repeat(512 * 1024);
     let input = client.input.as_mut().unwrap();
-    let taken = tokio::time::timeout(Duration::from_secs(5), input.write_all(&junk)).await;
+    // The flush counts: on Windows tokio holds this much itself before the pipe refuses it.
+    let taken = tokio::time::timeout(Duration::from_secs(5), async {
+        input.write_all(&junk).await?;
+        input.flush().await
+    })
+    .await;
     assert!(
         taken.is_err(),
         "every line was taken in with nothing read back"
@@ -1210,7 +1222,8 @@ async fn under_bypass_the_floor_still_asks_and_a_written_loop_deny_still_refuses
         .request("session/prompt", prompt(&session, "floor"))
         .await;
     let (_, answer) = provider.requests.recv().await.unwrap();
-    let command = format!("echo x >> {}", config.display());
+    // Forward slashes: bash would take a backslash for an escape and write another file.
+    let command = format!("echo x >> {}", plain(&config).replace('\\', "/"));
     answer
         .send(tool_call_chunk(
             "call-1",

@@ -150,6 +150,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # Its tests take about a minute. One that never ended held a pull request for 90 (2026-12-25).
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: vscode-withnav

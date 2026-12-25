@@ -525,6 +525,19 @@ fn reached(path: &str, folder: &Path) -> Option<PathBuf> {
     floor::resolve_path(path, &cx)
 }
 
+/// Whether a stored secret stands where masking would not reach it: in a name, or in a value that
+/// is no text.
+fn secret_elsewhere(value: &Value, holds: &dyn Fn(&str) -> bool) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .any(|(name, value)| holds(name) || secret_elsewhere(value, holds)),
+        Value::Array(items) => items.iter().any(|item| secret_elsewhere(item, holds)),
+        Value::Number(number) => holds(&number.to_string()),
+        _ => false,
+    }
+}
+
 /// The card of `ask`, stored secrets hidden. It approves only a call it holds whole and shows as
 /// it is, and offers Always only when it can say all that Always would allow.
 fn permission_card(
@@ -555,6 +568,8 @@ fn permission_card(
     // would pass the redaction: nothing of such a call is written.
     let parsed = serde_json::from_str::<Value>(&ask.arguments).ok();
     let cut = parsed.is_none();
+    // What is masked here still runs as it was asked: such a call is his to see on the page.
+    let mut masked = false;
     let command = ask.tool == "bash";
     let mut unresolved = false;
     if let Some(mut arguments) = parsed {
@@ -568,7 +583,14 @@ fn permission_card(
             })
             .map(|path| (path.to_owned(), reached(path, &folder)));
         if let Some(secrets) = &secrets {
+            let asked = arguments.clone();
             secrets.redact_json(&mut arguments);
+            let holds = |text: &str| matches!(secrets.redact(text), std::borrow::Cow::Owned(_));
+            if secret_elsewhere(&asked, &holds) {
+                arguments = serde_json::json!({});
+                masked = true;
+            }
+            masked |= arguments != asked;
         }
         // The texts of a call, each in its own block; all else as typed JSON.
         let texts: &[(&str, &str)] = match ask.tool.as_str() {
@@ -612,7 +634,7 @@ fn permission_card(
             None => {}
         }
         if command {
-            card.path("Dossier", &folder.to_string_lossy());
+            card.path("Dossier", &hide(&folder.to_string_lossy()));
         }
     }
     if !ask.reason.is_empty() {
@@ -631,6 +653,8 @@ fn permission_card(
         Some("L’appel ne tient pas en entier dans un message")
     } else if unresolved {
         Some("Le fichier que vise cet appel ne peut pas être établi")
+    } else if masked {
+        Some("L’appel contient un secret enregistré, masqué ici")
     } else if card.misleading {
         Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
     } else {
@@ -665,5 +689,25 @@ fn permission_card(
         approving: why.is_none(),
         always,
         text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_secret_in_a_name_or_a_number_is_seen_where_masking_would_miss_it() {
+        let holds = |text: &str| text.contains("4711");
+        for hidden in [
+            json!({"key-4711": 1}),
+            json!({"a": [{"x4711": "y"}]}),
+            json!({"pin": 4711}),
+        ] {
+            assert!(secret_elsewhere(&hidden, &holds), "{hidden}");
+        }
+        assert!(!secret_elsewhere(&json!({"pin": "4711", "n": 12}), &holds));
     }
 }

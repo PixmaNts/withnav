@@ -485,6 +485,8 @@ async fn a_stored_secret_is_hidden_on_the_card() {
     let asked = card(&bot).await;
     assert!(!asked.text().contains(SECRET), "{}", asked.text());
     assert!(asked.text().contains("API_KEY"), "{}", asked.text());
+    // What runs is the secret itself, which the card does not show.
+    assert_eq!(asked.buttons(), ["Refuser"]);
 }
 
 /// A command that writes one more line in `path` each time it runs.

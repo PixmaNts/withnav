@@ -26,6 +26,7 @@
 # Settings and care
 
 - [Set up personas and their permissions](personas.md)
+- [Outside agents](outside-agents.md)
 - [What Bosco remembers about you](memory.md)
 - [Back up, restore, update](backup-update.md)
 - [Known limits](known-limits.md)

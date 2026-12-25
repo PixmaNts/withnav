@@ -52,6 +52,7 @@
 
 mod admin;
 mod approvals;
+pub(crate) use approvals::{shown_call, shown_line};
 mod media;
 mod messages;
 
@@ -1105,6 +1106,26 @@ impl TelegramChannel {
     /// takes no update from the queue; the turns started go on and answer.
     async fn run_until(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut jobs = JoinSet::new();
+        // Beside the polling: an agent's question must not wait for the end of a long read.
+        // A stop is heeded between two cards, never halfway through sending one.
+        let inner = Arc::clone(&self.inner);
+        let mut stopping = stop.clone();
+        tokio::spawn(async move {
+            let Some(mut changed) = inner.host.upgrade().map(|h| h.agent_runs.asks.subscribe())
+            else {
+                return;
+            };
+            loop {
+                inner.send_agent_asks().await;
+                tokio::select! {
+                    biased;
+                    _ = stopping.wait_for(|stop| *stop) => return,
+                    more = changed.changed() => if more.is_err() {
+                        return;
+                    },
+                }
+            }
+        });
         loop {
             while jobs.try_join_next().is_some() {}
             let read = tokio::select! {
@@ -1145,6 +1166,7 @@ impl TelegramChannel {
         let mut jobs = JoinSet::new();
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
+        self.inner.send_agent_asks().await;
         self.inner.notify().await;
         self.inner.digest().await;
         self.inner.announce_asks().await;

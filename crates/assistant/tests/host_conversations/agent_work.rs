@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "agent_asks.rs"]
+mod asks;
+
 const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/acp_agent.py");
 const DEFINITION: &str = "/api/v1/personas/coordinator/definition";
 
@@ -240,11 +243,13 @@ async fn each_end_is_written_on_the_task() {
         ("dies-after", "failure", "Résultat inconnu", true),
         ("stop-cancelled", "failure", "Délai", false),
         ("cancel-ignored", "failure", "Délai", true),
-        ("permission", "done", "refusées", false),
+        ("permission", "done", "délai", false),
     ] {
         let (host, _folder) = agent_host(scenario).await;
         host.personas
             .set_agent_limits(Duration::from_secs(1), Duration::from_secs(60));
+        host.personas
+            .set_agent_ask_limit(Duration::from_millis(100));
         let id = task_of(&entrust(&host).await);
         let task = ended(&host, &id).await;
         assert_eq!(task["state"], state, "{scenario}: {task}");
@@ -465,6 +470,8 @@ async fn a_long_answer_keeps_its_end() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_cancelling_by_itself_is_not_the_owners_stop() {
     let (host, _folder) = agent_host("gives-up").await;
+    host.personas
+        .set_agent_ask_limit(Duration::from_millis(100));
     let task = ended(&host, &task_of(&entrust(&host).await)).await;
     assert_eq!(task["state"], "failure", "{task}");
     let result = text(&task["result"]);
@@ -473,7 +480,7 @@ async fn an_agent_cancelling_by_itself_is_not_the_owners_stop() {
         "{result}"
     );
     assert!(
-        result.contains("refusées") && !result.contains("Arrêté"),
+        result.contains(r#""allowed":false"#) && !result.contains("Arrêté"),
         "{result}"
     );
     host.personas.close().await;

@@ -87,4 +87,6 @@ The form in Administration has a **« Jeton »** field too, which stores the tok
 
 There is nothing to restart: the persona has the tools at its next message. If Bosco cannot reach a server's new address, it says so and keeps the former connection.
 
-Next: [what Bosco remembers about you](memory.md).
+The Coordinator can also give work to nav, Claude Code or Codex: see [Outside agents](outside-agents.md).
+
+Next: [outside agents](outside-agents.md).

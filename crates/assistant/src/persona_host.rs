@@ -544,6 +544,11 @@ impl PersonaHost {
         Self { core }
     }
 
+    /// Shortens how long an agent's permission question waits, for a test.
+    pub fn set_agent_ask_limit(&self, limit: std::time::Duration) {
+        self.core.agent_runs.asks.set_limit(limit);
+    }
+
     /// Shortens the deadline and lock of the outside agents' works, for a test that cannot
     /// wait them out.
     #[doc(hidden)]

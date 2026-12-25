@@ -47,6 +47,9 @@ What may surprise you in version 0.15.0, and what to do instead.
 **A shell command or a fetch run with nobody there is judged by a model.** It can be wrong, and `bash` is not a sandbox. Without a « Décision » model, only what a rule allows runs.\
 → For a certain limit, write a refusal rule, or do not give the right.
 
+**Bosco does not confine an outside agent.** nav, Claude Code or Codex keep their own rules and their own model.\
+→ Read [the limits to know](outside-agents.md#limits-to-know) before you declare one.
+
 ## Reminders and Telegram
 
 **A reminder only appears in the page.**\

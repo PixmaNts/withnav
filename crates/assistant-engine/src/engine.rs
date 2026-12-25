@@ -71,8 +71,9 @@ pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
 };
 pub use delegation::{
-    AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits, AutoTaskWaitReason, DelegatedTask,
-    DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
+    AgentEnd, AgentStart, AgentTask, AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits,
+    AutoTaskWaitReason, DelegatedTask, DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits,
+    ResolvedAutoTaskLimits,
 };
 pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;
@@ -87,7 +88,7 @@ pub use simulation::{
     ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,
     ReplayTaskEffectKind,
 };
-pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
+pub use tasks::{ASK_AGAIN, Edit, Finish, NewTask, TaskEdit, local_today};
 pub use test_cases::TestCasesOutcome;
 pub use timers::{
     CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,

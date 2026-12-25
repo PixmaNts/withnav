@@ -25,7 +25,7 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
     };
     let before = kept(&db);
     migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 39);
+    assert_eq!(version(&db), 40);
     assert_eq!(kept(&db), before);
     assert!(rows(&db, "SELECT * FROM run_erasure").is_empty());
     assert!(rows(&db, "SELECT * FROM run_end_seen").is_empty());
@@ -50,7 +50,7 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
         db.execute("INSERT INTO run_erasure VALUES ('absent', 1)", [])
             .is_err()
     );
-    let backup = Connection::open(sidecar(&path, ".pre-migration-31-to-39.db")).unwrap();
+    let backup = Connection::open(sidecar(&path, ".pre-migration-31-to-40.db")).unwrap();
     assert_eq!(version(&backup), 31);
     assert_eq!(kept(&backup), before);
 }
@@ -302,7 +302,7 @@ fn version_39_keeps_every_agent_call_and_accepts_an_unknown_outcome() {
         .is_err()
     );
     migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 39);
+    assert_eq!(version(&db), 40);
     assert_eq!(rows(&db, "SELECT * FROM agent_call ORDER BY seq"), before);
     assert!(rows(&db, "PRAGMA foreign_key_check").is_empty());
     assert_eq!(

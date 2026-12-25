@@ -5487,6 +5487,8 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
     .await;
 }
 
+#[path = "host_conversations/agent_work.rs"]
+mod agent_work;
 #[path = "support/personas.rs"]
 mod support;
 

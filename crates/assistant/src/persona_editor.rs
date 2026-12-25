@@ -155,11 +155,23 @@ pub struct DefinitionView {
     pub applied: Option<Applied>,
     /// Whether only the persona's model may read what it reads.
     pub only_model: bool,
+    /// The outside agents granted, and every declared one. Empty for a persona that may not
+    /// be granted any.
+    pub agents: Vec<String>,
+    pub declared_agents: Vec<AgentChoice>,
     /// Who reads what the persona reads, and what does not run, with today's settings.
     pub readers: crate::persona_readers::Readers,
     /// What a save could not put in service, and why; the former connection stays.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) not_in_service: Vec<crate::persona_host::NotInService>,
+}
+
+/// One declared outside agent, as the owner ticks it.
+#[derive(Debug, Serialize)]
+pub struct AgentChoice {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -287,6 +299,9 @@ pub struct DefinitionEdit {
     pub tools: Vec<GroupEdit>,
     /// The exact MCP grants, per server.
     pub mcp: Vec<ServerEdit>,
+    /// The outside agents the persona may entrust work to; absent keeps them as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<String>>,
     /// Turns the persona's memory on or off; absent keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<bool>,
@@ -468,6 +483,7 @@ impl DefinitionView {
                     tools: s.granted.clone(),
                 })
                 .collect(),
+            agents: None,
             memory: None,
             auto_tasks: None,
             auto_tasks_concurrent: None,
@@ -496,6 +512,7 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
             })
             .collect(),
         mcp: Vec::new(),
+        agents: None,
         memory: None,
         auto_tasks: None,
         auto_tasks_concurrent: None,
@@ -543,7 +560,7 @@ impl HostCore {
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 14] = [
     "name",
     "description",
     "role",
@@ -551,6 +568,7 @@ const FIELDS: [&str; 13] = [
     "access",
     "tools",
     "mcp",
+    "agents",
     "root",
     "memory",
     "auto_tasks",
@@ -1167,6 +1185,20 @@ impl PersonaEditor {
         let (mcp, mcp_servers) = edit_mcp(before, &edit.mcp, &declared, offers)?;
         crate::persona_mcp::scope(&self.core.dirs.config_dir, &mcp, &mcp_servers)
             .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
+        let agents = edit.agents.as_ref().unwrap_or(&before.agents);
+        if agents.iter().any(|id| !before.agents.contains(id)) {
+            // A newly ticked agent must be declared; one since removed stays as written.
+            let (_, declared) = crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
+                .map_err(|why| EditError::invalid("agents", why))?;
+            if let Some(unknown) = agents.iter().find(|id| {
+                !before.agents.contains(id) && !declared.agents.iter().any(|a| &a.id == *id)
+            }) {
+                return Err(EditError::invalid(
+                    "agents",
+                    format!("no declared agent has the id {unknown:?}"),
+                ));
+            }
+        }
         let auto_tasks = edit.auto_tasks.unwrap_or(before.auto_tasks);
         let auto_tasks_concurrent = edit_auto_task_limit(
             "auto_tasks_concurrent",
@@ -1232,6 +1264,12 @@ impl PersonaEditor {
             header.push_str("mcp_servers:\n");
             for server in &mcp_servers {
                 header.push_str(&format!("  - {}\n", quoted(server)));
+            }
+        }
+        if !agents.is_empty() {
+            header.push_str("agents:\n");
+            for id in agents {
+                header.push_str(&format!("  - {}\n", quoted(id)));
             }
         }
         if let Some(root) = &edit.root {
@@ -1326,6 +1364,21 @@ impl PersonaEditor {
             mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
             memory: definition.memory,
+            agents: definition.agents.clone(),
+            declared_agents: if persona.is_coordinator() {
+                crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
+                    .map(|(_, declared)| declared.agents)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|agent| AgentChoice {
+                        id: agent.id,
+                        name: agent.name,
+                        enabled: agent.enabled,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             auto_tasks: definition.auto_tasks,
             auto_tasks_concurrent: definition.auto_tasks_concurrent,
             auto_tasks_per_hour: definition.auto_tasks_per_hour,
@@ -1660,6 +1713,7 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "access" => a.agent.access != b.agent.access,
         "tools" => a.tools != b.tools || a.groups != b.groups || a.agent.tools != b.agent.tools,
         "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
+        "agents" => a.agents != b.agents,
         "root" => a.root != b.root,
         "memory" => a.memory != b.memory,
         "only_model" => a.only_model != b.only_model,

@@ -4,7 +4,8 @@
 
 use super::{Store, StoreError};
 use assistant_api::web::{
-    CardItem, CardSubject, Page, Party, Provenance, TaskDependencyItem, TaskDetail, TaskItem,
+    CardItem, CardSubject, Page, Party, Provenance, TaskAgent, TaskDependencyItem, TaskDetail,
+    TaskItem,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
 use std::collections::BTreeMap;
@@ -85,7 +86,8 @@ impl Store {
                      WHERE state IN ('done','blocked','failure','cancelled')
                        AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
                                    WHERE entry.value = 'start:board:' || task.last_lock_generation)
-                            OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id))
+                            OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)
+                            OR EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=task.id))
                      ORDER BY rowid DESC LIMIT ?1"
                 ))?
                 .query_map([i64::from(limit)], |row| {
@@ -95,7 +97,7 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (item, _) in &mut items {
-                item.after = dependencies(tx, &item.id)?;
+                relate(tx, item)?;
             }
             Ok(items)
         })
@@ -126,7 +128,7 @@ impl Store {
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (_, item) in &mut rows {
-                item.after = dependencies(tx, &item.id)?;
+                relate(tx, item)?;
             }
             page(tx, rows, filter.limit)
         })
@@ -154,7 +156,7 @@ impl Store {
                 )
                 .optional()?;
             if let Some(detail) = &mut detail {
-                detail.item.after = dependencies(tx, &detail.item.id)?;
+                relate(tx, &mut detail.item)?;
                 detail.interruption = super::kanban::task_interruption(tx, &detail.item.id)?;
             }
             Ok(detail)
@@ -267,6 +269,28 @@ fn optional_json(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<serde_
         .transpose()
 }
 
+/// Fills what of a task lives in other tables: what it waits for and whom it was given to.
+fn relate(tx: &Transaction<'_>, item: &mut TaskItem) -> rusqlite::Result<()> {
+    item.after = dependencies(tx, &item.id)?;
+    item.agent = tx
+        .query_row(
+            "SELECT agent_id,agent_name,mode_wanted,mode_real,version FROM task_agent
+             WHERE task_id=?1",
+            [&item.id],
+            |r| {
+                Ok(TaskAgent {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    mode_wanted: r.get(2)?,
+                    mode: r.get(3)?,
+                    version: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(())
+}
+
 /// The tasks `task_id` waits for, at most [`assistant_core::kanban::MAX_DEPENDENCIES`], in id
 /// order with each predecessor's current state.
 fn dependencies(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Vec<TaskDependencyItem>> {
@@ -361,6 +385,7 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         auto_start: row.get(26)?,
         result_request: row.get(28)?,
         after: Vec::new(),
+        agent: None,
         revision: u64::try_from(revision).map_err(|_| invalid(15, "negative revision"))?,
     })
 }

@@ -73,13 +73,15 @@ function movesFor(t: EngineTask): Move[] {
   const moves: Move[] = []
   if (canStartWait(t)) moves.push({ to: "waiting", state: "waiting", label: "En attente : saisir un motif" })
   if (t.state === "todo" || t.state === "blocked" || manualWait(t) || workflowWait) moves.push({ to: "closed", state: "done", label: "Fait : terminer" })
-  if (t.state !== "todo") moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
+  // Work given to an outside agent is never asked of it again.
+  if (t.state !== "todo" && !t.agent) moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
   if (t.state !== "cancelled" && t.state !== "done") moves.push({ to: "closed", state: "cancelled", label: "Fait : annuler la tâche" })
   return moves
 }
 
 function lockedReason(t: EngineTask): string | null {
   if (t.kind !== "task") return "Seules les tâches ordinaires se déplacent ici."
+  if (t.state === "running" && t.agent) return "Un agent extérieur y travaille : arrêtez-la depuis sa fiche."
   if (t.state === "running") return "Cette tâche est liée à une conversation en cours."
   if (t.state === "waiting" && !manualWait(t) && !waitingPairs(t)) return "Attente automatique : cette tâche ne bouge qu’à l’arrivée de l’événement qu’elle attend."
   return null
@@ -384,6 +386,7 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
         {canDrag && <span aria-hidden draggable data-action="board-drag" title="Glisser la carte" onDragStart={onDragStart} onDragEnd={onDragEnd}
           className="hidden size-6 shrink-0 cursor-grab place-items-center rounded border text-muted-foreground select-none hover:text-foreground active:cursor-grabbing [@media(pointer:fine)]:grid"><ArrowsLeftRightIcon className="size-3.5" /></span>}
       </div>
+      {task.agent && <p data-section="task-agent-name" className="m-0 text-[11px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">Confiée à l’agent {task.agent.name}</p>}
       {startedBy && <p data-section="started-by" className="m-0 text-[11px] leading-snug text-muted-foreground">{startedBy}</p>}
       {after && <p data-section="task-after" className="m-0 rounded-md bg-muted px-2 py-1.5 text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">{after}</p>}
       {!closed && flagged && !locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{nextMove(task).who}</p>}

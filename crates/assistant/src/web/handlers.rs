@@ -244,7 +244,21 @@ pub(super) async fn task(
     } else {
         None
     };
-    task_with_stop(StatusCode::OK, &task, &state.owner_turns, hold)
+    let stoppable = stop_token(&state, &task).is_some_and(|token| !token.is_cancelled());
+    task_with_stop(StatusCode::OK, &task, stoppable, hold)
+}
+
+/// What stops the work of `task`: the owner's or the board's turn, or an outside agent's run.
+fn stop_token(
+    state: &HostState,
+    task: &assistant_api::web::TaskDetail,
+) -> Option<CancellationToken> {
+    state.owner_turns.token(task).or_else(|| {
+        (task.item.state == "running" && task.item.agent.is_some())
+            .then_some(state.conversations.as_ref())
+            .flatten()
+            .and_then(|chats| chats.host.agent_runs.token(&task.item.id))
+    })
 }
 
 /// Why an ordinary `todo` task assigned to a persona waits, or `Some("queued")` when eligible;
@@ -346,10 +360,9 @@ impl Drop for OwnerTurn {
 fn task_with_stop(
     status: StatusCode,
     task: &assistant_api::web::TaskDetail,
-    turns: &OwnerTurns,
+    stoppable: bool,
     auto_hold: Option<&'static str>,
 ) -> Response {
-    let stoppable = turns.token(task).is_some_and(|token| !token.is_cancelled());
     if !stoppable && auto_hold.is_none() {
         return with_etag(status, task);
     }
@@ -640,6 +653,18 @@ async fn claim_task_turn(
     if task.item.revision != revision {
         return changed();
     }
+    if task.item.agent.is_some() {
+        return problem::problem(
+            StatusCode::CONFLICT,
+            "agent_task",
+            vec![assistant_api::web::Diagnostic {
+                code: "agent_task".into(),
+                path: "state".into(),
+                step_id: None,
+                message: assistant_engine::ASK_AGAIN.into(),
+            }],
+        );
+    }
     let expected_state = match claim {
         TaskClaim::Start => "todo",
         TaskClaim::Relaunch => "failure",
@@ -729,12 +754,7 @@ async fn claim_task_turn(
         }
     };
     let handle = state.owner_turns.register(&started.task);
-    let response = task_with_stop(
-        StatusCode::ACCEPTED,
-        &started.task,
-        &state.owner_turns,
-        None,
-    );
+    let response = task_with_stop(StatusCode::ACCEPTED, &started.task, true, None);
     tokio::spawn(async move {
         crate::delegation::run_owner_task(
             host,
@@ -776,7 +796,7 @@ pub(super) async fn stop_task(
     if task.item.revision != revision {
         return problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]);
     }
-    let Some(token) = state.owner_turns.token(&task) else {
+    let Some(token) = stop_token(&state, &task) else {
         // The worker may have settled the task and removed the handle after our snapshot.
         return match engine_read(state.engine, move |engine| engine.task(&id)).await {
             Ok(Some(current)) if current.item.revision != revision => {

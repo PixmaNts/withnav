@@ -301,6 +301,7 @@ pub async fn serve(
         stop_auto_tasks.abort();
         stop_learning.abort();
         shutdown_state.stop_auto_tasks().await;
+        personas.stop_agent_works().await;
         // An open event stream ends only with its session: closing them first lets the
         // listener drain instead of waiting on the browsers.
         personas.close().await;

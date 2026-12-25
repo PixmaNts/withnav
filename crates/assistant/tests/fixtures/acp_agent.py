@@ -130,6 +130,19 @@ def prompt(request):
                    for m in seen]
         say(",".join(sorted(methods)))
         end("cancelled")
+    elif SCENARIO == "long":
+        say("NARRATION " + "x" * 9000 + " RAPPORT FINAL")
+        end()
+    elif SCENARIO == "gives-up":
+        ask(ALLOW_REJECT[:1])
+        read()
+        end("cancelled")
+    elif SCENARIO == "gate":
+        say("working ")
+        while not os.path.exists("go"):
+            time.sleep(0.05)
+        say("finished")
+        end()
     elif SCENARIO == "cancel-ignored":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         grandchild()

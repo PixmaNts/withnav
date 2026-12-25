@@ -988,6 +988,7 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
     }
     if OUTSIDE_TOOLS.contains(&query.tool)
         || crate::delegation::TOOLS.contains(&query.tool)
+        || query.tool == crate::agent_work::AGENT_DELEGATE
         || crate::memory_tool::TOOLS.contains(&query.tool)
         || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)

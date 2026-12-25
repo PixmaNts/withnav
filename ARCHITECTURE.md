@@ -1206,6 +1206,14 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   (`assistant-engine/src/engine/delegation.rs`, store in `store/kanban/delegation.rs`) take the
   kanban's own transitions, fenced by the target session's lock.
 
+- `agent_delegate` (`crates/assistant/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
+  outside agent: no group grants it, the Coordinator's header `agents: [id]` does, read live
+  (`persona_host::LiveRoster`). `Engine::start_agent_task` writes the task, its lock and its
+  `task_agent` row (migration 40) in one transaction, one running work per agent; the run renews
+  the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
+  starts or reopens a task that has a `task_agent` row. An agent's permission questions are
+  answered in `agent_work::answer_permission`.
+
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
   cancellation, firing and acknowledgement; migration 14 `timer.sql`), `engine/timers.rs`
   (`Engine::create_timer`, `fire_due_timers`, and `run_timers`, the worker `web/serve.rs` spawns

@@ -2586,7 +2586,7 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
                 continue;
             }
         }
-        if board_started {
+        if board_started || task.agent.is_some() {
             if matches!(task.state.as_str(), "failure" | "cancelled")
                 && engine
                     .task(&task.id)
@@ -5016,5 +5016,47 @@ mod tests {
         assert_eq!(message.chars().count(), DIGEST_MAX_CHARS);
         assert!(message.ends_with("\n\nhttps://bosco.example"), "{message}");
         assert!(message.contains("…\n\nhttps://bosco.example"), "{message}");
+    }
+
+    // Given work entrusted to an outside agent that ended
+    // When the notices are built
+    // Then the owner is told its title and state, never its answer
+    #[tokio::test]
+    async fn the_end_of_an_agents_work_is_announced_without_its_answer() {
+        use assistant_engine::{AgentEnd, AgentStart, AgentTask};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        engine.set_personas(["coordinator"]);
+        let work = AgentTask {
+            title: "Shelf".into(),
+            goal: "Range the shelf".into(),
+            agent_id: "helper".into(),
+            agent_name: "Helper".into(),
+            mode_wanted: "bypass".into(),
+        };
+        let lease = Duration::from_secs(60);
+        let now = std::time::SystemTime::now();
+        let AgentStart::Started { lock, task } = engine
+            .start_agent_task("coordinator", work, "a", lease, now)
+            .await
+            .unwrap()
+        else {
+            panic!("not started");
+        };
+        let end = AgentEnd {
+            state: assistant_core::kanban::TaskState::Done,
+            result: serde_json::json!({"answer": "the secret answer"}),
+            mode: None,
+            version: None,
+        };
+        engine
+            .close_agent_task(&task.task.item.id, &lock, task.generation, end)
+            .await
+            .unwrap();
+        let found = alerts(&engine, None).unwrap();
+        let lines: Vec<&str> = found.lines.iter().map(|a| a.line.as_str()).collect();
+        assert!(lines.iter().any(|l| l.contains("Shelf")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("secret answer")));
+        assert!(found.results.is_empty());
     }
 }

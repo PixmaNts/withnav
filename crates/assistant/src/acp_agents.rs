@@ -531,15 +531,14 @@ mod tests {
         }
     }
 
-    // Given a command with a variable of Bosco's, and one naming an absent secret
+    // Given a command with a variable of Bosco's, and one naming an absent variable
     // When each is made ready to run
-    // Then the program is found and the variable resolved, or the absent secret is named
+    // Then the program is found and the variable resolved, or the absent variable is named
     #[test]
     #[cfg(unix)]
     fn an_agent_is_made_ready_without_the_web_layer() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().display().to_string();
-        crate::secrets::set(dir.path(), "other", "value").unwrap();
         let env = |value: &str| BTreeMap::from([("A".to_owned(), value.to_owned())]);
         let command = vec!["sh".to_owned(), "-c".to_owned()];
         let ready = runnable(
@@ -551,8 +550,15 @@ mod tests {
         let ready = ready.ok().unwrap();
         assert!(ready.argv[0].ends_with("/sh"));
         assert_eq!(ready.env["A"], std::env::var("HOME").unwrap());
-        let refused = runnable(dir.path(), command, folder, &env("{secret:absent}"));
-        assert!(matches!(refused, Err(Unready::SecretMissing(name)) if name == "absent"));
+        let refused = runnable(
+            dir.path(),
+            command,
+            folder,
+            &env("{env:NO_SUCH_VARIABLE_OF_BOSCO}"),
+        );
+        assert!(
+            matches!(refused, Err(Unready::EnvMissing(name)) if name == "NO_SUCH_VARIABLE_OF_BOSCO")
+        );
     }
 
     // Given a program name, a path, and arguments holding a Nix store hash

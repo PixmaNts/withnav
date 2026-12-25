@@ -114,6 +114,43 @@ conversation (and which unattended turns cannot call), or by a workflow's `task.
 literal `"send_result": "telegram"`, shown on the approval card. Such a task ending `done` with a
 text answer sends its result whoever started it; every other answer stays in the web app.
 
+## Amendment (2026-12-25): the shell and fetch a persona holds work with nobody there
+
+Until this date `bash` and `fetch` ran only in the owner's own conversations, and any call put to
+him ended the turn `blocked`. The owner decided that a persona holding these rights uses them on
+its own, judged as `nav` judges a command (ADR 0015), and that a refusal must say why so the agent
+can try another way.
+
+- **Where.** A delegated turn and a task started by the board or by the owner's button. The grant is
+  what he ticked; read-only access still removes `bash`. Engine writes, questions to him and further
+  delegation stay as they were. A scheduled mission is unchanged, and so is a workflow's agent step.
+- **Who decides.** The decision order of ADR 0015, unchanged.
+- **What counts as his request.** A goal the Coordinator wrote is not his word. A delegation made
+  in a turn he started gives the flow his own messages of that turn as the request, with the goal
+  beside them as an agent's words, which identify the work and authorize nothing; made in any other turn, it gives none. A task he created, or
+  one he starts himself, gives its title and description, which he read. A task a persona created
+  and the board started, and the fields a workflow or outside text brought, give none: only calls
+  judged read only, recoverable or inert run.
+  Bosco's own opening to the persona (« the owner is not here », « do not assume consent ») never
+  reaches the flow: a judge read it as his refusal of what he had asked.
+- **Nobody to ask.** A call the order would put to him is refused to the agent, which is told what
+  judged it, why and what would be accepted, never a score, and the turn goes on. It suggests no
+  way the judge cannot verify (a copy) and no splitting of the command. One budget of
+  three refusals per turn covers every refusal, a written deny included; the fourth ends the turn:
+  no further call runs, the agent gives one last answer with no tool, and the task is `blocked`. A
+  turn also ends `blocked` when it says it cannot go on (`BLOQUÉ :`) or nothing succeeded after its last
+  refusal (an unusable shell included). Otherwise the calls cannot tell whether what was done
+  replaces what was refused, so the task is `done` and its answer lists the refusals. A refused
+  call never runs. A blocked task says what was done, what was refused, and the refused commands,
+  for him to read and run himself if he wants them.
+- **No judge.** With no decision model, or one that fails, the written rules decide; with none, the
+  call is refused and the agent and the task name the setting (Administration > Rôles > « Décision »).
+- **Trace.** The task's evidence keeps each shell and fetch call that ran (its start, whether it
+  succeeded or its outcome is unknown, what let it run) and each refusal, secrets hidden.
+
+A call judged safe still runs on the judgement alone: `bash` is not a sandbox, and the judge is a
+model. That is the trade the owner made.
+
 ## Notes
 
 2026-12-22. Of the « Not built » list above, three exist since: dependencies between tasks (`after`), the pause of a

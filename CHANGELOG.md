@@ -12,6 +12,10 @@ requests land in `develop`.
   or through `ssh`) in Administration › Agents extérieurs, try it, edit it, pause it or remove it,
   or ask the Coordinator to prepare its sheet. Bosco cannot give it work yet. On an existing home,
   the Coordinator gets the new permission from the update offered on Aujourd'hui.
+- Bosco: a persona holding the shell or `fetch` now uses them on its own in a delegated turn and in a
+  task, judged like a command in nav. A refused call says why, so the persona tries another way; the
+  task keeps what ran and what was refused. Without a « Décision » model only your written rules let
+  them run.
 - `nav acp`: nav as an Agent Client Protocol (version 1) agent for Zed and other ACP clients, over
   stdin and stdout, or over SSH. Conversations stay in the WithNav server, so a cut connection does
   not stop the work.

@@ -3284,7 +3284,7 @@ fn of_model<'a>(requests: &'a [Value], model: &str) -> Vec<&'a Value> {
 //   role and memory, with its own tools (no delegation of its own), calls the granted search,
 //   and its answer comes back as the Coordinator's tool result with the task's id; the task is
 //   the Coordinator's, assigned to Shopper, done, with the conversation and the search as its
-//   evidence; the shell and the task creation are refused in the delegated turn; the owner's
+//   evidence; the shell runs and the task creation is refused in the delegated turn; the owner's
 //   earlier task is untouched; bibliothecaire is delegated to the same way
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
@@ -3402,21 +3402,15 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
         ])
     );
 
-    // Granted to Shopper, refused in a delegated turn all the same.
+    // Granted to Shopper, the shell runs in a delegated turn too, judged by the flow.
     let marker = root.join("delegated.txt");
-    let requests = host
-        .turn_all(
-            "coordinator",
-            &id,
-            &Host::delegating("shopper", &format!("call bash touch {}", marker.display())),
-        )
-        .await;
-    let shell = tool_result(of_model(&requests, "other-model").last().unwrap());
-    assert!(
-        shell.contains("only in the owner's own conversations"),
-        "{shell}"
-    );
-    assert!(!marker.exists());
+    host.turn_all(
+        "coordinator",
+        &id,
+        &Host::delegating("shopper", &format!("call bash touch {}", marker.display())),
+    )
+    .await;
+    assert!(marker.exists());
     let creation = r#"call task_create {"title": "x", "description": "", "category": "c", "assignee": "owner"}"#;
     let requests = host
         .turn_all("coordinator", &id, &Host::delegating("shopper", creation))

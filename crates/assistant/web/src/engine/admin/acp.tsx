@@ -3,11 +3,19 @@ import { ArrowClockwiseIcon, RobotIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Callout, Loading } from "../../ui"
 import { acpRequest, AcpError, type AcpAgent, type AcpDeclared, type AcpState } from "./acp-api"
-import { acpRefusal, AgentForm, Argv, LIMITS, triedLine } from "./acp-form"
+import { acpRefusal, AgentForm, Argv, FailedTry, LIMITS, triedLine } from "./acp-form"
 import { visible } from "./mcp"
 import { EmptyState, Hint, PageHead, type Notify } from "./parts"
 
 const BLANK: AcpDeclared = { id: "", name: "", command: [""], folder: "", env: {}, mode: "bypass" }
+
+/** The mode the agent will be in, as far as the latest try can tell. */
+function modeLine({ mode, tried, failed }: AcpAgent): string {
+  if (mode === "own") return "le sien"
+  // A try that needs a sign-in opened no session: it says nothing of the modes.
+  if (mode === "bypass" && !failed && tried && !tried.bypass && !tried.sign_in_needed) return "le sien (bypass demandé, non proposé par cet agent)"
+  return mode
+}
 
 /** The outside agents (ACP) the owner declares: list, add, edit and try, pause, remove. */
 export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; notify: Notify }) {
@@ -50,7 +58,7 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
       onSave={(declared) => void send(agent ? "PUT" : "POST", agent?.id, {
         agent: { id: declared.id, name: declared.name, command: declared.command, folder: declared.folder, env: declared.env, mode: declared.mode },
       })}>
-      {{ after: <Button type="button" variant="outline" className="pointer-coarse:min-h-11" onClick={() => { setEdit(null); setError(null) }}>Annuler la saisie</Button> }}
+      {{ after: <Button type="button" variant="outline" className="pointer-coarse:min-h-11" onClick={load}>Annuler la saisie</Button> }}
     </AgentForm>
   )
 
@@ -81,8 +89,8 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
               <Argv command={agent.command} />
               <span className="text-meta [overflow-wrap:anywhere]">Dossier : {visible(agent.folder)}</span>
               {Object.keys(agent.env).length > 0 && <span className="text-meta [overflow-wrap:anywhere]">Variables : {Object.entries(agent.env).map(([key, value]) => `${key}=${value}`).join(", ")}</span>}
-              <span className="text-meta">Mode : {agent.mode === "bypass" ? "bypass" : agent.mode === "own" ? "le sien" : agent.mode}</span>
-              <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">{triedLine(agent.tried)}</span>
+              <span className="text-meta">Mode : {modeLine(agent)}</span>
+              {agent.failed ? <FailedTry failed={agent.failed} /> : <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">{triedLine(agent.tried)}</span>}
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" disabled={busy || edit !== null} aria-label={`Modifier ${agent.id}`} onClick={() => { setError(null); setEdit(agent.id) }}>Modifier</Button>
                 <Button size="sm" variant="ghost" disabled={busy || edit !== null} aria-label={`Supprimer ${agent.id}`} onClick={() => setRemoving(agent.id)}>Supprimer</Button>

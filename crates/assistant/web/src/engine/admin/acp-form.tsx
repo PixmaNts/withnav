@@ -4,7 +4,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { typo } from "../../display/values"
-import { AcpError, tryAcp, type AcpDeclared, type AcpTested, type AcpTried } from "./acp-api"
+import { AcpError, tryAcp, type AcpDeclared, type AcpFailed, type AcpTested, type AcpTried } from "./acp-api"
 import { visible } from "./mcp"
 
 /** What is true of any outside agent, said wherever one is declared. */
@@ -52,6 +52,16 @@ export function triedLine(tried: AcpTried | null | undefined): string {
   return `Essayé le ${new Date(tried.at).toLocaleDateString("fr-FR")} : ${who}. ${tried.bypass ? "Propose le bypass." : "Ne propose pas le bypass : il garde son propre mode."}${tried.sign_in_needed ? " Demande une connexion à son compte, sur sa machine." : ""}`
 }
 
+/** A try that failed, shown instead of any older success. */
+export function FailedTry({ failed }: { failed: AcpFailed }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <p className="m-0 text-meta text-destructive">{typo(`Dernier essai le ${new Date(failed.at).toLocaleDateString("fr-FR")} : échec. ${PROBLEMS[failed.problem] ?? ""}`)}</p>
+      {failed.detail && <pre className="m-0 max-h-40 overflow-auto rounded bg-muted px-2 py-1 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{failed.detail}</pre>}
+    </div>
+  )
+}
+
 /** The command as the process gets it, one argument per item, nothing invisible. */
 export function Argv({ command }: { command: string[] }) {
   return (
@@ -70,7 +80,7 @@ const overSsh = (program: string) => program.split("/").pop() === "ssh"
 export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave, onUnauthorized, children }: {
   initial: AcpDeclared
   /** A stored agent: its id stays, and its last try shows until what starts it changes. */
-  existing?: { tried?: AcpTried | null }
+  existing?: { tried?: AcpTried | null; failed?: AcpFailed | null }
   label: string
   saveDisabled?: boolean
   busy: boolean
@@ -181,7 +191,7 @@ export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave
             <p className="m-0 text-destructive">{typo(PROBLEMS[result.problem] ?? "L’essai a échoué.")}</p>
             {result.detail && <pre className="m-0 max-h-40 overflow-auto rounded bg-muted px-2 py-1 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{result.detail}</pre>}
           </>)}
-          {!result && <p className="m-0 text-meta text-muted-foreground">{typo(triedLine(known))}</p>}
+          {!result && (sameStart && existing?.failed ? <FailedTry failed={existing.failed} /> : <p className="m-0 text-meta text-muted-foreground">{typo(triedLine(known))}</p>)}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button type="submit" className="pointer-coarse:min-h-11" disabled={!complete || saveDisabled || testing}>Enregistrer</Button>

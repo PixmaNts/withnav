@@ -16,14 +16,13 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use withnav_harness::mcp::config::base_env;
 use withnav_harness::mcp::redact;
 
 use super::{HostState, problem};
-use crate::acp::{Agent, STARTUP, probe};
+use crate::acp::probe;
 use crate::acp_agents::{
-    Agents, BYPASS, Declared, FILE, Tried, check_start, check_words, over_ssh, resolve_program,
-    valid_id,
+    Agents, BYPASS, Declared, FILE, FailedTry, Tried, Unready, check_start, check_words,
+    failed_tries, over_ssh, record_try, runnable, valid_id,
 };
 use crate::settings::revision_of;
 
@@ -138,8 +137,22 @@ fn read(dir: &Path) -> Result<(Option<String>, Agents), Box<Response>> {
     Agents::read(dir).map_err(|why| Box::new(issue(StatusCode::CONFLICT, "acp_unreadable", why)))
 }
 
-fn view(text: Option<&str>, agents: &Agents) -> Value {
-    json!({"revision": revision_of(text.map(str::as_bytes), None), "agents": agents.agents})
+/// The declarations, each with its `failed` try when the latest of what it starts did.
+fn view(dir: &Path, text: Option<&str>, agents: &Agents) -> Value {
+    let tries = failed_tries(dir);
+    let listed: Vec<Value> = agents
+        .agents
+        .iter()
+        .map(|agent| {
+            let start = started(&agent.command, &agent.folder, &agent.env);
+            let mut shown = json!(agent);
+            if let Some((_, failed)) = tries.iter().find(|(of, _)| *of == start) {
+                shown["failed"] = json!(failed);
+            }
+            shown
+        })
+        .collect();
+    json!({"revision": revision_of(text.map(str::as_bytes), None), "agents": listed})
 }
 
 pub(super) async fn get(State(state): State<HostState>) -> Response {
@@ -147,7 +160,7 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
         return problem::internal();
     };
     match read(dir) {
-        Ok((text, agents)) => Json(view(text.as_deref(), &agents)).into_response(),
+        Ok((text, agents)) => Json(view(dir, text.as_deref(), &agents)).into_response(),
         Err(response) => *response,
     }
 }
@@ -197,7 +210,7 @@ async fn write(
         before.as_deref().map(str::as_bytes),
         text.as_bytes(),
     ) {
-        Ok(true) => (status, Json(view(Some(&text), &agents))).into_response(),
+        Ok(true) => (status, Json(view(dir, Some(&text), &agents))).into_response(),
         Ok(false) => changed(),
         Err(error) => {
             tracing::error!(%error, "writing acp-agents.json failed");
@@ -334,8 +347,21 @@ pub(super) async fn remove(
     .await
 }
 
-fn failed(problem: &str, detail: &str) -> Response {
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A try that ran to a failure, recorded for the declarations that start the same thing.
+fn failed(dir: &Path, start: &str, problem: &str, detail: &str) -> Response {
     let detail: String = detail.chars().take(DETAIL_CHARS).collect();
+    let failure = FailedTry {
+        at: now_ms(),
+        problem: problem.to_owned(),
+        detail: detail.clone(),
+    };
+    record_try(dir, start, Some(failure));
     Json(json!({"ok": false, "problem": problem, "detail": detail})).into_response()
 }
 
@@ -362,53 +388,37 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     let now = started(&command, &folder, &env);
     state.acp.keep(now.clone(), None);
 
-    let mut resolved = BTreeMap::new();
-    for (name, value) in &env {
-        let found = if let Some(secret) = crate::mcp_sheet::named_secret(value) {
-            match crate::secrets::get(dir, secret) {
-                Ok(Some(stored)) => stored,
-                Ok(None) => return issue(StatusCode::CONFLICT, "secret_missing", secret),
-                Err(_) => {
-                    let why = "the secrets vault is locked";
-                    return issue(StatusCode::CONFLICT, "vault_locked", why);
-                }
-            }
-        } else {
-            let variable = value.trim_start_matches("{env:").trim_end_matches('}');
-            match std::env::var(variable) {
-                Ok(value) => value,
-                Err(_) => return failed("env_missing", variable),
-            }
-        };
-        resolved.insert(name.clone(), found);
-    }
-    if !over_ssh(&command) && !Path::new(&folder).is_dir() {
-        return failed("folder_missing", &folder);
-    }
-    let path = base_env().get("PATH").cloned();
-    let Some(program) = resolve_program(&command[0], path.as_deref()) else {
-        return failed("not_found", &command[0]);
+    let agent = match runnable(dir, command, folder, &env) {
+        Ok(agent) => agent,
+        Err(Unready::SecretMissing(secret)) => {
+            return issue(StatusCode::CONFLICT, "secret_missing", secret);
+        }
+        Err(Unready::VaultLocked) => {
+            let why = "the secrets vault is locked";
+            return issue(StatusCode::CONFLICT, "vault_locked", why);
+        }
+        Err(Unready::EnvMissing(variable)) => {
+            return failed(dir, &now, "env_missing", &variable);
+        }
+        Err(Unready::FolderMissing(folder)) => {
+            return failed(dir, &now, "folder_missing", &folder);
+        }
+        Err(Unready::NotFound(program)) => return failed(dir, &now, "not_found", &program),
     };
-    let program = program.to_string_lossy().into_owned();
-    let mut argv = command;
-    argv[0].clone_from(&program);
-    let secrets: Vec<String> = resolved
+    let program = agent.argv[0].clone();
+    let secrets: Vec<String> = agent
+        .env
         .values()
         .filter(|v| !v.is_empty())
         .cloned()
         .collect();
-    let agent = Agent {
-        argv,
-        cwd: folder.into(),
-        env: resolved,
-        startup: STARTUP,
-        redact: Vec::new(),
-    };
     // Dropped with this request: the agent's process group is then killed.
     let probed = match probe(&agent, CancellationToken::new()).await {
         Ok(probed) => probed,
-        Err(why) if why.starts_with("the agent took too long") => return failed("no_answer", &why),
-        Err(why) => return failed("not_acp", &why),
+        Err(why) if why.starts_with("the agent took too long") => {
+            return failed(dir, &now, "no_answer", &why);
+        }
+        Err(why) => return failed(dir, &now, "not_acp", &why),
     };
     let tried = Tried {
         agent: probed.agent_name,
@@ -417,10 +427,9 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
         modes: probed.modes.iter().map(|id| redact(id, &secrets)).collect(),
         bypass: probed.bypass,
         sign_in_needed: probed.sign_in_needed,
-        at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64),
+        at: now_ms(),
     };
+    record_try(dir, &now, None);
     state.acp.keep(now, Some(tried.clone()));
     Json(json!({"ok": true, "path": program, "tried": tried})).into_response()
 }

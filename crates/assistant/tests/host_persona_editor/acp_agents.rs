@@ -289,3 +289,30 @@ async fn a_draft_prepares_an_agent_and_starts_nothing() {
         assert!(!result.contains(secret), "{result}");
     }
 }
+
+// Given a saved agent whose try succeeded
+// When a later try fails, then another succeeds
+// Then the list says the failure, redacted and bounded, until the success, on the same revision
+#[tokio::test]
+async fn a_failed_try_is_recorded_until_one_succeeds() {
+    let host = Host::new().await;
+    assistant::secrets::set(&host.dirs.config_dir, "nav_key", "sentinel-value").unwrap();
+    let mut asked = agent(&host, "flaky");
+    asked["env"] = json!({"API_KEY": "{secret:nav_key}"});
+    let body = json!({"command": asked["command"], "folder": asked["folder"], "env": asked["env"]});
+    assert_eq!(answer(&host, "POST", TEST, &body).await.1["ok"], true);
+    let (_, saved) = create(&host, asked).await;
+    let broken = host._root.path().join("broken");
+    std::fs::write(&broken, "").unwrap();
+    assert_eq!(answer(&host, "POST", TEST, &body).await.1["ok"], false);
+    let after = listed(&host).await;
+    let failed = &after["agents"][0]["failed"];
+    assert_eq!(failed["problem"], "not_acp", "{after}");
+    assert!(failed["at"].as_i64().unwrap() > 0);
+    assert!(failed["detail"].as_str().unwrap().chars().count() <= 600);
+    assert!(!after.to_string().contains("sentinel-value"), "{after}");
+    assert_eq!(after["revision"], saved["revision"]);
+    std::fs::remove_file(&broken).unwrap();
+    assert_eq!(answer(&host, "POST", TEST, &body).await.1["ok"], true);
+    assert_eq!(listed(&host).await["agents"][0]["failed"], Value::Null);
+}

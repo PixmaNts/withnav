@@ -4,7 +4,9 @@ import { McpError } from "./mcp-api"
 export type AcpTried = { agent: string | null; version: string | null; modes: string[]; bypass: boolean; sign_in_needed: boolean; at: number }
 export type AcpStart = { command: string[]; folder: string; env: Record<string, string> }
 export type AcpDeclared = AcpStart & { id: string; name: string; mode: string }
-export type AcpAgent = AcpDeclared & { enabled: boolean; tried?: AcpTried | null }
+/** The latest try of this command, folder and environment, when it failed. */
+export type AcpFailed = { at: number; problem: string; detail: string }
+export type AcpAgent = AcpDeclared & { enabled: boolean; tried?: AcpTried | null; failed?: AcpFailed | null }
 export type AcpState = { revision: string; agents: AcpAgent[] }
 export type AcpTested = { ok: true; path: string; tried: AcpTried } | { ok: false; problem: string; detail: string }
 

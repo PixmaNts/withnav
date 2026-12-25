@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::error::ToolError;
+use withnav_harness::mcp::config::base_env;
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
+use crate::acp::{Agent, STARTUP};
 use crate::introspection::HostCell;
 use crate::mcp_sheet::{looks_like_token, named_secret};
 
@@ -245,6 +247,102 @@ pub(crate) fn resolve_program(program: &str, path: Option<&str>) -> Option<PathB
         .find(|file| runs(file))
 }
 
+/// Why an agent cannot be started on this machine, before anything is run.
+pub(crate) enum Unready {
+    SecretMissing(String),
+    VaultLocked,
+    EnvMissing(String),
+    FolderMissing(String),
+    NotFound(String),
+}
+
+/// The process to start for a command, folder and environment that passed [`check_start`]:
+/// variables resolved, program found.
+pub(crate) fn runnable(
+    config_dir: &Path,
+    command: Vec<String>,
+    folder: String,
+    env: &BTreeMap<String, String>,
+) -> Result<Agent, Unready> {
+    let mut resolved = BTreeMap::new();
+    for (name, value) in env {
+        let found = if let Some(secret) = named_secret(value) {
+            match crate::secrets::get(config_dir, secret) {
+                Ok(Some(stored)) => stored,
+                Ok(None) => return Err(Unready::SecretMissing(secret.to_owned())),
+                Err(_) => return Err(Unready::VaultLocked),
+            }
+        } else {
+            let variable = value.trim_start_matches("{env:").trim_end_matches('}');
+            match std::env::var(variable) {
+                Ok(value) => value,
+                Err(_) => return Err(Unready::EnvMissing(variable.to_owned())),
+            }
+        };
+        resolved.insert(name.clone(), found);
+    }
+    if !over_ssh(&command) && !Path::new(&folder).is_dir() {
+        return Err(Unready::FolderMissing(folder));
+    }
+    let path = base_env().get("PATH").cloned();
+    let Some(program) = resolve_program(&command[0], path.as_deref()) else {
+        return Err(Unready::NotFound(command[0].clone()));
+    };
+    let mut argv = command;
+    argv[0] = program.to_string_lossy().into_owned();
+    Ok(Agent {
+        argv,
+        cwd: folder.into(),
+        env: resolved,
+        startup: STARTUP,
+        redact: Vec::new(),
+    })
+}
+
+/// The starts whose last try failed. Apart from the declarations, so that recording one does not
+/// change the revision a save is made on; a cache, so an unreadable one is written anew.
+const FAILED_FILE: &str = "acp-failed-tries.json";
+const MAX_FAILURES: usize = 40;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct FailedTry {
+    /// Milliseconds since the Unix epoch.
+    pub at: i64,
+    pub problem: String,
+    /// Already redacted and bounded.
+    pub detail: String,
+}
+
+/// Each failed start and why, oldest first.
+pub(crate) fn failed_tries(config_dir: &Path) -> Vec<(String, FailedTry)> {
+    std::fs::read(config_dir.join(FAILED_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Records how the latest try of `start` ended: `None` when it succeeded.
+pub(crate) fn record_try(config_dir: &Path, start: &str, failed: Option<FailedTry>) {
+    let file = config_dir.join(FAILED_FILE);
+    let before = std::fs::read(&file).ok();
+    let mut tries = failed_tries(config_dir);
+    let known = tries.len();
+    tries.retain(|(of, _)| of != start);
+    if failed.is_none() && tries.len() == known {
+        return;
+    }
+    tries.extend(failed.map(|failed| (start.to_owned(), failed)));
+    tries.drain(..tries.len().saturating_sub(MAX_FAILURES));
+    let written = serde_json::to_vec(&tries)
+        .map_err(std::io::Error::from)
+        .and_then(|bytes| {
+            crate::persona_editor::replace_unchanged(&file, before.as_deref(), &bytes)
+        });
+    if let Err(error) = written {
+        tracing::error!(%error, "recording a failed try failed");
+    }
+}
+
 /// The declared agents that name the secret `name`.
 pub(crate) fn naming_secret(config_dir: &Path, name: &str) -> Result<Vec<String>, String> {
     let reference = format!("{{secret:{name}}}");
@@ -431,6 +529,30 @@ mod tests {
             assert!(!why.contains(secret), "{why}");
             assert!(naming_secret(dir.path(), "x").is_err(), "{text}");
         }
+    }
+
+    // Given a command with a variable of Bosco's, and one naming an absent secret
+    // When each is made ready to run
+    // Then the program is found and the variable resolved, or the absent secret is named
+    #[test]
+    #[cfg(unix)]
+    fn an_agent_is_made_ready_without_the_web_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().display().to_string();
+        crate::secrets::set(dir.path(), "other", "value").unwrap();
+        let env = |value: &str| BTreeMap::from([("A".to_owned(), value.to_owned())]);
+        let command = vec!["sh".to_owned(), "-c".to_owned()];
+        let ready = runnable(
+            dir.path(),
+            command.clone(),
+            folder.clone(),
+            &env("{env:HOME}"),
+        );
+        let ready = ready.ok().unwrap();
+        assert!(ready.argv[0].ends_with("/sh"));
+        assert_eq!(ready.env["A"], std::env::var("HOME").unwrap());
+        let refused = runnable(dir.path(), command, folder, &env("{secret:absent}"));
+        assert!(matches!(refused, Err(Unready::SecretMissing(name)) if name == "absent"));
     }
 
     // Given a program name, a path, and arguments holding a Nix store hash

@@ -237,6 +237,8 @@ const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
 const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
 const EXTENSION_FILES: &str = "/api/v1/extension-files";
 const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
+const EXTENSION_PAGE_OPEN: &str = "/api/v1/extensions/{id}/page";
+const EXTENSION_PAGE: &str = "/api/v1/extension-page/{token}";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -393,6 +395,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", ASIDE_RESTORE, Class::Owner),
     route("POST", EXTENSION_FILES, Class::Owner),
     route("GET", EXTENSION_MEDIA, Class::Owner),
+    route("POST", EXTENSION_PAGE_OPEN, Class::Owner),
+    route("GET", EXTENSION_PAGE, Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", WORKFLOW_TOOLS, Class::Owner),
@@ -899,6 +903,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
             post(extensions::file).layer(DefaultBodyLimit::max(limit))
         }
         ("GET", EXTENSION_MEDIA) => get(extensions::media),
+        ("POST", EXTENSION_PAGE_OPEN) => post(extensions::open_page),
+        ("GET", EXTENSION_PAGE) => get(extensions::page),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
         ("GET", WORKFLOW_TOOLS) => get(conversations::workflow_tools),

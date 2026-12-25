@@ -220,6 +220,9 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             }
             None => {}
         }
+        if view.html.is_some() {
+            out.push(format!("montrer sa propre page « {title} »"));
+        }
     }
     out.extend(reach.web().map(|origin| {
         let plain = if origin.starts_with("http://") {
@@ -346,6 +349,15 @@ pub fn abilities(
     }
     for view in &manifest.views {
         let title = view.title.as_deref().unwrap_or(&manifest.title);
+        if view.html.is_some() {
+            say(
+                "risk",
+                format!(
+                    "Elle apporte sa propre page « {title} », écrite par elle. Ce que cette page affiche pourrait être envoyé ailleurs par les connexions directes du navigateur (WebRTC, ou la seule ouverture d’une connexion, qu’aucun navigateur ne permet à une page d’interdire)."
+                ),
+                true,
+            );
+        }
         match view.place {
             Some(Place::Bar) => say("page", format!("Ajoute la page « {title} »."), false),
             Some(Place::Today) => say(

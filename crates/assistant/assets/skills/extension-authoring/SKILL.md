@@ -265,6 +265,8 @@ def page():
 - **The same thing never counts twice**, whether a file is given twice, overlaps the one before, or a transfer goes from one of his accounts to another. But two equal lines on one day may both be real: count how many the file holds, and keep the larger of what you have and what it brings. What you cannot tell apart is shown, not decided in silence.
 - **A digest reads the pages behind the links** (`fetch(url, form="markdown")`, or yourself with extension_look) and says what they say, with the link as a source; a list of titles is not a digest.
 
+A view of the bar may bring its own HTML page, when what he must do with the figures (sliders, filters, a layout) is beyond these blocks: load the extension-pages skill first.
+
 Nothing watches a source as it changes, no other persona uses an extension in conversation, and no view or tool calls a model: only a rendez-vous does.
 
 ## Tools a workflow may call

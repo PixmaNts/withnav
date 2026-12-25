@@ -146,11 +146,21 @@ For work that comes back and needs judgement (a watch, a selection), Bosco puts 
 
 The extension has to open each action to workflows, and you approve the workflow: its card says which extension and which action, and whether it writes. The extension’s page says which workflows read or write in it. If a new version of the extension changes an action, its card names the workflows that will stop working; they are not run blindly and say why. An open page reads itself again when a workflow has written.
 
+## A page of its own
+
+When you need to handle what you read (a slider, a filter, a layout), an extension can bring its own HTML page. Ask the Coordinateur. The card says it first: the page is written by the extension, and what it shows could be sent elsewhere by the browser’s direct connections, which no browser lets a page forbid. The card shows its HTML, and the difference at each change.
+
+- The page is only among your applications, never on Aujourd’hui nor in a conversation.
+- Bosco writes above it « Page écrite par l’extension « … », version N » and draws a dashed line around it. Everything inside that frame comes from it: type no password there.
+- It only reads. To act, Bosco’s buttons are above it, as always. What you set in it is lost at the next opening.
+- « Voir sans mise en page » shows Bosco’s display; « Toujours sans mise en page » keeps that choice for this extension, in this browser.
+- If the page does not answer, has an error or gets stuck, Bosco’s display takes its place. In Firefox and on some phones, a stuck page freezes the whole tab, and closing the tab may not be enough: stop the script if the browser offers to, else quit the browser and open it again. Bosco then shows its own display.
+
 ## What it does not do yet
 
 - It sends nothing by itself: not when a page is shown, not at a rendez-vous, not from a conversation. Only your press sends, to an address named on the card or with a tool you allowed.
 - It watches nothing as it changes: it starts no workflow, and no other persona uses it in conversation.
-- It brings no persona and no page written in HTML.
+- It brings no persona.
 - It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).
 
 ## Write your own

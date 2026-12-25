@@ -77,10 +77,6 @@ fn what_does_not_exist_yet_is_refused_in_plain_words() {
         "{}",
         faults(&act)
     );
-    let mut with_page = files(TOML);
-    with_page.insert("page.html".to_owned(), "<p>".to_owned());
-    let said = super::read("garden", &with_page).unwrap_err().join("\n");
-    assert!(said.contains("HTML page yet"), "{said}");
 }
 
 // Given a manifest with several faults
@@ -701,5 +697,93 @@ fn the_card_says_what_is_left_free_and_what_goes_with_a_secret() {
     assert!(
         all.contains("(en-tête Authorization : Bearer + votre secret « x »)"),
         "{all}"
+    );
+}
+
+const PAGE: &str = "<div id=x></div><script>bosco((data) => {})</script>";
+
+fn with_page(toml: &str, html: &str) -> Files {
+    let mut all = files(toml);
+    all.insert("page.html".to_owned(), html.to_owned());
+    all
+}
+
+fn page_toml() -> String {
+    TOML.replace("[views.page]\n", "[views.page]\nhtml = \"page.html\"\n")
+}
+
+fn page_faults(toml: &str, html: &str) -> String {
+    super::read("garden", &with_page(toml, html))
+        .unwrap_err()
+        .join("\n")
+}
+
+#[test]
+fn a_view_of_the_bar_may_name_a_page_of_the_extension() {
+    let manifest = super::read("garden", &with_page(&page_toml(), PAGE)).unwrap();
+    assert_eq!(manifest.views[0].html.as_deref(), Some("page.html"));
+    assert_eq!(manifest.views[1].html, None);
+}
+
+#[test]
+fn a_page_is_refused_outside_the_bar_or_without_its_file() {
+    let today = TOML.replace("[views.today]\n", "[views.today]\nhtml = \"page.html\"\n");
+    let said = page_faults(&today, PAGE);
+    assert!(
+        said.contains("[views.today]: html is for a view with place = \"bar\""),
+        "{said}"
+    );
+    let said = faults(&page_toml());
+    assert!(said.contains("there is no file \"page.html\""), "{said}");
+    let said = page_faults(TOML, PAGE);
+    assert!(said.contains("page.html: no view names it"), "{said}");
+    let elsewhere = TOML.replace("[views.page]\n", "[views.page]\nhtml = \"../x.html\"\n");
+    let said = page_faults(&elsewhere, PAGE);
+    assert!(
+        said.contains("html is the name of a file of the extension"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_page_that_loads_from_outside_is_a_fault_that_names_the_line() {
+    for outside in [
+        "<script src=\"https://cdn.example.org/a.js\"></script>",
+        "<script src=a.js></script>",
+        "<img src='//example.org/a.png'>",
+        "<link rel=\"preconnect\" href=\"https://example.org\">",
+        "<style>body { background: url(https://example.org/a.png) }</style>",
+        "<style>@import 'a.css';</style>",
+        "<a href=\"https://example.org\">x</a>",
+        "<iframe></iframe>",
+        "<meta http-equiv=\"refresh\" content=\"0;url=x\">",
+        "<script>image.src = \"https://example.org/p\"</script>",
+    ] {
+        let html = format!("<p>ok</p>\n{outside}");
+        let said = page_faults(&page_toml(), &html);
+        assert!(said.contains("page.html, line 2:"), "{outside}: {said}");
+    }
+    let inside = "<svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"#a\"/></svg>\n\
+        <img src=\"data:image/png;base64,AA==\"><style>a { fill: url(#g) }</style>\n\
+        <script>if (image.src == 'x') image.src = address; const data_src = 1</script>";
+    super::read("garden", &with_page(&page_toml(), inside)).unwrap();
+}
+
+// The sentence the owner approves: the page, and what no browser lets Bosco forbid.
+#[test]
+fn the_card_says_the_extension_brings_its_own_page_and_what_could_leave() {
+    let manifest = super::read("garden", &with_page(&page_toml(), PAGE)).unwrap();
+    let all = abilities(&manifest, &Tools::new(), &|_| None);
+    let risk = all
+        .iter()
+        .find(|a| a.about == "risk" && a.text.contains("page"));
+    let risk = risk.expect("a risk sentence");
+    assert!(risk.warn);
+    assert_eq!(
+        risk.text,
+        "Elle apporte sa propre page « Jardin », écrite par elle. Ce que cette page affiche pourrait être envoyé ailleurs par les connexions directes du navigateur (WebRTC, ou la seule ouverture d’une connexion, qu’aucun navigateur ne permet à une page d’interdire)."
+    );
+    assert!(
+        rights(&manifest, &Tools::new()).contains(&"montrer sa propre page « Jardin »".to_owned())
     );
 }

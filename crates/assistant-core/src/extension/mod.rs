@@ -10,6 +10,7 @@ mod input;
 pub mod look;
 mod manifest;
 mod meeting;
+mod page;
 mod rights;
 mod schema;
 mod workflow;
@@ -61,6 +62,8 @@ pub const MANIFEST: &str = "extension.toml";
 pub const PROGRAM: &str = "main.py";
 pub const SCHEMA: &str = "schema.sql";
 pub const TESTS: &str = "tests/";
+/// The one HTML page a version may bring.
+pub const PAGE: &str = "page.html";
 
 /// The most a version weighs, all its files together.
 pub const MAX_BYTES: usize = 256 * 1024;
@@ -77,18 +80,14 @@ pub fn file_refusal(name: &str) -> Option<String> {
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         });
     match name {
-        MANIFEST | PROGRAM | SCHEMA => None,
+        MANIFEST | PROGRAM | SCHEMA | PAGE => None,
         _ if test => None,
         "persona.md" => Some(
             "persona.md: an extension cannot bring a persona yet; propose the persona itself"
                 .to_owned(),
         ),
-        "page.html" => Some(
-            "page.html: an extension cannot bring its own HTML page yet; return a display from a view"
-                .to_owned(),
-        ),
         _ => Some(format!(
-            "no file \"{name}\" in an extension; they are {MANIFEST}, {PROGRAM}, {SCHEMA} and {TESTS}<name>.json"
+            "no file \"{name}\" in an extension; they are {MANIFEST}, {PROGRAM}, {SCHEMA}, {PAGE} and {TESTS}<name>.json"
         )),
     }
 }
@@ -132,7 +131,23 @@ pub fn read(id: &str, files: &Files) -> Result<Manifest, Vec<String>> {
             false
         }
     };
-    match Manifest::read(id, text(MANIFEST), text(PROGRAM)) {
+    if files.contains_key(PAGE) {
+        faults.extend(page::faults(text(PAGE)));
+    }
+    let read = Manifest::read(id, text(MANIFEST), text(PROGRAM));
+    if let Ok(manifest) = &read {
+        let named = manifest.views.iter().any(|view| view.html.is_some());
+        match (named, files.contains_key(PAGE)) {
+            (true, false) => {
+                faults.push(format!("there is no file \"{PAGE}\", which a view names"))
+            }
+            (false, true) => faults.push(format!(
+                "{PAGE}: no view names it: html = \"{PAGE}\" under a view of the bar"
+            )),
+            _ => {}
+        }
+    }
+    match read {
         Ok(manifest) if faults.is_empty() => Ok(Manifest { keeps, ..manifest }),
         Ok(_) => Err(faults),
         Err(more) => {

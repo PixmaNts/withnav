@@ -61,6 +61,42 @@ pub fn permission_definitions() -> Vec<(Definition, BTreeMap<String, String>)> {
     )]
 }
 
+/// What the built-in permission flow's scores say against a call, read against that flow's own
+/// thresholds, so a host can name the question without copying them. A question that was not
+/// asked says nothing.
+pub fn permission_findings(
+    scores: &std::collections::BTreeMap<String, f64>,
+) -> Vec<crate::agent::host::Finding> {
+    use crate::agent::host::Finding;
+    let Some((definition, _)) = permission_definitions()
+        .into_iter()
+        .find(|(definition, _)| definition.flow.name == "permission-default")
+    else {
+        return Vec::new();
+    };
+    let at_least = |node: &str, constant: &str| {
+        let min = definition.constants.get(constant).and_then(|v| v.as_f64());
+        Some(*scores.get(node)? >= min?)
+    };
+    let mut found = Vec::new();
+    if at_least("touches_credentials", "RISK_MIN") == Some(true) {
+        found.push(Finding::Credential);
+    }
+    if at_least("external_effect", "RISK_MIN") == Some(true) {
+        found.push(Finding::ExternalEffect);
+    }
+    if at_least("destroys", "RISK_MIN") == Some(true)
+        || (at_least("recoverable", "RECOVERABLE_MIN") == Some(false)
+            && at_least("read_only", "READ_ONLY_MIN") == Some(false))
+    {
+        found.push(Finding::NotRecoverable);
+    }
+    if at_least("requested", "REQUESTED_MIN") == Some(false) {
+        found.push(Finding::BeyondRequest);
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

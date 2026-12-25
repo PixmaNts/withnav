@@ -311,7 +311,12 @@ async fn run_steps_inner(
         let mut goal_message = actor.goal_message();
         let remaining = budget.saturating_sub(step).max(1);
         // Once an answer is asked again, no tool is offered.
-        let final_request = bounded.is_some() && (remaining == 1 || asked_again > 0);
+        let closed = actor
+            .host
+            .gate
+            .as_ref()
+            .is_some_and(|gate| gate.closed(&actor.permission_session));
+        let final_request = closed || bounded.is_some() && (remaining == 1 || asked_again > 0);
         if bounded.is_some() {
             let goal = goal_message.get_or_insert_with(String::new);
             use std::fmt::Write as _;
@@ -582,6 +587,15 @@ async fn run_steps_inner(
                 append_tool_result(actor, &call.id, &result);
             }
             continue;
+        }
+
+        // The last answer of a turn the host ended: its calls are settled unrun.
+        if closed {
+            for call in &message.tool_calls {
+                reject_call(actor, call, "the turn has ended".into(), observe);
+            }
+            actor.state = AgentState::Idle;
+            return Ok(RunOutcome::Done(message));
         }
 
         let sibling_ids: Vec<String> = message.tool_calls.iter().map(|tc| tc.id.clone()).collect();

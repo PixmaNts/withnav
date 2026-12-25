@@ -295,7 +295,7 @@ async fn what_cannot_start_is_said_and_bounded_in_time() {
     let mut hung = agent(dir.path(), "hang-start");
     hung.startup = Duration::from_millis(300);
     let outcome = run(&hung, work(Mode::Own), refuse).await;
-    assert!(matches!(outcome.end, End::NotStarted { why } if why.contains("start")));
+    assert!(matches!(outcome.end, End::NotStarted { why } if why.contains("démarrer")));
 
     let cancelled = work(Mode::Own);
     cancelled.cancel.cancel();
@@ -306,7 +306,7 @@ async fn what_cannot_start_is_said_and_bounded_in_time() {
 #[tokio::test]
 async fn an_endless_line_ends_the_link() {
     let (outcome, _) = simple("long-line", Mode::Own).await;
-    assert!(matches!(outcome.end, End::Unknown { why } if why.contains("longer")));
+    assert!(matches!(outcome.end, End::Unknown { why } if why.contains("plus de")));
 }
 
 #[tokio::test]

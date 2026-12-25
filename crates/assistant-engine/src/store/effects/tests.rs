@@ -18,6 +18,7 @@ async fn begin_and_settle_share_fence_and_atomic_checkpoint() {
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }
@@ -168,6 +169,7 @@ async fn verifiable_recovery_fences_old_worker_and_records_safe_outcomes() {
             include_str!("../migrations/definition_grant_settings.sql"),
             include_str!("../migrations/effect_checkpoint.sql"),
             include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_agent.sql"),
         ] {
             writer.execute_batch(sql).unwrap();
         }
@@ -250,6 +252,7 @@ async fn idempotent_reclaim_reuses_effect_key_and_failure_is_fenced() {
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }
@@ -400,6 +403,7 @@ async fn timed_out_effect_recovery_never_resumes_run() {
             include_str!("../migrations/node_effect_output.sql"),
             include_str!("../migrations/definition_grant_settings.sql"),
             include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_agent.sql"),
         ] {
             writer.execute_batch(sql).unwrap();
         }
@@ -487,6 +491,7 @@ async fn recovery_driver_fences_late_verifier_and_stops_on_negative() {
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }
@@ -589,6 +594,7 @@ async fn dropped_verifier_can_be_reclaimed_after_store_reopen() {
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }
@@ -676,6 +682,7 @@ async fn pending_verifier_is_bounded_by_monotonic_deadline() {
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }

@@ -15,6 +15,7 @@ async fn terminal_failures_invalidate_once_in_finish_order() {
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
         include_str!("../migrations/agent_call.sql"),
         include_str!("../migrations/nested_workflow_call.sql"),
     ] {
@@ -76,6 +77,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
         include_str!("../migrations/agent_call.sql"),
     ] {
         writer.execute_batch(sql).unwrap();

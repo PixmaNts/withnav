@@ -162,6 +162,24 @@ impl Client {
         self
     }
 
+    /// The workspaces the server's history knows, most recently active first.
+    pub async fn workspaces(&self) -> Result<Vec<String>, String> {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            path: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Body {
+            workspaces: Vec<Entry>,
+        }
+        let body: Body = self.json(self.get("/v1/workspaces")).await?;
+        Ok(body
+            .workspaces
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect())
+    }
+
     pub async fn models(&self, workspace: &str) -> Result<ModelsBody, String> {
         let request = self.get("/v1/models").query(&[("workspace", workspace)]);
         self.json(request).await
@@ -438,6 +456,15 @@ impl Client {
     pub async fn stop(&self, id: &str) -> Result<StopResponse, String> {
         let request = self.post(&format!("/v1/sessions/{}/stop", encode_segment(id)));
         self.json(request).await
+    }
+
+    /// Cancels the work of one message; the session stays live. The answer is `cancelled`,
+    /// `withdrawn`, `shared` or `over`.
+    pub async fn cancel_turn(&self, id: &str, command_id: &str) -> Result<String, String> {
+        let path = format!("/v1/sessions/{}/cancel", encode_segment(id));
+        let body = serde_json::json!({ "command_id": command_id });
+        let answer: serde_json::Value = self.json(self.post(&path).json(&body)).await?;
+        Ok(answer["outcome"].as_str().unwrap_or_default().to_string())
     }
 
     pub async fn delete_session(&self, id: &str) -> Result<bool, String> {

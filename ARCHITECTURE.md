@@ -49,7 +49,7 @@ bosco      (the personal assistant: a second product on the same harness, its ow
             no editor; its own engine tools, `crates/assistant/src/engine_tools.rs`; `crates/assistant`)
    └─ withnav-harness (Service::with_composition with Bosco's HostComposition)
 
-nav tui, nav web, nav run, nav permissions, nav doctor
+nav tui, nav web, nav run, nav permissions, nav doctor, nav acp (stdio adapter for ACP clients)
           (clients of `nav serve` through `app/connect.rs`; `nav tui --url` reaches any server)
    └─ withnav-tui → withnav-client (HTTP + SSE) → withnav-client-api (wire contract)
                  └→ withnav-client-state (events → conversation state)
@@ -58,7 +58,7 @@ nav tui, nav web, nav run, nav permissions, nav doctor
 The single binary, `nav` (`src/main.rs`, `src/app.rs`), is a thin CLI over the same library:
 `lsp` (the editor server above, or offline `lsp replay`), `run` (one task in a terminal),
 `serve` (the session server alone), `auth`, `tui` (the terminal
-chat client, a separate crate: see Workspace crates) and `web` (the browser chat client, below). `nav run` exits 3 when permission is required and 130 when interrupted.
+chat client, a separate crate: see Workspace crates) and `web` (the browser chat client, below), `acp` (`app/acp/`: an Agent Client Protocol version 1 adapter on stdin and stdout, one task per open session turning its event stream into `session/update`; it holds no state the server does not have, and writes its own JSON-RPC because the protocol's crates enable `serde_json/preserve_order` for the whole workspace). `POST /v1/sessions/{id}/cancel` (`Service::cancel_turn`) cancels a turn and keeps the session. `nav run` exits 3 when permission is required and 130 when interrupted.
 
 ## Workspace crates
 

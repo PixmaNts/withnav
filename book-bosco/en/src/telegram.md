@@ -43,6 +43,8 @@ When a persona needs your consent, the bot says who wants what, with the whole c
 
 A call that is too long, or holds hidden or misleading characters, can only be refused from here: allow it on the page. After a restart, or once the request was settled on the page, a press says so and nothing runs. A persona’s questions are settled on the page.
 
+Requests from an [outside agent](outside-agents.md#answer-a-request-from-the-agent) arrive here too.
+
 ## Send images
 
 Send a photo, with or without a caption, in private or in a topic: the persona sees it, like an image attached in the page. The caption is your message. A sentence sent right after an album is part of the same message.

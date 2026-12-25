@@ -180,6 +180,11 @@ function NoTasks() {
 
 const texts = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
 
+/** The Agent Client Protocol's words for a tool call. An unknown one is the agent's own, shown as it is. */
+const CALL_STATUS: Record<string, string> = { pending: "pas commencé", in_progress: "pas terminé", completed: "terminé", failed: "échoué" }
+const CALL_KIND: Record<string, string> = { read: "lecture", edit: "modification", delete: "suppression", move: "déplacement", search: "recherche", execute: "commande", think: "réflexion", fetch: "lecture sur Internet", switch_mode: "changement de mode", other: "autre" }
+const wordOf = (words: Record<string, string>, v: unknown) => { const raw = String(v ?? ""); return Object.hasOwn(words, raw) ? words[raw] : raw }
+
 /** What an outside agent was given and said: its own words are text to read, never markup or an order. */
 function AgentWork({ task }: { task: EngineTaskDetail }) {
   const agent = task.agent!
@@ -201,7 +206,7 @@ function AgentWork({ task }: { task: EngineTaskDetail }) {
       {tools.length > 0 && <>
         <h3 className={heading}>Outils utilisés</h3>
         <ul aria-label="Outils utilisés" className="m-0 flex list-none flex-col gap-0.5 p-0 text-meta">
-          {tools.map((t, i) => <li key={i} className="[overflow-wrap:anywhere]">{String(t.title || t.kind)} <span className="text-muted-foreground">· {String(t.status)}</span></li>)}
+          {tools.map((t, i) => <li key={i} className="[overflow-wrap:anywhere]">{t.title ? String(t.title) : wordOf(CALL_KIND, t.kind)} <span className="text-muted-foreground">· {wordOf(CALL_STATUS, t.status)}</span></li>)}
         </ul>
       </>}
       {notes.map((n, i) => <p key={i} data-section="agent-note" className="m-0 text-meta text-warn [overflow-wrap:anywhere]">{n}</p>)}

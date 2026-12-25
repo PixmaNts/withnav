@@ -212,6 +212,10 @@ The folder must exist, and the user `bosco` must have the right to write there.
 
 This protects the rest of the server. It does not protect Bosco from its own personas: a shell can read all that Bosco reads, the vault’s key included. Give the shell only to a persona you would trust with it.
 
+### Outside agents
+
+For an [outside agent](outside-agents.md) on this server, the program must be in the service’s `PATH`: add it, with `node` if it needs it, to `services.bosco.extraPackages`. It runs as the `bosco` account, whose home folder is `stateDir`: that account must be signed in to the agent’s service. Its working folder must be in `stateDir` or in `services.bosco.readWritePaths` if it must write there.
+
 ### Open another machine to them
 
 Bosco runs under its own account, `bosco`, which has no SSH key. Create one for it, then show it:

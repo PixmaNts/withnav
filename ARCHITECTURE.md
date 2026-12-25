@@ -986,6 +986,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   conversation's attachment store with the page's limits, albums are gathered into one message, the
   rest is answered with what is not read. A download address holds the bot token: none of its
   errors is logged or shown.
+- A permission request answered by buttons on Telegram is `telegram/approvals.rs`: `ask_owner`
+  takes a card and a place and yields the owner's press, once; a request from another source goes
+  through it. The cards live in memory. Whether Always may answer is
+  `web/conversations.rs::always_may_answer`, shared with the page.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,

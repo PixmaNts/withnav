@@ -295,7 +295,7 @@ async fn a_new_session_needs_an_absolute_cwd_and_is_answered_before_its_updates(
         .iter()
         .map(|o| o["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["model", "agent"]);
+    assert_eq!(ids, ["model", "agent", "bypass"]);
 
     let after = client.until(|m| update(m) == "agent_message_chunk").await;
     let commands = after
@@ -854,5 +854,99 @@ async fn a_server_that_dies_mid_turn_ends_the_prompt_with_an_error() {
         .unwrap();
     let answer = client.response(id).await.pop().unwrap();
     assert_eq!(answer["error"]["code"], -32603, "{answer}");
+    client.leave().await;
+}
+
+#[tokio::test]
+async fn bypass_is_an_option_that_skips_questions_and_keeps_a_written_deny() {
+    use withnav::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let home = Home::scripted(vec![
+        bash("touch ran"),
+        text_response("ran"),
+        bash("rm ran"),
+        text_response("refused"),
+    ])
+    .await;
+    withnav::permission::store::PermissionStore::open(home.env.root.join("data/withnav"))
+        .unwrap()
+        .add(
+            "bash",
+            "rm *",
+            Effect::Deny,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let (mut client, session) = home.session(json!({})).await;
+    let value = |options: &Value| {
+        let all = options.as_array().unwrap();
+        let option = all.iter().find(|o| o["id"] == "bypass").unwrap();
+        (option["category"].clone(), option["currentValue"].clone())
+    };
+    let set = json!({"sessionId": session, "configId": "bypass", "value": "on"});
+    let changed = client.call("session/set_config_option", set).await;
+    assert_eq!(
+        value(&changed["result"]["configOptions"]),
+        (json!("mode"), json!("on"))
+    );
+
+    let id = client
+        .request("session/prompt", prompt(&session, "go"))
+        .await;
+    let seen = client.response(id).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|m| m["method"] == "session/request_permission")
+    );
+    assert!(home.ws().join("ran").exists());
+    let id = client
+        .request("session/prompt", prompt(&session, "remove"))
+        .await;
+    let seen = client.response(id).await;
+    assert!(
+        seen.iter()
+            .any(|m| m["params"]["update"]["status"] == "failed")
+    );
+    assert!(
+        home.ws().join("ran").exists(),
+        "a written deny still applies"
+    );
+
+    // Switched off by another client: this one is told.
+    let mut second = home.client();
+    second
+        .call("initialize", json!({"protocolVersion": 1}))
+        .await;
+    second
+        .open("session/resume", json!({"sessionId": session}))
+        .await;
+    second
+        .call(
+            "session/set_config_option",
+            json!({"sessionId": session, "configId": "bypass", "value": "off"}),
+        )
+        .await;
+    let told = client.until(|m| update(m) == "config_option_update").await;
+    let options = &told.last().unwrap()["params"]["update"]["configOptions"];
+    assert_eq!(value(options), (json!("mode"), json!("off")));
+    second.leave().await;
+
+    // A cancel resumes the session, which switches bypass off: the client is told.
+    let set = json!({"sessionId": session, "configId": "bypass", "value": "on"});
+    client.call("session/set_config_option", set).await;
+    client
+        .request("session/prompt", prompt(&session, "wait"))
+        .await;
+    client
+        .send(json!({"method": "session/cancel", "params": {"sessionId": session}}))
+        .await;
+    let told = client
+        .until(|m| {
+            update(m) == "config_option_update"
+                && value(&m["params"]["update"]["configOptions"]).1 == "off"
+        })
+        .await;
+    assert!(!told.is_empty());
     client.leave().await;
 }

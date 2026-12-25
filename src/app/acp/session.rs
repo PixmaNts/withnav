@@ -290,7 +290,7 @@ impl Session {
                     Some(StreamEvent::Envelope(event)) => {
                         let changed = matches!(
                             event.kind.as_str(),
-                            "model.changed" | "session.agent_changed"
+                            "model.changed" | "session.agent_changed" | "session.bypass"
                         );
                         self.event(event);
                         if changed && let Ok(options) = self.config_options().await {
@@ -586,11 +586,21 @@ impl Session {
                 .filter(|a| a.mode != "subagent")
                 .map(|a| a.id),
         ));
+        // Skips nav's questions for this session; written denies and the fixed floor still
+        // apply. Resuming a stopped session (so also a cancel) switches it off.
+        options.push(translate::select(
+            "bypass",
+            "Bypass permissions",
+            "mode",
+            if summary.bypass { "on" } else { "off" },
+            ["off", "on"].map(String::from),
+        ));
         Ok(Value::Array(options))
     }
 
     async fn configure(&mut self, params: &Value) -> Result<Value, Fault> {
         let command = match params["configId"].as_str() {
+            Some("bypass") => "bypass",
             Some("model") => "model",
             Some("thought_level") => "variant",
             Some("agent") => "agent",
@@ -602,19 +612,29 @@ impl Session {
         if self.cancel.is_cancelled() {
             self.reopen().await?;
         }
-        let done = self
-            .client
-            .run_command(
-                &self.id,
-                CommandRequest {
-                    name: command.into(),
-                    arguments: value.into(),
-                },
-            )
-            .await
-            .map_err(Fault::server)?;
-        if !done.ok {
-            return Err(Fault::invalid(done.error.unwrap_or_default()));
+        if command == "bypass" {
+            if !matches!(value, "on" | "off") {
+                return Err(Fault::invalid("bypass is on or off"));
+            }
+            self.client
+                .set_bypass(&self.id, value == "on")
+                .await
+                .map_err(Fault::server)?;
+        } else {
+            let done = self
+                .client
+                .run_command(
+                    &self.id,
+                    CommandRequest {
+                        name: command.into(),
+                        arguments: value.into(),
+                    },
+                )
+                .await
+                .map_err(Fault::server)?;
+            if !done.ok {
+                return Err(Fault::invalid(done.error.unwrap_or_default()));
+            }
         }
         Ok(json!({"configOptions": self.config_options().await?}))
     }

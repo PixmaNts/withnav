@@ -85,7 +85,9 @@ A client that starts the command over SSH uses `"command": "ssh"` with
 The client gets: new, loaded (with history), resumed, listed and closed conversations; prompts with
 text, links, embedded text and images (when the model is declared to take them); answers, reasoning,
 tool calls with their file and the diff of an edit, context use and slash commands; permission
-requests; and the model, reasoning level and agent as options.
+requests; and the model, reasoning level, agent and bypass as options. Bypass is off unless the
+client switches it on; written denies and the fixed floor still apply, and it goes off again after a
+cancel, a stop or a restart of the server.
 
 What differs from the other clients:
 

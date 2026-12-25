@@ -311,6 +311,11 @@ async function ownPage(page, errors) {
     // A blocked form leaves the page where it was: then nothing fell, and nothing left.
     check("submit: the form is refused and the page stays", (await iframe.count()) === 1)
   })
+  await falls("hollow", "Cette page n’affiche rien.")
+  await page.goto(hostile("slow"))
+  await frameOf(page).getByText("Visible").waitFor()
+  await page.waitForTimeout(8_000)
+  check("a page that shows something while it still works keeps its place", (await iframe.count()) === 1 && await frameOf(page).getByText("Visible").isVisible())
   await falls("throw", "Cette page a une erreur.")
   await press(page, "Toujours sans mise en page")
   await page.goto(hostile("probe"))

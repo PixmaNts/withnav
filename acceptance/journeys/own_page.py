@@ -132,6 +132,8 @@ HOSTILE = r"""<!doctype html>
   const later = () => new Promise((done) => setTimeout(done, 700))
   bosco(async ({ data }) => {
     const { mode, sink, udp, bosco: home } = data
+    if (mode === "hollow") return
+    out.textContent = "…"
     if (mode === "focus") {
       const field = document.createElement("input")
       field.autofocus = true
@@ -141,6 +143,7 @@ HOSTILE = r"""<!doctype html>
     }
     if (mode === "later") setTimeout(() => { throw new Error("later") }, 300)
     if (mode === "reject") return Promise.reject(new Error("async"))
+    if (mode === "slow") { out.textContent = "Visible"; await new Promise((done) => setTimeout(done, 9000)) }
     if (mode === "throw") throw new Error("hostile")
     if (mode === "flood") for (let i = 0; i < 5000; i++) parent.postMessage({ bosco: "alive" }, "*")
     if (mode === "huge") parent.postMessage({ bosco: "call", tool: "add", with: { name: "x".repeat(8e6) } }, "*")

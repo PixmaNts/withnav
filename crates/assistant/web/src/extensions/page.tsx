@@ -58,6 +58,8 @@ const frozen = (page: string) => {
     return Object.keys(localStorage).filter((key) => key.startsWith(`${page}#`) && Date.now() - Number(localStorage.getItem(key)) >= SILENT_MS)
   } catch { return [] }
 }
+/** What versions never opened again left behind, long after any tab could still hold it. */
+const sweep = () => { try { for (const key of Object.keys(localStorage)) if (key.startsWith("assistant.page.open.") && Date.now() - Number(localStorage.getItem(key)) >= 86_400_000) localStorage.removeItem(key) } catch { /* private mode */ } }
 /** `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */
 const frameName = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")
 
@@ -68,8 +70,8 @@ export function OwnPage({ id, title, view, version, data, native }: { id: string
   const [never, setNever] = useState(() => stored(always) !== null)
   const [plain, setPlain] = useState(false)
   const [stale] = useState(() => frozen(opened))
-  const [failed, setFailed] = useState<string | null>(stale.length ? "La dernière fois, cette page a bloqué Bosco." : null)
-  useEffect(() => { for (const key of stale) store(key, null) }, [stale])
+  const [failed, setFailed] = useState<string | null>(stale.length ? "La dernière fois, cette page a été interrompue." : null)
+  useEffect(() => { for (const key of stale) store(key, null); sweep() }, [stale])
   const [address, setAddress] = useState<string | null>(null)
   const [round, setRound] = useState(0)
   const framed = !never && !plain && !failed

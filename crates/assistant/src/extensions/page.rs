@@ -23,13 +23,20 @@ const PENDING: usize = 16;
 /// `web/src/extensions/page.tsx`.
 const HELPER: &str = r#"<meta charset="utf-8"><style>html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans,system-ui,sans-serif)}body{padding:12px;overflow-wrap:anywhere}</style><script>(() => {
   const say = (kind) => parent.postMessage({ bosco: kind }, "*")
-  let last = null, draw = null, drawn = false
-  // Only the author's own drawing says the page is there: this helper answers for a page that has none.
+  let last = null, draw = null, called = false, drawn = false
+  // Only something to see, once the author's own function has run, says the page is there.
+  const look = () => {
+    if (drawn || !called || !document.body) return
+    drawn = !!document.body.innerText.trim() || !!document.body.querySelector("svg,canvas,img,input,button,select,textarea,meter,progress")
+    if (drawn) say("drawn")
+  }
   const give = () => {
     if (!draw || !last) return
     let made
     try { made = draw(last) } catch { return say("error") }
-    Promise.resolve(made).then(() => { if (!drawn) { drawn = true; say("drawn") } }, () => say("error"))
+    called = true
+    look()
+    Promise.resolve(made).then(look, () => say("error"))
   }
   window.bosco = (callback) => { draw = callback; give() }
   addEventListener("error", () => say("error"))
@@ -37,7 +44,7 @@ const HELPER: &str = r#"<meta charset="utf-8"><style>html,body{margin:0;backgrou
   addEventListener("message", (event) => {
     if (event.source !== parent) return
     const message = event.data
-    if (message.bosco === "ping") return say("alive")
+    if (message.bosco === "ping") return look(), say("alive")
     if (message.bosco !== "data") return
     for (const [name, value] of Object.entries(message.theme)) document.documentElement.style.setProperty(name, value)
     document.documentElement.style.colorScheme = message.dark ? "dark" : "light"

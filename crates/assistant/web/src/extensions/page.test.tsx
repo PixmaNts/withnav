@@ -5,7 +5,7 @@ import { ExtensionRequest } from "./card"
 import { HELLO_MS, OwnPage, PING_MS, SILENT_MS } from "./page"
 import type { EngineCard } from "../engine/api"
 
-const FROZE = /La dernière fois, cette page a bloqué Bosco/
+const FROZE = /La dernière fois, cette page a été interrompue/
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -102,5 +102,7 @@ describe("the files of a card", () => {
     expect(document.querySelector("pre")!.textContent).not.toMatch(/line 3(?!\d)/)
     const whole = screen.getByText("Voir le fichier entier").closest("details")!
     expect(whole.querySelector("pre")!.textContent).toBe(`${before}\nnew`)
+    const old = screen.getByText("Voir le fichier d’avant").closest("details")!
+    expect(old.querySelector("pre")!.textContent).toBe(before)
   })
 })

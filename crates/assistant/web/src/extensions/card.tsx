@@ -144,7 +144,8 @@ function Code({ files, change, tests, unproven }: { files: FileChange[]; change:
       {tests.length > 0 && <p className="m-0">Essais réussis : {tests.map(visible).join(" ; ")}.</p>}
       {unproven.length > 0 && <p className="m-0">Joués sans rien vérifier : {unproven.map(visible).join(" ; ")}.</p>}
       {files.map((file) => <div key={file.name} className="min-w-0"><p className="m-0 mb-1 font-mono">{file.name}{file.text === undefined ? " (retiré)" : change && file.old === undefined ? " (nouveau)" : ""}</p><Diff text={file.text ?? ""} old={file.old} />
-        {file.text !== undefined && file.old !== undefined && <More label="Voir le fichier entier" className="max-w-none"><Diff text={file.text} /></More>}</div>)}
+        {file.text !== undefined && file.old !== undefined && <More label="Voir le fichier entier" className="max-w-none"><Diff text={file.text} /></More>}
+        {file.old !== undefined && <More label="Voir le fichier d’avant" className="max-w-none"><Diff text={file.old} /></More>}</div>)}
     </More>
   )
 }

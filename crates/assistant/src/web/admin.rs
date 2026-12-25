@@ -319,6 +319,10 @@ pub(super) fn secret_users(
         Ok(servers) => servers.into_iter().map(|id| user("server", id)).collect(),
         Err(why) => vec![unreadable("persona-mcp.json", &why)],
     };
+    match crate::acp_agents::naming_secret(config_dir, name) {
+        Ok(agents) => users.extend(agents.into_iter().map(|agent| user("agent", agent))),
+        Err(why) => users.push(unreadable(crate::acp_agents::FILE, &why)),
+    }
     if name == crate::telegram::TOKEN_SECRET {
         match crate::telegram::configured_channel_enabled(config_dir) {
             Ok(true) => users.push(user("telegram", "Telegram".to_owned())),

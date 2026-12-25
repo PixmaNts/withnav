@@ -166,10 +166,11 @@ pub(crate) const EARLIER: [(Persona, &str); 3] = [
 /// ([`crate::persona_update`]). A release that changes a shipped definition adds the former
 /// text here.
 pub(crate) fn shipped_earlier(persona: &Persona) -> impl Iterator<Item = &'static str> + '_ {
-    const COORDINATOR: [&str; 3] = [
+    const COORDINATOR: [&str; 4] = [
         include_str!("../assets/personas/earlier/coordinator-0.12.md"),
         include_str!("../assets/personas/earlier/coordinator-0.13.md"),
         include_str!("../assets/personas/earlier/coordinator-0.14.md"),
+        include_str!("../assets/personas/earlier/coordinator-0.15.md"),
     ];
     let coordinator = persona.is_coordinator().then_some(COORDINATOR);
     coordinator.into_iter().flatten().chain(
@@ -290,7 +291,7 @@ pub const TOOL_GROUPS: [ToolGroup; 17] = [
         whole: true,
         coordinator_only: true,
     },
-    // The sheet that connects an MCP server, prepared; only the owner's press saves.
+    // The sheets that connect an MCP server or declare an outside agent, prepared; only the owner's press saves.
     ToolGroup {
         id: "connections",
         members: &crate::mcp_sheet::TOOLS,
@@ -393,7 +394,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     }
     if crate::mcp_sheet::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
-            .then(|| format!("{name} prepares MCP servers, granted to the Coordinator only"));
+            .then(|| format!("{name} prepares connections, granted to the Coordinator only"));
     }
     if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;

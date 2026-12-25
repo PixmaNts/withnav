@@ -17,6 +17,7 @@ import { RolesScreen } from "./admin/roles"
 import type { DecisionUse } from "./admin/decisions"
 import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
+import { AcpScreen } from "./admin/acp"
 import { McpScreen } from "./admin/mcp"
 import { AsideScreen } from "../extensions/aside"
 import { DevicesScreen } from "./admin/devices"
@@ -28,12 +29,12 @@ import {
   type Screen as ModelScreen,
 } from "./admin/shared"
 
-type Screen = ModelScreen | "mcp"
+type Screen = ModelScreen | "mcp" | "acp"
 
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
  * assistant's roles and tests each connection — from this page, without editing a file or restarting the service.
- * Ten screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Appareils, Connexion, Réglages, Mises à jour.
+ * Screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Agents extérieurs, Appareils, Connexion, Réglages, Mises à jour.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
  * it is entered. Every document write names the revision the page read, so two screens cannot silently overwrite each
@@ -52,6 +53,7 @@ const NAV: { id: Tab; label: string }[] = [
   { id: "secrets", label: "Secrets" },
   { id: "rights", label: "Droits" },
   { id: "mcp", label: "Serveurs MCP" },
+  { id: "acp", label: "Agents extérieurs" },
   { id: "devices", label: "Appareils" },
   { id: "sign-in", label: "Connexion" },
   { id: "aside", label: "Données de côté" },
@@ -61,7 +63,7 @@ const NAV: { id: Tab; label: string }[] = [
 
 /** What follows `#administration/` while each screen shows, so that a reload comes back to it. */
 const ADDRESS: Record<Tab, string> = {
-  providers: "fournisseurs", models: "modeles", roles: "roles", secrets: "secrets", rights: "droits", mcp: "serveurs-mcp",
+  providers: "fournisseurs", models: "modeles", roles: "roles", secrets: "secrets", rights: "droits", mcp: "serveurs-mcp", acp: "agents-exterieurs",
   devices: "appareils", "sign-in": "connexion", aside: "donnees-de-cote", settings: "reglages", updates: "mises-a-jour",
 }
 /** The screen at an address, the first one for an unknown address, and what follows its name: a part of Réglages, a model of Modèles. */
@@ -590,6 +592,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {/* Read again at each visit: a card answered meanwhile may have saved a rule. */}
           {screen === "rights" && <RightsScreen onSignedOut={onSignedOut} notify={notify} />}
           {panel("mcp", <McpScreen onSignedOut={onSignedOut} notify={notify} goSecrets={() => go("secrets")} />)}
+          {panel("acp", <AcpScreen onSignedOut={onSignedOut} notify={notify} />)}
           {/* Mounted only while shown: leaving the screen forgets the link it displays. */}
           {screen === "devices" && <DevicesScreen onSignedOut={onSignedOut} />}
           {/* The same for a password half typed. */}

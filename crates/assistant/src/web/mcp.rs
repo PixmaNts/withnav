@@ -27,6 +27,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::problem::issue;
 use super::{HostState, problem};
 use crate::mcp_journal::{Change, Journal};
 use crate::{persona_editor::present_option, persona_mcp, settings::revision_of};
@@ -152,10 +153,6 @@ fn diagnostic(code: &str, message: impl Into<String>) -> Diagnostic {
         step_id: None,
         message: message.into(),
     }
-}
-
-fn issue(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    problem::problem(status, code, vec![diagnostic(code, message)])
 }
 
 /// A declaration the loader refuses, with the stable code of its reason beside its message.
@@ -419,7 +416,7 @@ fn one_reference(value: &str) -> bool {
 
 /// Whether the variable `name` changes how a program is found or loaded, whatever its case: Windows
 /// ignores it.
-fn changes_loading(name: &str) -> bool {
+pub(crate) fn changes_loading(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     LOADER_NAMES.contains(&name.as_str())
         || LOADER_PREFIXES

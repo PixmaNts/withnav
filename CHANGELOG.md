@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: declare an outside agent that speaks the Agent Client Protocol (for example `nav acp`, here
+  or through `ssh`) in Administration › Agents extérieurs, try it, edit it, pause it or remove it,
+  or ask the Coordinator to prepare its sheet. Bosco cannot give it work yet. On an existing home,
+  the Coordinator gets the new permission from the update offered on Aujourd'hui.
 - Bosco: a persona holding the shell or `fetch` now uses them on its own in a delegated turn and in a
   task, judged like a command in nav. A refused call says why, so the persona tries another way; the
   task keeps what ran and what was refused. Without a « Décision » model only your written rules let

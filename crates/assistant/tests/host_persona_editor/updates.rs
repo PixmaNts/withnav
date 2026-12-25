@@ -73,7 +73,12 @@ async fn an_untouched_former_definition_is_proposed_the_new_rights_and_role() {
     let host = host(SHIPPED_0_13).await;
     let update = update_of(&host, "coordinator").await.expect("an update");
     let offered = tools(&update);
-    for tool in ["workflow_start", "settings_draft", "mcp_draft"] {
+    for tool in [
+        "workflow_start",
+        "settings_draft",
+        "mcp_draft",
+        "acp_agent_draft",
+    ] {
         assert!(offered.contains(&tool.to_owned()), "{offered:?}");
     }
     assert!(!offered.contains(&"read".to_owned()));

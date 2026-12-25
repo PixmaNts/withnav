@@ -1,4 +1,5 @@
-//! The Coordinator's `mcp_draft`, the only tool of the `connections` group: it prepares the sheet
+//! The `connections` group: the Coordinator's `acp_agent_draft` ([`crate::acp_agents`]) and its
+//! `mcp_draft`, which prepares the sheet
 //! the owner fills and saves to connect an HTTP MCP server. It writes nothing and never holds a
 //! token: the token is typed in the sheet and goes from the page to the vault
 //! ([`crate::web`]'s `mcp-install` route). Also the rules both the sheet and Administration's form
@@ -21,13 +22,18 @@ use crate::persona_host::HostCore;
 
 pub const MCP_DRAFT: &str = "mcp_draft";
 /// The `connections` group's tools.
-pub const TOOLS: [&str; 1] = [MCP_DRAFT];
+pub const TOOLS: [&str; 2] = [MCP_DRAFT, crate::acp_agents::DRAFT_TOOL];
 
 /// Installs the tool in a Coordinator session; its grants decide whether it is offered.
 pub(crate) fn install(host: &HostCell, actor: &mut AgentActor) {
     actor
         .registry
         .register(Box::new(DraftTool { host: host.clone() }));
+    actor
+        .registry
+        .register(Box::new(crate::acp_agents::DraftTool {
+            host: host.clone(),
+        }));
 }
 
 /// A token as the header carries it: trimmed, without a `Bearer ` typed with it. `None` when it
@@ -107,7 +113,7 @@ pub(crate) fn named_secret(value: &str) -> Option<&str> {
 
 /// Whether `text` reads as a credential rather than a name: a known prefix, or a long run of
 /// letters and digits that no name of a server, header or tool would hold.
-fn looks_like_token(text: &str) -> bool {
+pub(crate) fn looks_like_token(text: &str) -> bool {
     const PREFIXES: [&str; 9] = [
         "sk-",
         "sk_",

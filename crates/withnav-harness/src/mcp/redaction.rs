@@ -44,17 +44,44 @@ fn upper_hex(text: &str) -> String {
     out
 }
 
-pub(super) fn redact(text: &str, secrets: &[String]) -> String {
+/// Every form of every secret, longest first, so a shorter one never splits a longer one's
+/// escaped form.
+fn all_forms(secrets: &[String]) -> Vec<String> {
     let mut forms: Vec<String> = secrets
         .iter()
         .filter(|s| !s.is_empty())
         .flat_map(|s| forms(s))
         .collect();
-    // Longest first, so a shorter secret never splits a longer one's escaped form.
     forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
     forms.dedup();
+    forms
+}
+
+/// Whether `rest`, where a text stops, could be the beginning of a secret.
+fn begins_secret(rest: &[u8], forms: &[String]) -> bool {
+    forms.iter().any(|form| form.as_bytes().starts_with(rest))
+}
+
+/// [`redact`] for a text that was cut short: a secret's beginning left at its end goes too.
+pub fn redact_cut(text: &str, secrets: &[String]) -> String {
+    let mut text = redact(text, secrets);
+    let forms = all_forms(secrets);
+    let longest = forms.first().map_or(0, String::len);
+    let from = text.len().saturating_sub(longest);
+    let dangling = (from..text.len()).find(|&at| begins_secret(&text.as_bytes()[at..], &forms));
+    if let Some(mut at) = dangling {
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        text.truncate(at);
+        text.push_str("[redacted]");
+    }
+    text
+}
+
+pub fn redact(text: &str, secrets: &[String]) -> String {
     let mut text = text.to_owned();
-    for form in forms {
+    for form in all_forms(secrets) {
         text = text.replace(&form, "[redacted]");
     }
     text
@@ -62,7 +89,7 @@ pub(super) fn redact(text: &str, secrets: &[String]) -> String {
 
 /// Redacts every string and object key of a JSON value before it is serialised, where a
 /// secret is still in its raw form.
-pub(super) fn redact_value(value: &Value, secrets: &[String]) -> Value {
+pub fn redact_value(value: &Value, secrets: &[String]) -> Value {
     match value {
         Value::String(text) => Value::String(redact(text, secrets)),
         Value::Array(items) => {
@@ -79,7 +106,7 @@ pub(super) fn redact_value(value: &Value, secrets: &[String]) -> Value {
 }
 
 #[derive(Default)]
-pub(super) struct StderrTail {
+pub struct StderrTail {
     pending: Vec<u8>,
     bytes: VecDeque<u8>,
 }
@@ -90,14 +117,7 @@ impl StderrTail {
     /// most the longest form's length) so a match split across reads is still caught; at
     /// `eof` a pending prefix is redacted, never published.
     pub fn push(&mut self, bytes: &[u8], secrets: &[String], eof: bool) {
-        let mut forms: Vec<String> = secrets
-            .iter()
-            .filter(|s| !s.is_empty())
-            .flat_map(|s| forms(s))
-            .collect();
-        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-        forms.dedup();
-        let secrets = &forms;
+        let secrets = &all_forms(secrets);
         self.pending.extend_from_slice(bytes);
         let mut offset = 0;
         let mut safe = vec![];
@@ -121,11 +141,7 @@ impl StderrTail {
                     .any(|s| !s.is_empty() && s.as_bytes().starts_with(rest))
             {
                 break;
-            } else if eof
-                && secrets
-                    .iter()
-                    .any(|s| !s.is_empty() && s.as_bytes().starts_with(rest))
-            {
+            } else if eof && begins_secret(rest, secrets) {
                 safe.extend_from_slice(b"[redacted]");
                 offset = self.pending.len();
             } else {

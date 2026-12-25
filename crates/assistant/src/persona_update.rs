@@ -84,6 +84,7 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "settings_read" => "lire les réglages de Bosco",
         "settings_draft" => "préparer un changement de réglage",
         "mcp_draft" => "préparer la connexion d’un serveur MCP",
+        "acp_agent_draft" => "préparer la déclaration d’un agent extérieur",
         "personas_list" => "voir vos personas",
         "models_list" => "voir les modèles disponibles",
         "mcp_servers" => "voir les serveurs MCP connectés",

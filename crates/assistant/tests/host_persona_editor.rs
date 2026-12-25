@@ -407,6 +407,9 @@ use std::sync::Arc;
 #[path = "support/vault.rs"]
 mod vault_support;
 
+#[path = "host_persona_editor/acp_agents.rs"]
+mod acp_agents;
+
 #[path = "host_persona_editor/live_changes.rs"]
 mod live_changes;
 

@@ -26,8 +26,9 @@ requests land in `develop`.
 
 - nav and Bosco: the permission judgement is less cautious with what you asked for. A command that does
   what your request names runs even if its effect is final, such as deleting the photos you said to
-  delete. A vague request (« tidy my downloads ») can now let more through: write a `deny` rule for what
-  must never run.
+  delete. A vague request (« tidy my downloads », « back up my notes ») can now let more through, a
+  deletion or a copy to another machine included: write a `deny` rule for what must never run. A copy of
+  the built-in flow keeps the old question.
 
 ## [0.15.0] - 2026-12-24
 

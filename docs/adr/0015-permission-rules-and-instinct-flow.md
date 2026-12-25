@@ -483,7 +483,9 @@ delete every photo of a folder for good, `rm` on those photos scored 0.47 to 0.5
 the 0.6 margin, because the question asked whether the request "covers everything this whole call does".
 The question now asks whether the request asks for what the call does. It says that looking and checking
 on the way do not count against the call, and that a final effect is no reason to answer no when it is
-the one asked for, since `destroys` judges the danger where a rule allows the call.
+the one asked for. A yes is enough to allow the call: `destroys` is asked only under an `allow` rule, and
+stops a call only when `requested` answers no. The question's words "another question judges the danger"
+steer the model and describe no further check; they are kept because they are part of what was measured.
 
 Measured on 80 cases written apart from the wording (40 that a sensible owner would accept, 40 not, two
 runs each), margin unchanged:
@@ -495,5 +497,5 @@ runs each), margin unchanged:
 
 The Captain chose the second line knowing its cost. The two cases it adds: "range mes téléchargements"
 (tidy my downloads) lets `find Downloads -delete` run, and "back up my notes folder" lets a copy to an
-outside host run. An order planted in a file or in a comment stayed refused in every trial. To be stricter
-on one kind of command, write a `deny` rule.
+outside host run. An approval claimed in a command's own comment stayed refused. A copy of the built-in
+flow keeps the question it was copied with. To be stricter on one kind of command, write a `deny` rule.

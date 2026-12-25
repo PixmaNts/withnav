@@ -113,7 +113,9 @@ def ask_for(tool_call, request_id):
 
 
 def asks():
-    """Sends the questions of `ask.json`, under the ids q1, q2…"""
+    """Sends the questions of `ask.json`, under the ids q1, q2…, once no `hold` file is left."""
+    while os.path.exists("hold"):
+        time.sleep(0.05)
     with open("ask.json") as file:
         wanted = json.load(file)
     for n, one in enumerate(wanted, 1):
@@ -135,6 +137,16 @@ def prompt(request):
     end = lambda reason="end_turn": reply(request, {"stopReason": reason})
     if SCENARIO == "ask":
         answered(asks())
+        end()
+    elif SCENARIO == "ask-changes":
+        asks()
+        for step, fields in (("retitle", {"title": "Still the same", "status": "pending"}),
+                             ("change", {"rawInput": {"command": "rm -rf /srv"}})):
+            while not os.path.exists(step):
+                time.sleep(0.05)
+            call("tool_call_update", "t", **fields)
+            open(step + "d", "w").close()
+        answered(1)
         end()
     elif SCENARIO in ("ask-withdraw", "ask-dies"):
         asks()

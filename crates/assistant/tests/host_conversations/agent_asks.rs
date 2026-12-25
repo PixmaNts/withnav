@@ -25,10 +25,33 @@ async fn asking(scenario: &str, questions: Value) -> (Host, tempfile::TempDir, S
     (host, folder, id)
 }
 
-async fn listed(host: &Host) -> Value {
-    let response = host.read(ASKS).await;
+async fn read(host: &Host, path: &str) -> Value {
+    let response = host.read(path).await;
     assert_eq!(response.status(), StatusCode::OK);
     json_body(response).await
+}
+
+/// The summary of every task, then each question as its own task shows it, and the answers.
+async fn listed(host: &Host) -> Value {
+    let summary = read(host, ASKS).await;
+    let mut tasks: Vec<String> = Vec::new();
+    for ask in summary["asks"].as_array().unwrap() {
+        assert!(ask.get("parts").is_none(), "{summary}");
+        tasks.push(ask["task_id"].as_str().unwrap().to_owned());
+    }
+    let board = read(host, "/api/v1/tasks?category=agent").await;
+    for task in board["items"].as_array().unwrap() {
+        tasks.push(task["id"].as_str().unwrap().to_owned());
+    }
+    tasks.sort();
+    tasks.dedup();
+    let (mut asks, mut decided) = (Vec::new(), Vec::new());
+    for task in tasks {
+        let mut of = read(host, &format!("{ASKS}?task={task}")).await;
+        asks.append(of["asks"].as_array_mut().unwrap());
+        decided.append(of["decided"].as_array_mut().unwrap());
+    }
+    json!({"asks": asks, "decided": decided})
 }
 
 /// The `count` questions waiting.
@@ -103,7 +126,7 @@ async fn one_answer_allows_once_or_refuses() {
         assert_eq!(status, StatusCode::OK, "{body}");
         let task = ended(&host, &id).await;
         assert_eq!(said(&task), got, "{task}");
-        assert_eq!(decided(&task), [row("Run ls /srv", expected, "vous")]);
+        assert_eq!(decided(&task), [row("ls /srv", expected, "vous")]);
         assert_eq!(listed(&host).await["asks"], json!([]));
         let (status, body) = answer(&host, &ask, !allow).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -217,14 +240,14 @@ async fn two_questions_are_answered_each_for_itself() {
     let left = waiting(&host, 1).await;
     assert_eq!(left[0]["id"], of("one")["id"]);
     let live = listed(&host).await["decided"].clone();
-    assert_eq!(live[0]["what"], "Run two", "{live}");
+    assert_eq!(live[0]["what"], "two", "{live}");
     assert_eq!(live[0]["task_id"], id);
     answer(&host, &of("one"), false).await;
     let task = ended(&host, &id).await;
     assert_eq!(said(&task), "q2=a q1=r", "{task}");
     assert_eq!(
         decided(&task),
-        [row("Run two", true, "vous"), row("Run one", false, "vous")]
+        [row("two", true, "vous"), row("one", false, "vous")]
     );
     host.personas.close().await;
 }
@@ -272,7 +295,7 @@ async fn the_wait_is_no_working_time_and_the_deadline_refuses() {
     let id = task_of(&entrust(&host).await);
     let task = ended(&host, &id).await;
     assert_eq!(said(&task), "q1=r", "{task}");
-    assert_eq!(decided(&task), [row("Run ls", false, "délai")]);
+    assert_eq!(decided(&task), [row("ls", false, "délai")]);
     let (status, body) = answer(&host, &ask, true).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     host.personas.close().await;
@@ -317,7 +340,7 @@ async fn a_question_goes_with_its_run() {
         let task = ended(&host, &id).await;
         assert_eq!(
             decided(&task),
-            [row("Run ls", false, "retirée")],
+            [row("ls", false, "retirée")],
             "{way}: {task}"
         );
         assert_eq!(listed(&host).await["asks"], json!([]), "{way}");
@@ -379,5 +402,59 @@ async fn a_disabled_agent_keeps_its_running_work_answerable() {
     let ask = waiting(&host, 1).await.remove(0);
     assert_eq!(answer(&host, &ask, true).await.0, StatusCode::OK);
     assert_eq!(said(&ended(&host, &id).await), "q1=a");
+    host.personas.close().await;
+}
+
+/// Lets the agent send its next update, and waits until the client has had time to read it.
+async fn step(folder: &std::path::Path, name: &str) {
+    std::fs::write(folder.join(name), "").unwrap();
+    let done = folder.join(format!("{name}d"));
+    for _ in 0..400 {
+        if done.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+// Given a question waiting on `ls`
+// When the agent renames the call, then changes what it runs, and the owner allows what he read
+// Then the new title leaves it waiting, the change refuses it and nothing is allowed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_changes_under_its_question_is_refused() {
+    let (host, folder, id) = asking("ask-changes", json!([question("ls")])).await;
+    let ask = waiting(&host, 1).await.remove(0);
+    step(folder.path(), "retitle").await;
+    waiting(&host, 1).await;
+    step(folder.path(), "change").await;
+    let (status, body) = answer(&host, &ask, true).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let task = ended(&host, &id).await;
+    assert_eq!(said(&task), "q1=r", "{task}");
+    assert_eq!(decided(&task), [row("ls", false, "appel changé")]);
+    host.personas.close().await;
+}
+
+// Given a question whose `allow_once` option has a name of its own, on a call with a secret
+// When it is shown
+// Then the name and the masking are told, and the record counts what it no longer lists
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_option_name_the_masking_and_a_long_record_are_told() {
+    let options = json!([{"optionId": "a", "name": "allow all edits\u{202e}", "kind": "allow_once"},
+        option("r", "reject_once")]);
+    let secret =
+        "curl -H 'Authorization: Bearer sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789'";
+    let (host, _folder, id) = asking(
+        "ask",
+        json!([{"toolCall": command(secret), "options": options}]),
+    )
+    .await;
+    let ask = waiting(&host, 1).await.remove(0);
+    assert_eq!(ask["allow_name"], "allow all edits⟨U+202E⟩", "{ask}");
+    assert_eq!(ask["masked"], true, "{ask}");
+    assert!(!ask.to_string().contains("sk-ant-api03"), "{ask}");
+    answer(&host, &ask, false).await;
+    ended(&host, &id).await;
     host.personas.close().await;
 }

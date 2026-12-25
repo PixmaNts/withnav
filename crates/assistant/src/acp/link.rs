@@ -117,6 +117,11 @@ impl Link {
         self.lines.recv().await.unwrap_or_else(closed)
     }
 
+    /// No line of the agent waits to be read.
+    pub fn idle(&self) -> bool {
+        self.lines.is_empty()
+    }
+
     /// Closes the input, stops the whole group and returns the end of its standard error.
     pub async fn stop(mut self) -> String {
         drop(self.out);

@@ -3,19 +3,26 @@
 use assistant_api::web::{AgentAskAnswer, AgentAsks};
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{HostState, problem};
 use crate::agent_asks::NotAnswered;
 
-/// `GET /api/v1/agent-asks`: what waits, and what the running works were allowed or refused.
-pub(super) async fn list(State(state): State<HostState>) -> Json<AgentAsks> {
+#[derive(Deserialize)]
+pub(super) struct Of {
+    task: Option<String>,
+}
+
+/// `GET /api/v1/agent-asks`: a summary of what waits; with `?task=`, that task's whole calls and
+/// answers.
+pub(super) async fn list(State(state): State<HostState>, Query(of): Query<Of>) -> Json<AgentAsks> {
     let asks = state
         .conversations
-        .map(|chats| chats.host.agent_runs.asks.list());
+        .map(|chats| chats.host.agent_runs.asks.list(of.task.as_deref()));
     Json(asks.unwrap_or_default())
 }
 

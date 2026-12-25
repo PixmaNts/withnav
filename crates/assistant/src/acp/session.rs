@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::{redact, redact_value};
 
 use super::calls::Calls;
@@ -77,11 +78,32 @@ pub(super) struct Session {
     pub truncated: bool,
 }
 
-/// The questions being answered: the task, the agent's request id and the options of each.
+/// The questions being answered.
 #[derive(Default)]
 struct Asks {
     tasks: JoinSet<Option<String>>,
-    open: Vec<(AbortHandle, Value, Vec<PermissionOption>)>,
+    open: Vec<Ask>,
+}
+
+struct Ask {
+    task: AbortHandle,
+    /// The agent's request id.
+    id: Value,
+    options: Vec<PermissionOption>,
+    /// The call as it was shown, under its `toolCallId`.
+    call: Value,
+    changed: CancellationToken,
+}
+
+/// Whether `update` changes what `call` does: its input, content or places. A title or a
+/// status does not.
+fn changes(call: &Value, update: &Value) -> bool {
+    ["rawInput", "content", "locations"].iter().any(|key| {
+        let (shown, now) = (&call[*key], &update[*key]);
+        let empty = now.as_array().is_some_and(Vec::is_empty)
+            || now.as_object().is_some_and(serde_json::Map::is_empty);
+        !now.is_null() && now != shown && !(shown.is_null() && empty)
+    })
 }
 
 impl Session {
@@ -265,16 +287,17 @@ impl Session {
                     return cut(stopping.is_some_and(|(timed_out, _)| timed_out), false);
                 }
                 _ = tokio::time::sleep(left), if working => Some(true),
-                Some(done) = asks.tasks.join_next_with_id() => {
+                // Not before what the agent already sent is read: it may change the call.
+                Some(done) = asks.tasks.join_next_with_id(), if self.link.idle() => {
                     // A handler that panicked chose nothing; a withdrawn one is not listed.
                     let (task, chosen) = match done {
                         Ok((task, chosen)) => (task, chosen),
                         Err(error) => (error.id(), None),
                     };
-                    if let Some(index) = asks.open.iter().position(|ask| ask.0.id() == task) {
-                        let (_, id, options) = asks.open.swap_remove(index);
-                        let chosen = pick(&options, chosen);
-                        self.decide(id, chosen.filter(|_| !work.cancel.is_cancelled()));
+                    if let Some(index) = asks.open.iter().position(|ask| ask.task.id() == task) {
+                        let ask = asks.open.swap_remove(index);
+                        let chosen = pick(&ask.options, chosen);
+                        self.decide(ask.id, chosen.filter(|_| !work.cancel.is_cancelled()));
                     }
                     None
                 }
@@ -286,6 +309,7 @@ impl Session {
                             None => return End::Unknown { why },
                         },
                     };
+                    self.refuse_changed(&mut asks, &message);
                     match self.incoming(message) {
                         Incoming::Response(id, result) if id == sent => {
                             let replied = result.is_ok();
@@ -308,10 +332,10 @@ impl Session {
                             }
                         }
                         Incoming::Withdrawn(request) => {
-                            if let Some(index) = asks.open.iter().position(|ask| ask.1 == request) {
-                                let (task, id, _) = asks.open.swap_remove(index);
-                                task.abort();
-                                self.decide(id, None);
+                            if let Some(index) = asks.open.iter().position(|ask| ask.id == request) {
+                                let ask = asks.open.swap_remove(index);
+                                ask.task.abort();
+                                self.decide(ask.id, None);
                             }
                         }
                         _ => {}
@@ -330,8 +354,8 @@ impl Session {
                     .link
                     .send(json!({"method": "session/cancel", "params": params}));
                 asks.tasks.abort_all();
-                for (_, id, _) in asks.open.drain(..) {
-                    self.decide(id, None);
+                for ask in asks.open.drain(..) {
+                    self.decide(ask.id, None);
                 }
             }
         }
@@ -357,6 +381,31 @@ impl Session {
             _ => End::Unknown {
                 why: "l’agent a fini son tour sans raison connue".into(),
             },
+        }
+    }
+
+    /// Refuses the waiting questions whose call `message` changes. The handler is told, not
+    /// aborted: it records why.
+    fn refuse_changed(&mut self, asks: &mut Asks, message: &Value) {
+        let params = &message["params"];
+        let update = &params["update"];
+        if message["method"] != "session/update"
+            || params["sessionId"].as_str() != self.id.as_deref()
+        {
+            return;
+        }
+        let mut index = 0;
+        while index < asks.open.len() {
+            let ask = &asks.open[index];
+            let same =
+                update["toolCallId"].is_string() && ask.call["toolCallId"] == update["toolCallId"];
+            if same && changes(&ask.call, update) {
+                let ask = asks.open.remove(index);
+                ask.changed.cancel();
+                self.decide(ask.id, pick(&ask.options, None));
+            } else {
+                index += 1;
+            }
         }
     }
 
@@ -391,14 +440,22 @@ impl Session {
             call: shown,
             options: options.clone(),
             incomplete,
+            changed: CancellationToken::new(),
         };
+        let changed = request.changed.clone();
         // A handler that panics, here or in its future, chose nothing.
         let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| permission(request)));
         let Ok(answer) = answer else {
             return self.decide(id, pick(&options, None));
         };
         let task = asks.tasks.spawn(answer);
-        asks.open.push((task, id, options));
+        asks.open.push(Ask {
+            task,
+            id,
+            options,
+            call,
+            changed,
+        });
     }
 
     /// Answers a permission question with `option`, or `cancelled` without one.

@@ -13,6 +13,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use withnav_harness::permission::decisions;
 
 use crate::acp::PermissionRequest;
@@ -21,6 +22,8 @@ use crate::acp::PermissionRequest;
 const MAX_WAITING: usize = 8;
 /// Answered ids remembered, to say what became of a late answer.
 const MAX_PAST: usize = 64;
+/// Answers of one run kept word for word; older ones are only counted.
+const MAX_KEPT: usize = 20;
 const MAX_WHAT: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +34,8 @@ pub(crate) enum Settled {
     Withdrawn,
     /// Refused unasked: too many were waiting.
     Over,
+    /// The agent changed the call while it waited.
+    Changed,
 }
 
 impl Settled {
@@ -44,17 +49,20 @@ impl Settled {
             Self::Expired => "délai",
             Self::Withdrawn => "retirée",
             Self::Over => "limite",
+            Self::Changed => "appel changé",
         }
     }
 
     /// What became of the question, as the owner is told.
     pub(crate) fn words(self) -> &'static str {
         match self {
-            Self::Allowed => "✅ Autorisé une fois.",
+            // His answer: nothing proves the agent received it.
+            Self::Allowed => "✅ Vous avez autorisé une fois.",
             Self::Refused => "❌ Refusé.",
             Self::Expired => "⌛ Sans réponse à temps : refusé.",
             Self::Withdrawn => "Demande retirée : l’agent ne l’attend plus.",
             Self::Over => "❌ Refusé : trop de demandes en attente.",
+            Self::Changed => "❌ Refusé : l’appel a changé pendant l’attente.",
         }
     }
 }
@@ -83,10 +91,31 @@ impl NotAnswered {
     }
 }
 
+/// What one run was answered: the last ones word for word, and how many of each.
+#[derive(Debug, Default)]
+pub(crate) struct Record {
+    pub last: VecDeque<(String, Settled)>,
+    pub allowed: usize,
+    pub refused: usize,
+}
+
+impl Record {
+    fn add(&mut self, what: String, how: Settled) {
+        match how.allowed() {
+            true => self.allowed += 1,
+            false => self.refused += 1,
+        }
+        if self.last.len() == MAX_KEPT {
+            self.last.pop_front();
+        }
+        self.last.push_back((what, how));
+    }
+}
+
 struct Run {
     title: String,
     agent: String,
-    decided: Vec<(String, Settled)>,
+    record: Record,
 }
 
 struct Open {
@@ -99,6 +128,7 @@ struct Open {
     what: String,
     expires: SystemTime,
     settled: watch::Sender<Option<Settled>>,
+    changed: CancellationToken,
     /// Sent to the owner's phone, or being sent.
     told: bool,
 }
@@ -117,7 +147,7 @@ impl State {
         };
         let open = self.open.remove(index);
         if let Some(run) = self.runs.get_mut(&open.ask.task_id) {
-            run.decided.push((open.what, how));
+            run.record.add(open.what, how);
         }
         if self.past.len() == MAX_PAST {
             self.past.pop_front();
@@ -132,7 +162,6 @@ pub(crate) struct Untold {
     pub ask: AgentAsk,
     pub masked: bool,
     pub misleading: bool,
-    pub expires: SystemTime,
     pub settled: watch::Receiver<Option<Settled>>,
 }
 
@@ -144,6 +173,7 @@ pub(crate) struct Waiting {
     once: Option<String>,
     expires: SystemTime,
     settled: watch::Receiver<Option<Settled>>,
+    changed: CancellationToken,
 }
 
 impl Waiting {
@@ -153,9 +183,16 @@ impl Waiting {
             .expires
             .duration_since(SystemTime::now())
             .unwrap_or_default();
-        let wait = self.settled.wait_for(Option::is_some);
-        if tokio::time::timeout(left, wait).await.is_err() {
-            self.asks.state().settle(&self.id, Settled::Expired);
+        let how = {
+            let wait = self.settled.wait_for(Option::is_some);
+            tokio::select! {
+                biased;
+                _ = self.changed.cancelled() => Some(Settled::Changed),
+                done = tokio::time::timeout(left, wait) => done.is_err().then_some(Settled::Expired),
+            }
+        };
+        if let Some(how) = how {
+            self.asks.state().settle(&self.id, how);
             self.asks.tell();
         }
         let allowed = self.settled.borrow().is_some_and(Settled::allowed);
@@ -165,7 +202,11 @@ impl Waiting {
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        self.asks.state().settle(&self.id, Settled::Withdrawn);
+        let how = match self.changed.is_cancelled() {
+            true => Settled::Changed,
+            false => Settled::Withdrawn,
+        };
+        self.asks.state().settle(&self.id, how);
         self.asks.tell();
     }
 }
@@ -211,13 +252,13 @@ impl Asks {
         let run = Run {
             title: title.into(),
             agent: agent.into(),
-            decided: Vec::new(),
+            record: Record::default(),
         };
         self.state().runs.insert(task.into(), run);
     }
 
     /// Ends the run of `task`: what still waits is withdrawn. Returns all that was decided.
-    pub(crate) fn end(&self, task: &str) -> Vec<(String, Settled)> {
+    pub(crate) fn end(&self, task: &str) -> Record {
         let mut state = self.state();
         let waiting: Vec<String> = state
             .open
@@ -231,7 +272,7 @@ impl Asks {
         let run = state.runs.remove(task);
         drop(state);
         self.tell();
-        run.map(|run| run.decided).unwrap_or_default()
+        run.map(|run| run.record).unwrap_or_default()
     }
 
     /// Takes a question of the run of `task`; `None` refuses it at once.
@@ -245,12 +286,13 @@ impl Asks {
         let what = what(&request.call);
         let mut allow = request.options.iter().filter(|o| o.kind == "allow_once");
         // An id two options share could select the other one.
-        let once = match (allow.next(), allow.next()) {
+        let option = match (allow.next(), allow.next()) {
             (Some(one), None) if request.options.iter().filter(|o| o.id == one.id).count() == 1 => {
-                Some(one.id.clone())
+                Some(one)
             }
             _ => None,
         };
+        let once = option.map(|option| option.id.clone());
         let why_not = if request.incomplete {
             Some("La demande n’est pas montrée en entier")
         } else if once.is_none() {
@@ -259,13 +301,16 @@ impl Asks {
             None
         };
         let once = once.filter(|_| why_not.is_none());
+        let allow_name = option
+            .filter(|option| why_not.is_none() && !option.name.trim().is_empty())
+            .map(|option| crate::telegram::shown_line(&option.name));
         let id = ulid::Ulid::generate().to_string();
         let (settled, receiver) = watch::channel(None);
         let mut state = self.state();
         let waiting = state.open.iter().filter(|o| o.ask.task_id == task).count();
         let run = state.runs.get_mut(task)?;
         if waiting >= MAX_WAITING {
-            run.decided.push((what, Settled::Over));
+            run.record.add(what, Settled::Over);
             return None;
         }
         let ask = AgentAsk {
@@ -276,12 +321,14 @@ impl Asks {
             parts: shown.parts,
             can_allow: why_not.is_none(),
             why_not: why_not.map(Into::into),
-            asked_at: rfc3339(SystemTime::now()),
+            allow_name,
+            masked: request.masked || shown.masked,
             expires_at: rfc3339(expires),
         };
         state.open.push(Open {
             ask,
             masked: request.masked || shown.masked,
+            changed: request.changed.clone(),
             misleading: shown.misleading,
             once: once.clone(),
             what,
@@ -297,6 +344,7 @@ impl Asks {
             once,
             expires,
             settled: receiver,
+            changed: request.changed,
         })
     }
 
@@ -311,7 +359,9 @@ impl Asks {
             let past = state.past.iter().find(|(p, t, _)| p == id && t == task);
             return Err(NotAnswered::Gone(past.map(|(.., how)| *how)));
         };
-        let how = if SystemTime::now() >= open.expires {
+        let how = if open.changed.is_cancelled() {
+            Settled::Changed
+        } else if SystemTime::now() >= open.expires {
             Settled::Expired
         } else if !allow {
             Settled::Refused
@@ -326,28 +376,52 @@ impl Asks {
         drop(state);
         self.tell();
         match how {
-            Settled::Expired => Err(NotAnswered::Gone(Some(how))),
+            Settled::Expired | Settled::Changed => Err(NotAnswered::Gone(Some(how))),
             how => Ok(how),
         }
     }
 
-    pub(crate) fn list(&self) -> AgentAsks {
+    /// What waits. With `task`, its questions carry their whole call and its answers come too;
+    /// without, a short summary of every question.
+    pub(crate) fn list(&self, task: Option<&str>) -> AgentAsks {
         let state = self.state();
-        AgentAsks {
-            asks: state.open.iter().map(|open| open.ask.clone()).collect(),
-            decided: state
-                .runs
-                .iter()
-                .flat_map(|(task, run)| {
-                    run.decided.iter().map(move |(what, how)| AgentDecision {
-                        task_id: task.clone(),
+        let asks = state
+            .open
+            .iter()
+            .filter(|open| task.is_none_or(|task| open.ask.task_id == task))
+            .map(|open| AgentAsk {
+                parts: task.map_or_else(Vec::new, |_| open.ask.parts.clone()),
+                ..open.ask.clone()
+            })
+            .collect();
+        let decided = task
+            .and_then(|task| Some((task, state.runs.get(task)?)))
+            .into_iter()
+            .flat_map(|(task, run)| {
+                run.record
+                    .last
+                    .iter()
+                    .map(move |(what, how)| AgentDecision {
+                        task_id: task.into(),
                         what: what.clone(),
                         allowed: how.allowed(),
                         by: how.by().into(),
                     })
-                })
-                .collect(),
-        }
+            })
+            .collect();
+        AgentAsks { asks, decided }
+    }
+
+    /// Gives the question `id`, if it still waits, to the phone once more: the card it was on
+    /// no longer answers.
+    pub(crate) fn send_again(&self, id: &str) {
+        let mut state = self.state();
+        let Some(open) = state.open.iter_mut().find(|open| open.ask.id == id) else {
+            return;
+        };
+        open.told = false;
+        drop(state);
+        self.tell();
     }
 
     /// The questions not yet sent to the phone, each given once.
@@ -361,7 +435,6 @@ impl Asks {
                     ask: open.ask.clone(),
                     masked: open.masked,
                     misleading: open.misleading,
-                    expires: open.expires,
                     settled: open.settled.subscribe(),
                 }
             })
@@ -371,7 +444,8 @@ impl Asks {
 
 /// The call in a few words, for the task's record.
 fn what(call: &Value) -> String {
-    let what = ["/title", "/rawInput/command", "/kind"]
+    // The command says what runs; a title is the agent's own summary of it.
+    let what = ["/rawInput/command", "/title", "/kind"]
         .iter()
         .find_map(|at| call.pointer(at).and_then(Value::as_str))
         .unwrap_or("action sans nom");

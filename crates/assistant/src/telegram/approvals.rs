@@ -403,8 +403,7 @@ impl Inner {
                     topic: None,
                 },
             };
-            let expires = untold.expires;
-            let card = agent_card(&untold, &deadline_text(&rfc3339(expires), zone));
+            let card = agent_card(&untold, &deadline_text(&untold.ask.expires_at, zone));
             let (text, blocks) = (card.text.clone(), card.blocks.clone());
             let id = card.id.clone();
             match self.ask_owner(&place, card).await {
@@ -464,7 +463,11 @@ impl Inner {
                 }
             }
         };
-        let Some(press) = press else { return };
+        // The card was dropped unanswered: the settings moved its place. Another is sent
+        // while the question waits.
+        let Some(press) = press else {
+            return asks.send_again(&untold.ask.id);
+        };
         let allow = press.choice == Choice::Once;
         let said = match asks.answer(&untold.ask.id, &untold.ask.task_id, allow) {
             Ok(how) => how.words().to_owned(),
@@ -476,10 +479,14 @@ impl Inner {
     }
 }
 
-fn rfc3339(at: std::time::SystemTime) -> String {
-    time::OffsetDateTime::from(at)
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default()
+/// The agent's own words on one line, credentials hidden and hidden characters written out.
+pub(crate) fn shown_line(text: &str) -> String {
+    let mut written = Written::default();
+    written.push(
+        &decisions::redact_text(text).replace(['\n', '\t'], " "),
+        true,
+    );
+    written.text
 }
 
 /// An agent's call as the owner reads it, on the page and on his phone.
@@ -626,6 +633,12 @@ fn agent_card(untold: &Untold, deadline: &str) -> Card {
     for part in &ask.parts {
         // Already written out by `shown_call`.
         card.block(&part.label, &part.text, false);
+    }
+    if let Some(name) = &ask.allow_name {
+        card.line(
+            &format!("« Autoriser » choisit l’option que l’agent appelle « {name} »."),
+            false,
+        );
     }
     card.line(&format!("Sans réponse avant {deadline} : refusé."), false);
     let refusal = if let Some(why) = &ask.why_not {

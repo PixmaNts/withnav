@@ -78,18 +78,25 @@ pub struct AgentAsk {
     pub task_id: String,
     pub task_title: String,
     pub agent: String,
+    /// The whole call; left out of the list of every task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<AgentAskPart>,
     /// Whether it may be allowed; `why_not` says why when it may not.
     pub can_allow: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
-    pub asked_at: String,
+    /// What the agent calls the option that allowing selects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_name: Option<String>,
+    /// A secret is hidden in `parts`: what runs holds it.
+    pub masked: bool,
     /// When it is refused for lack of an answer.
     pub expires_at: String,
 }
 
-/// What a running work was allowed or refused so far: by « vous », « délai », « retirée » or
-/// « limite » (too many questions at once).
+/// The answer a running work was given to a question, which does not prove the agent received
+/// it: by « vous », « délai », « retirée », « limite » (too many questions at once) or « appel
+/// changé ».
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDecision {
     pub task_id: String,

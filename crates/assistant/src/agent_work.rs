@@ -25,7 +25,7 @@ use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use crate::acp::{self, End, Mode, Outcome, PermissionRequest, Work};
 use crate::acp_agents::{Agents, BYPASS, Declared, Unready, runnable};
-use crate::agent_asks::{Asks, Settled};
+use crate::agent_asks::{Asks, Record};
 use crate::introspection::HostCell;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
@@ -49,7 +49,6 @@ const MAX_DECIDED_BYTES: usize = 1536;
 const CLOSE_TRIES: u32 = 5;
 const CLOSE_WAIT: Duration = Duration::from_millis(500);
 const MAX_LINE: usize = 200;
-const MAX_DECIDED: usize = 20;
 const TITLE_CHARS: usize = 80;
 const MAY_GO_ON: &str =
     "L’agent n’a pas confirmé l’arrêt : le travail peut continuer là où il tourne.";
@@ -512,12 +511,7 @@ fn keep_end(text: &str, max: usize) -> &str {
 
 /// What the task records of `outcome`. `closing`: the host is stopping. `stopped`: a stop was
 /// asked for this run.
-fn conclude(
-    outcome: Outcome,
-    decided: &[(String, Settled)],
-    closing: bool,
-    stopped: bool,
-) -> AgentEnd {
+fn conclude(outcome: Outcome, decided: &Record, closing: bool, stopped: bool) -> AgentEnd {
     let mut notes: Vec<String> = Vec::new();
     let whole = decisions::redact_text(&outcome.answer);
     let answer = keep_end(&whole, MAX_ANSWER);
@@ -572,23 +566,29 @@ fn conclude(
     if let Some(note) = &outcome.mode_note {
         notes.push(line(note));
     }
+    // The latest first, so that the bytes left out are the oldest answers'.
     let mut permissions: Vec<Value> = Vec::new();
-    let mut kept = 0;
-    for (what, how) in decided.iter().take(MAX_DECIDED) {
+    let mut size = 0;
+    for (what, how) in decided.last.iter().rev() {
         let permission = json!({"what": what, "allowed": how.allowed(), "by": how.by()});
-        kept += permission.to_string().len() + 1;
-        if kept > MAX_DECIDED_BYTES {
+        size += permission.to_string().len() + 1;
+        if size > MAX_DECIDED_BYTES {
             break;
         }
         permissions.push(permission);
     }
-    let unlisted = &decided[permissions.len()..];
-    if !unlisted.is_empty() {
-        notes.push(format!(
-            "{} autres demandes d’autorisation ne sont pas listées, dont {} accordées.",
-            unlisted.len(),
-            unlisted.iter().filter(|(_, how)| how.allowed()).count()
-        ));
+    permissions.reverse();
+    let listed = permissions.iter().filter(|p| p["allowed"] == true).count();
+    let allowed = decided.allowed - listed;
+    match decided.allowed + decided.refused - permissions.len() {
+        0 => {}
+        1 => notes.push(format!(
+            "1 autre demande d’autorisation n’est pas listée, dont {allowed} autorisée par vous."
+        )),
+        n => notes.push(format!(
+            "{n} autres demandes d’autorisation ne sont pas listées, dont {allowed} autorisées \
+             par vous."
+        )),
     }
     if answer.len() < whole.len() {
         notes.push("Le début de la réponse est coupé : seule la fin est gardée.".into());
@@ -632,6 +632,7 @@ fn conclude(
 mod tests {
     use super::*;
     use crate::acp::ToolUse;
+    use crate::agent_asks::Settled;
 
     fn outcome(end: End) -> Outcome {
         Outcome {
@@ -654,7 +655,7 @@ mod tests {
         for (closing, state) in [(true, TaskState::Failure), (false, TaskState::Cancelled)] {
             let end = conclude(
                 outcome(End::NotStarted { why: "x".into() }),
-                &[],
+                &Record::default(),
                 closing,
                 true,
             );
@@ -663,6 +664,24 @@ mod tests {
             assert!(result.contains("rien reçu"), "{result}");
             assert!(!result.contains("inconnu"), "{result}");
         }
+    }
+
+    // Given 21 answers of which one is no longer listed
+    // When the end is written
+    // Then the note says so in the singular
+    #[test]
+    fn one_unlisted_answer_is_said_in_the_singular() {
+        let decided = Record {
+            last: vec![("ls".to_owned(), Settled::Refused); 20].into(),
+            allowed: 1,
+            refused: 20,
+        };
+        let result = conclude(outcome(End::Finished), &decided, false, false).result;
+        let notes = result["notes"].to_string();
+        assert!(
+            notes.contains("1 autre demande d’autorisation n’est pas listée, dont 1 autorisée"),
+            "{notes}"
+        );
     }
 
     // Given 60 tools, and a long answer and titles in characters of several bytes
@@ -679,14 +698,18 @@ mod tests {
         let mut short = outcome(End::Finished);
         short.answer = "ok".into();
         short.tools = vec![tool("a"); 60];
-        let result = conclude(short, &[], false, false).result;
+        let result = conclude(short, &Record::default(), false, false).result;
         assert!(result["tools"].as_array().unwrap().len() <= MAX_TOOLS);
         assert!(result["notes"].to_string().contains("coupée"), "{result}");
 
         let mut long = outcome(End::Finished);
         long.answer = "漢\n\"".repeat(20_000);
         long.tools = vec![tool(&"漢".repeat(400)); 100];
-        let decided = vec![("漢".repeat(200), Settled::Allowed); 100];
+        let decided = Record {
+            last: vec![("漢".repeat(200), Settled::Allowed); 20].into(),
+            allowed: 100,
+            refused: 0,
+        };
         let result = conclude(long, &decided, false, false).result.to_string();
         assert!(result.len() <= 13 * 1024, "{}", result.len());
     }

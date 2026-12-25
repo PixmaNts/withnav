@@ -52,7 +52,7 @@
 
 mod admin;
 mod approvals;
-pub(crate) use approvals::shown_call;
+pub(crate) use approvals::{shown_call, shown_line};
 mod media;
 mod messages;
 

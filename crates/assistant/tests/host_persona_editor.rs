@@ -419,6 +419,8 @@ mod settings_tools;
 #[path = "host_persona_editor/updates.rs"]
 mod updates;
 
+#[path = "host_persona_editor/telegram_approvals.rs"]
+mod telegram_approvals;
 #[path = "host_persona_editor/telegram_media.rs"]
 mod telegram_media;
 
@@ -4502,6 +4504,8 @@ struct FakeBot {
     /// How many of the next `sendMessage` calls fail for good.
     mute: Arc<std::sync::atomic::AtomicUsize>,
     gone: Arc<std::sync::atomic::AtomicI64>,
+    /// How long, in milliseconds, a message with buttons takes to be answered.
+    slow_cards: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FakeBot {
@@ -4517,6 +4521,8 @@ impl FakeBot {
             Arc::default();
         let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let gone: Arc<std::sync::atomic::AtomicI64> = Arc::default();
+        let slow_cards: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let held = Arc::clone(&slow_cards);
         let deleted = Arc::clone(&gone);
         let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
         let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
@@ -4537,6 +4543,7 @@ impl FakeBot {
             })
             .mount(&server)
             .await;
+        let ids = Arc::new(std::sync::atomic::AtomicI64::new(1));
         let known = Arc::clone(&files);
         let listed = Arc::clone(&updates);
         let scripted = Arc::clone(&throttled);
@@ -4588,6 +4595,17 @@ impl FakeBot {
                             "description": "Bad Request: file is temporarily unavailable"
                         }))
                     }
+                } else if request.url.path().ends_with("/sendMessage") {
+                    let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let wait = if body["reply_markup"].is_object() {
+                        held.load(std::sync::atomic::Ordering::SeqCst)
+                    } else {
+                        0
+                    };
+                    ResponseTemplate::new(200)
+                        .set_delay(Duration::from_millis(wait))
+                        .set_body_json(json!({"ok": true, "result": {"message_id": id}}))
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
                 }
@@ -4603,6 +4621,7 @@ impl FakeBot {
             slow,
             mute,
             gone,
+            slow_cards,
         }
     }
 
@@ -5135,18 +5154,12 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     host.channel(&bot).poll_once().await.unwrap();
     let waiting = bot.sent().await.last().unwrap().clone();
     assert!(
-        waiting.contains("Waiting for your approval of tasks_read"),
+        waiting.contains("demande à utiliser vos tâches"),
         "{waiting}"
     );
     bot.queue(vec![owners(216, "oui")]);
     host.channel(&bot).poll_once().await.unwrap();
-    assert!(
-        bot.sent()
-            .await
-            .last()
-            .unwrap()
-            .starts_with("Not delivered")
-    );
+    assert!(bot.sent().await.last().unwrap().starts_with("Pas reçu"));
     assert_eq!(host.asked("oui").await, 0);
     let found = host
         .personas
@@ -5326,8 +5339,8 @@ async fn each_forum_topic_talks_to_its_persona_in_a_thread_of_its_own() {
 // Given a forum with the Coordinator in General and Budget in topic 3, and a scripted model
 // When the owner's request to the Coordinator stops on a permission card and the owner writes
 //   "oui" in the same topic
-// Then the card is never answered from Telegram and the owner is told, in that topic, that the
-//   conversation waits for a card in the web app and what to do there
+// Then nothing written answers the card and the owner is told, in that topic, that the
+//   conversation waits for his answer, by the buttons or on the page
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
     let bot = FakeBot::start().await;
@@ -5339,9 +5352,7 @@ async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
     let waiting = bot.deliveries().await.pop().unwrap();
     assert_eq!((waiting.0, waiting.1), (FORUM, None));
     assert!(
-        waiting
-            .2
-            .contains("Waiting for your approval of tasks_read"),
+        waiting.2.contains("demande à utiliser vos tâches"),
         "{}",
         waiting.2
     );
@@ -5349,12 +5360,7 @@ async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
     let told = bot.deliveries().await.pop().unwrap();
     assert_eq!((told.0, told.1), (FORUM, None));
-    for needed in [
-        "Not delivered",
-        "permission card",
-        "web app",
-        "approve or refuse",
-    ] {
+    for needed in ["Pas reçu", "boutons", "page de Bosco"] {
         assert!(told.2.contains(needed), "{needed}: {}", told.2);
     }
     assert_eq!(host.asked("oui").await, 0, "no text answers a card");

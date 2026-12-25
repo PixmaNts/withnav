@@ -120,6 +120,7 @@ pub(crate) async fn test_channel(
         keep_free: crate::web::KEEP_FREE,
         before_submit: None,
         albums: Default::default(),
+        cards: Default::default(),
         ours: Default::default(),
     });
     Box::new(move || {
@@ -134,7 +135,7 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
     let server = wiremock::MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let engine = engine.clone();
-    let inner = Inner {
+    let inner = std::sync::Arc::new(Inner {
         config: super::TelegramConfig {
             enabled: true,
             owner_user_id: 7,
@@ -162,8 +163,9 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
         keep_free: crate::web::KEEP_FREE,
         before_submit: None,
         albums: Default::default(),
+        cards: Default::default(),
         ours: Default::default(),
-    };
+    });
     let callback = json!({"id": "q", "from": {"id": 7}, "message": {"chat": {"id": 7}, "message_id": 1}, "data": format!("{SILENCE}{extension}")});
     inner.handle_callback(&callback).await.unwrap();
 }

@@ -410,7 +410,7 @@ async fn an_album_while_a_card_waits_is_refused_once_and_not_fetched() {
     assert_eq!(
         bot.texts().await[1..],
         [
-            "Pas reçu : la conversation attend votre réponse à une carte. Répondez sur la page de \
+            "Pas reçu : la conversation attend votre réponse à une carte. Répondez par ses boutons ou sur la page de \
              Bosco, puis renvoyez."
         ]
     );

@@ -37,6 +37,12 @@ You are warned when a workflow fails or stops, when an automatic task finishes, 
 
 To talk to the other personas, create a Telegram group with topics, add the bot to it as an administrator, then link each topic to a persona with **« Ajouter un sujet »** (add a topic).
 
+## Allow from Telegram
+
+When a persona needs your consent, the bot says who wants what, with the whole call, and buttons **« Autoriser une fois »** (allow once) and **« Refuser »** (refuse). **« Toujours »** (always) appears only when the page’s card offers it and its reach (which calls, which personas, which folder) fits one sentence, written before you press. Only you can press; what you write answers nothing.
+
+A call that is too long, or holds hidden or misleading characters, can only be refused from here: allow it on the page. After a restart, or once the request was settled on the page, a press says so and nothing runs. A persona’s questions are settled on the page.
+
 ## Send images
 
 Send a photo, with or without a caption, in private or in a topic: the persona sees it, like an image attached in the page. The caption is your message. A sentence sent right after an album is part of the same message.
@@ -53,7 +59,7 @@ Bosco does not read voice messages, videos, other files, stickers, locations or 
 
 - Approve a workflow or a source.
 - Keep an answer: « garde ça » (keep this) written here prepares the box in the page.
-- Give a permission to a persona.
+- Give a right to a persona, and allow what Telegram cannot show whole.
 - Send a file that is not an image.
 - Read an answer that takes more than five minutes.
 

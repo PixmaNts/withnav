@@ -1,6 +1,5 @@
 //! `nav acp` through the real binary: one JSON-RPC message per line on stdin and stdout, against a
 //! server of its own in a temporary home and a scripted model.
-#![cfg(unix)]
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -847,11 +846,7 @@ async fn a_server_that_dies_mid_turn_ends_the_prompt_with_an_error() {
         .request("session/prompt", prompt(&session, "go"))
         .await;
     let _held = provider.requests.recv().await.unwrap();
-    let owner = home._guard.pid().unwrap();
-    std::process::Command::new("kill")
-        .args(["-9", &owner.to_string()])
-        .status()
-        .unwrap();
+    home._guard.kill();
     let answer = client.response(id).await.pop().unwrap();
     assert_eq!(answer["error"]["code"], -32603, "{answer}");
     client.leave().await;
@@ -1142,11 +1137,7 @@ async fn a_restarted_server_is_found_again_and_no_prompt_is_sent_twice() {
         .request("session/prompt", prompt(&session, "first"))
         .await;
     let _held = provider.requests.recv().await.unwrap();
-    let owner = home._guard.pid().unwrap();
-    std::process::Command::new("kill")
-        .args(["-9", &owner.to_string()])
-        .status()
-        .unwrap();
+    home._guard.kill();
     let lost = client.response(id).await.pop().unwrap();
     assert!(
         lost["error"]["message"]

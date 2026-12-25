@@ -10693,7 +10693,7 @@ async fn a_refused_command_says_why_and_the_agent_succeeds_another_way() {
 // When the agent keeps trying what is refused
 // Then the fourth refusal ends the turn: the task is blocked with what and why
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_ends_blocked_after_three_refusals() {
+async fn a_task_ends_blocked_at_the_fourth_refusal() {
     let commands = [
         "echo ok > first.txt",
         "rm -rf a",
@@ -11199,6 +11199,44 @@ async fn no_call_runs_after_the_fourth_refusal() {
     let requests = support::model_requests(&host.provider).await;
     assert_eq!(requests.len(), 5, "one last answer, nothing after it");
     assert!(support::offered(&requests[4]).is_empty(), "{requests:?}");
+    host.personas.close().await;
+}
+
+// Given one answer that makes four denied calls, then one nothing forbids
+// When the model's last request then fails
+// Then the fifth call never ran, and the task is blocked with what was refused, not failed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_ended_within_one_answer_stays_blocked_when_its_last_request_fails() {
+    let model = shell_model(&[], "").await;
+    Mock::given(wiremock::matchers::path_regex("chat/completions$"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let answered = body["messages"]
+                .as_array()
+                .is_some_and(|messages| messages.iter().any(|m| m["role"] == "tool"));
+            if answered {
+                return ResponseTemplate::new(400);
+            }
+            let run = |command: &str| json!({"command": command});
+            support::call_tools(&[
+                ("c1", "bash", run("touch a")),
+                ("c2", "bash", run("touch b")),
+                ("c3", "bash", run("touch c")),
+                ("c4", "bash", run("touch d")),
+                ("c5", "bash", run("echo x > late.txt")),
+            ])
+        })
+        .with_priority(1)
+        .mount(&model)
+        .await;
+    let host = shell_host(model, true, true).await;
+    host.deny_shell("touch *");
+    let (task, _) = run_shell_task(&host).await;
+    let root = host.personas.workspace(Persona::Budget);
+    assert!(!root.join("late.txt").exists(), "a sibling ran: {task}");
+    assert_eq!(task["state"], "blocked", "{task}");
+    let reason = task["block_reason"].as_str().unwrap();
+    assert!(reason.contains("touch d"), "{task}");
     host.personas.close().await;
 }
 

@@ -470,7 +470,12 @@ impl Confinement {
                 mut evidence,
             } => {
                 evidence.extend(lines);
-                DelegationEnd::Failed { reason, evidence }
+                // The refusals ended this turn; losing its last answer changes nothing to that.
+                if refused.len() > MAX_REFUSALS {
+                    blocked(&reason, evidence)
+                } else {
+                    DelegationEnd::Failed { reason, evidence }
+                }
             }
             DelegationEnd::Cancelled {
                 reason,

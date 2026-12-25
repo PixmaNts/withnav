@@ -20,6 +20,7 @@ use crate::agent::flow_hook::{
     captain_messages_with_cut, current_request_with_cut, delegation_with_cut, recent_with_cut,
     tool_trail_with_cut,
 };
+use crate::agent::host::{Finding, Refusal, RefusedBy};
 use crate::agent::permissions::{PermissionRequest, Scope};
 use crate::permission::{
     decide::{
@@ -554,7 +555,14 @@ pub(super) async fn authorize_bound(
             }
             Authorized::Run(approval(approved_by.as_str(), &decision))
         }
-        Verdict::Deny { message, .. } => {
+        Verdict::Deny { message, rule } => {
+            let by = match &rule {
+                Some(rule) => RefusedBy::Rule(format!("{} {}", rule.action, rule.resource)),
+                None => RefusedBy::Judgement(findings(&decision)),
+            };
+            let message = actor
+                .host_refusal(&call.name, &Refusal { asks: false, by })
+                .unwrap_or(message);
             settle_row(actor, call, &decision, previous, Outcome::Denied, None);
             let by = if decision.trace.effect == Some(Effect::Deny) {
                 "rule"
@@ -577,6 +585,15 @@ pub(super) async fn authorize_bound(
             if let Some(message) =
                 actor.gate_refusal(super::host::GatePoint::Admission, call, target)
             {
+                return Authorized::Refused(message);
+            }
+            // A host with nobody to ask refuses to the model instead of raising a question.
+            let refusal = Refusal {
+                asks: true,
+                by: asked_by(&decision),
+            };
+            if let Some(message) = actor.host_refusal(&call.name, &refusal) {
+                settle_row(actor, call, &decision, None, Outcome::Denied, None);
                 return Authorized::Refused(message);
             }
             let scope = match target {
@@ -956,6 +973,33 @@ pub(super) async fn save_always(
             tracing::warn!(%error, "the Always rules were not saved");
             decisions::public_reason(&error).to_owned()
         })
+}
+
+/// What the built-in flow found against the call; nothing for another flow.
+fn findings(decision: &Decision) -> Vec<Finding> {
+    decision
+        .trace
+        .flow_runs
+        .iter()
+        .filter(|run| run.flow == "permission-default")
+        .flat_map(|run| crate::flows::builtin::permission_findings(&run.scores))
+        .collect()
+}
+
+/// What would put this call to a human.
+fn asked_by(decision: &Decision) -> RefusedBy {
+    let trace = &decision.trace;
+    let floor = trace.floor.as_deref();
+    if floor.is_some_and(|floor| floor.starts_with("credential")) {
+        return RefusedBy::Credential;
+    }
+    match trace.flow_verdict {
+        Some("ask_captain") => RefusedBy::Judgement(findings(decision)),
+        Some(_) => RefusedBy::NoJudge,
+        None if floor.is_some() => RefusedBy::Floor,
+        None if trace.doom_loop => RefusedBy::Loop,
+        None => RefusedBy::NoJudge,
+    }
 }
 
 /// What the flows answered for this decision, for the decision table and the

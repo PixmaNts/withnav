@@ -590,14 +590,16 @@ test('R3.2 end-to-end populated picker locks at nonzero opening generation and u
   await b.newConversation();
   const picker=dom.window.document.querySelector('.model-btn');
   assert(b.currentGeneration()>=1); assert.equal(picker.disabled,false);
-  let finish;
-  t.mock.method(globalThis,'fetch',url => url.endsWith('/v1/sessions') ? Promise.resolve(new Response(JSON.stringify({session_id:'B'}))) : new Promise(resolve => finish=resolve));
+  // Every read waits here: keeping the last one only left an earlier one unanswered for ever on a
+  // slow machine, and GitHub's Windows run hung for 90 minutes (2026-12-25).
+  const waiting=[];
+  const answer=()=>{for(const resolve of waiting.splice(0))resolve(new Response(JSON.stringify({current_seq:1,model:'a',agent:'build',actor_state:'idle'})));};
+  let held=true;
+  t.mock.method(globalThis,'fetch',url => url.endsWith('/v1/sessions') ? Promise.resolve(new Response(JSON.stringify({session_id:'B'}))) : new Promise(resolve => {waiting.push(resolve);if(!held)answer();}));
   const opening=b.openConversation('B');
   await tick(); assert.equal(picker.disabled,true);
-  finish(new Response(JSON.stringify({current_seq:1,model:'a',agent:'build',actor_state:'idle'})));
+  held=false; answer();
   await opening; assert.equal(picker.disabled,false);
-  // Settle the independent model-summary read started after opening.
-  finish(new Response(JSON.stringify({current_seq:1,model:'a',agent:'build',actor_state:'idle'})));
   await tick();
 });
 for (const resume of [false,true]) test(`R2.1 end-to-end ordinary ${resume ? 'resume' : 'create'} clears composer at destination generation`, async t => {

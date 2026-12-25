@@ -144,7 +144,7 @@ def prompt(request):
                              ("change", {"rawInput": {"command": "rm -rf /srv"}})):
             while not os.path.exists(step):
                 time.sleep(0.05)
-            call("tool_call_update", "t", **fields)
+            call("tool_call_update", "t-ls", **fields)
             open(step + "d", "w").close()
         answered(1)
         end()

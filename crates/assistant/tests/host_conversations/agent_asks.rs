@@ -5,7 +5,7 @@ use super::*;
 const ASKS: &str = "/api/v1/agent-asks";
 
 fn command(text: &str) -> Value {
-    json!({"toolCallId": "t", "title": format!("Run {text}"), "kind": "execute",
+    json!({"toolCallId": format!("t-{text}"), "title": format!("Run {text}"), "kind": "execute",
            "rawInput": {"command": text}})
 }
 
@@ -436,11 +436,34 @@ async fn a_call_that_changes_under_its_question_is_refused() {
     host.personas.close().await;
 }
 
+// Given a question waiting on `ls`
+// When the agent asks again under the same call id, for another command
+// Then the first question is refused, and only the second can be allowed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_question_on_the_same_call_refuses_the_first() {
+    let mut second = question("rm -rf /srv");
+    second["toolCall"]["toolCallId"] = question("ls")["toolCall"]["toolCallId"].clone();
+    let (host, _folder, id) = asking("ask", json!([question("ls"), second])).await;
+    for _ in 0..200 {
+        let asks = waiting(&host, 1).await;
+        if shown(&asks[0], "Commande").contains("rm -rf") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let ask = waiting(&host, 1).await.remove(0);
+    assert!(shown(&ask, "Commande").contains("rm -rf"), "{ask}");
+    assert_eq!(answer(&host, &ask, true).await.0, StatusCode::OK);
+    let task = ended(&host, &id).await;
+    assert_eq!(said(&task), "q1=r q2=a", "{task}");
+    host.personas.close().await;
+}
+
 // Given a question whose `allow_once` option has a name of its own, on a call with a secret
 // When it is shown
-// Then the name and the masking are told, and the record counts what it no longer lists
+// Then the name and the masking are told, and the secret is not
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_option_name_the_masking_and_a_long_record_are_told() {
+async fn the_option_name_and_the_masking_are_told() {
     let options = json!([{"optionId": "a", "name": "allow all edits\u{202e}", "kind": "allow_once"},
         option("r", "reject_once")]);
     let secret =

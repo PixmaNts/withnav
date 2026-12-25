@@ -5,7 +5,9 @@ use super::*;
 const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/acp_agent.py");
 
 fn command(text: &str) -> Value {
-    json!({"toolCall": {"toolCallId": "t", "title": "Run", "kind": "execute",
+    // A call of its own per question, short enough to be a call id.
+    let id: String = text.chars().take(20).collect();
+    json!({"toolCall": {"toolCallId": format!("t-{id}"), "title": "Run", "kind": "execute",
            "rawInput": {"command": text}}})
 }
 

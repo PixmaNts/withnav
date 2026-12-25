@@ -5,6 +5,7 @@
 //! Everything the agent says is untrusted data, bounded here; the values of the declared
 //! environment are redacted from it. No file or terminal capability is offered.
 
+mod calls;
 mod link;
 mod mode;
 mod session;
@@ -19,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use link::Link;
 use mode::is_bypass;
 use session::{Failure, Session};
-use withnav_harness::mcp::redact;
+use withnav_harness::mcp::{redact, redact_cut};
 
 /// Longest the agent may take to start, open a session and take its mode.
 pub const STARTUP: Duration = Duration::from_secs(30);
@@ -34,6 +35,9 @@ pub struct Agent {
     /// Added to the reduced environment an MCP server gets.
     pub env: BTreeMap<String, String>,
     pub startup: Duration,
+    /// Further strings to redact from what the agent says, such as the secret inside a
+    /// declared `Bearer …` value.
+    pub redact: Vec<String>,
 }
 
 /// The mode wanted for the session.
@@ -60,6 +64,9 @@ pub struct PermissionRequest {
     /// The tool call as the agent shows it.
     pub call: Value,
     pub options: Vec<PermissionOption>,
+    /// The call is not shown whole (something was too big to keep, or only its id is known):
+    /// approval of it must not be offered.
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,14 +163,19 @@ where
         }
     };
     let secrets = session.link.secrets.clone();
+    let mode_note = session.mode_note();
     let mut outcome = Outcome {
-        answer: redact(&session.answer, &session.link.secrets),
+        answer: if session.truncated {
+            redact_cut(&session.answer, &secrets)
+        } else {
+            redact(&session.answer, &secrets)
+        },
         tools: session.tools,
         truncated: session.truncated,
         agent_name: session.agent_name,
         agent_version: session.agent_version,
         mode: session.modes.current(),
-        mode_note: session.mode_note,
+        mode_note,
         end,
     };
     let stderr = session.link.stop().await;

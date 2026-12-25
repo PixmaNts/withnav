@@ -8,7 +8,7 @@ use std::time::Duration;
 use assistant::acp::{
     Agent, End, Mode, Outcome, PermissionRequest, STARTUP, ToolUse, Work, probe, run,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 fn agent(dir: &Path, scenario: &str) -> Agent {
@@ -18,6 +18,7 @@ fn agent(dir: &Path, scenario: &str) -> Agent {
         cwd: dir.to_path_buf(),
         env: BTreeMap::from([("TOKEN".into(), "sentinel-token".into())]),
         startup: STARTUP,
+        redact: Vec::new(),
     }
 }
 
@@ -358,4 +359,225 @@ async fn a_probe_tells_what_the_agent_announces_and_sends_no_prompt() {
         .await
         .unwrap_err();
     assert!(!error.is_empty());
+}
+
+/// Every permission request of a scenario, each refused.
+async fn asked(scenario: &str) -> Vec<PermissionRequest> {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let outcome = run(
+        &agent(dir.path(), scenario),
+        work(Mode::Own),
+        move |request| {
+            seen.lock().unwrap().push(request);
+            async { None }
+        },
+    )
+    .await;
+    assert_eq!(outcome.end, End::Finished);
+    asked.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_partial_permission_request_is_shown_with_the_whole_call() {
+    let asked = asked("partial-call").await;
+    assert_eq!(
+        asked[0].call,
+        json!({
+            "toolCallId": "c1",
+            "status": "pending",
+            "title": "run [redacted]",
+            "kind": "execute",
+            "rawInput": {"command": "echo [redacted]"},
+            "locations": [{"path": "/a"}],
+            "content": [{"type": "content", "content": "[redacted]"}],
+        })
+    );
+    assert!(!asked[0].incomplete);
+    // Completed: forgotten, so only the id is left.
+    assert_eq!(asked[1].call, json!({"toolCallId": "c1"}));
+    assert!(asked[1].incomplete);
+    // Too big to keep: the field is left out and the handler told.
+    assert_eq!(asked[2].call, json!({"toolCallId": "c3", "title": "big"}));
+    assert!(asked[2].incomplete);
+}
+
+#[tokio::test]
+async fn the_mode_reported_is_the_one_the_agent_settled_on() {
+    for scenario in ["settles-mode", "settles-update", "settles-reply"] {
+        let (outcome, _) = simple(scenario, Mode::Bypass).await;
+        assert_eq!(outcome.mode.as_deref(), Some("plan"), "{scenario}");
+        let note = outcome.mode_note.expect(scenario);
+        assert!(note.contains("bypass") && note.contains("plan"), "{note}");
+    }
+}
+
+#[tokio::test]
+async fn the_reply_to_a_cancel_says_how_the_turn_really_ended() {
+    for (scenario, end) in [
+        ("stop-cancelled", End::Cancelled { confirmed: true }),
+        ("stop-error", End::Cancelled { confirmed: false }),
+        ("stop-end_turn", End::Finished),
+        ("stop-refusal", End::Refused),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut short = work(Mode::Own);
+        let cancel = short.cancel.clone();
+        short.deadline = Duration::from_secs(30);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            cancel.cancel();
+        });
+        let outcome = run(&agent(dir.path(), scenario), short, refuse).await;
+        assert_eq!(outcome.end, end, "{scenario}");
+    }
+}
+
+#[tokio::test]
+async fn a_secret_cut_short_is_still_redacted() {
+    let (outcome, _) = simple("secret-cut", Mode::Own).await;
+    assert!(outcome.truncated);
+    assert!(
+        !outcome.answer.contains("sentin"),
+        "answer kept the beginning"
+    );
+    assert!(!outcome.answer.ends_with('z'), "nothing follows a cut");
+
+    let (outcome, _) = simple("secret-error", Mode::Own).await;
+    let End::Unknown { why } = outcome.end else {
+        panic!("{:?}", outcome.end);
+    };
+    assert!(!why.contains("sentin"), "{why}");
+}
+
+#[tokio::test]
+async fn a_withdrawn_permission_is_not_granted_and_the_work_time_runs_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = run(&agent(dir.path(), "withdraw"), work(Mode::Own), |_| {
+        std::future::pending::<Option<String>>()
+    })
+    .await;
+    assert_eq!(outcome.end, End::Finished);
+    assert_eq!(outcome.answer, "cancelled");
+
+    let mut short = work(Mode::Own);
+    short.deadline = Duration::from_millis(300);
+    let hanging = agent(dir.path(), "withdraw-hang");
+    let run = run(&hanging, short, |_| {
+        std::future::pending::<Option<String>>()
+    });
+    let outcome = tokio::time::timeout(Duration::from_secs(20), run).await;
+    assert_eq!(outcome.unwrap().end, End::TimedOut { confirmed: false });
+}
+
+#[tokio::test]
+async fn nothing_is_approved_once_cancelled() {
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work(Mode::Own);
+        let cancel = work.cancel.clone();
+        let outcome = run(&agent(dir.path(), "cancel-answered"), work, move |_| {
+            cancel.cancel();
+            std::future::ready(Some("a".to_string()))
+        })
+        .await;
+        assert_eq!(outcome.answer, "cancelled,session/cancel");
+    }
+}
+
+#[tokio::test]
+async fn a_flood_cannot_hide_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut short = work(Mode::Own);
+    short.deadline = Duration::from_millis(300);
+    let agent = agent(dir.path(), "flood-forever");
+    let outcome = tokio::time::timeout(Duration::from_secs(20), run(&agent, short, refuse)).await;
+    assert_eq!(outcome.unwrap().end, End::TimedOut { confirmed: false });
+}
+
+#[tokio::test]
+async fn a_handler_that_panics_before_its_future_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = run(
+        &agent(dir.path(), "permission"),
+        work(Mode::Own),
+        |request| {
+            assert!(request.options.is_empty(), "handler gone");
+            std::future::ready(None)
+        },
+    )
+    .await;
+    assert_eq!(outcome.answer, "r");
+}
+
+#[tokio::test]
+async fn separate_messages_are_separated() {
+    let (outcome, _) = simple("messages", Mode::Own).await;
+    assert_eq!(outcome.answer, "one more\n\ntwo!");
+}
+
+#[tokio::test]
+async fn the_callers_extra_secrets_are_redacted_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bearer = agent(dir.path(), "secret-inner");
+    bearer.env = BTreeMap::from([("TOKEN".into(), "Bearer inner-secret".into())]);
+    bearer.redact = vec!["inner-secret".into()];
+    let outcome = run(&bearer, work(Mode::Own), refuse).await;
+    assert_eq!(outcome.answer, "[redacted]");
+}
+
+#[tokio::test]
+async fn two_permissions_are_answered_as_the_handler_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let count = Arc::new(Mutex::new(0));
+    let outcome = run(&agent(dir.path(), "two-asks"), work(Mode::Own), move |_| {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        let first = *count == 1;
+        async move {
+            if first {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Some(if first { "a" } else { "r" }.to_string())
+        }
+    })
+    .await;
+    assert_eq!(outcome.answer, "second=r first=a ");
+}
+
+#[tokio::test]
+async fn the_agents_own_limits_and_unknown_reasons() {
+    for scenario in ["max_tokens", "max_turn_requests"] {
+        let (outcome, _) = simple(scenario, Mode::Own).await;
+        assert_eq!(outcome.end, End::Finished);
+        assert!(outcome.truncated);
+    }
+    let (outcome, _) = simple("whatever", Mode::Own).await;
+    assert!(matches!(outcome.end, End::Unknown { .. }));
+}
+
+#[tokio::test]
+async fn a_large_prompt_crosses_a_flood() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut large = work(Mode::Own);
+    large.prompt = "p".repeat(2 * 1024 * 1024);
+    let agent = agent(dir.path(), "flood");
+    let outcome = tokio::time::timeout(Duration::from_secs(60), run(&agent, large, refuse)).await;
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.end, End::Finished);
+    assert_eq!(outcome.answer, "Hello world");
+}
+
+#[tokio::test]
+async fn dropping_the_run_kills_the_agent_and_its_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent(dir.path(), "cancel-ignored");
+    let pid = dir.path().join("grandchild.pid");
+    let running = tokio::spawn(async move { run(&agent, work(Mode::Own), refuse).await });
+    while std::fs::read_to_string(&pid).map_or(true, |p| p.is_empty()) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    running.abort();
+    assert!(gone(&pid).await);
 }

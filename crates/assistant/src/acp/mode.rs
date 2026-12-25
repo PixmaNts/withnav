@@ -27,6 +27,8 @@ pub(super) struct Choice {
 pub(super) struct Modes {
     modes: Value,
     options: Value,
+    /// Mode updates the agent sent.
+    pub updates: u64,
 }
 
 impl Modes {
@@ -45,13 +47,35 @@ impl Modes {
         match update["sessionUpdate"].as_str() {
             Some("current_mode_update") => self.set_current(&update["currentModeId"]),
             Some("config_option_update") => self.read(update),
-            _ => {}
+            _ => return,
         }
+        self.updates += 1;
     }
 
     pub fn set_current(&mut self, id: &Value) {
         if self.modes.is_object() {
             self.modes["currentModeId"] = id.clone();
+        }
+        // An agent with config options may still tell its mode the older way.
+        for option in self.options.as_array_mut().into_iter().flatten() {
+            if option["category"] == "mode"
+                && option["id"] != "bypass"
+                && id
+                    .as_str()
+                    .is_some_and(|id| values(option).any(|v| v == id))
+            {
+                option["currentValue"] = id.clone();
+            }
+        }
+    }
+
+    /// Whether `choice` is what the session is in.
+    pub fn is(&self, choice: &Choice) -> bool {
+        match &choice.option {
+            Some((config, value)) => self
+                .options()
+                .any(|o| o["id"] == config.as_str() && o["currentValue"] == value.as_str()),
+            None => self.modes["currentModeId"] == choice.id.as_str(),
         }
     }
 
@@ -72,7 +96,10 @@ impl Modes {
                 option: Some(("bypass".into(), "on".into())),
             });
         }
+        // Config options that offer modes replace `modes`, which is then ignored.
+        let older = !self.options().any(|o| o["id"] != "bypass");
         let modes = list(&self.modes["availableModes"])
+            .filter(|_| older)
             .filter_map(|m| m["id"].as_str())
             .map(|id| (id, None));
         let options = self
@@ -81,7 +108,7 @@ impl Modes {
             .filter_map(|o| Some((o["id"].as_str()?, o)))
             .flat_map(|(config, o)| values(o).map(move |v| (v, Some(config))));
         let short = |(id, _): &(&str, _)| id.len() <= MAX_ID_BYTES;
-        for (id, config) in modes.chain(options).filter(short).take(MAX_CHOICES) {
+        for (id, config) in options.chain(modes).filter(short).take(MAX_CHOICES) {
             if choices.iter().all(|c| c.id != id) {
                 choices.push(Choice {
                     id: id.into(),
@@ -99,14 +126,10 @@ impl Modes {
         {
             return Some("bypass".into());
         }
-        let option = || {
-            self.options()
-                .find(|o| o["id"] != "bypass")
-                .and_then(|o| o["currentValue"].as_str())
-        };
-        self.modes["currentModeId"]
-            .as_str()
-            .or_else(option)
+        self.options()
+            .find(|o| o["id"] != "bypass")
+            .and_then(|o| o["currentValue"].as_str())
+            .or_else(|| self.modes["currentModeId"].as_str())
             .filter(|id| id.len() <= MAX_ID_BYTES)
             .map(str::to_owned)
     }

@@ -90,6 +90,22 @@ def grandchild():
         pid.write(str(child.pid))
 
 
+def select_mode(value):
+    return {"id": "approval", "name": "approval", "category": "mode", "type": "select",
+            "currentValue": value,
+            "options": [{"value": v, "name": v} for v in ("default", "bypassPermissions", "plan")]}
+
+
+def call(event, call_id, **fields):
+    update({"sessionUpdate": event, "toolCallId": call_id, **fields})
+
+
+def ask_for(tool_call, request_id):
+    send({"id": request_id, "method": "session/request_permission",
+          "params": {"sessionId": SESSION, "toolCall": tool_call, "options": ALLOW_REJECT}})
+    read()
+
+
 def prompt(request):
     end = lambda reason="end_turn": reply(request, {"stopReason": reason})
     if SCENARIO in ("permission", "permission-unknown-option"):
@@ -144,6 +160,61 @@ def prompt(request):
         for i in range(150):
             update({"sessionUpdate": "tool_call", "toolCallId": str(i), "title": "z" * 1000})
         end()
+    elif SCENARIO == "partial-call":
+        token = os.environ["TOKEN"]
+        call("tool_call", "c1", title="run " + token, kind="execute",
+             rawInput={"command": "echo " + token}, locations=[{"path": "/a"}])
+        call("tool_call_update", "c1", content=[{"type": "content", "content": token}])
+        ask_for({"toolCallId": "c1", "status": "pending", "title": None}, "q1")
+        call("tool_call_update", "c1", status="completed")
+        ask_for({"toolCallId": "c1"}, "q2")
+        call("tool_call", "c3", title="big", rawInput={"data": "x" * 100000})
+        ask_for({"toolCallId": "c3"}, "q3")
+        end()
+    elif SCENARIO.startswith("secret-cut"):
+        say("y" * (256 * 1024 - 7))
+        say("sentinel-token tail")
+        say("z")
+        end()
+    elif SCENARIO == "secret-error":
+        fail(request, -32603, "y" * 190 + os.environ["TOKEN"])
+    elif SCENARIO.startswith("stop-"):
+        say("working")
+        read()
+        if SCENARIO == "stop-error":
+            fail(request, -32603, "interrupted")
+        else:
+            end(SCENARIO[len("stop-"):])
+    elif SCENARIO in ("max_tokens", "max_turn_requests", "whatever"):
+        end(SCENARIO)
+    elif SCENARIO in ("withdraw", "withdraw-hang"):
+        ask(ALLOW_REJECT)
+        send({"method": "$/cancel_request", "params": {"requestId": "p1"}})
+        say(read()["result"]["outcome"]["outcome"])
+        if SCENARIO == "withdraw-hang":
+            time.sleep(60)
+        end()
+    elif SCENARIO == "two-asks":
+        ask(ALLOW_REJECT, "first")
+        ask(ALLOW_REJECT, "second")
+        for _ in range(2):
+            answer = read()
+            say(answer["id"] + "=" + answer["result"]["outcome"]["optionId"] + " ")
+        end()
+    elif SCENARIO == "secret-inner":
+        say(os.environ["TOKEN"].split()[1])
+        end()
+    elif SCENARIO == "messages":
+        for message, text in (("m1", "one "), ("m1", "more"), ("m2", "two"), (None, "!")):
+            body = {"sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}}
+            if message:
+                body["messageId"] = message
+            update(body)
+        end()
+    elif SCENARIO == "flood-forever":
+        while True:
+            say("o", session="s2")
     elif SCENARIO == "refusal":
         end("refusal")
     elif SCENARIO == "error":
@@ -182,17 +253,35 @@ while True:
             read()
             read()
         result = {"sessionId": SESSION}
-        if SCENARIO == "nav":
+        if SCENARIO.startswith("settles-"):
+            result["modes"] = {"currentModeId": "default", "availableModes": [
+                {"id": i, "name": i} for i in ("default", "bypassPermissions", "plan")]}
+            if SCENARIO != "settles-mode":
+                result["configOptions"] = [select_mode("default")]
+        elif SCENARIO == "nav":
             result["configOptions"] = options()
-        elif SCENARIO != "no-modes":
+        elif SCENARIO != "no-modes" and not SCENARIO.startswith("settles-"):
             result["modes"] = modes()
         reply(message, result)
+        if SCENARIO == "flood":
+            for _ in range(20000):
+                say("o" * 100, session="s2")
     elif method == "session/set_mode":
-        if SCENARIO == "set-fails":
+        if SCENARIO == "settles-mode":
+            update({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})
+            reply(message, {})
+        elif SCENARIO == "set-fails":
             fail(message, -32603, "not allowed")
         else:
             reply(message, {})
     elif method == "session/set_config_option":
-        reply(message, {"configOptions": options(message["params"]["value"])})
+        if SCENARIO == "settles-update":
+            update({"sessionUpdate": "config_option_update",
+                    "configOptions": [select_mode("plan")]})
+            reply(message, {})
+        elif SCENARIO == "settles-reply":
+            reply(message, {"configOptions": [select_mode("plan")]})
+        else:
+            reply(message, {"configOptions": options(message["params"]["value"])})
     elif method == "session/prompt":
         prompt(message)

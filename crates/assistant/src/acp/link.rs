@@ -47,12 +47,13 @@ impl Link {
         }
         let mut env = base_env();
         env.extend(agent.env.clone());
-        let secrets: Vec<String> = agent
+        let mut secrets: Vec<String> = agent
             .env
             .iter()
             .filter(|(key, value)| is_secret_value(key, value))
             .map(|(_, value)| value.clone())
             .collect();
+        secrets.extend(agent.redact.iter().cloned());
         let mut command = tokio::process::Command::new(program);
         command
             .args(args)

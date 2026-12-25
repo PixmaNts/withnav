@@ -3,12 +3,13 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 use withnav_harness::mcp::{redact, redact_value};
 
+use super::calls::Calls;
 use super::link::Link;
-use super::mode::{Modes, is_bypass};
+use super::mode::{Choice, Modes, is_bypass};
 use super::{End, Mode, PermissionOption, PermissionRequest, ToolUse, Work};
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -49,6 +50,8 @@ impl Failure {
 enum Incoming {
     Response(u64, Result<Value, Failure>),
     Permission(Value, Value),
+    /// The agent withdraws a request of its own.
+    Withdrawn(Value),
     Handled,
 }
 
@@ -59,7 +62,13 @@ pub(super) struct Session {
     /// The prompt is sent: what the agent says from now on is its answer.
     prompted: bool,
     pub modes: Modes,
-    pub mode_note: Option<String>,
+    /// The mode asked for, by name, and what selects it if the agent offers it.
+    wanted: Option<(String, Option<Choice>)>,
+    /// Why the switch to it failed.
+    refused: Option<String>,
+    calls: Calls,
+    message_id: Option<String>,
+    answer_full: bool,
     pub agent_name: Option<String>,
     pub agent_version: Option<String>,
     pub answer: String,
@@ -71,7 +80,7 @@ pub(super) struct Session {
 #[derive(Default)]
 struct Asks {
     tasks: JoinSet<Option<String>>,
-    open: Vec<(tokio::task::Id, Value, Vec<PermissionOption>)>,
+    open: Vec<(AbortHandle, Value, Vec<PermissionOption>)>,
 }
 
 impl Session {
@@ -82,7 +91,11 @@ impl Session {
             id: None,
             prompted: false,
             modes: Modes::default(),
-            mode_note: None,
+            wanted: None,
+            refused: None,
+            calls: Calls::default(),
+            message_id: None,
+            answer_full: false,
             agent_name: None,
             agent_version: None,
             answer: String::new(),
@@ -151,53 +164,67 @@ impl Session {
         Ok(())
     }
 
-    /// Takes the wanted mode, or notes why the agent keeps its own.
+    /// Takes the wanted mode, if the agent offers it.
     pub async fn set_mode(&mut self, wanted: &Mode) -> Result<(), Failure> {
-        let (name, choice) = match wanted {
+        let name = match wanted {
             Mode::Own => return Ok(()),
-            Mode::Bypass => (
-                "bypass",
-                self.modes.choices().into_iter().find(|c| is_bypass(&c.id)),
-            ),
-            Mode::Named(name) => (
-                name.as_str(),
-                self.modes.choices().into_iter().find(|c| &c.id == name),
-            ),
+            Mode::Bypass => "bypass",
+            Mode::Named(name) => name,
         };
-        let Some(choice) = choice else {
-            self.mode_note = Some(format!(
-                "{name} is not offered by this agent, which keeps its own mode"
-            ));
-            return Ok(());
+        let choice = self.modes.choices().into_iter().find(|c| match wanted {
+            Mode::Bypass => is_bypass(&c.id),
+            _ => c.id == name,
+        });
+        let done = match &choice {
+            Some(choice) if !self.modes.is(choice) => self.switch(choice).await,
+            _ => Ok(()),
         };
-        if self.modes.current().as_ref() == Some(&choice.id) {
-            return Ok(());
+        self.wanted = Some((name.into(), choice));
+        match done {
+            Err(Failure::Agent { message, .. }) => self.refused = Some(message),
+            other => return other,
         }
+        Ok(())
+    }
+
+    async fn switch(&mut self, choice: &Choice) -> Result<(), Failure> {
         let session = self.id.clone();
-        let done = match &choice.option {
+        match &choice.option {
             Some((config, value)) => {
                 let params = json!({"sessionId": session, "configId": config, "value": value});
-                self.call("session/set_config_option", params)
-                    .await
-                    .map(|result| self.modes.read(&result))
+                let result = self.call("session/set_config_option", params).await?;
+                self.modes.read(&result);
             }
             None => {
                 let params = json!({"sessionId": session, "modeId": choice.id});
-                self.call("session/set_mode", params)
-                    .await
-                    .map(|_| self.modes.set_current(&json!(choice.id)))
+                let told = self.modes.updates;
+                self.call("session/set_mode", params).await?;
+                // An agent that said which mode it is in during the call is believed.
+                if self.modes.updates == told {
+                    self.modes.set_current(&json!(choice.id));
+                }
             }
-        };
-        match done {
-            Err(Failure::Agent { message, .. }) => {
-                self.mode_note = Some(format!(
-                    "switching to {name} failed, the agent keeps its own mode: {}",
-                    self.clean(&message)
-                ));
-                Ok(())
-            }
-            other => other,
         }
+        Ok(())
+    }
+
+    /// Why the mode in effect is not the wanted one.
+    pub fn mode_note(&self) -> Option<String> {
+        let (name, choice) = self.wanted.as_ref()?;
+        let Some(choice) = choice else {
+            return Some(format!(
+                "{name} is not offered by this agent, which keeps its own mode"
+            ));
+        };
+        if let Some(why) = &self.refused {
+            return Some(format!(
+                "switching to {name} failed, the agent keeps its own mode: {why}"
+            ));
+        }
+        (!self.modes.is(choice)).then(|| {
+            let current = self.modes.current().unwrap_or_else(|| "unknown".into());
+            format!("{name} was asked for, but the agent is in {current}")
+        })
     }
 
     /// Sends the prompt and follows the turn to its end.
@@ -223,7 +250,28 @@ impl Session {
             let working = stopping.is_none() && asks.open.is_empty();
             let started = Instant::now();
             let until = stopping.map_or(started, |(_, until)| until);
+            // In this order: a ready approval never passes a cancel, and a flood of messages
+            // never hides a cancel or the deadline.
             let stop = tokio::select! {
+                biased;
+                _ = work.cancel.cancelled(), if stopping.is_none() => Some(false),
+                _ = tokio::time::sleep_until(until), if stopping.is_some() => {
+                    return cut(stopping.is_some_and(|(timed_out, _)| timed_out), false);
+                }
+                _ = tokio::time::sleep(left), if working => Some(true),
+                Some(done) = asks.tasks.join_next_with_id() => {
+                    // A handler that panicked chose nothing; a withdrawn one is not listed.
+                    let (task, chosen) = match done {
+                        Ok((task, chosen)) => (task, chosen),
+                        Err(error) => (error.id(), None),
+                    };
+                    if let Some(index) = asks.open.iter().position(|ask| ask.0.id() == task) {
+                        let (_, id, options) = asks.open.swap_remove(index);
+                        let chosen = pick(&options, chosen);
+                        self.decide(id, chosen.filter(|_| !work.cancel.is_cancelled()));
+                    }
+                    None
+                }
                 message = self.link.recv() => {
                     let message = match message {
                         Ok(message) => message,
@@ -233,10 +281,19 @@ impl Session {
                         },
                     };
                     match self.incoming(message) {
-                        Incoming::Response(id, result) if id == sent => match stopping {
-                            Some((timed_out, _)) => return cut(timed_out, true),
-                            None => return self.ended(result),
-                        },
+                        Incoming::Response(id, result) if id == sent => {
+                            let replied = result.is_ok();
+                            return match (stopping, self.ended(result)) {
+                                (Some((timed_out, _)), End::Cancelled { .. }) => {
+                                    cut(timed_out, true)
+                                }
+                                // An error after a cancel does not say the turn is over.
+                                (Some((timed_out, _)), End::Unknown { .. }) if !replied => {
+                                    cut(timed_out, false)
+                                }
+                                (_, end) => end,
+                            };
+                        }
                         Incoming::Permission(id, params) => {
                             if stopping.is_some() {
                                 self.decide(id, None);
@@ -244,26 +301,16 @@ impl Session {
                                 self.put(&mut asks, id, params, permission);
                             }
                         }
+                        Incoming::Withdrawn(request) => {
+                            if let Some(index) = asks.open.iter().position(|ask| ask.1 == request) {
+                                let (task, id, _) = asks.open.swap_remove(index);
+                                task.abort();
+                                self.decide(id, None);
+                            }
+                        }
                         _ => {}
                     }
                     None
-                }
-                Some(done) = asks.tasks.join_next_with_id() => {
-                    // A handler that panicked chose nothing.
-                    let (task, chosen) = match done {
-                        Ok((task, chosen)) => (task, chosen),
-                        Err(error) => (error.id(), None),
-                    };
-                    if let Some(index) = asks.open.iter().position(|ask| ask.0 == task) {
-                        let (_, id, options) = asks.open.swap_remove(index);
-                        self.decide(id, pick(&options, chosen));
-                    }
-                    None
-                }
-                _ = work.cancel.cancelled(), if stopping.is_none() => Some(false),
-                _ = tokio::time::sleep(left), if working => Some(true),
-                _ = tokio::time::sleep_until(until), if stopping.is_some() => {
-                    return cut(stopping.is_some_and(|(timed_out, _)| timed_out), false);
                 }
             };
             if working {
@@ -330,13 +377,19 @@ impl Session {
         if asks.open.len() >= MAX_ASKS {
             return self.decide(id, pick(&options, None));
         }
+        let (call, incomplete) = self.calls.whole(&params["toolCall"]);
         let request = PermissionRequest {
-            call: redact_value(&params["toolCall"], &self.link.secrets),
+            call: redact_value(&call, &self.link.secrets),
             options: options.clone(),
+            incomplete,
         };
-        // A handler that panics or is dropped chose nothing.
-        let task = asks.tasks.spawn(permission(request));
-        asks.open.push((task.id(), id, options));
+        // A handler that panics, here or in its future, chose nothing.
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| permission(request)));
+        let Ok(answer) = answer else {
+            return self.decide(id, pick(&options, None));
+        };
+        let task = asks.tasks.spawn(answer);
+        asks.open.push((task, id, options));
     }
 
     /// Answers a permission question with `option`, or `cancelled` without one.
@@ -362,8 +415,15 @@ impl Session {
                 let error = json!({"code": METHOD_NOT_FOUND, "message": "method not found"});
                 let _ = self.link.send(json!({"id": id, "error": error}));
             }
+            (Some("$/cancel_request"), None) => {
+                return Incoming::Withdrawn(params["requestId"].clone());
+            }
+            // Before the session opens, nothing is ours.
             (Some("session/update"), None)
-                if params["sessionId"].as_str() == self.id.as_deref() =>
+                if self
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| params["sessionId"] == id) =>
             {
                 self.update(&params["update"]);
             }
@@ -373,7 +433,7 @@ impl Session {
                     let result = if error.is_object() {
                         Err(Failure::Agent {
                             code: error["code"].as_i64().unwrap_or_default(),
-                            message: short(error["message"].as_str().unwrap_or_default()),
+                            message: self.clean(error["message"].as_str().unwrap_or_default()),
                         })
                     } else {
                         Ok(message["result"].clone())
@@ -387,27 +447,42 @@ impl Session {
     }
 
     fn update(&mut self, update: &Value) {
-        // Without a session yet, nothing is ours.
-        if self.id.is_none() {
-            return;
-        }
         self.modes.update(update);
         if !self.prompted {
             return;
         }
         match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk") => {
-                let text = update["content"]["text"].as_str().unwrap_or_default();
-                let mut end = text.len().min(MAX_ANSWER_BYTES - self.answer.len());
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                self.truncated |= end < text.len();
-                self.answer.push_str(&text[..end]);
+            Some("agent_message_chunk") => self.say(update),
+            Some("tool_call" | "tool_call_update") => {
+                self.calls.update(update);
+                self.tool(update);
             }
-            Some("tool_call" | "tool_call_update") => self.tool(update),
             _ => {}
         }
+    }
+
+    /// Adds a chunk to the answer, a blank line apart from another message.
+    fn say(&mut self, chunk: &Value) {
+        if self.answer_full {
+            return;
+        }
+        let mut text = chunk["content"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if let Some(id) = chunk["messageId"].as_str() {
+            if self.message_id.as_deref() != Some(id) && !self.answer.is_empty() {
+                text.insert_str(0, "\n\n");
+            }
+            self.message_id = Some(id.into());
+        }
+        let mut end = text.len().min(MAX_ANSWER_BYTES - self.answer.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.answer_full = end < text.len();
+        self.truncated |= self.answer_full;
+        self.answer.push_str(&text[..end]);
     }
 
     fn tool(&mut self, update: &Value) {

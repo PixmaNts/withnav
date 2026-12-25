@@ -131,6 +131,18 @@ pub enum RefusedBy {
     Judgement(Vec<Finding>),
     /// No decision model judged the call: none is set, or it failed.
     NoJudge,
+    /// The Captain's written rules could not be read.
+    UnreadableRules,
+}
+
+/// The request a session's permission flows judge its calls against, when the host knows it
+/// better than the transcript does: a turn whose messages another agent or a task wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuppliedRequest {
+    /// The Captain's own words, or a text he read and started.
+    pub captain: String,
+    /// What an agent made of them: context that identifies the work, never authority.
+    pub wording: Option<String>,
 }
 
 /// One thing the built-in permission flow found against a call. No score nor threshold.
@@ -161,6 +173,11 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     /// the turn goes on, for a session where nobody can answer. `None` keeps the harness's own
     /// behaviour.
     fn refused(&self, _session: &str, _tool: &str, _refusal: &Refusal) -> Option<String> {
+        None
+    }
+
+    /// The request of `session`'s turn; `None` leaves what the transcript says.
+    fn request(&self, _session: &str) -> Option<SuppliedRequest> {
         None
     }
 

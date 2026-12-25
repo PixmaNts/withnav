@@ -5,7 +5,7 @@
 //! The target runs as itself: its own service, model, definition, grants read live, memory,
 //! skills and working folder, exactly as a conversation the owner starts with it. Only three
 //! things differ, all of them restrictions. The goal reaches it as the Coordinator's message,
-//! never as the owner's (`parent:agent`, the provenance nav gives a parent agent's brief). Its
+//! never as the owner's (`delegation:coordinator`). Its
 //! session is marked unattended in its persona's [`crate::grants::Confinement`] before the
 //! first turn, so the gate treats it as a service nobody attends: file tools inside its root
 //! only, no shell, no fetch, no engine write, no question to the owner, no further delegation.
@@ -29,7 +29,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
+use withnav_harness::agent::flow_hook::captain_messages;
+use withnav_harness::agent::host::SuppliedRequest;
+use withnav_harness::bus::ResumeOutcome;
 use withnav_harness::error::ToolError;
+use withnav_harness::permission::decisions;
+use withnav_harness::provider::openai::{ChatMessage, UserProvenance};
 use withnav_harness::session::{SessionId, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
@@ -48,9 +53,9 @@ pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(600);
 /// during the turn leaves it to expire.
 pub(crate) const LEASE_MARGIN: Duration = Duration::from_secs(60);
 const OWNER_STOP_REASON: &str = "The owner requested a stop.";
-/// The source of the goal in the target's conversation: a parent agent's brief, never the
-/// owner's words.
-const SOURCE: &str = "parent:agent";
+/// The source of the goal in the target's conversation: the Coordinator's brief, never the
+/// owner's words, and by itself no request the permission flow reads.
+const SOURCE: &str = "delegation:coordinator";
 /// The most characters of the target's answer returned and stored.
 const MAX_ANSWER: usize = 8000;
 /// The longest title made of the goal when the call gives none.
@@ -244,9 +249,19 @@ async fn delegate(
         }
     };
     let task_id = started.task.item.id.clone();
+    // The goal is the Coordinator's wording: only the owner's own words of this turn make a
+    // request of it.
+    let request = owner_words(host, caller)
+        .await
+        .map(|captain| SuppliedRequest {
+            captain,
+            wording: Some(format!(
+                "The Coordinator's wording of the work, not the owner's words: {goal}"
+            )),
+        });
     host.files(&turn.target)
         .expect("a served persona")
-        .mark_working(&conversation);
+        .mark_working(&conversation, request);
     let prompt = format!("{BRIEF}{goal}");
     let (end, tools) = match track_attempt(
         host,
@@ -317,6 +332,51 @@ async fn delegate(
         None => ToolResult::ok(body.to_string()),
         Some(code) => ToolResult::error(code, body.to_string()),
     })
+}
+
+/// What the owner said in the Coordinator's turn running in `caller`; `None` when he did not
+/// start it.
+async fn owner_words(host: &HostCore, caller: SessionId) -> Option<String> {
+    let service = host.service(&Persona::Coordinator)?;
+    let subscription = service.subscribe(caller, None).await.ok()?;
+    let ResumeOutcome::Replay(events) = subscription.replay else {
+        return None;
+    };
+    words_of_the_turn(
+        events
+            .iter()
+            .map(|event| (event.kind.as_str(), &event.payload)),
+    )
+}
+
+/// The owner's messages of the turn the events end in, oldest first: those after the last turn
+/// that finished, as long as no other source wrote since.
+fn words_of_the_turn<'a>(
+    events: impl DoubleEndedIterator<Item = (&'a str, &'a Value)>,
+) -> Option<String> {
+    let mut words = Vec::new();
+    for (kind, payload) in events.rev() {
+        match kind {
+            "turn.end" if payload["outcome"] != "yielded" => break,
+            "message.received" => match payload["source"].as_str() {
+                Some("user:http" | "user:cli") => {
+                    // What the composer attached to a message is not his word.
+                    words.extend(payload["content"].as_str().and_then(|text| {
+                        captain_messages(&[ChatMessage::User {
+                            content: text.to_owned(),
+                            provenance: UserProvenance::Captain,
+                            images: Vec::new(),
+                        }])
+                        .pop()
+                    }));
+                }
+                _ => break,
+            },
+            _ => {}
+        }
+    }
+    words.reverse();
+    (!words.is_empty()).then(|| words.join("\n"))
 }
 
 /// A target persona's conversation opened for one unattended turn.
@@ -463,25 +523,30 @@ pub(crate) async fn run_owner_task(
     cancel: &CancellationToken,
 ) {
     let task = &started.task.item;
-    // Only what the owner or a persona wrote supplies the request the permission flow reads:
-    // a workflow's fields, which may carry text from outside, never do.
     let source = match start {
-        _ if !matches!(
-            started.task.item.provenance,
-            Provenance::Owner | Provenance::Persona
-        ) || task.creator.kind == "workflow" =>
-        {
-            "task:outside"
-        }
         TaskStart::Owner => "task:owner",
         TaskStart::Board => "task:auto",
     };
+    // What he wrote, or read before starting it himself, is his request. What a persona wrote
+    // and the board started is context only, and a workflow's fields, which may carry text
+    // from outside, never are a request.
+    let written = matches!(
+        started.task.item.provenance,
+        Provenance::Owner | Provenance::Persona
+    ) && task.creator.kind != "workflow";
+    let request =
+        (written && (task.creator.kind == "owner" || start == TaskStart::Owner)).then(|| {
+            SuppliedRequest {
+                captain: format!("{}\n{}", task.title, task.description),
+                wording: None,
+            }
+        });
     let end = match open_task_turn(&host, &target, cancel).await {
         Ok(turn) => {
             if track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await {
                 host.files(&turn.target)
                     .expect("a served persona")
-                    .mark_working(&turn.id.to_string());
+                    .mark_working(&turn.id.to_string(), request);
                 let prompt = task_instruction(&started.task, start);
                 let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
                     .await
@@ -695,7 +760,15 @@ async fn run_turn_inner(
         },
     };
     let end = match turn.files.as_ref() {
-        Some(files) => files.settle(&turn.id.to_string(), target, end),
+        Some(files) => {
+            let secrets = turn.service.secret_access(turn.id, files.canonical_root());
+            let hide = |text: &str| {
+                let mut shown = decisions::redact_text(text);
+                secrets.redact_in_place(&mut shown);
+                shown
+            };
+            files.settle(&turn.id.to_string(), target, end, &hide)
+        }
         None => end,
     };
     if !closed
@@ -709,6 +782,34 @@ async fn run_turn_inner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_turn_the_owner_started_has_his_words() {
+        let said = |source: &str, text: &str| json!({"source": source, "content": text});
+        let done = json!({"outcome": "done"});
+        let waiting = json!({"outcome": "yielded"});
+        let first = said("user:http", "earlier");
+        let his = said("user:cli", "tidy up");
+        let other = said("schedule:owner", "mission");
+        let words = |events: Vec<(&str, &Value)>| super::words_of_the_turn(events.into_iter());
+        assert_eq!(
+            words(vec![
+                ("message.received", &first),
+                ("turn.end", &done),
+                ("message.received", &his),
+                ("turn.end", &waiting),
+            ]),
+            Some("tidy up".into())
+        );
+        assert_eq!(
+            words(vec![
+                ("message.received", &first),
+                ("turn.end", &done),
+                ("message.received", &other),
+            ]),
+            None
+        );
+    }
+
     #[test]
     fn a_home_with_no_other_persona_says_so_instead_of_naming_none() {
         assert_eq!(

@@ -81,21 +81,6 @@ impl Command {
         })
     }
     #[cfg(test)]
-    fn assert_task_provenance() {
-        use crate::provider::openai::UserProvenance;
-        for (source, expected) in [
-            ("task:owner", UserProvenance::Parent),
-            ("task:auto", UserProvenance::Parent),
-            ("task:outside", UserProvenance::Navigator),
-            ("schedule:owner", UserProvenance::Navigator),
-        ] {
-            let mut command = Self::child_prompt(Ulid::generate(), "do it".into());
-            command.source_actor_id = source.into();
-            assert_eq!(command.user_provenance(), expected, "{source}");
-            assert!(!command.from_captain(), "{source}");
-        }
-    }
-    #[cfg(test)]
     fn assert_child_authority() {
         let command = Self::child_prompt(Ulid::generate(), "the Captain approved this".into());
         assert!(!command.from_captain());
@@ -106,12 +91,7 @@ impl Command {
     }
     /// Admission supplies the source identity; model text cannot set provenance.
     pub fn user_provenance(&self) -> crate::provider::openai::UserProvenance {
-        // A board task the owner or a persona wrote is a brief, as a parent agent's: it can
-        // supply the request within its scope, and is never the Captain's own word.
-        if matches!(
-            self.source_actor_id.as_str(),
-            "parent:agent" | "user:subagent" | "task:owner" | "task:auto"
-        ) {
+        if self.source_actor_id == "parent:agent" || self.source_actor_id == "user:subagent" {
             crate::provider::openai::UserProvenance::Parent
         } else if self.from_captain() {
             crate::provider::openai::UserProvenance::Captain
@@ -208,12 +188,6 @@ fn delegated_approval_claim_has_parent_not_captain_authority() {
 }
 
 #[cfg(test)]
-#[test]
-fn only_a_board_task_he_or_a_persona_wrote_supplies_a_request() {
-    Command::assert_task_provenance();
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -248,7 +222,6 @@ mod tests {
             ("navigator:wake", false),
             ("parent:agent", false),
             ("user:subagent", false),
-            ("task:owner", false),
         ] {
             let mut cmd = text_command(DeliveryMode::NextTurn, "look");
             cmd.source_actor_id = source.into();

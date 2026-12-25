@@ -124,19 +124,25 @@ can try another way.
 - **Where.** A delegated turn and a task started by the board or by the owner's button. The grant is
   what he ticked; read-only access still removes `bash`. Engine writes, questions to him and further
   delegation stay as they were. A scheduled mission is unchanged, and so is a workflow's agent step.
-- **Who decides.** The decision order of ADR 0015, unchanged. The goal of a delegation, and the
-  fields of a task the owner or a persona wrote, reach the permission flow as the delegation that
-  supplies the request, within its scope; never as the owner's own words. The fields of a task a
-  workflow made, which may hold text from outside, supply no request.
+- **Who decides.** The decision order of ADR 0015, unchanged.
+- **What counts as his request.** A goal the Coordinator wrote is not his word. A delegation made
+  in a turn he started gives the flow his own messages of that turn as the request, with the goal
+  marked as the Coordinator's wording; made in any other turn, it gives none. A task he created, or
+  one he starts himself, gives its title and description, which he read. A task a persona created
+  and the board started, and the fields a workflow or outside text brought, give none: only calls
+  judged read only, recoverable or inert run.
 - **Nobody to ask.** A call the order would put to him is refused to the agent, which is told what
-  judged it, why and what would be accepted, never a score, and the turn goes on. After three such
-  refusals the next one stops the turn on its card, as before. A turn that says it cannot go on
-  (`BLOQUÉ :`), or gets nothing done after such a refusal, ends its task `blocked` with what was
-  refused and why. A refused call never runs.
+  judged it, why and what would be accepted, never a score, and the turn goes on. One budget of
+  three refusals per turn covers every refusal, a written deny included; past it the agent is told
+  to stop, the next call that would be asked stops the turn, and the task is `blocked`. A turn also
+  ends `blocked` when it says it cannot go on (`BLOQUÉ :`) or nothing succeeded after its last
+  refusal (an unusable shell included). Otherwise the calls cannot tell whether what was done
+  replaces what was refused, so the task is `done` and its answer lists the refusals. A refused
+  call never runs.
 - **No judge.** With no decision model, or one that fails, the written rules decide; with none, the
   call is refused and the agent and the task name the setting (Administration > Rôles > « Décision »).
 - **Trace.** The task's evidence keeps each shell and fetch call that ran (its start, whether it
-  succeeded, what let it run) and each refusal.
+  succeeded or its outcome is unknown, what let it run) and each refusal, secrets hidden.
 
 A call judged safe still runs on the judgement alone: `bash` is not a sandbox, and the judge is a
 model. That is the trade the owner made.

@@ -423,9 +423,10 @@ Captain messages taken at creation and refreshed when the parent steers it; a de
 steering text never counts as Captain evidence. It is supplied separately as
 `conversation.delegation` (Parent-provenance transcript messages, stripped of attachments, newest
 whole messages within 16 KiB, with a cut flag). The ordinary flow may accept the parent's request;
-the protected check never reads delegation. Bosco gives a delegation's goal and the fields of a board
-task the owner or a persona wrote the same provenance (`parent:agent`, `task:owner`, `task:auto`). A host
-gate may also word a call the decision does not let run (`ToolGate::refused`): for one that would be
+the protected check never reads delegation. A host gate may also supply the
+request a turn is judged against (`ToolGate::request`, in place of what the transcript says), which
+is how Bosco's delegated and task turns are judged against the owner's own words or a task he read,
+never against another agent's goal. It may also word a call the decision does not let run (`ToolGate::refused`): for one that would be
 asked, its answer refuses the call to the model instead of raising a question, which is how Bosco's
 delegated and task turns go on with nobody there. Both the flow and the protected check also get
 `conversation.recent` (`recent_with_cut`): the last 4 Captain and agent messages up to the Captain's last one, labelled

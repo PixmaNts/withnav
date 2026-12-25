@@ -272,6 +272,8 @@ export type DefinitionView = {
   auto_tasks_per_hour?: number | null
   /** The host's own note for the switch; the page shows its French wording instead. */
   auto_tasks_note?: string
+  /** Whether a « Décision » model is set to judge a command run without the owner. */
+  decision_model?: boolean
   /** Whether only the persona's model may read what it reads; absent from an older host. */
   only_model?: boolean
   readers?: Readers

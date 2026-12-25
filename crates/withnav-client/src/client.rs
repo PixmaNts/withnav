@@ -162,6 +162,24 @@ impl Client {
         self
     }
 
+    /// The workspaces the server's history knows, most recently active first.
+    pub async fn workspaces(&self) -> Result<Vec<String>, String> {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            path: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Body {
+            workspaces: Vec<Entry>,
+        }
+        let body: Body = self.json(self.get("/v1/workspaces")).await?;
+        Ok(body
+            .workspaces
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect())
+    }
+
     pub async fn models(&self, workspace: &str) -> Result<ModelsBody, String> {
         let request = self.get("/v1/models").query(&[("workspace", workspace)]);
         self.json(request).await

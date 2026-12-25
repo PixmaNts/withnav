@@ -132,7 +132,7 @@ pub(crate) async fn send_and_wait(
     prompt: &str,
     timeout: Duration,
 ) -> Result<TurnEnd, HostError> {
-    send_content_and_wait(service, id, source, text_content(prompt), timeout).await
+    send_content_and_wait(service, id, source, text_content(prompt), timeout, || {}).await
 }
 
 /// [`send_and_wait`] with a message that is not text alone.
@@ -142,8 +142,9 @@ pub(crate) async fn send_content_and_wait(
     source: &str,
     content: Vec<ContentBlock>,
     timeout: Duration,
+    submitted: impl FnOnce() + Send,
 ) -> Result<TurnEnd, HostError> {
-    send_and_wait_inner(service, id, source, content, timeout, false).await
+    send_and_wait_inner(service, id, source, content, timeout, false, submitted).await
 }
 
 fn text_content(prompt: &str) -> Vec<ContentBlock> {
@@ -160,7 +161,8 @@ pub(crate) async fn send_and_wait_owner_task(
     prompt: &str,
     timeout: Duration,
 ) -> Result<TurnEnd, HostError> {
-    send_and_wait_inner(service, id, source, text_content(prompt), timeout, true).await
+    let content = text_content(prompt);
+    send_and_wait_inner(service, id, source, content, timeout, true, || {}).await
 }
 
 async fn send_and_wait_inner(
@@ -170,6 +172,7 @@ async fn send_and_wait_inner(
     content: Vec<ContentBlock>,
     timeout: Duration,
     observe_close: bool,
+    submitted: impl FnOnce() + Send,
 ) -> Result<TurnEnd, HostError> {
     // Subscribe before sending: the turn's events are read live, after the replay.
     let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
@@ -185,6 +188,7 @@ async fn send_and_wait_inner(
         })
         .await
         .map_err(not_started)?;
+    submitted();
     let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
     wait_turn(live, timeout, observe_close).await
 }

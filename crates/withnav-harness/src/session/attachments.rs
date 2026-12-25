@@ -574,6 +574,15 @@ impl AttachmentStore {
             .ok_or_else(|| AttachmentError::Unknown(id.to_string()))
     }
 
+    /// Removes one attachment of a session, for a caller whose message naming it never left.
+    pub fn remove(&self, session_id: &str, id: &str) -> Result<(), AttachmentError> {
+        self.lock().execute(
+            "DELETE FROM attachments WHERE session_id = ?1 AND id = ?2",
+            [session_id, id],
+        )?;
+        Ok(())
+    }
+
     /// Removes every attachment of a session. Session deletion does this in its own transaction
     /// (`HistoryStore::delete`); this is for callers that hold only the store.
     pub fn delete_session(&self, session_id: &str) -> Result<(), AttachmentError> {

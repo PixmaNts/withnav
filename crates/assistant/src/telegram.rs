@@ -614,10 +614,10 @@ struct State {
     /// Tasks as the last digest saw them: state, revision and board-start generation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     digest_tasks: BTreeMap<String, DigestTaskMark>,
-    /// The places whose photo or file is being received, with their chat and topic: what a stop
-    /// interrupts is told at the next start.
+    /// The updates that are not text and are neither submitted nor refused yet, with their chat
+    /// and topic: what a stop interrupts is told at the next start.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    receiving: BTreeMap<String, (i64, Option<i64>)>,
+    receiving: BTreeMap<i64, (i64, Option<i64>)>,
     /// Workflow states as the last digest saw them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     digest_workflows: BTreeMap<String, String>,
@@ -808,8 +808,14 @@ struct Inner {
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     /// How long one file may take to arrive.
     download_timeout: Duration,
+    /// The free space a received file leaves on the disk.
+    keep_free: u64,
     /// Shared with the channel that replaces this one, which may read the rest of an album.
     albums: Arc<Mutex<media::Albums>>,
+    /// The receipts this process wrote: any other was left by one that stopped.
+    ours: Arc<Mutex<HashSet<i64>>>,
+    /// The places where a refusal of the message under way did not reach him.
+    untold: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Why one Bot API call failed; never holding the token.
@@ -976,7 +982,10 @@ impl PersonaHost {
                 busy: Arc::default(),
                 now: Arc::new(SystemTime::now),
                 download_timeout: Duration::from_secs(30),
+                keep_free: crate::web::KEEP_FREE,
                 albums: Arc::default(),
+                ours: Arc::default(),
+                untold: Arc::default(),
             }),
         }))
     }
@@ -1021,6 +1030,16 @@ impl TelegramChannel {
         self
     }
 
+    /// Sets the free space a received file leaves on the disk (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_kept_free(mut self, bytes: u64) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.keep_free = bytes;
+        }
+        self
+    }
+
     /// One line saying what the channel does, for the start-up log; no id, no token.
     pub fn summary(&self) -> String {
         let config = &self.inner.config;
@@ -1060,6 +1079,7 @@ impl TelegramChannel {
             inner.io = Arc::clone(&former.inner.io);
             inner.busy = Arc::clone(&former.inner.busy);
             inner.albums = Arc::clone(&former.inner.albums);
+            inner.ours = Arc::clone(&former.inner.ours);
         }
     }
 
@@ -1174,11 +1194,28 @@ impl Inner {
             let Some(id) = update_id(&update) else {
                 continue;
             };
-            // Saved before the update is handled: it is never handled twice.
+            let message = self.owners(&update).filter(|message| {
+                !SystemTime::now()
+                    .duration_since(message.sent)
+                    .is_ok_and(|age| age > STALE)
+            });
+            let receipt = message.as_ref().filter(|message| self.to_receive(message));
+            let target = receipt.map(|message| message.place.target);
+            if target.is_some() {
+                self.ours
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id);
+            }
+            // Saved before the update is handled, its receipt in the same write: it is never
+            // handled twice, and a stop from here on is told.
             let fresh = self.update_state(|state| {
                 let fresh = state.offset.is_none_or(|next| id >= next);
                 if fresh {
                     state.offset = Some(id + 1);
+                    if let Some(target) = target {
+                        state.receiving.insert(id, (target.chat_id, target.topic));
+                    }
                 }
                 fresh
             })?;
@@ -1191,16 +1228,10 @@ impl Inner {
                 handled += 1;
                 continue;
             }
-            let Some(message) = self.owners(&update) else {
+            let Some(message) = message else {
                 continue;
             };
-            if SystemTime::now()
-                .duration_since(message.sent)
-                .is_ok_and(|age| age > STALE)
-            {
-                continue;
-            }
-            self.dispatch(message, jobs);
+            self.dispatch(message, id, jobs);
             handled += 1;
         }
         Ok(handled)
@@ -1235,7 +1266,8 @@ impl Inner {
         let from = message.get("from")?;
         let person =
             from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
-        if !person {
+        // What a bot writes through his account is not his, text or not.
+        if !person || message.get("via_bot").is_some() {
             return None;
         }
         let chat_id = chat["id"].as_i64()?;
@@ -1296,15 +1328,41 @@ impl Inner {
         Some(Incoming { place, said, sent })
     }
 
+    /// Whether `message` is to be told as lost if a stop comes before it is submitted or refused.
+    fn to_receive(&self, message: &Incoming) -> bool {
+        match &message.said {
+            Said::Other(_) => true,
+            Said::Text(text) => {
+                !text.starts_with('/')
+                    && self
+                        .albums
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .gathering(&message.place.key)
+            }
+        }
+    }
+
     /// Starts the job that answers `message`: its turn when the place is free, else the
     /// explanation that it is not. The place is claimed here, before the job runs, so two
     /// messages of one batch never run two turns in one conversation.
-    fn dispatch(self: &Arc<Self>, message: Incoming, jobs: &mut JoinSet<()>) {
+    fn dispatch(self: &Arc<Self>, message: Incoming, update: i64, jobs: &mut JoinSet<()>) {
         let Incoming { place, said, .. } = message;
         let text = match said {
             Said::Text(text) => text,
-            Said::Other(item) => return self.dispatch_media(place, item, jobs),
+            Said::Other(item) => return self.dispatch_media(place, item, update, jobs),
         };
+        // A sentence written while an album of the place is gathered is its text.
+        if !text.starts_with('/')
+            && self
+                .albums
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .join(&place.key, &text, update)
+        {
+            return;
+        }
+        self.received(&[update]);
         let this = Arc::clone(self);
         let claimed = self
             .busy
@@ -3763,7 +3821,10 @@ mod tests {
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
+            keep_free: crate::web::KEEP_FREE,
             albums: Arc::default(),
+            ours: Arc::default(),
+            untold: Arc::default(),
         };
         let state = inner.load().unwrap();
         assert_eq!(state.offset, Some(4));
@@ -3943,7 +4004,10 @@ mod tests {
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
+            keep_free: crate::web::KEEP_FREE,
             albums: Arc::default(),
+            ours: Arc::default(),
+            untold: Arc::default(),
         };
         assert!(inner.engine.set(engine.clone()).is_ok());
         /// A home whose data always follows, so that only the button can hold the approval.
@@ -4266,7 +4330,10 @@ mod tests {
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
+            keep_free: crate::web::KEEP_FREE,
             albums: Arc::default(),
+            ours: Arc::default(),
+            untold: Arc::default(),
         };
         let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
         assert!(inner.callback_is_owners(&callback(7, 7, false)));
@@ -4393,7 +4460,10 @@ mod tests {
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
+            keep_free: crate::web::KEEP_FREE,
             albums: Arc::default(),
+            ours: Arc::default(),
+            untold: Arc::default(),
         }
     }
 

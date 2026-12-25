@@ -584,7 +584,7 @@ impl PersonaHost {
         let content = vec![ContentBlock::Text {
             text: text.as_str().to_owned(),
         }];
-        self.say_in(&self.service_of(persona)?, id, content, timeout)
+        self.say_in(&self.service_of(persona)?, id, content, timeout, || {})
             .await
     }
 
@@ -624,15 +624,18 @@ impl PersonaHost {
         Ok(id)
     }
 
-    /// Sends the owner's `content` to conversation `id` and waits for the turn to end.
+    /// Sends the owner's `content` to conversation `id` and waits for the turn to end;
+    /// `submitted` runs once the conversation has accepted it.
     pub(crate) async fn say_in(
         &self,
         service: &Service,
         id: SessionId,
         content: Vec<ContentBlock>,
         timeout: Duration,
+        submitted: impl FnOnce() + Send,
     ) -> Result<PersonaReply, HostError> {
-        let end = send_content_and_wait(service, id, OWNER_SOURCE, content, timeout).await?;
+        let end =
+            send_content_and_wait(service, id, OWNER_SOURCE, content, timeout, submitted).await?;
         Ok(PersonaReply {
             session_id: id,
             outcome: end.outcome,

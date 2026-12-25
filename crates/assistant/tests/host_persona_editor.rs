@@ -4497,6 +4497,10 @@ struct FakeBot {
     files: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     /// The `file_id`s whose download never ends, and those that answer a redirect.
     odd: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>>,
+    /// The `file_id`s whose download takes this long.
+    slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>>,
+    /// How many of the next `sendMessage` calls fail for good.
+    mute: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl FakeBot {
@@ -4508,7 +4512,11 @@ impl FakeBot {
             Arc::default();
         let odd: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
             Arc::default();
+        let slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>> =
+            Arc::default();
+        let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
+        let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
         Mock::given(method("GET"))
             .respond_with(move |request: &wiremock::Request| {
                 let file = request.url.path().rsplit('/').next().unwrap().to_owned();
@@ -4518,7 +4526,10 @@ impl FakeBot {
                     Some(Some(to)) => ResponseTemplate::new(302)
                         .insert_header("location", format!("{to}/{file}").as_str()),
                     Some(None) => answer.set_delay(Duration::from_secs(60)),
-                    None => answer,
+                    None => match late.lock().unwrap().get(&file) {
+                        Some(wait) => answer.set_delay(*wait),
+                        None => answer,
+                    },
                 }
             })
             .mount(&server)
@@ -4540,6 +4551,18 @@ impl FakeBot {
                         "ok": false, "error_code": 429,
                         "description": format!("Too Many Requests: retry after {wait}"),
                         "parameters": {"retry_after": wait}
+                    }))
+                } else if request.url.path().ends_with("/sendMessage")
+                    && muted
+                        .try_update(
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                            |left| left.checked_sub(1),
+                        )
+                        .is_ok()
+                {
+                    ResponseTemplate::new(403).set_body_json(json!({
+                        "ok": false, "error_code": 500, "description": "Internal Server Error"
                     }))
                 } else if request.url.path().ends_with("/getFile") {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
@@ -4566,6 +4589,8 @@ impl FakeBot {
             throttled,
             files,
             odd,
+            slow,
+            mute,
         }
     }
 
@@ -4580,6 +4605,16 @@ impl FakeBot {
             .lock()
             .unwrap()
             .insert(file_id.to_owned(), Some(to.to_owned()));
+    }
+
+    /// The download of `file_id` takes `wait`.
+    fn slows(&self, file_id: &str, wait: Duration) {
+        self.slow.lock().unwrap().insert(file_id.to_owned(), wait);
+    }
+
+    /// The next `count` calls of `sendMessage` fail for good.
+    fn fails_sends(&self, count: usize) {
+        self.mute.store(count, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Replaces what `getUpdates` answers.

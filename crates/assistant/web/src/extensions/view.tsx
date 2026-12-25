@@ -10,6 +10,7 @@ import { createTask } from "../engine/api"
 import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
 import { AddTask, Ask, why, type Question } from "./ask"
+import { OwnPage } from "./page"
 import { openView, picturesOf, pressTool, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type SendAsk, type ViewShown } from "./client"
 import { Send } from "./send"
 import { Reason, whenFr } from "./words"
@@ -173,6 +174,9 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     </>
   )
   const drawn = display && display.blocks.length > 0 && <DisplayView bare display={display} images={picturesOf(display)} acts={acts} fold={page ? undefined : ON_TODAY} />
+  const boxed = drawn && <div className="@container rounded-xl border bg-card p-4 text-card-foreground @3xl:p-6">{drawn}</div>
+  // Only here, on its own page of the bar: never on Aujourd'hui.
+  const own = page && of.views.some((v) => v.name === view && v.html)
   // The buttons of the whole view stand with its title: they are what it is for.
   const buttons = display?.do && <Buttons main={page} all={display.do} acts={acts} />
   // A new question draws a new dialog: the box he ticked belongs to the one before.
@@ -204,7 +208,9 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
         {buttons && <div className="mt-1.5">{buttons}</div>}
       </header>
       {said}
-      {drawn && <div className="@container rounded-xl border bg-card p-4 text-card-foreground @3xl:p-6">{drawn}</div>}
+      {own && display && shown
+        ? <OwnPage key={`${shown.install} ${shown.version}`} id={of.id} title={of.title} view={view} version={shown.version} data={shown.data} native={boxed} />
+        : boxed}
       {dialog}
     </div>
   )

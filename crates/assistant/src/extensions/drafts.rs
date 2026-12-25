@@ -37,8 +37,8 @@ pub(crate) fn read(at: &Path) -> std::io::Result<Files> {
         for entry in entries {
             let entry = entry?;
             let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-            let known =
-                file_refusal(&name).is_none() || name == "persona.md" || name == "page.html";
+            // `persona.md` is read so that the check can refuse it in words.
+            let known = file_refusal(&name).is_none() || name == "persona.md";
             if known && entry.file_type()?.is_file() {
                 out.insert(name, fs::read_to_string(entry.path())?);
             }

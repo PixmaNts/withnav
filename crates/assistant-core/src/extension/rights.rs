@@ -220,6 +220,9 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             }
             None => {}
         }
+        if view.html.is_some() {
+            out.push(format!("montrer sa propre page « {title} »"));
+        }
     }
     out.extend(reach.web().map(|origin| {
         let plain = if origin.starts_with("http://") {
@@ -346,6 +349,15 @@ pub fn abilities(
     }
     for view in &manifest.views {
         let title = view.title.as_deref().unwrap_or(&manifest.title);
+        if view.html.is_some() {
+            say(
+                "risk",
+                format!(
+                    "Elle apporte sa propre page « {title} ». Cette page reçoit les données de la vue, même celles qu’elle n’affiche pas, et ce que vous y tapez ; elle pourrait les envoyer ailleurs, ce qu’aucun navigateur ne permet d’empêcher tout à fait."
+                ),
+                true,
+            );
+        }
         match view.place {
             Some(Place::Bar) => say("page", format!("Ajoute la page « {title} »."), false),
             Some(Place::Today) => say(
@@ -506,14 +518,26 @@ pub fn abilities(
             false,
         );
     }
+    // A page of its own can send what it receives: what follows is then true of the program alone.
+    let page = manifest.views.iter().any(|view| view.html.is_some());
     if outside.is_empty() {
-        say("none", "N’a aucun accès à Internet.".to_owned(), false);
+        let text = if page {
+            "Son programme n’a pas accès à Internet."
+        } else {
+            "N’a aucun accès à Internet."
+        };
+        say("none", text.to_owned(), false);
     } else if reach.act.is_empty() && !reach.read.iter().any(|name| acts(tools, name)) {
         // « Elle y lit » alone would be untrue of one that hands his files over.
-        let text = if reach.files.is_empty() {
-            "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."
-        } else {
-            "Ne commande et ne modifie rien à l’extérieur."
+        let text = match (page, reach.files.is_empty()) {
+            (false, true) => {
+                "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."
+            }
+            (false, false) => "Ne commande et ne modifie rien à l’extérieur.",
+            (true, true) => {
+                "Son programme ne commande et ne modifie rien à l’extérieur : il y lit, à des adresses qu’il écrit lui-même."
+            }
+            (true, false) => "Son programme ne commande et ne modifie rien à l’extérieur.",
         };
         say("none", text.to_owned(), false);
     }

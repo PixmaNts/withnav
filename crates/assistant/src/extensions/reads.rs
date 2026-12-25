@@ -358,6 +358,7 @@ fn views(manifest: &Manifest) -> Vec<ViewItem> {
         .filter_map(|view| {
             Some(ViewItem {
                 held: false,
+                html: view.html.is_some(),
                 name: view.name.clone(),
                 title: view.title.clone().unwrap_or_else(|| manifest.title.clone()),
                 place: match view.place? {

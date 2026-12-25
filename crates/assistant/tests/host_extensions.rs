@@ -1398,6 +1398,9 @@ mod workflows;
 #[path = "host_extension_research/mod.rs"]
 mod research;
 
+#[path = "host_extension_page/mod.rs"]
+mod page;
+
 // Given an approved extension whose header names a secret
 // When the owner deletes that secret
 // Then it is refused naming the extension until confirmed

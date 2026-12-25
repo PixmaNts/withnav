@@ -172,7 +172,13 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     /// refusal that [`Refusal::asks`], `Some` also raises no question: the call is refused and
     /// the turn goes on, for a session where nobody can answer. `None` keeps the harness's own
     /// behaviour.
-    fn refused(&self, _session: &str, _tool: &str, _refusal: &Refusal) -> Option<String> {
+    fn refused(
+        &self,
+        _session: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+        _refusal: &Refusal,
+    ) -> Option<String> {
         None
     }
 

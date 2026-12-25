@@ -243,11 +243,11 @@ impl AgentActor {
     /// The host's words for a call the permission decision did not let run.
     pub(crate) fn host_refusal(
         &self,
-        tool: &str,
+        call: &crate::provider::ToolCall,
         refusal: &super::host::Refusal,
     ) -> Option<String> {
         let gate = self.host.gate.as_ref()?;
-        gate.refused(&self.permission_session, tool, refusal)
+        gate.refused(&self.permission_session, &call.name, &call.args, refusal)
     }
 
     /// Destination-role projection for switch preparation, without mutation.

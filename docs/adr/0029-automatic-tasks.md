@@ -127,18 +127,22 @@ can try another way.
 - **Who decides.** The decision order of ADR 0015, unchanged.
 - **What counts as his request.** A goal the Coordinator wrote is not his word. A delegation made
   in a turn he started gives the flow his own messages of that turn as the request, with the goal
-  marked as the Coordinator's wording; made in any other turn, it gives none. A task he created, or
+  beside them as an agent's words, which identify the work and authorize nothing; made in any other turn, it gives none. A task he created, or
   one he starts himself, gives its title and description, which he read. A task a persona created
   and the board started, and the fields a workflow or outside text brought, give none: only calls
   judged read only, recoverable or inert run.
+  Bosco's own opening to the persona (« the owner is not here », « do not assume consent ») never
+  reaches the flow: a judge read it as his refusal of what he had asked.
 - **Nobody to ask.** A call the order would put to him is refused to the agent, which is told what
-  judged it, why and what would be accepted, never a score, and the turn goes on. One budget of
+  judged it, why and what would be accepted, never a score, and the turn goes on. It suggests no
+  way the judge cannot verify (a copy) and no splitting of the command. One budget of
   three refusals per turn covers every refusal, a written deny included; past it the agent is told
   to stop, the next call that would be asked stops the turn, and the task is `blocked`. A turn also
   ends `blocked` when it says it cannot go on (`BLOQUÉ :`) or nothing succeeded after its last
   refusal (an unusable shell included). Otherwise the calls cannot tell whether what was done
   replaces what was refused, so the task is `done` and its answer lists the refusals. A refused
-  call never runs.
+  call never runs. A blocked task says what was done, what was refused, and the refused commands,
+  for him to read and run himself if he wants them.
 - **No judge.** With no decision model, or one that fails, the written rules decide; with none, the
   call is refused and the agent and the task name the setting (Administration > Rôles > « Décision »).
 - **Trace.** The task's evidence keeps each shell and fetch call that ran (its start, whether it

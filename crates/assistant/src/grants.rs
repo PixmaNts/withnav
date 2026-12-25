@@ -99,22 +99,51 @@ const MAX_REFUSALS: usize = 3;
 /// What a persona starts its answer with when the refusals leave it no way to do the job.
 const CANNOT_GO_ON: &str = "BLOQUÉ";
 /// The most characters of a blocked task's reason, and of a command kept as evidence.
-const MAX_REASON: usize = 1500;
+const MAX_REASON: usize = 2000;
 const MAX_COMMAND: usize = 200;
+/// The most characters of one command in a blocked task's reason.
+const MAX_SHOWN: usize = 80;
+
+/// One call a delegated or task turn was refused: the command or address when it has one, and
+/// why, in the owner's words.
+#[derive(Debug)]
+struct Refused {
+    tool: String,
+    what: Option<String>,
+    why: String,
+}
 
 /// What one delegated or task turn was refused and did on its own.
 #[derive(Debug, Default)]
 struct Work {
     /// The request the permission flow judges this turn's calls against, if it has one.
     request: Option<SuppliedRequest>,
-    /// The tool and why, in the owner's words.
-    refused: Vec<(String, String)>,
+    refused: Vec<Refused>,
+    /// The budget of refusals ended the turn.
+    stopped: bool,
     /// A call was refused and nothing has succeeded since.
     stuck: bool,
     /// The shell and fetch calls being run, by call id, as written.
     running: BTreeMap<String, String>,
     /// Those that ran: the call, its outcome, what let it run.
     ran: Vec<(String, String, String)>,
+}
+
+/// What the decision would really accept after `by`. Nothing here may promise a way the judge
+/// cannot verify, nor suggest reaching the same effect in pieces.
+fn accepted(by: &RefusedBy) -> &'static str {
+    match by {
+        RefusedBy::Rule(_) => "what the rule does not forbid",
+        RefusedBy::NoJudge | RefusedBy::UnreadableRules => "your file tools inside your folder",
+        _ => "reading or listing, or a change that deletes and overwrites nothing",
+    }
+}
+
+/// The command or address a call names.
+fn command_of(args: &serde_json::Value) -> Option<&str> {
+    ["command", "url"]
+        .iter()
+        .find_map(|key| args.get(*key)?.as_str())
 }
 
 /// What the model reads for a refusal, and the reason the owner reads.
@@ -357,22 +386,51 @@ impl Confinement {
                 format!("lancé : {call} → {outcome}{by}")
             })
             .collect();
+        let shown = |text: &str| -> String { hide(text).chars().take(MAX_SHOWN).collect() };
         let refused: Vec<String> = work
             .refused
             .iter()
-            .map(|(tool, why)| format!("{tool} : {why}"))
+            .map(|call| match &call.what {
+                Some(what) => format!("{} : {} ({})", call.tool, shown(what), call.why),
+                None => format!("{} : {}", call.tool, call.why),
+            })
             .collect();
+        let done: Vec<String> = work
+            .ran
+            .iter()
+            .map(|(call, outcome, _)| format!("{} ({outcome})", shown(call)))
+            .collect();
+        let done = match done.is_empty() {
+            true => "aucune commande".to_owned(),
+            false => done.join(" ; "),
+        };
+        // Written by the model, so offered to be read, never as something to run blindly.
+        let mut his: Vec<String> = work
+            .refused
+            .iter()
+            .filter_map(|call| call.what.as_deref().map(shown))
+            .collect();
+        his.dedup();
+        let his = match his.is_empty() {
+            true => String::new(),
+            false => format!(
+                ". Si vous voulez ces actions, relisez-les et lancez-les vous-même : {}",
+                his.join(" ; ")
+            ),
+        };
         lines.extend(refused.iter().map(|line| format!("refusé : {line}")));
         let listed = refused.join(" ; ");
-        let short = |text: &str| -> String { hide(text).chars().take(MAX_REASON / 3).collect() };
         let blocked = |said: &str, evidence| {
             let said = match said.is_empty() {
                 true => String::new(),
-                false => format!(". Ensuite : {}", short(said)),
+                false => {
+                    let said: String = hide(said).chars().take(MAX_REASON / 4).collect();
+                    format!(". Ensuite : {said}")
+                }
             };
             DelegationEnd::Blocked {
                 reason: format!(
-                    "{persona} n'a pas pu continuer sans vous. Refusé : {listed}{said}"
+                    "{persona} n'a pas pu continuer sans vous. Fait : {done}. Refusé : {listed}{his}{said}"
                 )
                 .chars()
                 .take(MAX_REASON)
@@ -406,7 +464,9 @@ impl Confinement {
                 if refused.is_empty() {
                     DelegationEnd::Blocked { reason, evidence }
                 } else {
-                    blocked(&reason, evidence)
+                    // The card the budget stopped on asks for nothing more than is listed.
+                    let said = if work.stopped { "" } else { &reason };
+                    blocked(said, evidence)
                 }
             }
             DelegationEnd::Failed {
@@ -648,32 +708,43 @@ impl ToolGate for GrantGate {
         }
     }
 
-    fn refused(&self, session: &str, tool: &str, refusal: &Refusal) -> Option<String> {
+    fn refused(
+        &self,
+        session: &str,
+        tool: &str,
+        args: &serde_json::Value,
+        refusal: &Refusal,
+    ) -> Option<String> {
         let files = self.persona.as_ref()?.files.as_ref()?;
         let (said, owner) = words(&refusal.by);
         let mut work = files.work();
         let Some(work) = work.get_mut(session) else {
             // The owner's conversation: his card for a question, the reason for a denial.
-            return (!refusal.asks).then(|| {
-                format!("{said} Accepted instead: a read-only look, a copy first, a change inside your folder, or a narrower command.")
-            });
+            return (!refusal.asks)
+                .then(|| format!("{said} Accepted instead: {}.", accepted(&refusal.by)));
         };
-        if refusal.asks && work.refused.len() >= MAX_REFUSALS {
+        // Past the budget the next call that would be asked stops the turn on its card.
+        let stops = refusal.asks && work.refused.len() >= MAX_REFUSALS;
+        work.refused.push(Refused {
+            tool: tool.to_owned(),
+            what: command_of(args).map(str::to_owned),
+            why: owner,
+        });
+        work.stuck = true;
+        if stops {
+            work.stopped = true;
             return None;
         }
-        work.refused.push((tool.to_owned(), owner));
-        work.stuck = true;
         if work.refused.len() > MAX_REFUSALS {
             return Some(format!(
                 "{said} No more refused calls are accepted in this turn: end now with \
-                 « {CANNOT_GO_ON} : » and what the owner must do."
+                 « {CANNOT_GO_ON} : », what you did and what the owner must do."
             ));
         }
         Some(format!(
-            "{said} Accepted instead: a read-only look, a copy first then work on the copy, a \
-             change inside your folder, or a narrower command; otherwise say what the owner must \
-             do. If you cannot do the job another way, start your final answer with \
-             « {CANNOT_GO_ON} : »."
+            "{said} Accepted instead: {}; otherwise say what the owner must do. If you cannot do \
+             the job, start your final answer with « {CANNOT_GO_ON} : ».",
+            accepted(&refusal.by)
         ))
     }
 
@@ -746,10 +817,7 @@ impl GrantGate {
         let (Some(id), true) = (query.call_id, OUTSIDE_TOOLS.contains(&query.tool)) else {
             return;
         };
-        let what = ["command", "url"]
-            .iter()
-            .find_map(|key| query.args.get(*key)?.as_str())
-            .unwrap_or_default();
+        let what = command_of(query.args).unwrap_or_default();
         if let Some(work) = files.work().get_mut(query.session) {
             work.running
                 .insert(id.to_owned(), format!("{} : {what}", query.tool));
@@ -777,7 +845,11 @@ impl GrantGate {
                 .map(|(tool, _)| (tool, "les droits ou le dossier du persona l'interdisent"))
         };
         if let Some((tool, why)) = refused {
-            work.refused.push((tool.to_owned(), why.to_owned()));
+            work.refused.push(Refused {
+                tool: tool.to_owned(),
+                what: None,
+                why: why.to_owned(),
+            });
             work.stuck = true;
         }
         if let Some(call) = work.running.remove(call_id) {
@@ -988,11 +1060,11 @@ mod tests {
             asks: true,
             by: RefusedBy::Judgement(vec![Finding::BeyondRequest]),
         };
-        let said = gate.refused("chat", "bash", &denied).unwrap();
+        let said = gate.refused("chat", "bash", &json!({}), &denied).unwrap();
         assert!(said.contains("written rule") && said.contains("bash rm *"));
-        assert_eq!(gate.refused("chat", "bash", &asked), None);
+        assert_eq!(gate.refused("chat", "bash", &json!({}), &asked), None);
         files.mark_working("task", None);
-        let said = gate.refused("task", "bash", &asked).unwrap();
+        let said = gate.refused("task", "bash", &json!({}), &asked).unwrap();
         assert!(said.contains("beyond what the goal asks"), "{said}");
     }
 

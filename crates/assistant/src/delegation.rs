@@ -255,9 +255,7 @@ async fn delegate(
         .await
         .map(|captain| SuppliedRequest {
             captain,
-            wording: Some(format!(
-                "The Coordinator's wording of the work, not the owner's words: {goal}"
-            )),
+            wording: Some(goal.to_owned()),
         });
     host.files(&turn.target)
         .expect("a served persona")

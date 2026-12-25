@@ -599,7 +599,7 @@ pub(super) async fn authorize_bound(
                 None => RefusedBy::Judgement(findings(&decision)),
             };
             let message = actor
-                .host_refusal(&call.name, &Refusal { asks: false, by })
+                .host_refusal(call, &Refusal { asks: false, by })
                 .unwrap_or(message);
             settle_row(actor, call, &decision, previous, Outcome::Denied, None);
             let by = if decision.trace.effect == Some(Effect::Deny) {
@@ -635,7 +635,7 @@ pub(super) async fn authorize_bound(
                 by => by,
             };
             let refusal = Refusal { asks: true, by };
-            if let Some(message) = actor.host_refusal(&call.name, &refusal) {
+            if let Some(message) = actor.host_refusal(call, &refusal) {
                 settle_row(actor, call, &decision, None, Outcome::Denied, None);
                 return Authorized::Refused(message);
             }

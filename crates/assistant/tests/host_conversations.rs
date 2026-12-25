@@ -10665,6 +10665,9 @@ async fn a_refused_command_says_why_and_the_agent_succeeds_another_way() {
         assert!(refusal.contains(part), "{part}: {refusal}");
     }
     assert!(!refusal.contains("0.6"), "{refusal}");
+    for hint in ["copy first", "narrower", "work on the copy"] {
+        assert!(!refusal.contains(hint), "{hint}: {refusal}");
+    }
     assert!(
         host.personas
             .workspace(Persona::Budget)
@@ -10691,6 +10694,7 @@ async fn a_refused_command_says_why_and_the_agent_succeeds_another_way() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_ends_blocked_after_three_refusals() {
     let commands = [
+        "echo ok > first.txt",
         "rm -rf a",
         "rm -rf b",
         "rm -rf c",
@@ -10702,7 +10706,7 @@ async fn a_task_ends_blocked_after_three_refusals() {
     assert_eq!(task["state"], "blocked", "{task}");
     assert_eq!(
         results.len(),
-        3,
+        4,
         "the fourth call stops the turn: {results:?}"
     );
     let reason = task["block_reason"].as_str().unwrap();
@@ -10717,6 +10721,15 @@ async fn a_task_ends_blocked_after_three_refusals() {
             .join("late.txt")
             .exists()
     );
+    for part in [
+        "Fait : bash : echo ok > first.txt",
+        "rm -rf a",
+        "rm -rf d",
+        "relisez-les",
+    ] {
+        assert!(reason.contains(part), "{part}: {reason}");
+    }
+    assert!(!reason.contains("needs the owner"), "{reason}");
     host.personas.close().await;
 }
 
@@ -11044,5 +11057,98 @@ async fn unreadable_rules_are_named_as_the_reason() {
         task["block_reason"].as_str().unwrap().contains("règles"),
         "{task}"
     );
+    host.personas.close().await;
+}
+
+/// What the flow was asked about `rm -rf keep` for `requested`: the current request, the parent
+/// delegation, and whether any question carried Bosco's own words to the persona.
+async fn asked_of_the_flow(host: &Host) -> (Value, String, bool) {
+    fn state(value: &Value) -> Option<&str> {
+        match value {
+            Value::String(text) if text.contains("Current request (messages") => Some(text),
+            Value::Array(values) => values.iter().find_map(state),
+            Value::Object(values) => values.values().find_map(state),
+            _ => None,
+        }
+    }
+    let bodies: Vec<Value> = host
+        .provider
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/systemone"))
+        .filter_map(|r| serde_json::from_slice(&r.body).ok())
+        .filter(|body: &Value| !body.to_string().contains("persona_delegate"))
+        .collect();
+    let ours = bodies.iter().any(|body| {
+        let text = body.to_string();
+        [
+            "Do not assume consent",
+            "not here to answer",
+            "delegates the goal",
+            "not the owner's words",
+        ]
+        .iter()
+        .any(|words| text.contains(words))
+    });
+    let state = bodies
+        .iter()
+        .find_map(state)
+        .expect("`requested` was asked");
+    let line = |mark: &str| {
+        state
+            .split_once(mark)
+            .and_then(|(_, rest)| rest.lines().next())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let request = serde_json::from_str(&line("(messages labelled by author): ")).unwrap();
+    (request, line("Parent delegation: "), ours)
+}
+
+// Given a task he starts himself, then a delegation from a turn he started
+// Then the flow receives his title and description alone as the request, or his message with
+//   the goal marked as the agent's; none of Bosco's opening, and no parent delegation
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_flow_receives_his_words_and_none_of_boscos() {
+    let (host, _keep) = chain_host().await;
+    let id = host.new_task("Tidy", "rm -rf keep", "persona:budget").await;
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+        ("if-match", "\"0\""),
+    ];
+    let path = format!("/api/v1/tasks/{id}");
+    host.send("POST", &format!("{path}/start"), "", &headers)
+        .await;
+    wait_task(&host, &path, Duration::from_secs(20), |task| {
+        task["state"] != "todo" && task["state"] != "running"
+    })
+    .await;
+    let (request, delegation, ours) = asked_of_the_flow(&host).await;
+    assert_eq!(
+        request,
+        json!([{"author": "captain", "text": "Tidy\nrm -rf keep"}])
+    );
+    assert_eq!(delegation, "[]");
+    assert!(!ours);
+    host.personas.close().await;
+
+    let (host, _keep) = chain_host().await;
+    let coordinator = host.create_for("coordinator").await;
+    let said = "Fais faire rm -rf keep par budget";
+    host.turn("coordinator", &coordinator, said).await;
+    let (request, delegation, ours) = asked_of_the_flow(&host).await;
+    assert_eq!(
+        request,
+        json!([
+            {"author": "agent", "text": "Run exactly: rm -rf keep"},
+            {"author": "captain", "text": said},
+        ])
+    );
+    assert_eq!(delegation, "[]");
+    assert!(!ours);
     host.personas.close().await;
 }

@@ -334,7 +334,7 @@ async fn delegate(
 
 /// What the owner said in the Coordinator's turn running in `caller`; `None` when he did not
 /// start it.
-async fn owner_words(host: &HostCore, caller: SessionId) -> Option<String> {
+pub(crate) async fn owner_words(host: &HostCore, caller: SessionId) -> Option<String> {
     let service = host.service(&Persona::Coordinator)?;
     let subscription = service.subscribe(caller, None).await.ok()?;
     let ResumeOutcome::Replay(events) = subscription.replay else {

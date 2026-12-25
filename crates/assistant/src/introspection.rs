@@ -362,6 +362,7 @@ fn draft_schema() -> Value {
                 "model": {"type": ["string", "null"], "description": "a model name from models_list, or null for the default"},
                 "access": {"type": "string", "enum": ["full", "read-only"]},
                 "only_model": {"type": "boolean", "description": "true: only this persona's model may read what it reads (« N'utiliser que ce modèle »); give it only when the owner asks"},
+                "agents": {"type": "array", "items": {"type": "string"}, "description": "the ids of the declared outside agents this persona may entrust work to (the Coordinator only), replacing the current ones; give it only when the owner asks"},
                 "add_tools": names.clone(),
                 "remove_tools": names,
                 "mcp": {"type": "array", "items": {"type": "object", "properties": {
@@ -389,6 +390,7 @@ struct DraftArgs {
     model: Option<Option<String>>,
     only_model: Option<bool>,
     access: Option<String>,
+    agents: Option<Vec<String>>,
     #[serde(default)]
     add_tools: Vec<String>,
     #[serde(default)]
@@ -464,6 +466,10 @@ async fn draft(host: &Arc<HostCore>, args: Value) -> Result<Value, Refused> {
     if let Some(model) = args.model {
         changes.insert("model".into(), json!(model));
         edit.model = model;
+    }
+    if let Some(agents) = args.agents {
+        changes.insert("agents".into(), json!(agents));
+        edit.agents = Some(agents);
     }
     if let Some(only) = args.only_model {
         changes.insert("only_model".into(), json!(only));

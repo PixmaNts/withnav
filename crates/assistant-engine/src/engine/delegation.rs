@@ -782,6 +782,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{Edit, TaskEdit};
+    use crate::kanban::StateUpdate;
     use std::sync::Arc;
 
     fn engine() -> (tempfile::TempDir, Engine) {
@@ -3808,6 +3810,139 @@ mod tests {
                 )
                 .await
                 .unwrap()
+                .is_none()
+        );
+    }
+
+    fn shelf() -> AgentTask {
+        AgentTask {
+            title: "Shelf".into(),
+            goal: "Range the shelf".into(),
+            agent_id: "helper".into(),
+            agent_name: "Helper".into(),
+            mode_wanted: "bypass".into(),
+        }
+    }
+
+    async fn start_agent(engine: &Engine, attempt: &str) -> AgentStart {
+        engine
+            .start_agent_task(
+                "coordinator",
+                shelf(),
+                attempt,
+                Duration::from_secs(60),
+                auto_now(),
+            )
+            .await
+            .unwrap()
+    }
+
+    // Given two calls at once for one agent
+    // When both start
+    // Then one task runs and the other call is told which
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_agent_runs_one_work_however_many_ask() {
+        let (_dir, _clock, engine) = auto_engine();
+        let (a, b) = tokio::join!(start_agent(&engine, "a"), start_agent(&engine, "b"));
+        let (task, busy) = match (a, b) {
+            (AgentStart::Started { task, .. }, AgentStart::Busy(busy))
+            | (AgentStart::Busy(busy), AgentStart::Started { task, .. }) => (task, busy),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(busy, task.task.item.id);
+    }
+
+    // Given work entrusted to an agent whose worker is gone
+    // When the sweep, the owner and the board try to take it up
+    // Then it is failed as unknown and no claim, relaunch or reopening starts it again, while a
+    //   renewed lock keeps a live one running
+    #[tokio::test]
+    async fn entrusted_work_is_never_started_again() {
+        let (_dir, clock, engine) = auto_engine();
+        let AgentStart::Started { lock, task } = start_agent(&engine, "a").await else {
+            panic!("not started");
+        };
+        let (id, generation) = (task.task.item.id.clone(), task.generation);
+        clock.advance(Duration::from_secs(50));
+        let renewed = engine
+            .renew_task_lock(&id, &lock, generation, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(renewed);
+        clock.advance(Duration::from_secs(50));
+        assert_eq!(
+            engine
+                .fail_expired_delegations(Duration::ZERO)
+                .await
+                .unwrap(),
+            0
+        );
+        clock.advance(Duration::from_secs(50));
+        assert_eq!(
+            engine
+                .fail_expired_delegations(Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+        let failed = engine.task(&id).unwrap().unwrap();
+        assert_eq!(failed.item.state, "failure");
+        assert!(
+            failed
+                .result
+                .unwrap()
+                .to_string()
+                .contains("Résultat inconnu"),
+        );
+        let lost = engine
+            .renew_task_lock(&id, &lock, generation, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(!lost, "a failed task is held by nobody");
+
+        let revision = failed.item.revision;
+        let lease = Duration::from_secs(60);
+        for claimed in [
+            engine
+                .claim_owner_task(&id, revision, "coordinator", "m", lease)
+                .await
+                .unwrap(),
+            engine
+                .relaunch_owner_task(&id, revision, "coordinator", "r", lease)
+                .await
+                .unwrap(),
+        ] {
+            assert!(claimed.is_none());
+        }
+        for state in ["todo", "waiting"] {
+            let edit = TaskEdit {
+                state: Some(state.into()),
+                waiting_for: (state == "waiting").then(|| "later".into()),
+                ..TaskEdit::default()
+            };
+            let outcome = engine
+                .edit_task_as_owner(&id, revision, edit, auto_now())
+                .await
+                .unwrap();
+            assert!(matches!(outcome, Edit::Refused(_)), "{state}: {outcome:?}");
+        }
+        let by_creator = engine
+            .store
+            .update_task_state(StateUpdate {
+                task_id: id.clone(),
+                expected_revision: revision,
+                target: TaskState::Todo,
+                actor: Actor::Creator,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(by_creator, UpdateResult::Refused),
+            "{by_creator:?}"
+        );
+        assert!(
+            auto_claim(&engine, &["coordinator"], 4, 4, 4, "auto")
+                .await
                 .is_none()
         );
     }

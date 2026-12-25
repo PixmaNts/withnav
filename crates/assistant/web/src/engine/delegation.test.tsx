@@ -178,3 +178,29 @@ describe("a delegated task in Travail", () => {
     expect(document.querySelector('[data-section="delegation-note"]')).toBeNull()
   })
 })
+
+describe("a task entrusted to an outside agent", () => {
+  const AGENT_TASK = {
+    ...DONE_TASK, id: "t-shelf", title: "Ranger l'étagère", category: "agent", state: "failure", assignee: { kind: "persona", id: "coordinator" }, provenance: "external",
+    agent: { id: "helper", name: "Helper", mode_wanted: "bypass", mode: "bypassPermissions", version: "1.2" },
+    result: { error: "Résultat inconnu : lien perdu", answer: "<b>à moitié</b>", tools: [{ title: "read a.txt", kind: "read", status: "completed" }], notes: ["Le travail peut continuer."] },
+  }
+
+  it("shows on the board to whom it was given, and on its page the answer as text, the tools and no relaunch", async () => {
+    host({ board: [AGENT_TASK] })
+    await open("taches")
+    await screen.findByRole("link", { name: /Ranger l'étagère/ })
+    expect(document.querySelector('[data-section="task-agent-name"]')?.textContent).toBe("Confiée à l’agent Helper")
+    await go("taches/t-shelf")
+    const section = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="task-agent"]'); expect(el).toBeTruthy(); return el! })
+    expect(section.textContent).toContain("Mode : bypassPermissions · version 1.2")
+    expect(within(section).getByText("<b>à moitié</b>")).toBeTruthy()
+    expect(within(section).getByRole("list", { name: "Outils utilisés" }).textContent).toContain("read a.txt · completed")
+    expect(within(section).getByText("Résultat inconnu : lien perdu")).toBeTruthy()
+    expect(within(section).getByText("Le travail peut continuer.")).toBeTruthy()
+    expect(section.textContent).toContain("Bosco ne relance jamais")
+    expect(document.querySelector('[data-action="task-relaunch"]')).toBeNull()
+    expect(document.querySelector('[data-action="task-reopen"]')).toBeNull()
+    expect(writes()).toEqual([])
+  })
+})

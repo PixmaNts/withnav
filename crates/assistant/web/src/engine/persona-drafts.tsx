@@ -94,6 +94,7 @@ export function changeLines(d: PersonaDraft): { label: string; value: string; lo
   if (typeof c.access === "string") out.push({ label: "Accès", value: ACCESS_FR[c.access] ?? c.access })
   if (names(c.add_tools).length) out.push({ label: "Outils ajoutés", value: names(c.add_tools).join(", ") })
   if (names(c.remove_tools).length) out.push({ label: "Outils retirés", value: names(c.remove_tools).join(", ") })
+  if (Array.isArray(c.agents)) out.push({ label: "Agents extérieurs (travail confié)", value: names(c.agents).join(", ") || "aucun" })
   if (Array.isArray(c.mcp)) for (const s of c.mcp.filter(isObject)) {
     const tools = names(s.tools)
     out.push({ label: `MCP ${String(s.server)}`, value: s.whole === true ? "serveur entier" : tools.length ? tools.join(", ") : "retiré" })

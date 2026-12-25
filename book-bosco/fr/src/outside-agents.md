@@ -71,7 +71,7 @@ Quand l’agent demande un accord, la tâche affiche « Attend votre accord »
 
 Avec [Telegram](telegram.md), la même demande arrive dans votre conversation privée avec le bot, avec les deux mêmes boutons. Une seule réponse suffit, d’un côté ou de l’autre. Un appel trop long, qui contient un secret masqué ou des caractères trompeurs, ne peut qu’être refusé depuis Telegram : répondez sur la page.
 
-Sans réponse au bout d’une heure (comptée après les heures calmes), c’est un refus. La date limite est écrite sur la demande. Le travail, lui, continue.
+Sans réponse au bout d’une heure (comptée après les heures calmes), c’est un refus. La date limite est écrite sur la demande. Si l’agent change l’appel pendant que vous le lisez, c’est aussi un refus. Le travail, lui, continue.
 
 ## Ce qu’il faut savoir
 

@@ -71,7 +71,7 @@ When the agent asks for agreement, the task shows **« Attend votre accord »** 
 
 With [Telegram](telegram.md), the same request arrives in your private chat with the bot, with the same two buttons. One answer is enough, on either side. A call that is too long, or holds a hidden secret or misleading characters, can only be refused from Telegram: answer on the page.
 
-Without an answer after one hour (counted after quiet hours), it is a refusal. The deadline is written on the request. The work goes on.
+Without an answer after one hour (counted after quiet hours), it is a refusal. The deadline is written on the request. If the agent changes the call while you read it, that is a refusal too. The work goes on.
 
 ## Limits to know
 

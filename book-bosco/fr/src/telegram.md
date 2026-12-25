@@ -37,12 +37,24 @@ Vous serez prévenu quand un workflow échoue ou s’arrête, quand une tâche a
 
 Pour parler aux autres personas, créez un groupe Telegram avec des sujets, ajoutez-y le bot comme administrateur, puis associez chaque sujet à un persona avec « Ajouter un sujet ».
 
+## Envoyer des images
+
+Envoyez une photo, avec ou sans légende, en privé ou dans un sujet : le persona la voit, comme une image jointe sur la page. La légende est votre message. Une phrase envoyée juste après un album fait partie du même message.
+
+- Un album compte pour un seul message, avec huit images au plus. Les autres sont nommées.
+- Une image envoyée comme fichier (PNG, JPEG, WebP ou GIF) est prise de la même façon.
+- Une image pèse 3,75 Mo au plus, et une conversation en garde 64. Au-delà, écrivez `/new`.
+- Le modèle du persona doit lire les images : sinon le bot le nomme et rien n’est enregistré.
+- Si Bosco redémarre pendant la réception, l’envoi est perdu : le bot le dit au démarrage, renvoyez-le.
+
+Bosco ne lit pas encore ici les messages vocaux, les vidéos, les autres fichiers, les autocollants, les positions ni ce qui est transféré. Le bot le dit, et la page prend les fichiers, si ce persona a le droit de lire. Ce qu’un autre bot écrit par votre compte est ignoré en silence.
+
 ## Ce que vous devez faire dans la page
 
 - Approuver un workflow ou une source.
 - Garder une réponse : « garde ça » écrit ici prépare la boîte dans la page.
 - Accorder une autorisation à un persona.
-- Envoyer une photo, un fichier ou un message vocal : sur Telegram, ils sont ignorés sans réponse.
+- Envoyer un fichier qui n’est pas une image.
 - Lire une réponse qui prend plus de cinq minutes.
 
 ## Les messages en anglais

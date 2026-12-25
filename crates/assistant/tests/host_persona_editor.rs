@@ -419,6 +419,9 @@ mod settings_tools;
 #[path = "host_persona_editor/updates.rs"]
 mod updates;
 
+#[path = "host_persona_editor/telegram_media.rs"]
+mod telegram_media;
+
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
@@ -4490,6 +4493,15 @@ struct FakeBot {
     server: MockServer,
     updates: Arc<std::sync::Mutex<Vec<Value>>>,
     throttled: Arc<std::sync::Mutex<std::collections::VecDeque<u64>>>,
+    /// What `getFile` and the file download serve, by `file_id`; any other is gone.
+    files: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// The `file_id`s whose download never ends, and those that answer a redirect.
+    odd: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>>,
+    /// The `file_id`s whose download takes this long.
+    slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>>,
+    /// How many of the next `sendMessage` calls fail for good.
+    mute: Arc<std::sync::atomic::AtomicUsize>,
+    gone: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl FakeBot {
@@ -4497,6 +4509,35 @@ impl FakeBot {
         let server = MockServer::start().await;
         let updates: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
         let throttled: Arc<std::sync::Mutex<std::collections::VecDeque<u64>>> = Arc::default();
+        let files: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+            Arc::default();
+        let odd: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
+            Arc::default();
+        let slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>> =
+            Arc::default();
+        let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let gone: Arc<std::sync::atomic::AtomicI64> = Arc::default();
+        let deleted = Arc::clone(&gone);
+        let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
+        let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
+        Mock::given(method("GET"))
+            .respond_with(move |request: &wiremock::Request| {
+                let file = request.url.path().rsplit('/').next().unwrap().to_owned();
+                let bytes = served.lock().unwrap().get(&file).cloned();
+                let answer = ResponseTemplate::new(200).set_body_bytes(bytes.unwrap_or_default());
+                match strange.lock().unwrap().get(&file) {
+                    Some(Some(to)) => ResponseTemplate::new(302)
+                        .insert_header("location", format!("{to}/{file}").as_str()),
+                    Some(None) => answer.set_delay(Duration::from_secs(60)),
+                    None => match late.lock().unwrap().get(&file) {
+                        Some(wait) => answer.set_delay(*wait),
+                        None => answer,
+                    },
+                }
+            })
+            .mount(&server)
+            .await;
+        let known = Arc::clone(&files);
         let listed = Arc::clone(&updates);
         let scripted = Arc::clone(&throttled);
         Mock::given(method("POST"))
@@ -4514,6 +4555,39 @@ impl FakeBot {
                         "description": format!("Too Many Requests: retry after {wait}"),
                         "parameters": {"retry_after": wait}
                     }))
+                } else if request.url.path().ends_with("/sendMessage")
+                    && muted
+                        .try_update(
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                            |left| left.checked_sub(1),
+                        )
+                        .is_ok()
+                {
+                    ResponseTemplate::new(403).set_body_json(json!({
+                        "ok": false, "error_code": 500, "description": "Internal Server Error"
+                    }))
+                } else if request.url.path().ends_with("/sendMessage")
+                    && serde_json::from_slice::<Value>(&request.body).unwrap()["message_thread_id"]
+                        == json!(deleted.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    ResponseTemplate::new(400).set_body_json(json!({
+                        "ok": false, "error_code": 400,
+                        "description": "Bad Request: message thread not found"
+                    }))
+                } else if request.url.path().ends_with("/getFile") {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let id = body["file_id"].as_str().unwrap();
+                    if known.lock().unwrap().contains_key(id) {
+                        ResponseTemplate::new(200).set_body_json(
+                            json!({"ok": true, "result": {"file_path": format!("photos/{id}")}}),
+                        )
+                    } else {
+                        ResponseTemplate::new(400).set_body_json(json!({
+                            "ok": false, "error_code": 400,
+                            "description": "Bad Request: file is temporarily unavailable"
+                        }))
+                    }
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
                 }
@@ -4524,7 +4598,40 @@ impl FakeBot {
             server,
             updates,
             throttled,
+            files,
+            odd,
+            slow,
+            mute,
+            gone,
         }
+    }
+
+    /// The download of `file_id` never ends.
+    fn stalls(&self, file_id: &str) {
+        self.odd.lock().unwrap().insert(file_id.to_owned(), None);
+    }
+
+    /// The download of `file_id` answers a redirect to `to`.
+    fn redirects(&self, file_id: &str, to: &str) {
+        self.odd
+            .lock()
+            .unwrap()
+            .insert(file_id.to_owned(), Some(to.to_owned()));
+    }
+
+    /// The download of `file_id` takes `wait`.
+    fn slows(&self, file_id: &str, wait: Duration) {
+        self.slow.lock().unwrap().insert(file_id.to_owned(), wait);
+    }
+
+    /// The next `count` calls of `sendMessage` fail for good.
+    fn fails_sends(&self, count: usize) {
+        self.mute.store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Forum topic `topic` is deleted: what is sent there is refused.
+    fn deletes_topic(&self, topic: i64) {
+        self.gone.store(topic, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Replaces what `getUpdates` answers.

@@ -1,6 +1,6 @@
 # Limites connues
 
-Ce qui peut surprendre dans la version 0.14.0, et quoi faire à la place.
+Ce qui peut surprendre dans la version 0.15.0, et quoi faire à la place.
 
 ## Workflows
 
@@ -49,8 +49,8 @@ Ce qui peut surprendre dans la version 0.14.0, et quoi faire à la place.
 **Un rappel ne s’affiche que dans la page.**\
 → Pour être prévenu sur votre téléphone, demandez au Coordinateur un workflow à la même heure. Il confie une tâche automatique à un persona, qui vous envoie son résultat sur Telegram. Les alertes Telegram et les [tâches automatiques](tasks.md#laisser-un-persona-prendre-ses-tâches) de ce persona doivent être activées.
 
-**Le bot ignore les photos, les fichiers et les messages vocaux, sans le dire.**\
-→ Envoyez du texte, ou passez par la page.
+**Sur Telegram, le bot ne lit que le texte et les images : ni voix, ni vidéo, ni autre fichier.**\
+→ Passez par la page.
 
 **Une partie des messages est en anglais** : [leur sens est ici](telegram.md#les-messages-en-anglais). Les commandes du terminal sont en anglais aussi, comme le bouton `Always`.
 

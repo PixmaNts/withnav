@@ -1,6 +1,6 @@
 # Known limits
 
-What may surprise you in version 0.14.0, and what to do instead.
+What may surprise you in version 0.15.0, and what to do instead.
 
 ## Workflows
 
@@ -49,8 +49,8 @@ What may surprise you in version 0.14.0, and what to do instead.
 **A reminder only appears in the page.**\
 → To be warned on your phone, ask the Coordinator for a workflow at the same time. It gives an automatic task to a persona, which sends you its result on Telegram. Telegram alerts and the [automatic tasks](tasks.md#let-a-persona-take-its-tasks) of this persona must be on.
 
-**The bot ignores photos, files and voice messages, without saying so.**\
-→ Send text, or go through the page.
+**On Telegram, the bot reads text and images only: no voice, video or other file.**\
+→ Go through the page.
 
 **The page and part of the bot’s messages are in French**: [the meaning of the messages is here](telegram.md#messages-in-french). Terminal commands are in English.
 

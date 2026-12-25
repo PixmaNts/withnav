@@ -20,7 +20,7 @@ use withnav_harness::permission::decisions;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::session::SessionId;
 
-use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target, deadline_text};
+use super::{CHUNK, ChannelError, Claim, Inner, Place, RETRY, TURN, Target, deadline_text};
 use crate::agent_asks::{Asks, Untold, part};
 use crate::host::{HostError, PermissionAsk};
 use crate::persona_host::PersonaHost;
@@ -427,6 +427,18 @@ impl Inner {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "an agent's question was not sent to Telegram");
+                    // A refusal would repeat: only what the network or a wait held back is
+                    // tried again, at the risk of a second card for the same question.
+                    if matches!(
+                        error,
+                        ChannelError::Request(_) | ChannelError::RateLimited(_)
+                    ) {
+                        let asks = Arc::clone(&host.agent_runs.asks);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(RETRY).await;
+                            asks.send_again(&id);
+                        });
+                    }
                 }
             }
         }

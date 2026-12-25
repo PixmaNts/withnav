@@ -308,6 +308,44 @@ async fn a_card_is_rewritten_at_its_deadline_and_when_its_run_ends() {
     }
 }
 
+// Given an agent's question on its way to his phone
+// When the connection drops under the card, or Telegram refuses it for good
+// Then a dropped card is sent again after a pause, and a refused one is not
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_the_network_lost_is_sent_again_and_a_refused_one_is_not() {
+    for (cut, cards_expected) in [(true, 2), (false, 1)] {
+        let (bot, host, channel) = holding(json!([command("ls")])).await;
+        if cut {
+            bot.cuts_send("L’agent").await;
+        } else {
+            bot.refuses_send("L’agent").await;
+        }
+        ask_now(&host);
+        for _ in 0..400 {
+            channel.poll_once().await.unwrap();
+            if !agent_cards(&bot).await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // Past the pause before another try.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        channel.poll_once().await.unwrap();
+        channel.poll_once().await.unwrap();
+        assert_eq!(agent_cards(&bot).await.len(), cards_expected, "cut: {cut}");
+        host.personas.close().await;
+    }
+}
+
+/// Every `sendMessage` of an agent's card, the failed ones too.
+async fn agent_cards(bot: &FakeBot) -> Vec<Value> {
+    bot.send_bodies()
+        .await
+        .into_iter()
+        .filter(|body| body["text"].as_str().unwrap().starts_with("L’agent"))
+        .collect()
+}
+
 /// [`working`], the agent holding its question until [`ask_now`].
 async fn holding(questions: Value) -> (FakeBot, Host, assistant::telegram::TelegramChannel) {
     work("ask", questions, None, true).await

@@ -4645,6 +4645,36 @@ impl FakeBot {
         self.mute.store(count, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// The first `sendMessage` holding `said` is received, then the connection drops unanswered.
+    async fn cuts_send(&self, said: &str) {
+        self.breaks_send(said)
+            .respond_with_err(|_: &wiremock::Request| {
+                std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+            })
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.server)
+            .await;
+    }
+
+    /// The first `sendMessage` holding `said` is refused for good.
+    async fn refuses_send(&self, said: &str) {
+        self.breaks_send(said)
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "ok": false, "error_code": 400, "description": "Bad Request: refused"
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.server)
+            .await;
+    }
+
+    fn breaks_send(&self, said: &str) -> wiremock::MockBuilder {
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex("/sendMessage$"))
+            .and(wiremock::matchers::body_string_contains(said))
+    }
+
     /// Forum topic `topic` is deleted: what is sent there is refused.
     fn deletes_topic(&self, topic: i64) {
         self.gone.store(topic, std::sync::atomic::Ordering::SeqCst);

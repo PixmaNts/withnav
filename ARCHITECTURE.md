@@ -1036,6 +1036,15 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
+- A page of its own (`html = "page.html"`, a view of the bar): checked in `assistant-core`
+  `extension/page.rs` (nothing loaded from outside, with the line), served once per address under its
+  own policy by `crates/assistant/src/extensions/page.rs` with the helper it talks through, framed
+  `sandbox="allow-scripts"` by `web/src/extensions/page.tsx`, which gives it the view's `data` and
+  falls back to the display. It only reads. A page that loops freezes the whole tab where the frame
+  shares its process (Firefox, seen 2026-12-25: it offers to stop the page, and Bosco then falls back), and
+  the next opening after a kill shows the display; a bare
+  connection (a navigation, a preconnect) and WebRTC cannot be forbidden, which the card says.
+  nav's MCP Apps (`src/server/mcp_app.rs`) keep their own store: their policy and permissions differ.
 
 - MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
   (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at

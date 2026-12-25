@@ -8,6 +8,11 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: an extension may bring its own HTML page for a view of the bar, for sliders, filters and
+  layouts Bosco's displays do not have. The page only reads: it receives the view's data, the theme
+  and the language, and can ask for nothing. Bosco's display stays the fallback, and is what shows
+  on Aujourd'hui and in the chat. The approval card shows the HTML and says that the page receives
+  the view's data and what is typed in it, and could send them elsewhere.
 - Bosco, Telegram: a photo or an image sent as a file, with its caption, reaches the persona as on the
   page; an album is one message. Voice, video, other files, stickers, locations and forwarded content
   are answered with one line instead of being ignored.

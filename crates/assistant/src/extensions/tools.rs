@@ -797,7 +797,17 @@ impl ExtensionTool {
             .running(id)
             .map(|running| running.manifest.reach.fetch)
             .unwrap_or_default();
-        let value = done.result.map_err(|why| format!("{why}\n{log}"))?;
+        let mut value = done.result.map_err(|why| format!("{why}\n{log}"))?;
+        let view = draft.manifest.view(name);
+        let data =
+            super::check::page_data(&mut value, view).map_err(|why| format!("{why}\n{log}"))?;
+        let page = view.filter(|view| view.html.is_some()).map_or_else(String::new, |_| {
+            let data = data.unwrap_or_default().to_string();
+            format!(
+                "\nIts page receives as `data` (the display above is what he sees without the page, on Aujourd'hui and in the chat):\n{}",
+                cut(&data, 6_000)
+            )
+        });
         let said = match &value {
             Value::Object(_) => shown(
                 &extensions.pictures(value.clone(), &approved),
@@ -809,7 +819,7 @@ impl ExtensionTool {
             other => listing(other),
         };
         Ok(format!(
-            "{log}\n({:.1} s) It returns:\n{}",
+            "{log}\n({:.1} s) It returns:\n{}{page}",
             started.elapsed().as_secs_f64(),
             cut(&said, 6_000)
         ))
@@ -1046,6 +1056,37 @@ mod tests {
             extensions: Arc::clone(&home.extensions),
             conversation: "c1".to_owned(),
         }
+    }
+
+    // Given a draft whose view brings its own page
+    // When it is tried
+    // Then the Coordinator reads the native display and the exact data the page receives, and a
+    //   file named from outside is told as a fault of the draft
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_trial_shows_the_display_and_the_data_of_the_page() {
+        let home = Home::new();
+        let files = json!({
+            "extension.toml": "id = \"trip\"\ntitle = \"Voyage\"\napi = 1\n[views.page]\nplace = \"bar\"\nhtml = \"page.html\"\n",
+            "main.py": "def page():\n    return {\"title\": \"Voyage\", \"summary\": \"Un train.\", \"blocks\": [], \"data\": {\"cents\": 9000}}\n",
+            "page.html": "<script src=\"https://cdn.example.org/a.js\"></script>",
+        });
+        let written = tool(&home, "extension_write");
+        let said = written
+            .write(&json!({"id": "trip", "files": files}))
+            .await
+            .unwrap();
+        assert!(said.contains("page.html, line 1:"), "{said}");
+        let edits = json!([{"file": "page.html", "old": " src=\"https://cdn.example.org/a.js\"", "new": ""}]);
+        written
+            .write(&json!({"id": "trip", "edits": edits}))
+            .await
+            .unwrap();
+        let said = attempted(&home.extensions, json!({"id": "trip", "call": "page"}))
+            .await
+            .unwrap();
+        assert!(said.contains("Un train."), "{said}");
+        assert!(said.contains("Its page receives as `data`"), "{said}");
+        assert!(said.ends_with("{\"cents\":9000}"), "{said}");
     }
 
     // Given a draft with a tool that reads a file and takes a place beside it

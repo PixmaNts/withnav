@@ -270,7 +270,8 @@ impl Session {
         // Set once a cancel is sent: how the turn then ends, and until when it may take.
         let mut stopping: Option<(bool, Instant)> = None;
         loop {
-            let working = stopping.is_none() && asks.open.is_empty();
+            // An answered question may wait for the messages before it, but no longer stops the clock.
+            let working = stopping.is_none() && asks.open.iter().all(|ask| ask.task.is_finished());
             let started = Instant::now();
             let until = stopping.map_or(started, |(_, until)| until);
             // In this order: a ready approval never passes a cancel, and a flood of messages
@@ -384,14 +385,17 @@ impl Session {
         }
     }
 
-    /// Refuses the waiting questions whose call `message` changes. The handler is told, not
-    /// aborted: it records why.
+    /// Refuses the waiting questions whose call `message` changes, by an update or by a new
+    /// question under the same call id: an agent that holds one call per id would run the new one
+    /// on the old one's approval. The handler is told, not aborted: it records why.
     fn refuse_changed(&mut self, asks: &mut Asks, message: &Value) {
         let params = &message["params"];
-        let update = &params["update"];
-        if message["method"] != "session/update"
-            || params["sessionId"].as_str() != self.id.as_deref()
-        {
+        let update = match message["method"].as_str() {
+            Some("session/update") => &params["update"],
+            Some("session/request_permission") => &params["toolCall"],
+            _ => return,
+        };
+        if params["sessionId"].as_str() != self.id.as_deref() {
             return;
         }
         let mut index = 0;

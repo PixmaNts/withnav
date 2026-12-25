@@ -668,7 +668,7 @@ fn agent_card(untold: &Untold, deadline: &str) -> Card {
     } else {
         let why = if units(&card.text) > CHUNK {
             Some("L’appel ne tient pas en entier dans un message")
-        } else if untold.masked {
+        } else if untold.ask.masked {
             Some("L’appel contient un secret, masqué ici")
         } else if card.misleading {
             Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")

@@ -120,8 +120,6 @@ struct Run {
 
 struct Open {
     ask: AgentAsk,
-    /// Something in the call is hidden from whoever reads it.
-    masked: bool,
     misleading: bool,
     /// The one `allow_once` option offered.
     once: Option<String>,
@@ -160,7 +158,6 @@ impl State {
 /// A question to put before the owner on his phone.
 pub(crate) struct Untold {
     pub ask: AgentAsk,
-    pub masked: bool,
     pub misleading: bool,
     pub settled: watch::Receiver<Option<Settled>>,
 }
@@ -327,7 +324,6 @@ impl Asks {
         };
         state.open.push(Open {
             ask,
-            masked: request.masked || shown.masked,
             changed: request.changed.clone(),
             misleading: shown.misleading,
             once: once.clone(),
@@ -433,7 +429,6 @@ impl Asks {
                 open.told = true;
                 Untold {
                     ask: open.ask.clone(),
-                    masked: open.masked,
                     misleading: open.misleading,
                     settled: open.settled.subscribe(),
                 }

@@ -2,23 +2,32 @@
 //! by the owner, in the card's own place, answers that very request once. What cannot be read
 //! whole on the card can only be refused from here. Nothing written is ever read as an answer.
 //!
+//! The questions of an outside agent use the same cards, in the owner's private chat: the page
+//! may answer them too, and the card is then rewritten with what became of it.
+//!
 //! The cards are kept in memory: after a restart, a press finds none and nothing runs.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use assistant_api::web::{AgentAsk, AgentAskPart};
 use assistant_core::{confinement, display};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use withnav_harness::agent::permissions::PermissionDecision;
+use withnav_harness::permission::decisions;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::session::SessionId;
 
-use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target};
+use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target, deadline_text};
+use crate::agent_asks::{Asks, Untold, part};
 use crate::host::{HostError, PermissionAsk};
 use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
+
+/// The place of an agent's question is its own, so several can wait at once beside a persona's.
+const AGENT_KEY: &str = "agent:";
 
 /// `perm:<request id>:<o|a|r>`, 33 bytes: nothing secret, and under Telegram's 64.
 pub(super) const PREFIX: &str = "perm:";
@@ -91,7 +100,9 @@ impl Inner {
         let chat = Some(open.target.chat_id);
         let persona = match open.target.topic {
             Some(topic) if chat == forum => self.topics.get(&topic),
-            None if open.key == super::PRIVATE && chat == self.config.private_chat => {
+            None if (open.key == super::PRIVATE || open.key.starts_with(AGENT_KEY))
+                && chat == self.config.private_chat =>
+            {
                 Some(&Persona::Coordinator)
             }
             None if open.key == super::GENERAL && chat == forum => Some(&Persona::Coordinator),
@@ -375,6 +386,335 @@ impl Inner {
             self.clear_keyboard(message).await;
         }
     }
+
+    /// Puts before him the agents' questions not sent yet. Without a private chat they wait on
+    /// the page alone, and a failure here changes nothing for the work.
+    pub(super) async fn send_agent_asks(self: &Arc<Self>) {
+        let (Some(chat), Some(host)) = (self.config.private_chat, self.host.upgrade()) else {
+            return;
+        };
+        let zone = self.zone();
+        for untold in host.agent_runs.asks.take_untold() {
+            let place = Place {
+                key: format!("{AGENT_KEY}{}", untold.ask.id),
+                persona: Persona::Coordinator,
+                target: Target {
+                    chat_id: chat,
+                    topic: None,
+                },
+            };
+            let card = agent_card(&untold, &deadline_text(&untold.ask.expires_at, zone));
+            let (text, blocks) = (card.text.clone(), card.blocks.clone());
+            let id = card.id.clone();
+            match self.ask_owner(&place, card).await {
+                Ok(pressed) => {
+                    let sent = self
+                        .cards
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&id)
+                        .and_then(|open| open.message);
+                    let message = sent.map(|sent| {
+                        let entities: Vec<Value> = blocks
+                            .iter()
+                            .map(|(offset, length)| json!({"type": "pre", "offset": offset, "length": length}))
+                            .collect();
+                        json!({"message_id": sent, "chat": {"id": chat}, "text": text,
+                               "entities": entities})
+                    });
+                    let asks = Arc::clone(&host.agent_runs.asks);
+                    tokio::spawn(Arc::clone(self).follow_agent_ask(asks, untold, pressed, message));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "an agent's question was not sent to Telegram");
+                }
+            }
+        }
+    }
+
+    /// Takes his press on an agent's card, or rewrites the card once the question is settled
+    /// without one: on the page, by its deadline, or withdrawn.
+    async fn follow_agent_ask(
+        self: Arc<Self>,
+        asks: Arc<Asks>,
+        untold: Untold,
+        mut pressed: oneshot::Receiver<Press>,
+        message: Option<Value>,
+    ) {
+        let mut settled = untold.settled;
+        let press = tokio::select! {
+            biased;
+            press = &mut pressed => press.ok(),
+            how = async { settled.wait_for(Option::is_some).await.ok().and_then(|how| *how) } => {
+                let taken = self
+                    .cards
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&untold.ask.id)
+                    .is_none();
+                if taken {
+                    // A press took the card first: it is answered below.
+                    pressed.await.ok()
+                } else {
+                    if let (Some(message), Some(how)) = (message, how) {
+                        self.settle(&message, how.words()).await;
+                    }
+                    return;
+                }
+            }
+        };
+        // The card was dropped unanswered: the settings moved its place. Another is sent
+        // while the question waits.
+        let Some(press) = press else {
+            return asks.send_again(&untold.ask.id);
+        };
+        let allow = press.choice == Choice::Once;
+        let said = match asks.answer(&untold.ask.id, &untold.ask.task_id, allow) {
+            Ok(how) => how.words().to_owned(),
+            Err(refused) => refused.words(),
+        };
+        let channel = Arc::clone(&press.channel);
+        channel.answer_callback(&press.query, Some(&said)).await;
+        channel.settle(&press.message, &said).await;
+    }
+}
+
+/// The agent's own words on one line, credentials hidden and hidden characters written out.
+pub(crate) fn shown_line(text: &str) -> String {
+    let mut written = Written::default();
+    written.push(
+        &decisions::redact_text(text).replace(['\n', '\t'], " "),
+        true,
+    );
+    written.text
+}
+
+/// An agent's call as the owner reads it, on the page and on his phone.
+pub(crate) struct Shown {
+    pub parts: Vec<AgentAskPart>,
+    /// Something that reads as a credential is hidden.
+    pub masked: bool,
+    /// Hidden or misleading characters are written out.
+    pub misleading: bool,
+}
+
+/// The Agent Client Protocol's kinds of call. An unknown one is the agent's own word.
+fn kind_in_words(kind: &str) -> &str {
+    match kind {
+        "read" => "lecture",
+        "edit" => "modification",
+        "delete" => "suppression",
+        "move" => "déplacement",
+        "search" => "recherche",
+        "execute" => "commande",
+        "think" => "réflexion",
+        "fetch" => "lecture sur Internet",
+        "switch_mode" => "changement de mode",
+        "other" => "autre",
+        kind => kind,
+    }
+}
+
+/// Every field of `call` in parts: nothing is left out, credentials are hidden and hidden
+/// characters written out.
+pub(crate) fn shown_call(call: &Value) -> Shown {
+    let mut shown = Shown {
+        parts: Vec::new(),
+        masked: false,
+        misleading: false,
+    };
+    // `strict`: odd spaces written out too, and a path kept on its line.
+    let mut add = |label: &str, text: &str, strict: bool| {
+        let clean = decisions::redact_text(text);
+        shown.masked |= clean != text;
+        let mut written = Written::default();
+        written.push(&clean, strict);
+        shown.misleading |= written.misleading;
+        shown.parts.push(part(label, written.text));
+    };
+    let pretty = |value: &Value| serde_json::to_string_pretty(value).unwrap_or_default();
+    let one_line = |path: &str| path.replace('\n', "⟨U+000A⟩");
+    let mut fields = call.as_object().cloned().unwrap_or_default();
+    for unshown in ["toolCallId", "status", "sessionUpdate"] {
+        fields.remove(unshown);
+    }
+    for (key, label) in [("title", "Titre"), ("kind", "Nature")] {
+        if let Some(Value::String(text)) = fields.get(key) {
+            let text = if key == "kind" {
+                kind_in_words(text)
+            } else {
+                text
+            };
+            add(label, text, false);
+            fields.remove(key);
+        }
+    }
+    if let Some(mut input) = fields.remove("rawInput").filter(|input| !input.is_null()) {
+        let command = input.as_object_mut().and_then(|input| {
+            let command = input.get("command")?.as_str()?.to_owned();
+            input.remove("command");
+            Some(command)
+        });
+        if let Some(command) = command {
+            add("Commande", &command, true);
+        }
+        match input {
+            Value::String(text) => add("Entrée", &text, true),
+            Value::Object(rest) if rest.is_empty() => {}
+            rest => add("Entrée", &pretty(&rest), true),
+        }
+    }
+    match fields.remove("content") {
+        Some(Value::Array(items)) => {
+            for mut item in items {
+                let diff = item["type"] == "diff";
+                let text = (item["type"] == "content" && item["content"]["type"] == "text")
+                    .then(|| item["content"]["text"].as_str().map(str::to_owned))
+                    .flatten()
+                    .filter(|_| {
+                        item.as_object().is_some_and(|o| o.len() == 2)
+                            && item["content"].as_object().is_some_and(|o| o.len() == 2)
+                    });
+                if let Some(text) = text {
+                    add("Contenu", &text, false);
+                    continue;
+                }
+                if diff && let Some(item) = item.as_object_mut() {
+                    for (key, label) in [
+                        ("path", "Fichier"),
+                        ("oldText", "Texte remplacé"),
+                        ("newText", "Nouveau texte"),
+                    ] {
+                        if let Some(Value::String(text)) = item.get(key) {
+                            if key == "path" {
+                                add(label, &one_line(text), true);
+                            } else {
+                                add(label, text, false);
+                            }
+                            item.remove(key);
+                        }
+                    }
+                    item.remove("type");
+                }
+                if !item.as_object().is_some_and(serde_json::Map::is_empty) {
+                    add("Contenu", &pretty(&item), false);
+                }
+            }
+        }
+        Some(other) if !other.is_null() => add("Contenu", &pretty(&other), false),
+        _ => {}
+    }
+    if let Some(places) = fields
+        .remove("locations")
+        .filter(|places| !places.is_null())
+    {
+        let lines: Option<Vec<String>> = places.as_array().and_then(|places| {
+            places
+                .iter()
+                .map(|place| {
+                    let plain = place
+                        .as_object()?
+                        .keys()
+                        .all(|key| key == "path" || key == "line");
+                    let path = one_line(place["path"].as_str().filter(|_| plain)?);
+                    Some(match place["line"].as_u64() {
+                        Some(line) => format!("{path}:{line}"),
+                        None => path,
+                    })
+                })
+                .collect()
+        });
+        match lines {
+            Some(lines) if lines.is_empty() => {}
+            Some(lines) => add("Emplacements", &lines.join("\n"), true),
+            None => add("Emplacements", &pretty(&places), true),
+        }
+    }
+    if !fields.is_empty() {
+        add("Autres détails", &pretty(&Value::Object(fields)), false);
+    }
+    shown
+}
+
+/// The card of an agent's question, approving under the rules of a persona's: whole, unmasked
+/// and shown as it is.
+fn agent_card(untold: &Untold, deadline: &str) -> Card {
+    let ask: &AgentAsk = &untold.ask;
+    let one_line = |text: &str| text.replace(['\n', '\t'], " ");
+    let mut card = Written::default();
+    card.push(
+        &format!(
+            "L’agent « {} » demande votre accord pour la tâche « {} ».",
+            one_line(&ask.agent),
+            one_line(&ask.task_title)
+        ),
+        false,
+    );
+    card.misleading = untold.misleading;
+    let head = units(&card.text);
+    for part in &ask.parts {
+        // Already written out by `shown_call`.
+        card.block(&part.label, &part.text, false);
+    }
+    if let Some(name) = &ask.allow_name {
+        card.line(
+            &format!("« Autoriser » choisit l’option que l’agent appelle « {name} »."),
+            false,
+        );
+    }
+    card.line(&format!("Sans réponse avant {deadline} : refusé."), false);
+    let refusal = if let Some(why) = &ask.why_not {
+        Some(format!("{why} : vous pouvez seulement refuser."))
+    } else {
+        let why = if units(&card.text) > CHUNK {
+            Some("L’appel ne tient pas en entier dans un message")
+        } else if untold.ask.masked {
+            Some("L’appel contient un secret, masqué ici")
+        } else if card.misleading {
+            Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
+        } else {
+            None
+        };
+        why.map(page_only)
+    };
+    finish(ask.id.clone(), card, head, refusal, false)
+}
+
+fn page_only(why: &str) -> String {
+    format!(
+        "{why} : pour l’autoriser, ouvrez la page de Bosco. D’ici, vous pouvez seulement refuser."
+    )
+}
+
+/// The card as written, cut to one message when it cannot approve, with why it cannot.
+fn finish(id: String, card: Written, head: usize, refusal: Option<String>, always: bool) -> Card {
+    let mut text = card.text;
+    if let Some(refusal) = &refusal {
+        // Room for the line that says why.
+        let mut used = 0;
+        text = text
+            .chars()
+            .take_while(|c| {
+                used += c.len_utf16();
+                used <= (CHUNK - 200).max(head)
+            })
+            .collect();
+        text.push_str(&format!("\n\n{refusal}"));
+    }
+    let kept = units(&text);
+    Card {
+        id,
+        blocks: card
+            .blocks
+            .into_iter()
+            .filter(|(from, _)| *from < kept)
+            .map(|(from, length)| (from, length.min(kept - from)))
+            .filter(|(_, length)| *length > 0)
+            .collect(),
+        approving: refusal.is_none(),
+        always,
+        text,
+    }
 }
 
 fn persona_name(host: &PersonaHost, persona: &Persona) -> String {
@@ -653,8 +993,7 @@ fn permission_card(
         card.line(&said, true);
         always = true;
     }
-    let fits = units(&card.text) <= CHUNK;
-    let why = if cut || !fits {
+    let why = if cut || units(&card.text) > CHUNK {
         Some("L’appel ne tient pas en entier dans un message")
     } else if unresolved {
         Some("Le fichier que vise cet appel ne peut pas être établi")
@@ -665,36 +1004,13 @@ fn permission_card(
     } else {
         None
     };
-    let mut text = card.text;
-    if let Some(why) = why {
-        // Room for the line that sends him to the page.
-        let mut used = 0;
-        text = text
-            .chars()
-            .take_while(|c| {
-                used += c.len_utf16();
-                used <= (CHUNK - 200).max(head)
-            })
-            .collect();
-        text.push_str(&format!(
-            "\n\n{why} : pour l’autoriser, ouvrez la page de Bosco. D’ici, vous pouvez seulement \
-             refuser."
-        ));
-    }
-    let kept = units(&text);
-    Card {
-        id: ask.request_id.clone(),
-        blocks: card
-            .blocks
-            .into_iter()
-            .filter(|(from, _)| *from < kept)
-            .map(|(from, length)| (from, length.min(kept - from)))
-            .filter(|(_, length)| *length > 0)
-            .collect(),
-        approving: why.is_none(),
+    finish(
+        ask.request_id.clone(),
+        card,
+        head,
+        why.map(page_only),
         always,
-        text,
-    }
+    )
 }
 
 #[cfg(test)]

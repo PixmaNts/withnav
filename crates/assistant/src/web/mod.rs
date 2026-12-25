@@ -26,6 +26,7 @@
 
 mod acp;
 mod admin;
+mod agent_asks;
 mod apps;
 mod auto_tasks;
 mod backups;
@@ -268,6 +269,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/tasks/{id}/start", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/relaunch", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
+    route("GET", "/api/v1/agent-asks", Class::Read),
+    route("POST", "/api/v1/agent-asks/{id}/answer", Class::Owner),
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
@@ -769,6 +772,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/tasks/{id}/start") => post(handlers::start_task),
         ("POST", "/api/v1/tasks/{id}/relaunch") => post(handlers::relaunch_task),
         ("POST", "/api/v1/tasks/{id}/stop") => post(handlers::stop_task),
+        ("GET", "/api/v1/agent-asks") => get(agent_asks::list),
+        ("POST", "/api/v1/agent-asks/{id}/answer") => post(agent_asks::answer),
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),

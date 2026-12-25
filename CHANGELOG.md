@@ -11,8 +11,11 @@ requests land in `develop`.
 - Bosco: the Coordinator can entrust a work to a declared outside agent you tick in its sheet
   (Personas). It runs in the background as a board task, 30 minutes of work at most and one at a
   time per agent; the task shows the agent, the answer, the tools used and the mode, and you can
-  stop it. Bosco never starts it again: after a restart the result is unknown. For now the
-  agent's permission questions are refused and noted on the task.
+  stop it. Bosco never starts it again: after a restart the result is unknown. When the agent
+  asks a permission, you answer on the task's page or in your private Telegram chat, « Autoriser
+  une fois » or « Refuser » (Telegram may offer only « Refuser », for a call it cannot show as
+  it is); without an answer within a card's deadline it is refused, and the
+  task keeps what was allowed and refused.
 - Bosco: declare an outside agent that speaks the Agent Client Protocol (for example `nav acp`, here
   or through `ssh`) in Administration › Agents extérieurs, try it, edit it, pause it or remove it,
   or ask the Coordinator to prepare its sheet. On an existing home,

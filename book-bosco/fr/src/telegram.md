@@ -43,6 +43,8 @@ Quand un persona a besoin de votre accord, le bot dit qui veut quoi, avec l’ap
 
 Un appel trop long, ou qui contient des caractères cachés ou trompeurs, ne peut qu’être refusé d’ici : autorisez-le sur la page. Après un redémarrage, ou si la demande a été réglée sur la page, un appui le dit et rien n’est exécuté. Les questions d’un persona se règlent sur la page.
 
+Les demandes d’un [agent extérieur](outside-agents.md#répondre-à-une-demande-de-lagent) arrivent aussi ici.
+
 ## Envoyer des images
 
 Envoyez une photo, avec ou sans légende, en privé ou dans un sujet : le persona la voit, comme une image jointe sur la page. La légende est votre message. Une phrase envoyée juste après un album fait partie du même message.

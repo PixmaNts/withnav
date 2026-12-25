@@ -212,8 +212,24 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 
 A work the Coordinator entrusts to a declared outside agent (`agent_delegate`, the right
 `agents` of its definition) is a task of category `agent` with `agent: {id, name, mode_wanted, mode?, version?}`
-and, once ended, `result: {answer?, error?, tools: [{title, kind, status}], notes?}`. It is
+and, once ended, `result: {answer?, error?, tools: [{title, kind, status}], permissions?:
+[{what, allowed, by}], notes?}`, `by` being `vous`, `délai`, `retirée`, `limite` or `appel
+changé`; the last 20 answers are listed and the others counted in a note. `allowed` is the
+answer given, not proof that the agent received it. It is
 stopped by `POST /api/v1/tasks/{id}/stop` while `stoppable`; it is never relaunched or reopened.
+
+The permission questions of the running works live in memory and take one answer. A question
+holds `{id, task_id, task_title, agent, parts?: [{label, text}], can_allow, why_not?,
+allow_name?, masked, expires_at}`; `parts` is the whole call, credentials hidden and hidden
+characters written out, `allow_name` what the agent calls the option that allowing selects, and
+`masked` that a secret is hidden. At most 8 of one work wait at once; more are refused. A
+question whose call changes its input, content or places while it waits is refused.
+
+| Route | Class | |
+|---|---|---|
+| `GET /api/v1/agent-asks` | Read | `{asks, decided: []}`: a summary of every question that waits, without `parts` |
+| `GET /api/v1/agent-asks?task=<id>` | Read | `{asks, decided: [{task_id, what, allowed, by}]}`: that task's questions with `parts`, and its last 20 answers while it runs |
+| `POST /api/v1/agent-asks/{id}/answer` | Owner | `{task_id, allow}`; `{allowed}`. `409 ask_gone` when it no longer waits (answered, refused at its deadline or because its call changed, withdrawn, work ended, restart) and `409 allow_refused` when it can only be refused, with what happened in the message; nothing is granted. `400 malformed` |
 
 - **Public**: no credential; at most 120 requests per minute per client address, counted apart for
   exchanging a link, for signing in with the password, for signing in at the provider and for all the others

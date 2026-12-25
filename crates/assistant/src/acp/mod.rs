@@ -70,6 +70,11 @@ pub struct PermissionRequest {
     /// The call is not shown whole (something was too big to keep, or only its id is known):
     /// approval of it must not be offered.
     pub incomplete: bool,
+    /// A declared secret was hidden in `call`: what runs is not quite what is shown.
+    pub masked: bool,
+    /// Cancelled when the agent changes what the call does while the question waits: it is
+    /// then refused, whatever is answered.
+    pub changed: CancellationToken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

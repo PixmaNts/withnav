@@ -523,7 +523,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
               onChange={(gd) => edit((d) => ({ ...d, groups: { ...d.groups, [g.id]: gd } }))} />
           ))}
           <McpCard view={view} draft={draft} invalid={invalid === "mcp"} onChange={(mcp) => edit((d) => ({ ...d, mcp }))} />
-          <AgentsCard view={view} granted={draft.agents} invalid={invalid === "agents"} onChange={(agents) => edit((d) => ({ ...d, agents }))} />
+          <AgentsCard view={view} onlyModel={draft.onlyModel} granted={draft.agents} invalid={invalid === "agents"} onChange={(agents) => edit((d) => ({ ...d, agents }))} />
           <WorkflowTools persona={persona} onUnauthorized={onUnauthorized} />
         </div>
       </Section>
@@ -888,7 +888,7 @@ function OutsideNote({ kind, granted, readOnly, skill, judged }: { kind: "shell"
 }
 
 /** The declared outside agents the Coordinator may entrust work to, ticked one by one. */
-function AgentsCard({ view, granted, invalid, onChange }: { view: DefinitionView; granted: string[]; invalid: boolean; onChange: (agents: string[]) => void }) {
+function AgentsCard({ view, granted, invalid, onlyModel, onChange }: { view: DefinitionView; onlyModel: boolean; granted: string[]; invalid: boolean; onChange: (agents: string[]) => void }) {
   const declared = view.declared_agents ?? []
   // A granted agent since removed stays shown, so that it can be unticked.
   const rows = [...declared, ...granted.filter((id) => !declared.some((a) => a.id === id)).map((id) => ({ id, name: id, enabled: false, gone: true }))]
@@ -910,6 +910,7 @@ function AgentsCard({ view, granted, invalid, onChange }: { view: DefinitionView
             {!a.enabled && <span className="text-meta text-warn">{"gone" in a ? "plus déclaré" : "désactivé"}</span>}
           </label>
         ))}
+        {onlyModel && granted.length > 0 && <p className="m-0 text-meta text-warn" data-status="only-model">« N’utiliser que ce modèle » est coché : rien ne sera confié à un agent, qui appelle son propre modèle.</p>}
         <p className="m-0 text-meta text-muted-foreground">Le travail est une tâche du tableau, qui tourne en arrière-plan 30 minutes au plus, un à la fois par agent. L’agent reçoit le but et vos mots de ce message, suit ses propres règles et appelle son propre modèle. Retirer un agent ne coupe pas un travail en cours.</p>
       </div>
     </div>

@@ -1045,6 +1045,13 @@ describe("declining after « Choisir »", () => {
 })
 
 describe("the outside agents of the Coordinator", () => {
+  it("says where he ticks that « N’utiliser que ce modèle » keeps everything here", async () => {
+    host({ view: (p, rev) => viewOf(p, rev, { only_model: true, agents: ["helper"], declared_agents: [{ id: "helper", name: "Helper", enabled: true }] }) })
+    await open("personas/coordinator")
+    const card = await screen.findByRole("group", { name: "Agents extérieurs" })
+    expect(card.textContent).toContain("« N’utiliser que ce modèle » est coché : rien ne sera confié")
+  })
+
   const view = (persona: string, rev: number) => viewOf(persona, rev, persona === "coordinator" ? { agents: [], declared_agents: [{ id: "helper", name: "Helper", enabled: true }, { id: "old", name: "Ancien", enabled: false }] } : {})
 
   it("ticks one in the sheet and saves it with the definition; another persona has none", async () => {

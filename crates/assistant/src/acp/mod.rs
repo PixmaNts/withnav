@@ -25,6 +25,9 @@ use withnav_harness::mcp::{redact, redact_cut};
 /// Longest the agent may take to start, open a session and take its mode.
 pub const STARTUP: Duration = Duration::from_secs(30);
 
+/// Why a start that outlasts [`Agent::startup`] fails.
+pub const TOO_SLOW: &str = "l’agent a mis trop de temps à démarrer";
+
 /// How an agent is started.
 pub struct Agent {
     /// Program and arguments, never given to a shell.
@@ -155,7 +158,7 @@ where
             let sign_in = failure.sign_in();
             let why = failure.why();
             let why = if sign_in {
-                format!("the agent requires signing in on its machine: {why}")
+                format!("il faut s’identifier sur la machine de l’agent : {why}")
             } else {
                 why
             };
@@ -182,7 +185,7 @@ where
     if let End::Unknown { why } | End::NotStarted { why } = &mut outcome.end {
         *why = redact(why, &secrets);
         if !stderr.is_empty() {
-            why.push_str(&format!(" (its standard error: {stderr})"));
+            why.push_str(&format!(" (sa sortie d’erreur : {stderr})"));
         }
     }
     outcome
@@ -225,9 +228,9 @@ async fn start(
     let stopped = |why: &str| Err(Failure::Link(why.into()));
     tokio::select! {
         biased;
-        _ = cancel.cancelled() => stopped("cancelled before the prompt was sent"),
+        _ = cancel.cancelled() => stopped("arrêté avant l’envoi"),
         done = tokio::time::timeout(agent.startup, steps) => {
-            done.unwrap_or_else(|_| stopped("the agent took too long to start"))
+            done.unwrap_or_else(|_| stopped(TOO_SLOW))
         }
     }
 }

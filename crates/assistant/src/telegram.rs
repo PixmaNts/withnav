@@ -5023,7 +5023,7 @@ mod tests {
     // Then the owner is told its title and state, never its answer
     #[tokio::test]
     async fn the_end_of_an_agents_work_is_announced_without_its_answer() {
-        use assistant_engine::{AgentEnd, AgentStart, AgentState, AgentTask};
+        use assistant_engine::{AgentEnd, AgentStart, AgentTask};
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(dir.path().join("engine.db")).unwrap();
         engine.set_personas(["coordinator"]);
@@ -5044,7 +5044,7 @@ mod tests {
             panic!("not started");
         };
         let end = AgentEnd {
-            state: AgentState::Done,
+            state: assistant_core::kanban::TaskState::Done,
             result: serde_json::json!({"answer": "the secret answer"}),
             mode: None,
             version: None,

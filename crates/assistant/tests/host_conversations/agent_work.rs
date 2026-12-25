@@ -331,7 +331,20 @@ async fn an_interrupted_work_is_never_started_again() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let body = text(&json_body(response).await);
     assert!(body.contains("redemandez-le"), "{body}");
+
+    // A task to do with an agent's mark, which nothing should leave behind: still never taken.
+    let todo = host.new_task("To do", "", "persona:coordinator").await;
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.execute(
+        "INSERT INTO task_agent(task_id,agent_id,agent_name,mode_wanted)
+         VALUES (?1,'helper','Helper','bypass')",
+        [&todo],
+    )
+    .unwrap();
+    drop(db);
+    host.set_auto_tasks("coordinator", true).await;
     assert!(!host.state.start_auto_task().await);
+    assert_eq!(host.task_detail(&todo).await["state"], "todo");
     host.personas.close().await;
 }
 
@@ -357,7 +370,7 @@ async fn a_live_work_outlives_its_lease() {
     host.personas.close().await;
 }
 
-// Given the owner's « N’utiliser que ce modèle » on the Coordinator, or his pause of it
+// Given the owner's « N’utiliser que ce modèle » on the Coordinator
 // When he asks
 // Then nothing is entrusted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -389,7 +402,7 @@ async fn the_persona_draft_can_name_an_agent() {
     let results = payloads(&frames, "tool.post_call");
     let draft = text(results[0]);
     assert!(
-        draft.contains("agents") && draft.contains("helper"),
+        draft.contains("add_agents") && draft.contains("helper"),
         "{draft}"
     );
     let view = json_body(host.read(DEFINITION).await).await;
@@ -425,5 +438,166 @@ async fn a_task_turn_entrusts_nothing() {
     );
     let board = json_body(host.read("/api/v1/tasks?category=agent").await).await;
     assert_eq!(board["items"].as_array().unwrap().len(), 0, "{board}");
+    host.personas.close().await;
+}
+
+// Given an agent whose answer is longer than what is kept
+// When its work ends
+// Then the end of the answer is kept and the task says its beginning is cut
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_answer_keeps_its_end() {
+    let (host, _folder) = agent_host("long").await;
+    let task = ended(&host, &task_of(&entrust(&host).await)).await;
+    let answer = task["result"]["answer"].as_str().unwrap();
+    assert!(answer.ends_with("RAPPORT FINAL"), "{}", &answer[..80]);
+    assert!(!answer.contains("NARRATION"));
+    assert!(
+        text(&task["result"]["notes"]).contains("début"),
+        "{}",
+        task["result"]["notes"]
+    );
+    host.personas.close().await;
+}
+
+// Given an agent that ends its turn as cancelled though nobody asked
+// When its work ends
+// Then the task is a failure saying the agent interrupted it, with what was refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_cancelling_by_itself_is_not_the_owners_stop() {
+    let (host, _folder) = agent_host("gives-up").await;
+    let task = ended(&host, &task_of(&entrust(&host).await)).await;
+    assert_eq!(task["state"], "failure", "{task}");
+    let result = text(&task["result"]);
+    assert!(
+        result.contains("L’agent a interrompu le travail"),
+        "{result}"
+    );
+    assert!(
+        result.contains("refusées") && !result.contains("Arrêté"),
+        "{result}"
+    );
+    host.personas.close().await;
+}
+
+// Given a live run whose lock has expired, as after the machine slept
+// When the board's sweep passes, then the run finishes
+// Then the agent stays busy until then and the answer is kept
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sweep_leaves_a_live_run_whose_lock_expired() {
+    let (host, folder) = agent_host("gate").await;
+    let id = task_of(&entrust(&host).await);
+    running_saying_working(&host, folder.path()).await;
+    // Past the first renewal; the next one is half a minute away.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.execute("UPDATE task SET lock_expiry=1 WHERE id=?1", [&id])
+        .unwrap();
+    drop(db);
+    let sweep = host.start_auto_tasks();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(host.task_detail(&id).await["state"], "running");
+    let second = entrust(&host).await;
+    assert!(text(&second).contains("is busy"), "{second}");
+    std::fs::write(folder.path().join("go"), "").unwrap();
+    let task = ended(&host, &id).await;
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["result"]["answer"], "working finished", "{task}");
+    sweep.abort();
+    host.personas.close().await;
+}
+
+// Given the Coordinator granted `helper`
+// When it reads the personas and drafts another list of agents
+// Then it sees what it holds, and the draft names what is added and what is removed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_draft_names_the_agents_it_removes() {
+    let args = json!({"persona": "coordinator", "agents": ["other"]});
+    let calls = vec![
+        ("c1", "personas_list", json!({})),
+        ("c2", "persona_draft", args),
+    ];
+    let (host, folder) = agent_host_calling("bypass", calls).await;
+    let agent =
+        |id: &str| json!({"id": id, "name": id, "command": ["true"], "folder": folder.path()});
+    std::fs::write(
+        host.dirs.config_dir.join("acp-agents.json"),
+        json!({"agents": [agent("helper"), agent("other")]}).to_string(),
+    )
+    .unwrap();
+    host.allow_tools(Persona::Coordinator, &["persona_draft"]);
+    let id = host.create_for("coordinator").await;
+    let frames = host.turn("coordinator", &id, "Accorde-toi other").await;
+    let results = payloads(&frames, "tool.post_call");
+    let of = |call: &str| -> Value {
+        let result = results.iter().find(|r| r["tool_call_id"] == call).unwrap();
+        serde_json::from_str(result["output"].as_str().unwrap())
+            .unwrap_or_else(|_| panic!("{}", text(result)))
+    };
+    let listed = of("c1");
+    let coordinator = listed["personas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "coordinator")
+        .unwrap();
+    assert_eq!(
+        coordinator["grants"]["agents"],
+        json!(["helper"]),
+        "{coordinator}"
+    );
+    let changes = &of("c2")["draft"]["changes"];
+    assert_eq!(changes["add_agents"], json!(["other"]), "{changes}");
+    assert_eq!(changes["remove_agents"], json!(["helper"]), "{changes}");
+    host.personas.close().await;
+}
+
+// Given an agent ticked on the Coordinator
+// When the owner reads who reads what, with and without « N’utiliser que ce modèle »
+// Then the agent is named as a reader, or as what is not done
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_reads_names_the_ticked_agent() {
+    let (host, _folder) = agent_host("bypass").await;
+    let view = json_body(host.read(DEFINITION).await).await;
+    let lines = text(&view["readers"]["lines"]);
+    assert!(lines.contains("Agent « Helper »"), "{lines}");
+    let mut edit = definition_edit(&view, false);
+    edit["only_model"] = json!(true);
+    assert_eq!(
+        host.owner("PUT", DEFINITION, edit).await.status(),
+        StatusCode::OK
+    );
+    let view = json_body(host.read(DEFINITION).await).await;
+    assert!(!text(&view["readers"]["lines"]).contains("Helper"));
+    let not_run = text(&view["readers"]["not_run"]);
+    assert!(not_run.contains("Helper"), "{not_run}");
+    host.personas.close().await;
+}
+
+// Given no rule of the owner's about agent_delegate and no « Décision » model
+// When the Coordinator calls it
+// Then the card is asked and nothing starts before the owner answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_starts_before_the_card_is_answered() {
+    let provider = model_calling_together(vec![call()]).await;
+    let base = provider.uri();
+    let host = Host::serving(provider, &base, &[Persona::Coordinator], None, None, false).await;
+    let folder = tempfile::tempdir().unwrap();
+    declare(&host, folder.path(), "bypass", true);
+    assert_eq!(
+        grant(&host, json!(["helper"])).await.status(),
+        StatusCode::OK
+    );
+    let host = host.restart(&[Persona::Coordinator]).await;
+    let id = host.create_for("coordinator").await;
+    assert_eq!(host.say(&id, "Fais ranger").await.status(), StatusCode::OK);
+    let frames = host
+        .frames(&id, None, |f| f.kind() == Some("permission.requested"))
+        .await;
+    let asked = payloads(&frames, "permission.requested");
+    assert_eq!(asked.len(), 1, "{frames:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let board = json_body(host.read("/api/v1/tasks?category=agent").await).await;
+    assert_eq!(board["items"].as_array().unwrap().len(), 0, "{board}");
+    assert!(!folder.path().join("received.jsonl").exists());
     host.personas.close().await;
 }

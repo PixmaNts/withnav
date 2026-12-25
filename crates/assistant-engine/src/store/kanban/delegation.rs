@@ -275,18 +275,21 @@ pub(in crate::store) fn fail_running_delegations(
     reason: &str,
     block_reason: &str,
     expired_before: Option<i64>,
+    alive: &[String],
     now: i64,
 ) -> rusqlite::Result<usize> {
     if !may_transition(Actor::System, TaskState::Running, TaskState::Failure) {
         return Ok(0);
     }
+    let spared = serde_json::json!(alive).to_string();
     let running = {
         let mut stmt = tx.prepare(
             "SELECT id,last_lock_generation,evidence,lock_owner FROM task
           WHERE state='running' AND kind='task' AND instr(lock_owner,?1)=1
-          AND (?2 IS NULL OR lock_expiry < ?2)",
+          AND (?2 IS NULL OR lock_expiry < ?2)
+          AND id NOT IN (SELECT value FROM json_each(?3))",
         )?;
-        stmt.query_map(params![LOCK_PREFIX, expired_before], |r| {
+        stmt.query_map(params![LOCK_PREFIX, expired_before, spared], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
@@ -302,7 +305,8 @@ pub(in crate::store) fn fail_running_delegations(
          block_reason=CASE WHEN instr(lock_owner,?4)=1 THEN ?5 ELSE block_reason END,
          ever_terminal=1,revision=revision+1
          WHERE state='running' AND kind='task' AND substr(lock_owner,1,?2)=?3
-           AND (?6 IS NULL OR lock_expiry < ?6)",
+           AND (?6 IS NULL OR lock_expiry < ?6)
+           AND id NOT IN (SELECT value FROM json_each(?7))",
         params![
             serde_json::json!({"error": reason}).to_string(),
             i64::try_from(LOCK_PREFIX.len()).map_err(|_| rusqlite::Error::InvalidQuery)?,
@@ -310,6 +314,7 @@ pub(in crate::store) fn fail_running_delegations(
             lock_owner(OWNER_TASK_LOCK),
             block_reason,
             expired_before,
+            spared,
         ],
     )?;
     for (task, generation, prior, owner) in running {
@@ -1054,6 +1059,7 @@ impl Store {
                 &reason,
                 "Bosco stopped before the task turn ended",
                 None,
+                &[],
                 now,
             )
         })
@@ -1068,6 +1074,7 @@ impl Store {
         &self,
         reason: String,
         margin_ms: i64,
+        alive: Vec<String>,
         clock: Arc<dyn Clock>,
     ) -> Result<usize, StoreError> {
         self.write(move |tx| {
@@ -1075,7 +1082,7 @@ impl Store {
             let cutoff = now
                 .checked_sub(margin_ms)
                 .ok_or(rusqlite::Error::InvalidQuery)?;
-            fail_running_delegations(tx, &reason, &reason, Some(cutoff), now)
+            fail_running_delegations(tx, &reason, &reason, Some(cutoff), &alive, now)
         })
         .await
     }

@@ -41,9 +41,9 @@ pub(super) struct Link {
 
 impl Link {
     pub fn spawn(agent: &Agent) -> Result<Self, String> {
-        let (program, args) = agent.argv.split_first().ok_or("no command")?;
+        let (program, args) = agent.argv.split_first().ok_or("aucune commande")?;
         if !agent.cwd.is_absolute() {
-            return Err("the folder must be an absolute path".into());
+            return Err("le dossier doit être un chemin absolu".into());
         }
         let mut env = base_env();
         env.extend(agent.env.clone());
@@ -70,12 +70,12 @@ impl Link {
         command.process_group(0);
         let mut child = command
             .spawn()
-            .map_err(|error| format!("cannot start {program}: {error}"))?;
+            .map_err(|error| format!("impossible de lancer {program} : {error}"))?;
         #[cfg(unix)]
-        let group = Group::of(&child).ok_or("the agent has no process id")?;
-        let mut stdin = child.stdin.take().ok_or("no standard input")?;
-        let stdout = child.stdout.take().ok_or("no standard output")?;
-        let stderr = child.stderr.take().ok_or("no standard error")?;
+        let group = Group::of(&child).ok_or("le processus de l’agent n’a pas de numéro")?;
+        let mut stdin = child.stdin.take().ok_or("pas d’entrée standard")?;
+        let stdout = child.stdout.take().ok_or("pas de sortie standard")?;
+        let stderr = child.stderr.take().ok_or("pas de sortie d’erreur")?;
         let (out, mut outgoing) = mpsc::channel::<String>(QUEUE);
         let writer = tokio::spawn(async move {
             while let Some(line) = outgoing.recv().await {
@@ -107,12 +107,12 @@ impl Link {
         message["jsonrpc"] = json!("2.0");
         self.out
             .try_send(format!("{message}\n"))
-            .map_err(|_| "the agent does not read its input".into())
+            .map_err(|_| "l’agent ne lit pas son entrée".into())
     }
 
     /// The next message; an error means none will come. Safe to drop and call again.
     pub async fn recv(&mut self) -> Result<Value, String> {
-        let closed = || Err("the agent closed its output".into());
+        let closed = || Err("l’agent a fermé sa sortie".into());
         self.lines.recv().await.unwrap_or_else(closed)
     }
 
@@ -159,7 +159,7 @@ async fn read(stdout: ChildStdout, to: mpsc::Sender<Result<Value, String>>) {
         let message = match read {
             Ok(0) | Err(_) => return,
             Ok(_) if line.len() > MAX_LINE_BYTES => Err(format!(
-                "the agent sent a message longer than {MAX_LINE_BYTES} bytes"
+                "l’agent a envoyé un message de plus de {MAX_LINE_BYTES} octets"
             )),
             Ok(_) => match serde_json::from_slice(&line) {
                 Ok(message) => Ok(message),

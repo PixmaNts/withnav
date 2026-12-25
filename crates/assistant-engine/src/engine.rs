@@ -71,9 +71,9 @@ pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
 };
 pub use delegation::{
-    AgentEnd, AgentStart, AgentState, AgentTask, AttemptCallOutcome, AutoTaskCounts,
-    AutoTaskLimits, AutoTaskWaitReason, DelegatedTask, DelegationEnd, PersonaAutoTaskCounts,
-    PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
+    AgentEnd, AgentStart, AgentTask, AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits,
+    AutoTaskWaitReason, DelegatedTask, DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits,
+    ResolvedAutoTaskLimits,
 };
 pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;

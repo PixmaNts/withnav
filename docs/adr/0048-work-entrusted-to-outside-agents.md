@@ -25,7 +25,8 @@ the link is lost it cannot know what it did.
 - **A renewed lock.** 30 minutes of work, but a wait for the owner's permission has no bound
   here, so no fixed lease fits. The run renews a short lock while it lives, in the same task as
   the run: a run that dies stops renewing and the board's sweep fails its task. A run whose
-  renewal is refused stops its agent.
+  renewal is refused stops its agent. The sweep leaves the tasks whose run is alive in the
+  process, whatever their lock says: a machine that slept past a lease loses nothing.
 - **Never again.** The agent may have acted. No claim, relaunch, reopening or automatic start
   takes a task that has a `task_agent` row; a restart or a lost worker fails it as « résultat
   inconnu ». To ask again, the owner asks in conversation, which makes a new task.
@@ -35,6 +36,7 @@ the link is lost it cannot know what it did.
 
 - A stop or a deadline the agent did not confirm only killed the process here: over SSH the work
   may go on, and the task says so.
-- The call follows the ordinary permission flow, like `persona_delegate`: the owner's rule or
-  card decides it.
+- The call follows the ordinary permission flow, exactly as `persona_delegate`: the owner's
+  rule decides it, else the « Décision » model may allow a call he asked for without a card,
+  else he is asked.
 - Permission questions of the agent are refused until they are relayed to the owner.

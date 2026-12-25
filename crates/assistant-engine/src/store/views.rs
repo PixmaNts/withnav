@@ -269,8 +269,6 @@ fn optional_json(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<serde_
         .transpose()
 }
 
-/// The tasks `task_id` waits for, at most [`assistant_core::kanban::MAX_DEPENDENCIES`], in id
-/// order with each predecessor's current state.
 /// Fills what of a task lives in other tables: what it waits for and whom it was given to.
 fn relate(tx: &Transaction<'_>, item: &mut TaskItem) -> rusqlite::Result<()> {
     item.after = dependencies(tx, &item.id)?;
@@ -293,6 +291,8 @@ fn relate(tx: &Transaction<'_>, item: &mut TaskItem) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The tasks `task_id` waits for, at most [`assistant_core::kanban::MAX_DEPENDENCIES`], in id
+/// order with each predecessor's current state.
 fn dependencies(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Vec<TaskDependencyItem>> {
     let limit = i64::try_from(assistant_core::kanban::MAX_DEPENDENCIES)
         .map_err(|_| rusqlite::Error::InvalidQuery)?;

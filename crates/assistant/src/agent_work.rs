@@ -12,7 +12,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
-use assistant_engine::{AgentEnd, AgentStart, AgentState, AgentTask, Engine, EngineError};
+use assistant_core::kanban::TaskState;
+use assistant_engine::{AgentEnd, AgentStart, AgentTask, Engine, EngineError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -37,8 +38,15 @@ const DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// and the board's sweep then fails its task.
 const LEASE: Duration = Duration::from_secs(5 * 60);
 const RENEWALS_PER_LEASE: u32 = 10;
-const MAX_ANSWER: usize = 8000;
+/// Bytes of the answer and of the tools as written in JSON: with the longest goal and title,
+/// the Coordinator's reading of the task stays within what `tasks_read` gives of one.
+const MAX_ANSWER: usize = 8 * 1024;
+const MAX_TOOL_BYTES: usize = 3 * 1024;
 const MAX_TOOLS: usize = 50;
+const MAX_REFUSED_BYTES: usize = 1024;
+/// How often, and how far apart, a task's end is written when the store fails.
+const CLOSE_TRIES: u32 = 5;
+const CLOSE_WAIT: Duration = Duration::from_millis(500);
 const MAX_LINE: usize = 200;
 const MAX_REFUSED: usize = 10;
 const TITLE_CHARS: usize = 80;
@@ -77,6 +85,15 @@ impl AgentRuns {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .unwrap_or((DEADLINE, LEASE))
+    }
+
+    /// The tasks whose run lives in this process.
+    pub(crate) fn alive(&self) -> Vec<String> {
+        self.running()
+            .iter()
+            .filter(|(_, (_, run))| !run.is_finished())
+            .map(|(task, _)| task.clone())
+            .collect()
     }
 
     /// Ends every agent process and waits for each task to be written: the host is stopping.
@@ -308,26 +325,38 @@ async fn delegate(
         deadline,
         cancel: cancel.clone(),
     };
-    let run = run(
-        engine.clone(),
-        process,
-        work,
-        Claim {
-            task: task_id.clone(),
-            lock,
-            generation: started.generation,
-            lease,
-        },
-        host.agent_runs.closing.clone(),
-    );
-    {
+    let claim = Claim {
+        task: task_id.clone(),
+        lock,
+        generation: started.generation,
+        lease,
+    };
+    let stopping = {
         // Under the lock the host's stop takes: a run is either awaited by it or never starts.
         let mut running = host.agent_runs.running();
-        if host.agent_runs.closing.is_cancelled() {
-            cancel.cancel();
+        let stopping = host.agent_runs.closing.is_cancelled();
+        if !stopping {
+            running.retain(|_, (_, run)| !run.is_finished());
+            let run = run(
+                engine.clone(),
+                process,
+                work,
+                claim.clone(),
+                host.agent_runs.closing.clone(),
+            );
+            running.insert(task_id.clone(), (cancel, tokio::spawn(run)));
         }
-        running.retain(|_, (_, run)| !run.is_finished());
-        running.insert(task_id.clone(), (cancel, tokio::spawn(run)));
+        stopping
+    };
+    if stopping {
+        let end = AgentEnd {
+            state: TaskState::Failure,
+            result: json!({"error": STOPPED_BEFORE_SENDING}),
+            mode: None,
+            version: None,
+        };
+        close(engine, &claim, end).await;
+        return Err(("unavailable", "Bosco is stopping".into()));
     }
     Ok(json!({
         "task_id": task_id,
@@ -347,6 +376,7 @@ fn unready(why: Unready) -> String {
     }
 }
 
+#[derive(Clone)]
 struct Claim {
     task: String,
     lock: String,
@@ -417,11 +447,31 @@ async fn run(
         closing.is_cancelled(),
         cancel.is_cancelled(),
     );
-    if let Err(error) = engine
-        .close_agent_task(&claim.task, &claim.lock, claim.generation, end)
-        .await
-    {
-        tracing::error!(%error, task = claim.task, "recording an agent's work failed");
+    close(&engine, &claim, end).await;
+}
+
+/// Writes the task's end, again when the store fails: the answer exists nowhere else.
+async fn close(engine: &Engine, claim: &Claim, end: AgentEnd) {
+    for left in (0..CLOSE_TRIES).rev() {
+        match engine
+            .close_agent_task(&claim.task, &claim.lock, claim.generation, end.clone())
+            .await
+        {
+            Ok(true) => return,
+            Ok(false) => {
+                tracing::warn!(
+                    task = claim.task,
+                    "an agent's work ended after its task: its answer is not recorded"
+                );
+                return;
+            }
+            Err(error) => {
+                tracing::error!(%error, task = claim.task, left, "recording an agent's work failed");
+                if left > 0 {
+                    tokio::time::sleep(CLOSE_WAIT).await;
+                }
+            }
+        }
     }
 }
 
@@ -434,78 +484,113 @@ fn line(text: &str) -> String {
         .collect()
 }
 
+const STOPPED_BEFORE_SENDING: &str = "Bosco s’est arrêté avant l’envoi : l’agent n’a rien reçu.";
+
+/// `text` cut from its beginning until it takes at most `max` bytes written in JSON: the
+/// end of an answer holds the report.
+fn keep_end(text: &str, max: usize) -> &str {
+    // Two quotes around, and each character as serde writes it.
+    let written = |c: char| match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    };
+    let mut size = 2;
+    let mut from = text.len();
+    for (at, c) in text.char_indices().rev() {
+        size += written(c);
+        if size > max {
+            break;
+        }
+        from = at;
+    }
+    &text[from..]
+}
+
 /// What the task records of `outcome`. `closing`: the host is stopping. `stopped`: a stop was
 /// asked for this run.
 fn conclude(outcome: Outcome, refused: &[String], closing: bool, stopped: bool) -> AgentEnd {
     let mut notes: Vec<String> = Vec::new();
-    let answer: String = decisions::redact_text(&outcome.answer)
-        .chars()
-        .take(MAX_ANSWER)
-        .collect();
-    let (state, mut error) = match &outcome.end {
+    let whole = decisions::redact_text(&outcome.answer);
+    let answer = keep_end(&whole, MAX_ANSWER);
+    let (state, error) = match &outcome.end {
         End::Finished if answer.trim().is_empty() => (
-            AgentState::Failed,
+            TaskState::Failure,
             Some("L’agent a terminé sans réponse.".to_owned()),
         ),
-        End::Finished => (AgentState::Done, None),
+        End::Finished => (TaskState::Done, None),
         End::Refused => (
-            AgentState::Failed,
+            TaskState::Failure,
             Some("L’agent a refusé le travail.".to_owned()),
         ),
-        End::Cancelled { confirmed } => {
-            if !confirmed {
-                notes.push(MAY_GO_ON.into());
-            }
-            (AgentState::Cancelled, Some("Arrêté.".to_owned()))
+        // Bosco's own stop is not the owner's: unless the agent had finished, nobody knows.
+        End::NotStarted { .. } if closing => {
+            (TaskState::Failure, Some(STOPPED_BEFORE_SENDING.to_owned()))
         }
-        End::TimedOut { confirmed } => {
-            if !confirmed {
-                notes.push(MAY_GO_ON.into());
-            }
-            (
-                AgentState::Failed,
-                Some("Délai de travail dépassé.".to_owned()),
-            )
-        }
-        End::Unknown { why } => {
-            notes.push(MAY_GO_ON.into());
-            (
-                AgentState::Failed,
-                Some(format!("Résultat inconnu : {}", line(why))),
-            )
-        }
-        End::NotStarted { .. } if stopped => (AgentState::Cancelled, Some("Arrêté.".to_owned())),
+        _ if closing => (
+            TaskState::Failure,
+            Some("Résultat inconnu : Bosco s’est arrêté pendant le travail.".to_owned()),
+        ),
+        End::NotStarted { .. } if stopped => (
+            TaskState::Cancelled,
+            Some("Arrêté avant l’envoi : l’agent n’a rien reçu.".to_owned()),
+        ),
+        End::Cancelled { .. } if !stopped => (
+            TaskState::Failure,
+            Some("L’agent a interrompu le travail.".to_owned()),
+        ),
+        End::Cancelled { .. } => (TaskState::Cancelled, Some("Arrêté.".to_owned())),
+        End::TimedOut { .. } => (
+            TaskState::Failure,
+            Some("Délai de travail dépassé.".to_owned()),
+        ),
+        End::Unknown { why } => (
+            TaskState::Failure,
+            Some(format!("Résultat inconnu : {}", line(why))),
+        ),
         End::NotStarted { why } => (
-            AgentState::Failed,
+            TaskState::Failure,
             Some(format!("L’agent n’a rien reçu : {}", line(why))),
         ),
     };
-    let mut state = state;
-    // Bosco's own stop is not the owner's: unless the agent had finished, nobody knows.
-    if closing && !matches!(outcome.end, End::Finished | End::Refused) {
-        state = AgentState::Failed;
-        error = Some("Résultat inconnu : Bosco s’est arrêté pendant le travail.".into());
+    if matches!(
+        outcome.end,
+        End::Cancelled { confirmed: false }
+            | End::TimedOut { confirmed: false }
+            | End::Unknown { .. }
+    ) {
+        notes.push(MAY_GO_ON.into());
     }
     if let Some(note) = &outcome.mode_note {
         notes.push(line(note));
     }
     if !refused.is_empty() {
+        let refused = refused.join(" ; ");
+        let mut end = refused.len().min(MAX_REFUSED_BYTES);
+        while !refused.is_char_boundary(end) {
+            end -= 1;
+        }
         notes.push(format!(
             "Demandes d’autorisation refusées (Bosco ne les relaie pas encore) : {}",
-            refused.join(" ; ")
+            &refused[..end]
         ));
     }
-    if outcome.truncated || outcome.answer.chars().count() > MAX_ANSWER {
+    if answer.len() < whole.len() {
+        notes.push("Le début de la réponse est coupé : seule la fin est gardée.".into());
+    }
+    let mut tools: Vec<Value> = Vec::new();
+    let mut size = 0;
+    for tool in outcome.tools.iter().take(MAX_TOOLS) {
+        let tool = json!({"title": line(&tool.title), "kind": line(&tool.kind), "status": line(&tool.status)});
+        size += tool.to_string().len() + 1;
+        if size > MAX_TOOL_BYTES {
+            break;
+        }
+        tools.push(tool);
+    }
+    if outcome.truncated || tools.len() < outcome.tools.len() {
         notes.push("La réponse ou la liste des outils est coupée.".into());
     }
-    let tools: Vec<Value> = outcome
-        .tools
-        .iter()
-        .take(MAX_TOOLS)
-        .map(|tool| {
-            json!({"title": line(&tool.title), "kind": line(&tool.kind), "status": line(&tool.status)})
-        })
-        .collect();
     let mut result = serde_json::Map::new();
     if let Some(error) = error {
         result.insert("error".into(), json!(error));
@@ -522,5 +607,69 @@ fn conclude(outcome: Outcome, refused: &[String], closing: bool, stopped: bool) 
         result: Value::Object(result),
         mode: outcome.mode.as_deref().map(line),
         version: outcome.agent_version.as_deref().map(line),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::ToolUse;
+
+    fn outcome(end: End) -> Outcome {
+        Outcome {
+            end,
+            answer: String::new(),
+            tools: Vec::new(),
+            truncated: false,
+            agent_name: None,
+            agent_version: None,
+            mode: None,
+            mode_note: None,
+        }
+    }
+
+    // Given a run stopped before the prompt left, by Bosco's stop or the owner's
+    // When its end is written
+    // Then it says nothing was sent, never that the result is unknown
+    #[test]
+    fn a_stop_before_the_prompt_says_nothing_was_sent() {
+        for (closing, state) in [(true, TaskState::Failure), (false, TaskState::Cancelled)] {
+            let end = conclude(
+                outcome(End::NotStarted { why: "x".into() }),
+                &[],
+                closing,
+                true,
+            );
+            assert_eq!(end.state, state);
+            let result = end.result.to_string();
+            assert!(result.contains("rien reçu"), "{result}");
+            assert!(!result.contains("inconnu"), "{result}");
+        }
+    }
+
+    // Given 60 tools, and a long answer and titles in characters of several bytes
+    // When the end is written
+    // Then the cuts are said and the whole result stays within its bytes
+    #[test]
+    fn the_result_is_bounded_in_bytes_and_says_what_is_cut() {
+        let tool = |title: &str| ToolUse {
+            id: "t".into(),
+            title: title.into(),
+            kind: "read".into(),
+            status: "completed".into(),
+        };
+        let mut short = outcome(End::Finished);
+        short.answer = "ok".into();
+        short.tools = vec![tool("a"); 60];
+        let result = conclude(short, &[], false, false).result;
+        assert!(result["tools"].as_array().unwrap().len() <= MAX_TOOLS);
+        assert!(result["notes"].to_string().contains("coupée"), "{result}");
+
+        let mut long = outcome(End::Finished);
+        long.answer = "漢\n\"".repeat(20_000);
+        long.tools = vec![tool(&"漢".repeat(400)); 100];
+        let refused = vec!["漢".repeat(200); MAX_REFUSED];
+        let result = conclude(long, &refused, false, false).result.to_string();
+        assert!(result.len() <= 13 * 1024, "{}", result.len());
     }
 }

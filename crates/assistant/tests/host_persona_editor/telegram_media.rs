@@ -489,16 +489,19 @@ async fn a_caption_of_a_forwarded_or_refused_item_is_never_his_word() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_notice_stays_until_it_is_sent_and_only_for_a_place_still_declared() {
     let (bot, host) = opened(true).await;
+    bot.file("s", png());
+    bot.stalls("s");
+    bot.queue(vec![media(1, photo("s"))]);
+    let mut jobs = tokio::task::JoinSet::new();
+    host.channel(&bot).poll_detached(&mut jobs).await.unwrap();
+    jobs.shutdown().await;
     bot.fails_sends(1);
-    bot.queue(vec![media(1, json!({"voice": {"file_id": "v"}}))]);
     host.channel(&bot).poll_once().await.unwrap();
-    bot.fails_sends(1);
-    let _ = host.channel(&bot).poll_once().await;
     host.channel(&bot).poll_once().await.unwrap();
     host.channel(&bot).poll_once().await.unwrap();
     let lost = "Bosco a redémarré pendant qu’il recevait votre envoi : il est perdu. Renvoyez-le.";
     let texts = bot.texts().await;
-    assert_eq!(texts[1..], [lost, lost], "one failed, one sent: {texts:?}");
+    assert_eq!(texts, [lost, lost], "one failed, one sent");
     // A topic taken out of the file since is told nothing.
     bot.file("p", png());
     bot.stalls("p");
@@ -512,7 +515,7 @@ async fn a_restart_notice_stays_until_it_is_sent_and_only_for_a_place_still_decl
     jobs.shutdown().await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
     host.channel(&bot).poll_once().await.unwrap();
-    assert_eq!(bot.texts().await.len(), 3);
+    assert_eq!(bot.texts().await.len(), 2);
     assert!(host.state().get("receiving").is_none(), "{}", host.state());
     host.personas.close().await;
 }
@@ -694,12 +697,76 @@ async fn a_persona_kept_to_its_model_reads_the_photo_with_that_model_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refusal_that_does_not_reach_him_keeps_its_receipt() {
-    let (bot, host) = opened(false).await;
-    bot.file("p", png());
+async fn a_refusal_that_does_not_reach_him_is_sent_again_in_its_own_words() {
+    let (bot, host) = opened(true).await;
+    bot.file("good", png());
     bot.fails_sends(1);
+    bot.queue(vec![
+        media(1, in_album(photo("gone"), "g")),
+        media(2, in_album(photo("good"), "g")),
+    ]);
+    host.channel(&bot).poll_once().await.unwrap();
+    assert_eq!(images_in(&said_to_model(&host).await), 1);
+    host.channel(&bot).poll_once().await.unwrap();
+    host.channel(&bot).poll_once().await.unwrap();
+    let refusal = "Non lu : l’image 1 (pas reçu de Telegram). La page de Bosco prend les fichiers, \
+                   si ce persona a le droit de lire.";
+    assert_eq!(bot.texts().await, [refusal, "done", refusal]);
+    host.personas.close().await;
+}
+
+/// A channel whose next turn cannot start: the persona's service closes just before it is sent.
+fn closing_before_the_turn(bot: &FakeBot, host: &Host) -> assistant::telegram::TelegramChannel {
+    let service = host
+        .personas
+        .service(assistant::personas::Persona::Coordinator)
+        .unwrap();
+    host.channel(bot).with_before_submit(Arc::new(move || {
+        service.try_close(true);
+    }))
+}
+
+const NOT_STARTED: &str = "Not delivered: Bosco could not start the turn.";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_does_not_start_leaves_the_new_conversation_it_opened() {
+    let (bot, host) = opened(true).await;
+    bot.file("p", png());
+    bot.queue(vec![media(1, photo("p"))]);
+    closing_before_the_turn(&bot, &host)
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.texts().await, [NOT_STARTED]);
+    assert_eq!(turns(&host).await, 0);
+    assert_eq!(host.conversation_count("coordinator").await, 1);
+    host.personas.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_does_not_start_removes_no_image_of_a_conversation() {
+    let (bot, host) = opened(true).await;
+    bot.file("p", png());
     bot.queue(vec![media(1, photo("p"))]);
     host.channel(&bot).poll_once().await.unwrap();
-    assert!(host.state().get("receiving").is_some(), "{}", host.state());
+    let thread = host.thread().unwrap();
+    // The same bytes again: the message of the first one keeps its image.
+    bot.queue(vec![media(2, photo("p"))]);
+    closing_before_the_turn(&bot, &host)
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.texts().await, ["done", NOT_STARTED]);
+    let store = host
+        .personas
+        .service(assistant::personas::Persona::Coordinator)
+        .unwrap()
+        .attachments()
+        .unwrap();
+    // Both are held, as two uploads of the page are: 62 more fit, not 63.
+    for _ in 0..62 {
+        store.insert(&thread, None, &png()).unwrap();
+    }
+    assert!(store.insert(&thread, None, &png()).is_err());
     host.personas.close().await;
 }

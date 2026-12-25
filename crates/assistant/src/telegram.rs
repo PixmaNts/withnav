@@ -618,6 +618,9 @@ struct State {
     /// and topic: what a stop interrupts is told at the next start.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     receiving: BTreeMap<i64, (i64, Option<i64>)>,
+    /// Refusals that did not reach him, with their chat and topic, to be sent again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<(i64, Option<i64>, String)>,
     /// Workflow states as the last digest saw them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     digest_workflows: BTreeMap<String, String>,
@@ -810,12 +813,11 @@ struct Inner {
     download_timeout: Duration,
     /// The free space a received file leaves on the disk.
     keep_free: u64,
+    before_submit: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Shared with the channel that replaces this one, which may read the rest of an album.
     albums: Arc<Mutex<media::Albums>>,
     /// The receipts this process wrote: any other was left by one that stopped.
     ours: Arc<Mutex<HashSet<i64>>>,
-    /// The places where a refusal of the message under way did not reach him.
-    untold: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Why one Bot API call failed; never holding the token.
@@ -983,9 +985,9 @@ impl PersonaHost {
                 now: Arc::new(SystemTime::now),
                 download_timeout: Duration::from_secs(30),
                 keep_free: crate::web::KEEP_FREE,
+                before_submit: None,
                 albums: Arc::default(),
                 ours: Arc::default(),
-                untold: Arc::default(),
             }),
         }))
     }
@@ -1036,6 +1038,17 @@ impl TelegramChannel {
     pub fn with_kept_free(mut self, bytes: u64) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.keep_free = bytes;
+        }
+        self
+    }
+
+    /// Runs once a conversation is open and its images stored, before the turn is sent
+    /// (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_before_submit(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.before_submit = Some(hook);
         }
         self
     }
@@ -3822,9 +3835,9 @@ mod tests {
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
+            before_submit: None,
             albums: Arc::default(),
             ours: Arc::default(),
-            untold: Arc::default(),
         };
         let state = inner.load().unwrap();
         assert_eq!(state.offset, Some(4));
@@ -4005,9 +4018,9 @@ mod tests {
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
+            before_submit: None,
             albums: Arc::default(),
             ours: Arc::default(),
-            untold: Arc::default(),
         };
         assert!(inner.engine.set(engine.clone()).is_ok());
         /// A home whose data always follows, so that only the button can hold the approval.
@@ -4331,9 +4344,9 @@ mod tests {
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
+            before_submit: None,
             albums: Arc::default(),
             ours: Arc::default(),
-            untold: Arc::default(),
         };
         let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
         assert!(inner.callback_is_owners(&callback(7, 7, false)));
@@ -4461,9 +4474,9 @@ mod tests {
             now: Arc::new(SystemTime::now),
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
+            before_submit: None,
             albums: Arc::default(),
             ours: Arc::default(),
-            untold: Arc::default(),
         }
     }
 

@@ -19,6 +19,7 @@ use withnav_harness::session::{Service, SessionId};
 use super::{Blocked, ChannelError, Claim, Inner, Place, TURN, Target, clip};
 use crate::host::HostError;
 use crate::persona_host::{OwnerText, PersonaHost};
+use crate::personas::Persona;
 
 /// How long an album is waited for after its last item: Telegram sends each as its own update.
 const ALBUM_QUIET: Duration = Duration::from_secs(2);
@@ -257,10 +258,13 @@ struct Ready {
     service: Service,
     session: SessionId,
     content: Vec<ContentBlock>,
-    /// The attachments stored for it.
-    stored: Vec<String>,
-    /// Whether the conversation was created for it.
-    fresh: bool,
+}
+
+/// The model a new conversation of `persona` starts on.
+fn new_model(host: &PersonaHost, persona: &Persona) -> Option<String> {
+    let roster = host.roster();
+    let definition = roster.definition(persona)?;
+    host.core().model_view(persona, definition).effective
 }
 
 /// Whether `bytes` start as one of the four raster images the store takes.
@@ -382,23 +386,22 @@ impl Inner {
         }
     }
 
-    /// Sends a refusal of `update`, whose receipt is kept until he has it.
+    /// Sends the refusal of `update`.
     fn say(self: &Arc<Self>, jobs: &mut JoinSet<()>, target: Target, text: String, update: i64) {
         let this = Arc::clone(self);
         jobs.spawn(async move {
-            if this.tell(&target, &text).await {
-                this.received(&[update]);
-            }
+            this.refuse(&target, &text).await;
+            this.received(&[update]);
         });
     }
 
-    /// Sends a notice; one that fails is logged and stops nothing else.
-    async fn tell(&self, target: &Target, text: &str) -> bool {
-        match self.send(target, text).await {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(%error, "a Telegram notice was not delivered");
-                false
+    /// Sends a refusal; one that does not reach him is kept, to be sent again as it is.
+    async fn refuse(&self, target: &Target, text: &str) {
+        if let Err(error) = self.send(target, text).await {
+            tracing::warn!(%error, "a Telegram notice was not delivered");
+            let kept = (target.chat_id, target.topic, text.to_owned());
+            if let Err(error) = self.update_state(|state| state.unsent.push(kept)) {
+                tracing::warn!(%error, "a Telegram notice was not kept");
             }
         }
     }
@@ -427,6 +430,18 @@ impl Inner {
 
     /// Tells what a stop interrupted while it was being received, once per place.
     pub(super) async fn tell_lost(&self) -> Result<(), ChannelError> {
+        for kept in self.snapshot_state()?.unsent {
+            let (chat_id, topic, text) = &kept;
+            let (chat_id, topic) = (*chat_id, *topic);
+            if self.declared(chat_id, topic) {
+                self.send(&Target { chat_id, topic }, text).await?;
+            }
+            self.update_state(|state| {
+                if let Some(at) = state.unsent.iter().position(|other| other == &kept) {
+                    state.unsent.remove(at);
+                }
+            })?;
+        }
         let receiving = self.snapshot_state()?.receiving;
         let mut lost: BTreeMap<(i64, Option<i64>), Vec<i64>> = BTreeMap::new();
         {
@@ -457,55 +472,33 @@ impl Inner {
             sentences,
             updates,
         } = open;
-        // Of an earlier message of this place.
-        self.refusals_told(place);
         let Some(ready) = self.receive(place, items, &sentences).await? else {
-            // Each refusal was told; a sentence that had no image to go with is said too.
-            let told = sentences.is_empty()
-                || self
-                    .tell(
-                        &place.target,
-                        "Le message écrit avec l’album n’est pas parti non plus : renvoyez-le.",
-                    )
-                    .await;
-            if told && self.refusals_told(place) {
-                self.received(&updates);
+            // A sentence that had no image to go with is said too.
+            if !sentences.is_empty() {
+                self.refuse(
+                    &place.target,
+                    "Le message écrit avec l’album n’est pas parti non plus : renvoyez-le.",
+                )
+                .await;
             }
+            self.received(&updates);
             return Ok(());
         };
         let host = PersonaHost::from_core(self.host.upgrade().ok_or(ChannelError::Stopped)?);
+        if let Some(hook) = &self.before_submit {
+            hook();
+        }
         let reply = host
             .say_in(&ready.service, ready.session, ready.content, TURN, || {
                 self.received(&updates);
             })
             .await;
         let not_started = matches!(reply, Err(HostError::NotStarted(_)));
-        if not_started {
-            self.discard(&ready.service, ready.session, &ready.stored, ready.fresh)
-                .await;
-        }
         self.answer(place, reply).await?;
         if not_started {
             self.received(&updates);
         }
         Ok(())
-    }
-
-    /// Removes what was stored for a message that never left, and the conversation created for
-    /// it when nothing else was said there meanwhile.
-    async fn discard(&self, service: &Service, session: SessionId, stored: &[String], fresh: bool) {
-        if let Some(store) = service.attachments() {
-            for id in stored {
-                if let Err(error) = store.remove(&session.to_string(), id) {
-                    tracing::warn!(%error, "an unsent Telegram image was not removed");
-                }
-            }
-        }
-        if fresh
-            && matches!(service.history().meta(session).await, Ok(Some(meta)) if meta.title.is_none())
-        {
-            let _ = service.delete(session).await;
-        }
     }
 
     /// Reads the files of one message and keeps its images in the place's conversation; `None`
@@ -582,47 +575,56 @@ impl Inner {
                 return Ok(None);
             }
         };
+        // What can be refused is, before a conversation is opened: none is ever removed, since
+        // nothing keeps a turn from starting in it meanwhile.
+        let data = host.core().dirs.data_dir.clone();
+        let mut needed = self.keep_free;
+        let mut fitting = Vec::new();
+        for image in images {
+            needed = needed.saturating_add(image.bytes.len() as u64);
+            if assistant_engine::available_bytes(&data).is_ok_and(|free| free >= needed) {
+                fitting.push(image);
+            } else {
+                refused.push((image.noun, Why::DiskFull));
+            }
+        }
+        if fitting.is_empty() {
+            self.not_read(place, album, &refused).await;
+            return Ok(None);
+        }
         let Some(store) = service.attachments() else {
             return Err(ChannelError::Request("no attachment store".into()));
         };
+        if thread.is_none()
+            && let Some(model) = new_model(&host, persona)
+            && self.refused_blind(&host, place, &service, &model).await
+        {
+            return Ok(None);
+        }
         let session = match host.open_conversation(persona, thread).await {
             Ok(session) => session,
             Err(error) => {
                 tracing::warn!(%error, "a Telegram message was not delivered");
-                self.refuse(place, "Pas reçu : Bosco n’a pas pu ouvrir la conversation.")
-                    .await;
+                self.refuse(
+                    &place.target,
+                    "Pas reçu : Bosco n’a pas pu ouvrir la conversation.",
+                )
+                .await;
                 return Ok(None);
             }
         };
-        let fresh = thread != Some(session);
-        if let Some((model, sees)) = self.blind_model(&host, place, &service, session).await {
-            if fresh {
-                self.discard(&service, session, &[], true).await;
-            }
-            let cannot = match sees {
-                Some(_) => "ne lit pas les images",
-                None => "n’est pas déclaré comme lisant les images",
-            };
-            let said = format!(
-                "Le modèle « {model} » {cannot} : rien n’est enregistré. S’il les lit, cochez \
-                 « Images » pour lui dans Administration › Modèles, sinon choisissez un modèle \
-                 qui les lit."
-            );
-            self.refuse(place, &said).await;
+        if let Ok(summary) = service.session_summary(session).await
+            && self
+                .refused_blind(&host, place, &service, &summary.model)
+                .await
+        {
             return Ok(None);
         }
-        let data = host.core().dirs.data_dir.clone();
-        let keep_free = self.keep_free;
         let kept = tokio::task::spawn_blocking(move || {
             let mut stored = Vec::new();
             let mut captions = Vec::new();
             let mut lost = Vec::new();
-            for image in images {
-                let needed = keep_free.saturating_add(image.bytes.len() as u64);
-                if !assistant_engine::available_bytes(&data).is_ok_and(|free| free >= needed) {
-                    lost.push((image.noun, Why::DiskFull));
-                    continue;
-                }
+            for image in fitting {
                 match store.insert(&session.to_string(), Some(&image.name), &image.bytes) {
                     Ok(kept) => {
                         stored.push(kept);
@@ -645,17 +647,10 @@ impl Inner {
             self.not_read(place, album, &refused).await;
         }
         if stored.is_empty() {
-            if fresh {
-                self.discard(&service, session, &[], true).await;
-            }
             return Ok(None);
         }
         // Only the captions of what is delivered, then what he wrote after the album.
         words.extend_from_slice(sentences);
-        let ids = stored
-            .iter()
-            .map(|image| image.attachment_id.clone())
-            .collect();
         let mut content: Vec<ContentBlock> = stored.into_iter().map(ContentBlock::Image).collect();
         if !words.is_empty() {
             let text = OwnerText::authenticated(words.join("\n"));
@@ -670,8 +665,6 @@ impl Inner {
             service,
             session,
             content,
-            stored: ids,
-            fresh,
         }))
     }
 
@@ -690,7 +683,8 @@ impl Inner {
                  réponse sera arrivée."
             }
         };
-        self.refuse(place, &format!("Pas reçu : {why}")).await;
+        self.refuse(&place.target, &format!("Pas reçu : {why}"))
+            .await;
     }
 
     /// One message saying what was not read, and why.
@@ -708,43 +702,34 @@ impl Inner {
                 .collect();
             format!("Non lu : {}. {PAGE_TAKES}", list.join(", "))
         };
-        self.refuse(place, &said).await;
+        self.refuse(&place.target, &said).await;
     }
 
-    /// Sends a refusal of the message under way; its receipt is kept if it does not reach him.
-    async fn refuse(&self, place: &Place, text: &str) {
-        if !self.tell(&place.target, text).await {
-            self.untold
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(place.key.clone());
-        }
-    }
-
-    /// Whether no refusal of this message failed to reach him; forgets it.
-    fn refusals_told(&self, place: &Place) -> bool {
-        !self
-            .untold
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&place.key)
-    }
-
-    /// The model of conversation `session` when it does not take images.
-    async fn blind_model(
+    /// Refuses the images when `model` is not known to take them.
+    async fn refused_blind(
         &self,
         host: &PersonaHost,
         place: &Place,
         service: &Service,
-        session: SessionId,
-    ) -> Option<(String, Option<bool>)> {
-        let model = service.session_summary(session).await.ok()?.model;
+        model: &str,
+    ) -> bool {
         let sees = service
-            .resolve_model_metadata(&host.workspace(&place.persona), &model)
+            .resolve_model_metadata(&host.workspace(&place.persona), model)
             .await
             .ok()
             .and_then(|resolved| resolved.images);
-        (sees != Some(true)).then_some((model, sees))
+        let cannot = match sees {
+            Some(true) => return false,
+            Some(false) => "ne lit pas les images",
+            None => "n’est pas déclaré comme lisant les images",
+        };
+        let said = format!(
+            "Le modèle « {model} » {cannot} : rien n’est enregistré. S’il les lit, cochez \
+             « Images » pour lui dans Administration › Modèles, sinon choisissez un modèle qui les \
+             lit."
+        );
+        self.refuse(&place.target, &said).await;
+        true
     }
 
     /// The bytes of one file, at most [`MAX_IMAGE_BYTES`] of them.

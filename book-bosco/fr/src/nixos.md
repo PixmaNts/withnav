@@ -212,6 +212,10 @@ Le dossier doit exister, et l’utilisateur `bosco` doit avoir le droit d’y é
 
 Cela protège le reste du serveur. Cela ne protège pas Bosco de ses propres personas : un shell peut lire tout ce que Bosco lit, la clé du coffre comprise. Ne donnez le shell qu’à un persona à qui vous confieriez cela.
 
+### Les agents extérieurs
+
+Pour un [agent extérieur](outside-agents.md) sur ce serveur, le programme doit être dans le `PATH` du service : ajoutez-le, avec `node` s’il en a besoin, à `services.bosco.extraPackages`. Il tourne sous le compte `bosco`, dont le dossier personnel est `stateDir` : c’est ce compte qui doit être connecté au service de l’agent. Son dossier de travail doit être dans `stateDir` ou dans `services.bosco.readWritePaths` s’il doit y écrire.
+
 ### Lui ouvrir une autre machine
 
 Bosco tourne sous son propre compte, `bosco`, qui n’a aucune clé SSH. Créez-lui la sienne, puis affichez-la :

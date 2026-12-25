@@ -23,6 +23,8 @@ The persona works alone, in its own conversation. Its answer appears on the task
 
 **« Arrêter »** (stop) interrupts the work, without undoing what is done. **« Relancer »** (launch again) retries a failed task.
 
+A task given to an [outside agent](outside-agents.md#give-work-and-follow-it) is followed here, but is never relaunched.
+
 ## Let a persona take its tasks
 
 1. Open **« Personas »** (personas) and choose the persona.

@@ -19,6 +19,8 @@ requests land in `develop`.
 - Bosco, Telegram: a photo or an image sent as a file, with its caption, reaches the persona as on the
   page; an album is one message. Voice, video, other files, stickers, locations and forwarded content
   are answered with one line instead of being ignored.
+- Bosco, Telegram: a permission a persona needs is answered by buttons (allow once, refuse, always
+  where the page offers it), with the call shown whole; the turn then resumes there.
 
 ## [0.15.0] - 2026-12-24
 

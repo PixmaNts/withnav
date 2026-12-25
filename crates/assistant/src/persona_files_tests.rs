@@ -577,6 +577,7 @@ async fn outside_the_root_the_owner_decides_once() {
             &ask,
             PermissionDecision::AllowAlways,
             TIMEOUT,
+            tokio::sync::oneshot::channel().0,
         )
         .await;
         assert_eq!(home.rules(), rules, "an Always write stores no rule");
@@ -1023,6 +1024,7 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
         &ask,
         PermissionDecision::AllowAlways,
         TIMEOUT,
+        tokio::sync::oneshot::channel().0,
     )
     .await
     .unwrap();

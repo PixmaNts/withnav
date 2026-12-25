@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::redact;
 
+use super::mcp_install::body;
+use super::problem::issue;
 use super::{HostState, problem};
 use crate::acp::probe;
 use crate::acp_agents::{
@@ -26,8 +28,6 @@ use crate::acp_agents::{
 };
 use crate::settings::revision_of;
 
-/// One declaration; anything larger is not this body.
-const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Characters of a failed try's reason shown to the owner.
 const DETAIL_CHARS: usize = 600;
 /// Successful tries remembered until their declaration is saved.
@@ -37,6 +37,8 @@ const REMEMBERED: usize = 8;
 /// what they started. A save takes it from here, never from what the page says.
 #[derive(Default)]
 pub(super) struct Tries {
+    /// Set by a test that cannot wait out [`crate::acp::STARTUP`].
+    startup: Option<Duration>,
     busy: tokio::sync::Mutex<()>,
     found: Mutex<Vec<(String, Tried)>>,
 }
@@ -108,25 +110,6 @@ struct Remove {
 
 type Body = Result<Bytes, BytesRejection>;
 type Target = Result<RoutePath<String>, PathRejection>;
-
-fn body<T: for<'de> Deserialize<'de>>(body: Body) -> Option<T> {
-    let body = body.ok()?;
-    if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
-        return None;
-    }
-    // The parser's error may quote a value: it is dropped.
-    serde_json::from_slice(&body).ok()
-}
-
-fn issue(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    let diagnostic = Diagnostic {
-        code: code.into(),
-        path: String::new(),
-        step_id: None,
-        message: message.into(),
-    };
-    problem::problem(status, code, vec![diagnostic])
-}
 
 /// `400 acp_invalid`, the reason's code as the message.
 fn invalid(why: &'static str) -> Response {
@@ -243,7 +226,9 @@ fn declare(
             .and_then(|old| old.tried.clone())
     });
     if ![BYPASS, "own"].contains(&mode.as_str())
-        && tried.as_ref().is_some_and(|t| !t.modes.contains(&mode))
+        && tried
+            .as_ref()
+            .is_some_and(|t| !t.sign_in_needed && !t.modes.contains(&mode))
     {
         return Err("mode");
     }
@@ -339,9 +324,19 @@ pub(super) async fn remove(
     let Some(Remove { revision }) = body(request) else {
         return problem::malformed();
     };
+    let dir = state.config_dir.clone();
     write(&state, &revision, StatusCode::OK, |agents| {
-        found(agents, &id)?;
+        let old = found(agents, &id)?;
+        let gone = started(&old.command, &old.folder, &old.env);
         agents.agents.retain(|agent| agent.id != id);
+        let shared = agents
+            .agents
+            .iter()
+            .any(|a| started(&a.command, &a.folder, &a.env) == gone);
+        // Only a record: forgotten even if the save then fails.
+        if let Some(dir) = dir.as_deref().filter(|_| !shared) {
+            record_try(dir, &gone, None);
+        }
         Ok(())
     })
     .await
@@ -353,8 +348,8 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// A try that ran to a failure, recorded for the declarations that start the same thing.
-fn failed(dir: &Path, start: &str, problem: &str, detail: &str) -> Response {
+/// Records a failed try for the declarations that start the same thing; its bounded reason.
+fn record_failure(dir: &Path, start: &str, problem: &str, detail: &str) -> String {
     let detail: String = detail.chars().take(DETAIL_CHARS).collect();
     let failure = FailedTry {
         at: now_ms(),
@@ -362,6 +357,12 @@ fn failed(dir: &Path, start: &str, problem: &str, detail: &str) -> Response {
         detail: detail.clone(),
     };
     record_try(dir, start, Some(failure));
+    detail
+}
+
+/// A try that ran to a failure.
+fn failed(dir: &Path, start: &str, problem: &str, detail: &str) -> Response {
+    let detail = record_failure(dir, start, problem, detail);
     Json(json!({"ok": false, "problem": problem, "detail": detail})).into_response()
 }
 
@@ -388,12 +389,14 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     let now = started(&command, &folder, &env);
     state.acp.keep(now.clone(), None);
 
-    let agent = match runnable(dir, command, folder, &env) {
+    let mut agent = match runnable(dir, command, folder, &env) {
         Ok(agent) => agent,
         Err(Unready::SecretMissing(secret)) => {
+            record_failure(dir, &now, "secret_missing", &secret);
             return issue(StatusCode::CONFLICT, "secret_missing", secret);
         }
         Err(Unready::VaultLocked) => {
+            record_failure(dir, &now, "vault_locked", "");
             let why = "the secrets vault is locked";
             return issue(StatusCode::CONFLICT, "vault_locked", why);
         }
@@ -406,12 +409,9 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
         Err(Unready::NotFound(program)) => return failed(dir, &now, "not_found", &program),
     };
     let program = agent.argv[0].clone();
-    let secrets: Vec<String> = agent
-        .env
-        .values()
-        .filter(|v| !v.is_empty())
-        .cloned()
-        .collect();
+    if let Some(startup) = state.acp.startup {
+        agent.startup = startup;
+    }
     // Dropped with this request: the agent's process group is then killed.
     let probed = match probe(&agent, CancellationToken::new()).await {
         Ok(probed) => probed,
@@ -424,7 +424,11 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
         agent: probed.agent_name,
         version: probed.agent_version,
         // The client redacts the name and version, not the mode ids; all are shown and written.
-        modes: probed.modes.iter().map(|id| redact(id, &secrets)).collect(),
+        modes: probed
+            .modes
+            .iter()
+            .map(|id| redact(id, &agent.redact))
+            .collect(),
         bypass: probed.bypass,
         sign_in_needed: probed.sign_in_needed,
         at: now_ms(),
@@ -432,4 +436,40 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     record_try(dir, &now, None);
     state.acp.keep(now, Some(tried.clone()));
     Json(json!({"ok": true, "path": program, "tried": tried})).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::HostConfig;
+
+    // Given a program that never answers
+    // When its try runs out of the time it is given
+    // Then the answer says so, and the failure is recorded
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_silent_agent_is_given_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = assistant_engine::Engine::open(dir.path().join("engine.db")).unwrap();
+        let config = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: None,
+        };
+        let token = "0123456789abcdef0123456789abcdef".to_owned();
+        let mut state = HostState::new(engine, dir.path().join("browser.db"), token, &config)
+            .unwrap()
+            .with_config_dir(dir.path().to_owned());
+        state.acp = Arc::new(Tries {
+            startup: Some(Duration::from_millis(200)),
+            ..Tries::default()
+        });
+        let asked = json!({"command": ["sleep", "60"], "folder": dir.path()});
+        let response = test(State(state), Ok(Bytes::from(asked.to_string()))).await;
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["problem"], "no_answer", "{answer}");
+        assert_eq!(failed_tries(dir.path())[0].1.problem, "no_answer");
+    }
 }

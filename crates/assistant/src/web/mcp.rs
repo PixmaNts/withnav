@@ -27,6 +27,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::problem::issue;
 use super::{HostState, problem};
 use crate::mcp_journal::{Change, Journal};
 use crate::{persona_editor::present_option, persona_mcp, settings::revision_of};
@@ -152,10 +153,6 @@ fn diagnostic(code: &str, message: impl Into<String>) -> Diagnostic {
         step_id: None,
         message: message.into(),
     }
-}
-
-fn issue(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    problem::problem(status, code, vec![diagnostic(code, message)])
 }
 
 /// A declaration the loader refuses, with the stable code of its reason beside its message.

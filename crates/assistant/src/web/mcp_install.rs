@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use assistant_api::web::{Diagnostic, WorkflowRightKind};
+use assistant_api::web::WorkflowRightKind;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use withnav_harness::mcp::probe::{ProbeFailure, ProbedTool, probe};
 
+use super::problem::issue as refused;
 use super::{HostState, problem};
 use crate::mcp_journal::{Change, Journal, undo};
 use crate::persona_editor::{DefinitionEdit, PersonaEditor, ServerEdit};
@@ -52,16 +53,6 @@ pub(super) struct Install {
     replace: bool,
 }
 
-fn refused(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    let diagnostic = Diagnostic {
-        code: code.into(),
-        path: String::new(),
-        step_id: None,
-        message: message.into(),
-    };
-    problem::problem(status, code, vec![diagnostic])
-}
-
 /// A save taken back at its very end. The rights already withdrawn from `workflows` stay so: only
 /// the owner's approval of a version gives them, so they are named.
 fn incomplete(workflows: &[String]) -> Response {
@@ -76,7 +67,7 @@ fn incomplete(workflows: &[String]) -> Response {
     )
 }
 
-fn body<T: for<'de> Deserialize<'de>>(body: Result<Bytes, BytesRejection>) -> Option<T> {
+pub(super) fn body<T: for<'de> Deserialize<'de>>(body: Result<Bytes, BytesRejection>) -> Option<T> {
     let body = body.ok()?;
     if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
         return None;

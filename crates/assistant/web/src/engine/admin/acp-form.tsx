@@ -31,6 +31,8 @@ const PROBLEMS: Record<string, string> = {
   env_missing: "Une variable demandée à Bosco n’est pas définie.",
   no_answer: "Pas de réponse dans le délai.",
   not_acp: "La commande s’est arrêtée ou n’a pas répondu en ACP.",
+  secret_missing: "Un secret nommé dans les variables n’est pas enregistré.",
+  vault_locked: "Le coffre des secrets était verrouillé.",
 }
 export function acpRefusal(e: unknown): string {
   if (!(e instanceof AcpError)) return "Pas de réponse de Bosco."
@@ -49,7 +51,10 @@ export function acpRefusal(e: unknown): string {
 export function triedLine(tried: AcpTried | null | undefined): string {
   if (!tried) return "Jamais essayé."
   const who = [tried.agent ?? "agent sans nom", tried.version].filter(Boolean).join(" ")
-  return `Essayé le ${new Date(tried.at).toLocaleDateString("fr-FR")} : ${who}. ${tried.bypass ? "Propose le bypass." : "Ne propose pas le bypass : il garde son propre mode."}${tried.sign_in_needed ? " Demande une connexion à son compte, sur sa machine." : ""}`
+  // Asked to sign in, it opened no session: its modes were never read.
+  const modes = tried.sign_in_needed ? "Demande une connexion à son compte, sur sa machine : ses modes ne sont pas connus."
+    : tried.bypass ? "Propose le bypass." : "Ne propose pas le bypass : il garde son propre mode."
+  return `Essayé le ${new Date(tried.at).toLocaleDateString("fr-FR")} : ${who}. ${modes}`
 }
 
 /** A try that failed, shown instead of any older success. */
@@ -77,7 +82,7 @@ const overSsh = (program: string) => program.split("/").pop() === "ssh"
  * One agent's declaration, edited and tried. Nothing starts before « Essayer », which sends exactly what is shown;
  * any change, or leaving, gives the try up.
  */
-export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave, onUnauthorized, children }: {
+export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave, onId, onUnauthorized, children }: {
   initial: AcpDeclared
   /** A stored agent: its id stays, and its last try shows until what starts it changes. */
   existing?: { tried?: AcpTried | null; failed?: AcpFailed | null }
@@ -85,6 +90,8 @@ export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave
   saveDisabled?: boolean
   busy: boolean
   onSave: (agent: AcpDeclared) => void
+  /** The identifier as it is typed, for whoever tells whether it is taken. */
+  onId?: (id: string) => void
   onUnauthorized: () => void
   /** What stands between the fields and the buttons, and the buttons beside « Enregistrer ». */
   children?: { before?: ReactNode; after?: ReactNode }
@@ -146,11 +153,11 @@ export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave
       <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
         {!existing && <Field>
           <FieldLabel htmlFor={`${uid}-id`}>Identifiant</FieldLabel>
-          <Input id={`${uid}-id`} required maxLength={24} autoCapitalize="none" autoComplete="off" value={id} onChange={text(setId)} />
+          <Input id={`${uid}-id`} required maxLength={24} autoCapitalize="none" autoComplete="off" value={id} onChange={(event: { target: { value: string } }) => { setId(event.target.value); onId?.(event.target.value.trim()) }} />
         </Field>}
         <Field>
           <FieldLabel htmlFor={`${uid}-name`}>Nom</FieldLabel>
-          <Input id={`${uid}-name`} maxLength={60} autoComplete="off" value={name} onChange={text(setName)} />
+          <Input id={`${uid}-name`} maxLength={60} autoComplete="off" value={name} onChange={(event: { target: { value: string } }) => setName(event.target.value)} />
         </Field>
         <Field>
           <FieldLabel htmlFor={`${uid}-program`}>Programme (chemin absolu, ou nom trouvé dans le PATH de Bosco)</FieldLabel>
@@ -165,12 +172,14 @@ export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave
         <Field>
           <FieldLabel htmlFor={`${uid}-folder`}>{overSsh(program) ? "Dossier sur l’autre machine" : "Dossier sur la machine de Bosco"}</FieldLabel>
           <Input id={`${uid}-folder`} required placeholder="/home/moi/projet" autoCapitalize="none" autoComplete="off" spellCheck={false} value={folder} onChange={text(setFolder)} />
+          {agent.folder !== "" && <code className="font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(agent.folder)}</code>}
           {overSsh(program) && <p className="m-0 text-meta text-muted-foreground">{typo("Il n’est pas vérifié ici.")}</p>}
         </Field>
         <Field>
           <FieldLabel htmlFor={`${uid}-env`}>Variables (une par ligne)</FieldLabel>
           <Textarea id={`${uid}-env`} placeholder="API_KEY={secret:ma_cle}" autoCapitalize="none" spellCheck={false} value={variables} onChange={text(setVariables)} />
           <p className="m-0 text-meta text-muted-foreground">{typo("Sous la forme NOM={secret:nom} (Administration › Secrets) ou NOM={env:NOM_CHEZ_BOSCO}, jamais la valeur elle-même.")}</p>
+          <p className="m-0 text-meta text-muted-foreground">{typo("Pour une clé tenue par un agent SSH : SSH_AUTH_SOCK={env:SSH_AUTH_SOCK}.")}</p>
           {malformed && <p role="alert" className="m-0 text-meta text-destructive">{typo("Chaque ligne s’écrit NOM=référence, un nom une seule fois.")}</p>}
         </Field>
         <Field>
@@ -178,7 +187,7 @@ export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave
           <select id={`${uid}-mode`} className="h-9 rounded-md border bg-card px-2" value={mode} onChange={(event) => setMode(event.target.value)}>
             {[...new Set([...modes, mode])].map((m) => <option key={m} value={m}>{m === "bypass" ? "Bypass : il agit sans demander" : m === "own" ? "Son propre mode" : m}</option>)}
           </select>
-          {known && !known.bypass && mode === "bypass" && <p className="m-0 text-meta text-warn">{typo("Cet agent ne propose pas le bypass : il garde son propre mode.")}</p>}
+          {known && !known.bypass && !known.sign_in_needed && mode === "bypass" && <p className="m-0 text-meta text-warn">{typo("Cet agent ne propose pas le bypass : il garde son propre mode.")}</p>}
         </Field>
         {children?.before}
         <div className="flex flex-wrap items-center gap-2">

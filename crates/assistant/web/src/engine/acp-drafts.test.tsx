@@ -7,6 +7,8 @@ type Call = { method: string; path: string; body: string | null; signal?: AbortS
 let calls: Call[] = []
 let agents: object[] = []
 let holdTest: Promise<void> | null = null
+let revision = "r1"
+let answered: object = {}
 
 const draft = { draft: { id: "nav", name: "nav sur main", command: ["ssh", "main", "nav", "acp", "a\u202eb"], folder: "/srv/projet", env: { API_KEY: "{secret:nav_key}" }, mode: "bypass", base_revision: "r1" }, saved: false, next: "" }
 const tried = { agent: "nav", version: "0.16", modes: ["default"], bypass: false, sign_in_needed: false, at: 0 }
@@ -23,13 +25,15 @@ function host() {
   calls = []
   agents = []
   holdTest = null
+  revision = "r1"
+  answered = tried
   localStorage.clear()
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const p = new URL(String(input), "http://127.0.0.1:8711").pathname
     calls.push({ method: init?.method ?? "GET", path: p, body: typeof init?.body === "string" ? init.body : null, signal: init?.signal })
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": status < 400 ? "application/json" : "application/problem+json" } })
-    if (p.startsWith("/api/v1/admin/acp-agents-test")) { await holdTest; return json(200, { ok: true, path: "/usr/bin/ssh", tried }) }
-    if (p.startsWith("/api/v1/admin/acp-agents")) return json(init?.method === "POST" ? 201 : 200, { revision: "r1", agents })
+    if (p.startsWith("/api/v1/admin/acp-agents-test")) { await holdTest; return json(200, { ok: true, path: "/usr/bin/ssh", tried: answered }) }
+    if (p.startsWith("/api/v1/admin/acp-agents")) return json(init?.method === "POST" ? 201 : 200, { revision, agents })
     if (p === "/api/v1/session") return json(200, { via: "cookie" })
     if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
     if (p === "/api/v1/timers") return json(200, { timers: [] })
@@ -98,6 +102,59 @@ describe("the sheet of a proposed agent", () => {
     await settle()
     expect(said(document.body)).toContain("Jamais essayé.")
     expect(argv()).toEqual(['"ssh"', '"main"', '"nav"'])
+  })
+})
+
+const type = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+const stored = (id: string) => ({ id, name: id, command: ["nav"], folder: "/srv", env: {}, mode: "bypass", enabled: true })
+
+describe("what the sheet keeps and drops", () => {
+  it("says nothing of the modes of an agent that asks to be signed in", async () => {
+    answered = { ...tried, modes: [], sign_in_needed: true }
+    await openSheet()
+    await press("Essayer")
+    expect(said(document.body)).toContain("ses modes ne sont pas connus")
+    expect(said(document.body)).not.toMatch(/ne propose pas le bypass/i)
+  })
+
+  it("keeps a successful try when only the name or the identifier changes, and shows the folder as it is", async () => {
+    answered = { ...tried, modes: ["default", "plan"] }
+    await openSheet()
+    await press("Essayer")
+    type("Nom", "autre nom")
+    type("Identifiant", "autre")
+    expect(said(document.body)).toContain("Essayé le")
+    expect(screen.getByRole("option", { name: "plan", hidden: true })).toBeTruthy()
+    type(/^Dossier/, "/srv/a\u202eb")
+    expect(said(document.body)).toContain('"/srv/a\\u202eb"')
+  })
+
+  it("unticks « Remplacer » when the identifier changes", async () => {
+    agents = [stored("nav"), stored("two")]
+    await openSheet()
+    const box = () => screen.queryByRole("checkbox", { name: /Remplacer/, hidden: true }) as HTMLInputElement | null
+    fireEvent.click(box()!)
+    expect(box()!.checked).toBe(true)
+    type("Identifiant", "libre")
+    expect(box()).toBeNull()
+    type("Identifiant", "two")
+    expect(box()!.checked).toBe(false)
+    await press("Enregistrer")
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+    fireEvent.click(box()!)
+    await press("Enregistrer")
+    expect(calls.find((c) => c.method === "PUT")!.path).toBe("/api/v1/admin/acp-agents/two")
+  })
+
+  it("saves nothing on agents that changed since the proposal, until prepared again", async () => {
+    revision = "r2"
+    await openSheet()
+    expect(said(document.body)).toContain("Les agents ont changé depuis cette proposition.")
+    await press("Enregistrer")
+    expect(posts("/api/v1/admin/acp-agents")).toEqual([])
+    await press("Préparer à nouveau")
+    await press("Enregistrer")
+    expect(JSON.parse(posts("/api/v1/admin/acp-agents")[0].body!).revision).toBe("r2")
   })
 })
 

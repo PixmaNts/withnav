@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::error::ToolError;
-use withnav_harness::mcp::config::base_env;
+use withnav_harness::mcp::config::{base_env, is_secret_value};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use crate::acp::{Agent, STARTUP};
@@ -134,11 +134,15 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 /// Whether a command-line argument reads as a credential. The hash of a Nix store path is not one.
 fn argument_token(argument: &str) -> bool {
-    let unhashed = argument
+    let (flag, path) = match argument.split_once('=') {
+        Some((flag, value)) if value.starts_with("/nix/store/") => (flag, value),
+        _ => ("", argument),
+    };
+    let unhashed = path
         .strip_prefix("/nix/store/")
         .and_then(|rest| rest.split_once('-'))
         .map(|(_, rest)| rest);
-    looks_like_token(unhashed.unwrap_or(argument))
+    looks_like_token(flag) || looks_like_token(unhashed.unwrap_or(path))
 }
 
 /// A reference and nothing beside it: to a variable of Bosco's, or to one of the owner's secrets.
@@ -151,10 +155,7 @@ fn reference(value: &str) -> bool {
 }
 
 fn env_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    name.len() <= 128 && crate::service::valid_env_name(name)
 }
 
 /// Checks what starts a process: the command, the folder and the environment.
@@ -265,17 +266,29 @@ pub(crate) fn runnable(
     env: &BTreeMap<String, String>,
 ) -> Result<Agent, Unready> {
     let mut resolved = BTreeMap::new();
+    // What the agent must never be heard repeating: every secret, and what else reads as one.
+    // Not a flag such as "no", which would be cut out of ordinary words.
+    let mut redact = Vec::new();
     for (name, value) in env {
         let found = if let Some(secret) = named_secret(value) {
             match crate::secrets::get(config_dir, secret) {
-                Ok(Some(stored)) => stored,
+                Ok(Some(stored)) => {
+                    // Whatever the variable is called: a secret address is still a secret.
+                    redact.push(stored.clone());
+                    stored
+                }
                 Ok(None) => return Err(Unready::SecretMissing(secret.to_owned())),
                 Err(_) => return Err(Unready::VaultLocked),
             }
         } else {
             let variable = value.trim_start_matches("{env:").trim_end_matches('}');
             match std::env::var(variable) {
-                Ok(value) => value,
+                Ok(value) => {
+                    if is_secret_value(name, &value) {
+                        redact.push(value.clone());
+                    }
+                    value
+                }
                 Err(_) => return Err(Unready::EnvMissing(variable.to_owned())),
             }
         };
@@ -295,7 +308,7 @@ pub(crate) fn runnable(
         cwd: folder.into(),
         env: resolved,
         startup: STARTUP,
-        redact: Vec::new(),
+        redact,
     })
 }
 
@@ -570,8 +583,9 @@ mod tests {
         assert!(resolve_program("sh", Some("/nowhere:/bin")).is_some());
         assert!(resolve_program("sh", Some("")).is_none());
         assert!(resolve_program("/bin/no-such-program", None).is_none());
-        assert!(!argument_token(
-            "/nix/store/1b9p07z77phvv2hf6gm9f28syp39f1ag-nav-0.16/bin/nav"
-        ));
+        let store = "/nix/store/1b9p07z77phvv2hf6gm9f28syp39f1ag-nav-0.16/bin/nav";
+        assert!(!argument_token(store));
+        assert!(!argument_token(&format!("--config={store}")));
+        assert!(argument_token("--key=ghp_AbCdEf0123456789AbCdEf0123456789"));
     }
 }

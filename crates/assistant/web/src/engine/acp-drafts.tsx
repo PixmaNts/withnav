@@ -74,7 +74,6 @@ export function AcpDraftSheet({ draft, conversation, onClose, onUnauthorized }: 
   const exists = known && present.ids.includes(id)
 
   const save = async (agent: AcpDeclared) => {
-    setId(agent.id)
     const taken = known && present.ids.includes(agent.id)
     if (taken && !replace) return setNotice(`Un agent « ${agent.id} » est déjà déclaré : cochez « Remplacer » pour l’écraser.`)
     setBusy(true)
@@ -109,14 +108,15 @@ export function AcpDraftSheet({ draft, conversation, onClose, onUnauthorized }: 
           <p className="m-0 text-meta text-warn">{typo(LIMITS)}</p>
           {outcome ? <p role="status" className="m-0 text-muted-foreground">{typo(DONE[outcome] ?? "")}</p> : <>
             {present && "error" in present && <p role="alert" className="m-0 text-meta text-destructive">{typo(present.error)}</p>}
-            <AgentForm initial={draft} label={`Agent ${draft.id}`} busy={busy} saveDisabled={!known || stale} onUnauthorized={onUnauthorized} onSave={(agent) => void save(agent)}>
+            <AgentForm initial={draft} label={`Agent ${draft.id}`} busy={busy} saveDisabled={!known || stale} onUnauthorized={onUnauthorized} onSave={(agent) => void save(agent)}
+              onId={(typed) => { setId(typed); setReplace(false); setNotice(null) }}>
               {{
                 before: <>
                   {stale && <div role="alert" className="flex flex-wrap items-center gap-2 text-meta text-warn">
                     <span>{typo("Les agents ont changé depuis cette proposition.")}</span>
                     <Button type="button" size="sm" variant="outline" onClick={() => void again()}>Préparer à nouveau</Button>
                   </div>}
-                  {(exists || notice?.includes("Remplacer")) && <label className="flex items-start gap-2 text-warn pointer-coarse:min-h-11">
+                  {exists && <label className="flex items-start gap-2 text-warn pointer-coarse:min-h-11">
                     <input type="checkbox" className="mt-1" checked={replace} onChange={() => setReplace(!replace)} />
                     {typo("Remplacer l’agent déjà déclaré sous cet identifiant")}
                   </label>}

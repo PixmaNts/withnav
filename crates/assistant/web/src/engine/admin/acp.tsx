@@ -64,7 +64,7 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-screen-panel="acp" data-section="admin-acp">
-      <PageHead title="Agents extérieurs" sub="Des programmes qui parlent ACP (Agent Client Protocol), lancés sur la machine de Bosco, ou ailleurs par SSH." />
+      <PageHead title="Agents extérieurs" sub="Des agents de code, par exemple nav, pilotés par ACP, sur la machine de Bosco ou par SSH." />
       <Hint>{LIMITS}</Hint>
       {error && <div role="alert"><Callout tone="bad">
         <p className="m-0">{error}</p>

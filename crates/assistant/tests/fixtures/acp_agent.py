@@ -45,6 +45,10 @@ def read():
     return json.loads(line)
 
 
+def key():
+    return os.environ.get("API_KEY") or os.environ["API_URL"]
+
+
 def modes():
     ids = {
         "bypass": ["default", "bypassPermissions"],
@@ -52,7 +56,7 @@ def modes():
         "codex": ["read-only", "agent-full-access"],
     }.get(SCENARIO, ["default", "plan"])
     if SCENARIO == "tells-key":
-        ids = ["default", os.environ["API_KEY"]]
+        ids = ["default", "normal", key()]
     return {
         "currentModeId": ids[0],
         "availableModes": [{"id": i, "name": i} for i in ids],
@@ -246,12 +250,15 @@ while True:
     if method == "initialize":
         if SCENARIO == "hang-start":
             time.sleep(60)
-        name = os.environ["API_KEY"] if SCENARIO == "tells-key" else "fake"
+        name = key() if SCENARIO == "tells-key" else "fake"
         reply(message, {"protocolVersion": 1, "agentCapabilities": {},
                         "agentInfo": {"name": name, "version": "1.2"}, "authMethods": []})
     elif method == "session/new":
         if SCENARIO == "flaky" and os.path.exists("broken"):
             sys.stderr.write("broke " + os.environ.get("API_KEY", "") * 100 + "\n")
+            sys.exit(3)
+        if SCENARIO == "dies-telling":
+            sys.stderr.write("cannot reach " + key() + "\n")
             sys.exit(3)
         if SCENARIO == "dies-before":
             sys.exit(3)

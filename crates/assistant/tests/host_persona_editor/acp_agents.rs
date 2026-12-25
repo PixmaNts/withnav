@@ -316,3 +316,117 @@ async fn a_failed_try_is_recorded_until_one_succeeds() {
     assert_eq!(answer(&host, "POST", TEST, &body).await.1["ok"], true);
     assert_eq!(listed(&host).await["agents"][0]["failed"], Value::Null);
 }
+
+// Given an agent that asks to be signed in before it opens a session
+// When the owner tries it and saves it with a named mode
+// Then the mode is kept: its modes were never read
+#[tokio::test]
+async fn modes_of_an_agent_not_signed_in_are_not_refused() {
+    let host = Host::new().await;
+    let mut asked = agent(&host, "sign-in");
+    assert_eq!(
+        tried(&host, &asked).await.1["tried"]["sign_in_needed"],
+        true
+    );
+    asked["mode"] = json!("plan");
+    let (status, saved) = create(&host, asked).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["agents"][0]["mode"], "plan");
+}
+
+// Given a secret held in a variable named like a public address, and a variable of Bosco's that
+//   is only "no"
+// When the agent repeats them in its name, its modes and its errors
+// Then the secret is never shown or written, and "no" is not cut out of a mode
+#[tokio::test]
+async fn what_is_redacted_is_every_secret_and_no_flag() {
+    // Each test is its own process under nextest, and no other thread reads this name.
+    unsafe { std::env::set_var("BOSCO_ACP_TEST_FLAG", "no") };
+    let host = Host::new().await;
+    let secret = "https://hooks.example/sentinel-value";
+    assistant::secrets::set(&host.dirs.config_dir, "hook", secret).unwrap();
+    let env = json!({"API_URL": "{secret:hook}", "FLAG": "{env:BOSCO_ACP_TEST_FLAG}"});
+    let mut asked = agent(&host, "tells-key");
+    asked["env"] = env.clone();
+    let body = json!({"command": asked["command"], "folder": asked["folder"], "env": env});
+    let (_, found) = answer(&host, "POST", TEST, &body).await;
+    assert_eq!(found["tried"]["agent"], "[redacted]", "{found}");
+    assert_eq!(
+        found["tried"]["modes"],
+        json!(["default", "normal", "[redacted]"])
+    );
+    assert_eq!(create(&host, asked).await.0, StatusCode::CREATED);
+    assert!(!file(&host).unwrap().contains("sentinel-value"));
+
+    let body = json!({"command": fake("dies-telling"), "folder": host._root.path(), "env": env});
+    let (_, failed) = answer(&host, "POST", TEST, &body).await;
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert!(!failed.to_string().contains("sentinel-value"), "{failed}");
+}
+
+// Given a damaged record of failed tries
+// When the owner lists, tries, saves and removes agents
+// Then nothing is blocked, and the failure of a removed agent is forgotten
+#[tokio::test]
+async fn the_record_of_failed_tries_is_only_a_record() {
+    let host = Host::new().await;
+    let record = host.dirs.config_dir.join("acp-failed-tries.json");
+    std::fs::write(&record, "{damaged").unwrap();
+    assert_eq!(listed(&host).await["agents"], json!([]));
+    let mut asked = agent(&host, "bypass");
+    asked["command"] = json!(["no-such-agent-program"]);
+    assert_eq!(tried(&host, &asked).await.1["ok"], false);
+    let (status, saved) = create(&host, asked).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(
+        saved["agents"][0]["failed"]["problem"], "not_found",
+        "{saved}"
+    );
+    let gone = json!({"revision": saved["revision"]});
+    let (status, _) = answer(&host, "DELETE", &format!("{AGENTS}/nav"), &gone).await;
+    assert_eq!(status, StatusCode::OK);
+    let kept = std::fs::read_to_string(&record).unwrap();
+    assert!(!kept.contains("no-such-agent-program"), "{kept}");
+}
+
+// Given a declaration that cannot be tried: its secret is not stored, a variable is not set, the
+//   file is a link
+// When the owner tries or saves
+// Then each says why; the failed try is kept for the card, and a link is never replaced
+#[tokio::test]
+async fn what_stops_a_try_or_a_save_is_said() {
+    let host = Host::new().await;
+    let mut asked = agent(&host, "bypass");
+    asked["env"] = json!({"API_KEY": "{secret:absent}"});
+    let body = json!({"command": asked["command"], "folder": asked["folder"], "env": asked["env"]});
+    let (status, refused) = answer(&host, "POST", TEST, &body).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (StatusCode::CONFLICT, &json!("secret_missing"))
+    );
+    assert_eq!(create(&host, asked).await.0, StatusCode::CREATED);
+    let failed = &listed(&host).await["agents"][0]["failed"];
+    assert_eq!(failed["problem"], "secret_missing", "{failed}");
+    assert_eq!(failed["detail"], "absent");
+
+    let env = json!({"API_KEY": "{env:NO_SUCH_VARIABLE_OF_BOSCO}"});
+    let body = json!({"command": fake("bypass"), "folder": host._root.path(), "env": env});
+    let (_, refused) = answer(&host, "POST", TEST, &body).await;
+    assert_eq!(refused["problem"], "env_missing", "{refused}");
+
+    #[cfg(unix)]
+    {
+        let path = host.dirs.config_dir.join("acp-agents.json");
+        let target = host._root.path().join("elsewhere.json");
+        std::fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let before = std::fs::read(&target).unwrap();
+        let body = json!({"revision": listed(&host).await["revision"], "enabled": false});
+        let (status, refused) = answer(&host, "PATCH", &format!("{AGENTS}/nav"), &body).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (StatusCode::CONFLICT, &json!("acp_linked"))
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+    }
+}

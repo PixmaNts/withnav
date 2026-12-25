@@ -367,7 +367,7 @@ fn failed(dir: &Path, start: &str, problem: &str, detail: &str) -> Response {
 }
 
 /// `POST /api/v1/admin/acp-agents-test`: `200` with `{ok: true, path, tried}` or
-/// `{ok: false, problem, detail}`; nothing is written.
+/// `{ok: false, problem, detail}`. The declaration is not written; a failure is kept for its card.
 pub(super) async fn test(State(state): State<HostState>, request: Body) -> Response {
     let Some(dir) = state.config_dir.as_deref() else {
         return problem::internal();

@@ -15,7 +15,6 @@ pub(crate) fn problem(status: StatusCode, code: &str, errors: Vec<Diagnostic>) -
     })
 }
 
-/// A refused card answer: `409 code` with the card as it is now.
 /// A refusal of one diagnostic, whose code is the problem's.
 pub(crate) fn issue(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let diagnostic = Diagnostic {
@@ -27,6 +26,7 @@ pub(crate) fn issue(status: StatusCode, code: &str, message: impl Into<String>) 
     problem(status, code, vec![diagnostic])
 }
 
+/// A refused card answer: `409 code` with the card as it is now.
 pub(crate) fn card_conflict(code: &str, card: Option<CardItem>) -> Response {
     let status = StatusCode::CONFLICT;
     respond(Problem {

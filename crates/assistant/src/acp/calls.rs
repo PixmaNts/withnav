@@ -40,6 +40,15 @@ impl Call {
     }
 }
 
+fn says_something(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Calls {
     open: Vec<(String, Call)>,
@@ -91,10 +100,10 @@ impl Calls {
         for (key, value) in request.as_object().into_iter().flatten() {
             call.set(key, value);
         }
-        // A kind says what sort of call it is, nothing of what it does.
+        // A kind says what sort of call it is, nothing of what it does; nor does an empty value.
         let shown = KEPT
             .iter()
-            .any(|key| *key != "kind" && call.fields.contains_key(*key));
+            .any(|key| *key != "kind" && call.fields.get(*key).is_some_and(says_something));
         let lost = call.partial || (held.is_none() && self.full);
         let incomplete = !call.cut.is_empty() || !shown || lost;
         (Value::Object(call.fields), incomplete)
@@ -120,6 +129,9 @@ mod tests {
     fn a_kind_alone_shows_nothing_of_a_call() {
         let request = json!({"toolCallId": "c", "kind": "execute", "status": "pending"});
         assert!(Calls::default().whole(&request).1);
+        let empty = json!({"toolCallId": "c", "kind": "edit", "title": " ", "content": [],
+            "locations": [], "rawInput": {}});
+        assert!(Calls::default().whole(&empty).1);
     }
 
     #[test]

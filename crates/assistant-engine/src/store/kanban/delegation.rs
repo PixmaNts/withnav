@@ -30,6 +30,30 @@ pub(crate) const LOCK_PREFIX: &str = "delegation:";
 /// The lock prefix of a mission firing's task, before its task id, after [`LOCK_PREFIX`].
 pub(crate) const MISSION_LOCK: &str = "mission:";
 
+/// The lock of a task entrusted to an outside agent, after [`LOCK_PREFIX`].
+pub(crate) const AGENT_LOCK: &str = "agent:";
+
+/// What a task entrusted to an outside agent is failed with when Bosco lost track of it: the
+/// agent may have acted, and may still be acting where it runs.
+pub(crate) const AGENT_UNKNOWN: &str = "Résultat inconnu : Bosco a perdu le lien avec l’agent pendant le travail. Le travail peut continuer là où tourne l’agent ; vérifiez avant de redemander.";
+
+/// The agent a new task is entrusted to, as recorded with the task.
+#[derive(Clone, Debug)]
+pub(crate) struct AgentRecord {
+    pub id: String,
+    pub name: String,
+    pub mode_wanted: String,
+}
+
+/// Whether the task was entrusted to an outside agent: such a task is never started again.
+pub(super) fn entrusted(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_agent WHERE task_id=?1)",
+        [task],
+        |r| r.get(0),
+    )
+}
+
 /// The UTC-hour bucket a start is counted under, measured in Unix milliseconds. The table it
 /// names, `dispatcher_usage`, comes from an earlier design; it counts automatic starts.
 pub(crate) fn auto_task_usage_bucket(now_ms: i64) -> String {
@@ -258,7 +282,7 @@ pub(in crate::store) fn fail_running_delegations(
     }
     let running = {
         let mut stmt = tx.prepare(
-            "SELECT id,last_lock_generation,evidence FROM task
+            "SELECT id,last_lock_generation,evidence,lock_owner FROM task
           WHERE state='running' AND kind='task' AND instr(lock_owner,?1)=1
           AND (?2 IS NULL OR lock_expiry < ?2)",
         )?;
@@ -267,6 +291,7 @@ pub(in crate::store) fn fail_running_delegations(
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
@@ -287,7 +312,17 @@ pub(in crate::store) fn fail_running_delegations(
             expired_before,
         ],
     )?;
-    for (task, generation, prior) in running {
+    for (task, generation, prior, owner) in running {
+        if owner.starts_with(&lock_owner(AGENT_LOCK)) {
+            tx.execute(
+                "UPDATE task SET result=?2,block_reason=?3 WHERE id=?1",
+                params![
+                    task,
+                    serde_json::json!({"error": AGENT_UNKNOWN}).to_string(),
+                    AGENT_UNKNOWN
+                ],
+            )?;
+        }
         if let Some(outcome) = close_attempt(tx, &task, generation, now, true)? {
             let mut evidence: Vec<String> =
                 serde_json::from_str(&prior).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -317,11 +352,13 @@ pub(crate) struct DelegationClose {
     pub result: Option<serde_json::Value>,
     pub evidence: Vec<String>,
     pub block_reason: Option<String>,
+    /// The mode and version an outside agent told, kept beside the task it was entrusted to.
+    pub agent_seen: Option<(Option<String>, Option<String>)>,
     pub now: i64,
 }
 
 /// What inserting and starting a delegated task in one store transaction did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DelegationStart {
     /// The task was inserted and started under the delegation lock at this generation.
     Started(u64),
@@ -333,6 +370,8 @@ pub(crate) enum DelegationStart {
     NotStarted,
     /// The persona it is assigned to is paused; nothing was written.
     PersonaPaused,
+    /// The agent already works on this task; nothing was written.
+    AgentBusy(String),
 }
 
 /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock from
@@ -367,6 +406,9 @@ fn start_from_locked(
         .filter(|_| lease_ms > 0 && !session_id.is_empty())
         .ok_or(rusqlite::Error::InvalidQuery)?;
     if !may_claim(Actor::Dispatcher, from) {
+        return Ok(None);
+    }
+    if entrusted(tx, task_id)? {
         return Ok(None);
     }
     let row: Option<(i64, i64)> = tx
@@ -443,6 +485,7 @@ fn claim_owner_task_from(
 /// aside.
 const STARTS_ALONE: &str = "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
     AND t.required_rights='[]' AND t.assignee_kind='persona'
+    AND NOT EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=t.id)
     AND (t.creator_kind IN ('owner','persona')
          OR (t.creator_kind='workflow'
              AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))";
@@ -821,6 +864,7 @@ impl Store {
         input: CreateTask,
         session_id: String,
         lease_ms: i64,
+        agent: Option<AgentRecord>,
         clock: Arc<dyn Clock>,
     ) -> Result<DelegationStart, StoreError> {
         let assignee = match &input.task.assignee {
@@ -841,6 +885,20 @@ impl Store {
             if lease_ms <= 0 || session_id.is_empty() || now.checked_add(lease_ms).is_none() {
                 return Ok(DelegationStart::NotStarted);
             }
+            // Asked and written in one transaction: two calls at once give one work.
+            if let Some(agent) = &agent {
+                let running: Option<String> = tx
+                    .query_row(
+                        "SELECT t.id FROM task_agent g JOIN task t ON t.id=g.task_id
+                         WHERE g.agent_id=?1 AND t.state='running'",
+                        [&agent.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(running) = running {
+                    return Ok(DelegationStart::AgentBusy(running));
+                }
+            }
             match insert_task(tx, &checked)? {
                 CreateResult::Created => {}
                 CreateResult::DuplicateId => return Ok(DelegationStart::DuplicateId),
@@ -848,7 +906,48 @@ impl Store {
             }
             let generation = start_locked(tx, checked.id(), &session_id, now, lease_ms)?
                 .ok_or(rusqlite::Error::InvalidQuery)?;
+            // After the start, which refuses a task already entrusted. What the agent answers
+            // is outside text: every reader of the task sees it quoted and tainted.
+            if let Some(agent) = &agent {
+                tx.execute(
+                    "INSERT INTO task_agent(task_id,agent_id,agent_name,mode_wanted)
+                     VALUES (?1,?2,?3,?4)",
+                    params![checked.id(), agent.id, agent.name, agent.mode_wanted],
+                )?;
+                tx.execute(
+                    "INSERT INTO task_external_text(task_id) VALUES (?1)",
+                    [checked.id()],
+                )?;
+            }
             Ok(DelegationStart::Started(generation))
+        })
+        .await
+    }
+
+    /// Moves the end of a running task's lock to `lease_ms` from now, if `session_id` still
+    /// holds it at `generation`. Not an edit of the task: its revision stays.
+    pub(crate) async fn renew_delegation_lock(
+        &self,
+        task_id: String,
+        session_id: String,
+        generation: u64,
+        lease_ms: i64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<bool, StoreError> {
+        self.write(move |tx| {
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let generation =
+                i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            Ok(tx.execute(
+                "UPDATE task SET lock_expiry=?4 WHERE id=?1 AND state='running'
+                 AND lock_owner=?2 AND last_lock_generation=?3",
+                params![
+                    task_id,
+                    lock_owner(&session_id),
+                    generation,
+                    now.saturating_add(lease_ms)
+                ],
+            )? == 1)
         })
         .await
     }
@@ -926,6 +1025,12 @@ impl Store {
                     revision
                 ],
             )?;
+            if let Some((mode, version)) = &close.agent_seen {
+                tx.execute(
+                    "UPDATE task_agent SET mode_real=?2,version=?3 WHERE task_id=?1",
+                    params![close.task_id, mode, version],
+                )?;
+            }
             Ok(UpdateResult::Applied {
                 revision: u64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?,
             })

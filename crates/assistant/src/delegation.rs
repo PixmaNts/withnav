@@ -864,6 +864,7 @@ mod tests {
                 auto_start: false,
                 result_request: false,
                 after: vec![],
+                agent: None,
                 revision: 0,
             },
             required_rights: vec![],

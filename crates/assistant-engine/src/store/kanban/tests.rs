@@ -40,6 +40,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
     writer
         .execute_batch(concat!(
             include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_agent.sql"),
             include_str!("../migrations/task_dependency.sql")
         ))
         .unwrap();
@@ -218,6 +219,7 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     writer
         .execute_batch(concat!(
             include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_agent.sql"),
             include_str!("../migrations/task_dependency.sql")
         ))
         .unwrap();
@@ -365,6 +367,7 @@ async fn a_find_by_waiting_for_matches_every_named_pair_exactly() {
     let db = open_writer(&dir.path().join("engine.db")).unwrap();
     db.execute_batch(concat!(
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
         include_str!("../migrations/task_dependency.sql")
     ))
     .unwrap();
@@ -446,6 +449,7 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
     let db = open_writer(&path).unwrap();
     db.execute_batch(concat!(
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
         include_str!("../migrations/task_dependency.sql")
     ))
     .unwrap();
@@ -516,6 +520,7 @@ async fn receipt_insert_failure_rolls_back_close_and_index() {
     let db = open_writer(&dir.path().join("engine.db")).unwrap();
     db.execute_batch(concat!(
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
         include_str!("../migrations/task_dependency.sql")
     ))
     .unwrap();
@@ -558,6 +563,7 @@ async fn create_waiting_task_populates_index_in_same_transaction() {
     let db = open_writer(&dir.path().join("engine.db")).unwrap();
     db.execute_batch(concat!(
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
         include_str!("../migrations/task_dependency.sql")
     ))
     .unwrap();
@@ -653,6 +659,7 @@ async fn a_delegated_task_is_inserted_and_started_in_one_store_transaction() {
     writer
         .execute_batch(concat!(
             include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_agent.sql"),
             include_str!("../migrations/task_dependency.sql"),
             // The start reads whether the task's persona is paused.
             include_str!("../migrations/definition_grant_settings.sql")
@@ -666,6 +673,7 @@ async fn a_delegated_task_is_inserted_and_started_in_one_store_transaction() {
             delegated_input("delegated"),
             "session-1".into(),
             5_000,
+            None,
             clock,
         )
         .await
@@ -707,6 +715,7 @@ async fn a_delegated_task_refused_or_unstartable_writes_nothing() {
     writer
         .execute_batch(concat!(
             include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_agent.sql"),
             include_str!("../migrations/task_dependency.sql"),
             // The start reads whether the task's persona is paused.
             include_str!("../migrations/definition_grant_settings.sql")
@@ -721,6 +730,7 @@ async fn a_delegated_task_refused_or_unstartable_writes_nothing() {
                 delegated_input("delegated"),
                 session.into(),
                 lease_ms,
+                None,
                 clock(),
             )
             .await
@@ -735,7 +745,7 @@ async fn a_delegated_task_refused_or_unstartable_writes_nothing() {
     let mut forged = delegated_input("forged");
     forged.creator = Creator::Owner;
     let refused = store
-        .create_delegated_task(forged, "session-1".into(), 5_000, clock())
+        .create_delegated_task(forged, "session-1".into(), 5_000, None, clock())
         .await
         .unwrap();
     assert_eq!(refused, DelegationStart::Refused(CreateResult::Refused));
@@ -750,6 +760,7 @@ async fn claiming_a_workflow_task_takes_it_once_among_racing_claims() {
     writer
         .execute_batch(concat!(
             include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_agent.sql"),
             include_str!("../migrations/task_dependency.sql")
         ))
         .unwrap();
@@ -806,6 +817,7 @@ fn task_schema_rejects_duplicate_incident_and_reversed_monotonic_fields() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(concat!(
         include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_agent.sql"),
         include_str!("../migrations/task_dependency.sql")
     ))
     .unwrap();

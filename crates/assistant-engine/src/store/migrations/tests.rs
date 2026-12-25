@@ -319,7 +319,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 39);
+    assert_eq!(latest, 40);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -1205,7 +1205,7 @@ fn a_populated_version_33_database_upgrades_and_keeps_its_rows() {
     ))
     .unwrap();
     super::migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 39);
+    assert_eq!(version(&db), 40);
     let kept: String = db
         .query_row(
             "SELECT v.target_id || ' ' || d.id || ' ' || k.id || ' ' || w.id FROM card k
@@ -1241,7 +1241,7 @@ fn a_populated_version_34_database_upgrades_and_keeps_its_missions() {
     )
     .unwrap();
     super::migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 39);
+    assert_eq!(version(&db), 40);
     let kept: String = db
         .query_row(
             "SELECT group_concat(m.id || ':' || m.next_due || ':' || coalesce(d.display_id,'-'), ' ')
@@ -1265,4 +1265,37 @@ fn a_populated_version_34_database_upgrades_and_keeps_its_missions() {
         .is_err(),
         "a rendez-vous has a mission"
     );
+}
+
+// Given a database of schema 39 holding a task, and a backup of it taken then
+// When the database, then the restored backup, are opened by this version
+// Then each keeps the task and records no agent for it
+#[test]
+fn a_populated_version_39_database_and_its_backup_upgrade_with_no_agent_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let backup = dir.path().join("restored.db");
+    let mut db = Connection::open(&path).unwrap();
+    super::migrate_to_for_test(&mut db, &path, 39);
+    db.execute_batch(
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,
+                          creator_kind,creator_id,required_rights,evidence,ever_terminal)
+         VALUES ('t','T','D','task','test','failure','persona','coordinator','owner',NULL,'[]','[]',1)",
+    )
+    .unwrap();
+    db.execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    for path in [&path, &backup] {
+        let mut db = Connection::open(path).unwrap();
+        super::migrate(&mut db, path).unwrap();
+        assert_eq!(version(&db), 40);
+        let kept: (i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM task WHERE id='t'), (SELECT count(*) FROM task_agent)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (1, 0));
+    }
 }

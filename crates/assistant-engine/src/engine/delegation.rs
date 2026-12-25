@@ -15,8 +15,47 @@ use super::tasks::{ID_ATTEMPTS, task_id};
 use super::{Engine, EngineError, NewTask};
 use crate::kanban::UpdateResult;
 use crate::store::kanban::{
-    AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, OWNER_TASK_LOCK,
+    AGENT_LOCK, AgentRecord, AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart,
+    OWNER_TASK_LOCK,
 };
+
+/// Work to give an outside agent, as a task of the persona that entrusts it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentTask {
+    pub title: String,
+    pub goal: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub mode_wanted: String,
+}
+
+/// What entrusting work to an agent did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentStart {
+    /// The task runs; `lock` and its generation are named again to renew and close it.
+    Started {
+        lock: String,
+        task: Box<DelegatedTask>,
+    },
+    /// The agent already works on this task: nothing was written.
+    Busy(String),
+}
+
+/// How an agent's work ended, as its task records it. `result` holds what the agent said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentEnd {
+    pub state: AgentState,
+    pub result: serde_json::Value,
+    pub mode: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentState {
+    Done,
+    Failed,
+    Cancelled,
+}
 
 /// A delegated task, running under its turn's session.
 #[derive(Clone, Debug, PartialEq)]
@@ -463,7 +502,13 @@ impl Engine {
             let input = Self::create_input(&creator, &fields, id.clone());
             match self
                 .store
-                .create_delegated_task(input, session_id.to_owned(), lease_ms, self.clock.clone())
+                .create_delegated_task(
+                    input,
+                    session_id.to_owned(),
+                    lease_ms,
+                    None,
+                    self.clock.clone(),
+                )
                 .await?
             {
                 DelegationStart::Started(generation) => {
@@ -484,6 +529,9 @@ impl Engine {
                         "this persona is paused by the owner: nothing starts for it until it is resumed",
                     )]));
                 }
+                DelegationStart::AgentBusy(_) => {
+                    return Err(EngineError::Store("no agent was named".into()));
+                }
                 DelegationStart::NotStarted => {
                     return Err(EngineError::Store(
                         "a created task could not be started".into(),
@@ -492,6 +540,146 @@ impl Engine {
             }
         }
         Err(EngineError::Store("no free task id".into()))
+    }
+
+    /// Creates the task of work given to an outside agent, assigned to `persona` who gives it,
+    /// and starts it under a lock of its own for `lease`, in one store transaction that also
+    /// refuses a second running work of the same agent.
+    ///
+    /// # Errors
+    /// [`EngineError::Invalid`] for a field [`Engine::create_task`] refuses, or a persona the
+    /// owner paused; nothing written.
+    pub async fn start_agent_task(
+        &self,
+        persona: &str,
+        work: AgentTask,
+        attempt: &str,
+        lease: Duration,
+        now: SystemTime,
+    ) -> Result<AgentStart, EngineError> {
+        Self::check_creator(persona)?;
+        let creator = Creator::Persona(persona.to_owned());
+        let fields = self.checked_new_task(
+            NewTask {
+                title: work.title,
+                description: work.goal,
+                category: "agent".into(),
+                due_at: None,
+                assignee: format!("persona:{persona}"),
+                result_request: false,
+            },
+            Vec::new(),
+            now,
+        )?;
+        let lock = format!("{AGENT_LOCK}{attempt}");
+        let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
+        let record = AgentRecord {
+            id: work.agent_id,
+            name: work.agent_name,
+            mode_wanted: work.mode_wanted,
+        };
+        for _ in 0..ID_ATTEMPTS {
+            let id = task_id(now);
+            let input = Self::create_input(&creator, &fields, id.clone());
+            match self
+                .store
+                .create_delegated_task(
+                    input,
+                    lock.clone(),
+                    lease_ms,
+                    Some(record.clone()),
+                    self.clock.clone(),
+                )
+                .await?
+            {
+                DelegationStart::Started(generation) => {
+                    self.notify_board_changed();
+                    let task = self.task(&id)?.ok_or_else(|| {
+                        EngineError::Store("a started task could not be read back".into())
+                    })?;
+                    return Ok(AgentStart::Started {
+                        lock,
+                        task: Box::new(DelegatedTask { task, generation }),
+                    });
+                }
+                DelegationStart::DuplicateId => continue,
+                DelegationStart::AgentBusy(task) => return Ok(AgentStart::Busy(task)),
+                DelegationStart::PersonaPaused => {
+                    return Err(EngineError::Invalid(vec![super::tasks::invalid(
+                        "assignee",
+                        "this persona is paused by the owner: nothing starts for it until it is resumed",
+                    )]));
+                }
+                DelegationStart::Refused(result) => {
+                    return Err(EngineError::Store(format!(
+                        "the task store refused a checked task: {result:?}"
+                    )));
+                }
+                DelegationStart::NotStarted => {
+                    return Err(EngineError::Store(
+                        "a created task could not be started".into(),
+                    ));
+                }
+            }
+        }
+        Err(EngineError::Store("no free task id".into()))
+    }
+
+    /// Keeps a running task's lock for `lease` more, for work that outlives any fixed lease.
+    /// False when `lock` no longer holds it: its worker must stop.
+    pub async fn renew_task_lock(
+        &self,
+        task_id: &str,
+        lock: &str,
+        generation: u64,
+        lease: Duration,
+    ) -> Result<bool, EngineError> {
+        Ok(self
+            .store
+            .renew_delegation_lock(
+                task_id.into(),
+                lock.into(),
+                generation,
+                i64::try_from(lease.as_millis()).unwrap_or(i64::MAX),
+                self.clock.clone(),
+            )
+            .await?)
+    }
+
+    /// Records how an agent's work ended, if `lock` still holds the task at `generation`.
+    /// False when it no longer does: nothing is written then.
+    pub async fn close_agent_task(
+        &self,
+        task_id: &str,
+        lock: &str,
+        generation: u64,
+        end: AgentEnd,
+    ) -> Result<bool, EngineError> {
+        let (target, actor) = match end.state {
+            AgentState::Done => (TaskState::Done, Actor::AssignedPersona),
+            AgentState::Failed => (TaskState::Failure, Actor::System),
+            AgentState::Cancelled => (TaskState::Cancelled, Actor::Creator),
+        };
+        let closed = self
+            .store
+            .close_delegation(DelegationClose {
+                task_id: task_id.to_owned(),
+                session_id: lock.to_owned(),
+                generation,
+                target,
+                actor,
+                result: Some(end.result),
+                evidence: Vec::new(),
+                block_reason: None,
+                agent_seen: Some((end.mode, end.version)),
+                now: self.clock_now_ms()?,
+            })
+            .await?;
+        let applied = matches!(closed, UpdateResult::Applied { .. });
+        if applied {
+            self.notify_board_changed();
+        }
+        Ok(applied)
     }
 
     /// Fails every delegated task left running by a host that stopped during its turn, with a
@@ -577,6 +765,7 @@ impl Engine {
                 result,
                 evidence,
                 block_reason,
+                agent_seen: None,
                 now: self.clock_now_ms()?,
             })
             .await?;

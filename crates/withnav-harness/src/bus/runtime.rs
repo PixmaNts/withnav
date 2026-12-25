@@ -628,6 +628,10 @@ impl RuntimeStatus {
             })
             .is_ok()
     }
+    /// Asks the runtime to cancel its turn. False when the runtime is gone.
+    pub(crate) fn cancel_turn(&self) -> bool {
+        self.controls.tx.send(Control::CancelTurn).is_ok()
+    }
     /// Guidance accompanying a renewal must not enqueue another wake.
     pub fn queue_budget_note(&self, mut content: String) -> bool {
         self.redact_in_place(&mut content);
@@ -1821,6 +1825,24 @@ async fn runtime_loop(
                         actor.transcript = status.steering.apply(actor.transcript.clone());
                         Some(Inbound::Continue)
                     }
+                    Control::CancelTurn => {
+                        if !actor.has_pending() || status.progress_parked() { continue; }
+                        if let Some(request) = actor.pending_permission().cloned() {
+                            actor.interrupt_pending_permission();
+                            publish_resolved(&sequencer, active_task_id, &request, PermissionResolution::Cancelled);
+                        } else {
+                            actor.pending = None;
+                            actor.settle_unanswered_calls();
+                        }
+                        actor.state = AgentState::Idle;
+                        status.end_turn(&actor);
+                        snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
+                        let _ = sequencer.publish(Candidate::new(EventKind::AgentState, to_value(&AgentStateChanged {
+                            actor_id: ROOT_ACTOR_ID.into(), from: "yielded".into(), to: "idle".into(),
+                            reason: Some("cancelled".into()),
+                        })));
+                        continue;
+                    }
                     Control::Interrupt(id) => {
                         if status.progress_parked() { continue; }
                         if !status.steering.has_interrupt(id) { continue; }
@@ -2140,6 +2162,7 @@ async fn runtime_loop(
         let actor_cancel = actor.cancel.clone();
         let mut interrupted_for_input = false;
         let mut replacement = None;
+        let mut turn_cancelled = false;
         let mut outcome = {
             let gate = actor.host.gate.clone();
             let session = gate.as_ref().map(|_| _session_id.to_string());
@@ -2202,6 +2225,11 @@ async fn runtime_loop(
                             Control::McpTools(request) => { mcp_waiting = Some(request); }
                             Control::Bypass(request) => { bypass::apply(&status, &sequencer, request, None).await; }
                             Control::Steer => {}
+                            Control::CancelTurn => {
+                                turn_cancelled = true;
+                                actor_cancel.cancel();
+                                break (&mut turn_fut).await;
+                            }
                             Control::Interrupt(id) => {
                                 if !status.steering.has_interrupt(id) { continue; }
                                 replacement = Some(id);
@@ -2541,7 +2569,11 @@ async fn runtime_loop(
         // Every terminal outcome saves the transcript, a cancelled turn too.
         snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
 
-        if interrupted_for_input && !session_cancel.is_cancelled() {
+        if turn_cancelled && !session_cancel.is_cancelled() {
+            actor.cancel = session_cancel.child_token();
+            // The turn may have parked on a question as the cancel arrived.
+            status.cancel_turn();
+        } else if interrupted_for_input && !session_cancel.is_cancelled() {
             actor.cancel = session_cancel.child_token();
             if let Some(id) = replacement {
                 replacement_waiting = status.steering.has_interrupt(id);

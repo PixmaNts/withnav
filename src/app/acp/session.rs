@@ -11,24 +11,23 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use withnav_client::client::{Client, PermissionBinding};
+use withnav_client::client::{Client, PermissionBinding, SendError};
 use withnav_client::stream::{EventStream, StreamEvent, subscribe};
 use withnav_client_api::command::ContentBlock;
 use withnav_client_api::protocol::{ApiKind, CommandRequest, CreateSessionRequest, SubmitRequest};
 use withnav_client_state::command::outcome_text;
 
 mod events;
+mod lifecycle;
 mod questions;
 
 use super::translate::{self, Part, chunk};
-use super::{Adapter, Fault, lock};
+use super::{Adapter, Fault, lock, notification};
 
-/// How long a stopped turn may take to close its stream.
-const STOP_WAIT: Duration = Duration::from_secs(20);
 /// Reconnections in a row after which a waiting prompt is given up (about a quarter minute).
 const LOST_AFTER: u32 = 7;
-/// Longest silence accepted while the stored history is still being replayed.
-const REPLAY_QUIET: Duration = Duration::from_secs(3);
+/// Longest wait for the next stored event before opening a session fails.
+const REPLAY_WAIT: Duration = Duration::from_secs(30);
 /// Commands that would act outside this ACP session, or lift the permission questions.
 const HIDDEN_COMMANDS: [&str; 3] = ["new", "stop", "bypass"];
 
@@ -55,6 +54,8 @@ enum Question {
         request_id: String,
         binding: Option<PermissionBinding>,
         always: Option<String>,
+        /// Asked for a subagent: no turn of this session waits on it.
+        child: bool,
         call: Value,
     },
     Ask(Value),
@@ -67,6 +68,9 @@ struct Prompt {
     /// The turn of this message has started (an earlier turn may still end first).
     received: bool,
     started: bool,
+    /// The client cancelled it; `sent` once nav was told.
+    cancelled: bool,
+    sent: bool,
 }
 
 struct Session {
@@ -74,10 +78,16 @@ struct Session {
     client: Client,
     id: String,
     workspace: PathBuf,
-    to: mpsc::UnboundedSender<Msg>,
+    to: mpsc::Sender<Msg>,
     events: EventStream,
     cancel: CancellationToken,
+    /// Messages for the client, written between two steps so that a full stdout waits.
+    outbox: Vec<Value>,
+    /// The event stream is over: the next request opens it again.
+    lost: bool,
     last_seq: Option<u64>,
+    /// The last event seen that the server stores: where a lost stream is joined again.
+    stored_seq: Option<u64>,
     /// Updates are sent. Off while a resumed session reads its history.
     show: bool,
     /// The history is being replayed: show what was stored, ask nothing.
@@ -101,8 +111,8 @@ pub(super) async fn run(
     request: Value,
     cwd: String,
     ignored: Vec<String>,
-    to: mpsc::UnboundedSender<Msg>,
-    mut inbox: mpsc::UnboundedReceiver<Msg>,
+    to: mpsc::Sender<Msg>,
+    mut inbox: mpsc::Receiver<Msg>,
 ) {
     let loading = matches!(open, Open::Load(_));
     let stored = match &open {
@@ -115,21 +125,24 @@ pub(super) async fn run(
             if let Some(id) = &stored {
                 lock(&adapter.sessions).remove(id);
             }
-            adapter.peer.answer(&request, Err(fault));
+            adapter.peer.answer(&request, Err(fault)).await;
             // Whatever was sent ahead of the answer is refused with it.
             inbox.close();
             while let Some(msg) = inbox.recv().await {
                 if let Msg::Prompt(id, _) | Msg::Configure(id, _) | Msg::Close(id) = msg {
-                    adapter
-                        .peer
-                        .answer(&id, Err(Fault::internal("the session did not open")));
+                    let fault = Fault::internal("the session did not open");
+                    adapter.peer.answer(&id, Err(fault)).await;
                 }
             }
             return;
         }
     };
-    if stored.is_some() {
-        session.replay(loading).await;
+    if stored.is_some()
+        && let Err(fault) = session.replay(loading).await
+    {
+        lock(&adapter.sessions).remove(&session.id);
+        adapter.peer.answer(&request, Err(fault)).await;
+        return;
     }
     let mut result = json!({});
     if stored.is_none() {
@@ -140,8 +153,9 @@ pub(super) async fn run(
         Ok(options) => result["configOptions"] = options,
         Err(fault) => tracing::warn!(error = %fault.message, "no config options"),
     }
-    adapter.peer.answer(&request, Ok(result));
+    adapter.peer.answer(&request, Ok(result)).await;
     session.announce(&ignored).await;
+    session.flush().await;
     session.serve(inbox).await;
 }
 
@@ -150,9 +164,9 @@ impl Session {
         adapter: Arc<Adapter>,
         stored: Option<String>,
         cwd: &str,
-        to: mpsc::UnboundedSender<Msg>,
+        to: mpsc::Sender<Msg>,
     ) -> Result<Self, Fault> {
-        let client = adapter.client().await?.clone();
+        let client = adapter.client().await?;
         let id = match stored {
             None => {
                 client
@@ -190,7 +204,10 @@ impl Session {
             to,
             events,
             cancel,
+            outbox: Vec::new(),
+            lost: false,
             last_seq: None,
+            stored_seq: None,
             show: true,
             replaying: false,
             streamed: HashMap::new(),
@@ -204,35 +221,20 @@ impl Session {
         })
     }
 
-    fn update(&self, update: Value) {
+    fn update(&mut self, update: Value) {
         if self.show {
-            self.adapter.peer.update(&self.id, update);
+            self.outbox.push(notification(&self.id, update));
         }
     }
 
-    fn say(&self, text: &str) {
+    fn say(&mut self, text: &str) {
         self.update(chunk("agent_message_chunk", text));
     }
 
-    /// Reads the stored events, showing them only for `session/load`.
-    async fn replay(&mut self, show: bool) {
-        let head = match self.client.ledger(&self.id).await {
-            Ok(ledger) => ledger.through_seq,
-            Err(error) => {
-                tracing::warn!(%error, "history not replayed");
-                None
-            }
-        };
-        let Some(head) = head else { return };
-        (self.show, self.replaying) = (show, true);
-        while self.last_seq.is_none_or(|seq| seq < head) {
-            match tokio::time::timeout(REPLAY_QUIET, self.events.next()).await {
-                Ok(Some(StreamEvent::Envelope(event))) => self.event(event),
-                Ok(Some(StreamEvent::Connected)) => {}
-                _ => break,
-            }
+    async fn flush(&mut self) {
+        for message in std::mem::take(&mut self.outbox) {
+            self.adapter.peer.send(message).await;
         }
-        (self.show, self.replaying) = (true, false);
     }
 
     /// What follows the answer that gave the client the session.
@@ -276,13 +278,22 @@ impl Session {
         }
     }
 
-    fn usage(&self, used: u64, size: u64) {
+    fn usage(&mut self, used: u64, size: u64) {
         self.update(json!({"sessionUpdate": "usage_update", "used": used, "size": size}));
     }
 
-    async fn serve(mut self, mut inbox: mpsc::UnboundedReceiver<Msg>) {
-        let mut lost = 0;
+    async fn serve(mut self, mut inbox: mpsc::Receiver<Msg>) {
+        let mut attempts = 0;
         loop {
+            self.flush().await;
+            // Cancelled while still queued behind another turn: told once it starts.
+            if self
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.cancelled && p.started && !p.sent)
+            {
+                self.cancel_prompt().await;
+            }
             tokio::select! {
                 // Events first: a settled question is withdrawn before a late answer is read.
                 biased;
@@ -293,64 +304,52 @@ impl Session {
                             "model.changed" | "session.agent_changed" | "session.bypass"
                         );
                         self.event(event);
-                        if changed && let Ok(options) = self.config_options().await {
-                            self.update(json!({
-                                "sessionUpdate": "config_option_update",
-                                "configOptions": options,
-                            }));
+                        if changed {
+                            self.publish_options().await;
                         }
                     }
                     Some(StreamEvent::ProtocolError(error)) => tracing::warn!(%error, "event stream"),
-                    Some(StreamEvent::Resync) => self.last_seq = None,
-                    // Stopped from elsewhere, or the server is gone. The next request
-                    // resumes the session.
+                    // Stopped from elsewhere.
                     Some(StreamEvent::Disconnected) | None => {
-                        self.drop_questions();
-                        self.finish("cancelled");
-                        self.events = Box::pin(futures_util::stream::pending());
-                        self.cancel.cancel();
+                        self.lose("the session was stopped in nav");
                     }
-                    Some(StreamEvent::Connected) => lost = 0,
+                    Some(StreamEvent::Connected) => attempts = 0,
                     Some(StreamEvent::Reconnecting) => {
-                        lost += 1;
-                        if lost == LOST_AFTER && self.prompt.is_some() {
-                            self.turn_error = Some("the connection to nav serve is lost".into());
-                            self.finish("end_turn");
+                        attempts += 1;
+                        if attempts == LOST_AFTER {
+                            self.adapter.forget_client().await;
+                            self.lose("the connection to nav serve is lost");
                         }
                     }
+                    // Events already seen are recognized by their number.
+                    Some(StreamEvent::Resync) => {}
                 },
                 msg = inbox.recv() => match msg {
                     Some(Msg::Prompt(id, blocks)) => {
                         if let Err(fault) = self.submit(&id, &blocks).await {
-                            self.adapter.peer.answer(&id, Err(fault));
+                            self.adapter.peer.answer(&id, Err(fault)).await;
                         }
                     }
                     Some(Msg::Configure(id, params)) => {
                         let result = self.configure(&params).await;
-                        self.adapter.peer.answer(&id, result);
+                        self.flush().await;
+                        self.adapter.peer.answer(&id, result).await;
                     }
-                    Some(Msg::Cancel) => {
-                        if self.busy() {
-                            self.stop().await;
-                            if let Err(fault) = self.reopen().await {
-                                tracing::warn!(error = %fault.message, "not resumed after cancel");
-                            }
-                            self.finish("cancelled");
-                        }
-                    }
+                    Some(Msg::Cancel) => self.cancel_prompt().await,
                     Some(Msg::Close(id)) => {
-                        if self.busy() {
-                            self.stop().await;
-                            self.finish("cancelled");
-                        }
-                        self.adapter.peer.answer(&id, Ok(json!({})));
+                        // Only this client's own work stops; the session stays in nav.
+                        self.cancel_prompt().await;
+                        self.drop_questions();
+                        self.finish("cancelled");
+                        self.flush().await;
+                        self.adapter.peer.answer(&id, Ok(json!({}))).await;
                         return;
                     }
                     Some(Msg::Reply(request, result)) => self.reply(request, result).await,
                     Some(Msg::Replaced) => {
                         self.drop_questions();
                         self.finish("cancelled");
-                        return;
+                        return self.flush().await;
                     }
                     None => return,
                 },
@@ -358,65 +357,25 @@ impl Session {
         }
     }
 
-    fn busy(&self) -> bool {
-        self.prompt.is_some() || self.running || !self.questions.is_empty()
-    }
-
-    /// Stops the running turn and reads what it still says. The server ends the session's
-    /// runtime with it; [`Self::reopen`] brings it back.
-    async fn stop(&mut self) {
-        self.drop_questions();
-        if let Err(error) = self.client.stop(&self.id).await {
-            tracing::warn!(%error, "stop");
-            return;
-        }
-        let drain = async {
-            while let Some(event) = self.events.next().await {
-                match event {
-                    StreamEvent::Envelope(event) => self.event(event),
-                    StreamEvent::Disconnected => break,
-                    _ => {}
-                }
-            }
-        };
-        if tokio::time::timeout(STOP_WAIT, drain).await.is_err() {
-            tracing::warn!("the stopped turn did not close its stream");
-        }
-        self.cancel.cancel();
-        self.events = Box::pin(futures_util::stream::pending());
-        self.running = false;
-        // A call cut short never reports its end.
-        let cut: Vec<String> = self.calls.keys().cloned().collect();
-        for id in cut {
-            self.settle(&id, "interrupted", "");
-        }
-    }
-
-    async fn reopen(&mut self) -> Result<(), Fault> {
-        let workspace = self.workspace.to_string_lossy().into_owned();
-        self.client
-            .resume(&workspace, &self.id)
-            .await
-            .map_err(Fault::server)?;
-        self.cancel = CancellationToken::new();
-        self.events = subscribe(
-            self.client.clone(),
-            self.id.clone(),
-            self.last_seq,
-            self.cancel.clone(),
-        );
-        Ok(())
-    }
-
     fn finish(&mut self, reason: &str) {
         let Some(prompt) = self.prompt.take() else {
             return;
+        };
+        let reason = if prompt.cancelled {
+            "cancelled"
+        } else {
+            reason
         };
         let result = match self.turn_error.take() {
             Some(error) if reason != "cancelled" => Err(Fault::internal(error)),
             _ => Ok(json!({"stopReason": reason})),
         };
-        self.adapter.peer.answer(&prompt.id, result);
+        let message = match result {
+            Ok(result) => json!({"id": prompt.id, "result": result}),
+            Err(fault) => json!({"id": prompt.id,
+                "error": {"code": fault.code, "message": fault.message}}),
+        };
+        self.outbox.push(message);
     }
 
     async fn submit(&mut self, id: &Value, blocks: &Value) -> Result<(), Fault> {
@@ -426,7 +385,7 @@ impl Session {
             ));
         }
         let parts = translate::prompt_parts(blocks).map_err(Fault::invalid)?;
-        if self.cancel.is_cancelled() {
+        if self.lost {
             self.reopen().await?;
         }
         let end = |reason: &str| json!({"stopReason": reason});
@@ -440,7 +399,8 @@ impl Session {
                 "This message was not sent: nav is waiting for a secret, which never travels over \
                  this connection. Answer or decline it in nav first.\n",
             );
-            self.adapter.peer.answer(id, Ok(end("end_turn")));
+            self.flush().await;
+            self.adapter.peer.answer(id, Ok(end("end_turn"))).await;
             return Ok(());
         }
         if let [Part::Text(text)] = parts.as_slice()
@@ -473,7 +433,8 @@ impl Session {
                     done.data.as_ref(),
                     done.error.as_deref(),
                 ));
-                self.adapter.peer.answer(id, Ok(end("end_turn")));
+                self.flush().await;
+                self.adapter.peer.answer(id, Ok(end("end_turn"))).await;
                 return Ok(());
             }
         }
@@ -508,8 +469,18 @@ impl Session {
                     content,
                 },
             )
-            .await
-            .map_err(|error| Fault::server(error.to_string()))?;
+            .await;
+        let accepted = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                // Never sent again from here: whether nav took it may be unknown.
+                if matches!(error, SendError::Uncertain(_)) {
+                    self.adapter.forget_client().await;
+                    self.lose("the connection to nav serve is lost");
+                }
+                return Err(Fault::server(error.to_string()));
+            }
+        };
         // A written answer replaces the form that asked for it.
         self.drop_asks();
         self.own.insert(accepted.command_id.clone());
@@ -518,6 +489,8 @@ impl Session {
             command_id: accepted.command_id,
             received: false,
             started: false,
+            cancelled: false,
+            sent: false,
         });
         Ok(())
     }
@@ -609,7 +582,7 @@ impl Session {
         let value = params["value"]
             .as_str()
             .ok_or_else(|| Fault::invalid("value must be a string"))?;
-        if self.cancel.is_cancelled() {
+        if self.lost {
             self.reopen().await?;
         }
         if command == "bypass" {

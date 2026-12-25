@@ -7,7 +7,7 @@ use withnav_client_api::command::ContentBlock;
 use withnav_client_api::protocol::{PermissionAnswer, SubmitRequest};
 use withnav_client_api::tools::AskAnswer;
 
-use super::{Msg, Question, Session};
+use super::{Question, Session};
 
 impl Session {
     /// Records a question and, when the history is not being replayed, puts it to the client.
@@ -36,11 +36,13 @@ impl Session {
                 }
                 options
                     .push(json!({"optionId": "reject", "name": "Reject", "kind": "reject_once"}));
-                *slot = Some(peer.request(
+                let (id, request) = peer.request(
                     "session/request_permission",
                     json!({"sessionId": self.id, "toolCall": call, "options": options}),
                     self.to.clone(),
-                ));
+                );
+                *slot = Some(id);
+                self.outbox.push(request);
             }
             Question::Ask(ask) => {
                 let question = ask["question"].as_str().unwrap_or_default().to_string();
@@ -51,15 +53,17 @@ impl Session {
                          connection. Give or decline it in nav: nav tui --session {session}\n"
                     )),
                     Some("budget" | "watchdog") => {
-                        self.say(&question);
                         self.questions.remove(index);
+                        self.say(&question);
                     }
                     _ if peer.forms.load(Ordering::Relaxed) => {
-                        *slot = Some(peer.request(
+                        let (id, request) = peer.request(
                             "elicitation/create",
                             form(&session, ask),
                             self.to.clone(),
-                        ));
+                        );
+                        *slot = Some(id);
+                        self.outbox.push(request);
                     }
                     _ => {
                         let mut text = question;
@@ -75,11 +79,11 @@ impl Session {
                                 option["label"].as_str().unwrap_or_default()
                             ));
                         }
+                        self.questions.remove(index);
                         self.say(&format!(
                             "{text}\n\nAnswer with your next message, or in nav: \
                              nav tui --session {session}\n"
                         ));
-                        self.questions.remove(index);
                     }
                 }
             }
@@ -101,25 +105,23 @@ impl Session {
                 request_id,
                 binding,
                 always,
+                child,
                 ..
             } => {
-                // Anything that is not one of the options offered allows nothing: the
-                // question stays in nav.
-                let decision = match result["outcome"]["optionId"].as_str() {
-                    Some("allow_once") => "allow_once",
-                    Some("allow_always") if always.is_some() => "allow_always",
-                    Some("reject") => "reject",
+                // Only an explicit selection of an option offered for this request grants.
+                // Anything else allows nothing: the question stays in nav.
+                let outcome = &result["outcome"];
+                let decision = match (outcome["outcome"].as_str(), outcome["optionId"].as_str()) {
+                    (Some("selected"), Some("allow_once")) => "allow_once",
+                    (Some("selected"), Some("allow_always")) if always.is_some() => "allow_always",
+                    (Some("selected"), Some("reject")) => "reject",
                     // The protocol's answer to a turn the client is cancelling.
-                    _ if result["outcome"]["outcome"] == "cancelled" => {
-                        if self.prompt.is_some() {
-                            let _ = self.to.send(Msg::Cancel);
-                        }
-                        return;
+                    (Some("cancelled"), None) if self.prompt.is_some() => {
+                        return self.cancel_prompt().await;
                     }
                     _ => {
                         self.say("The permission was not answered: it still waits in nav.\n");
-                        self.finish("end_turn");
-                        return;
+                        return self.finish("end_turn");
                     }
                 };
                 let answer = PermissionAnswer {
@@ -131,7 +133,9 @@ impl Session {
                     .answer_permission_bound(&self.id, &request_id, answer, binding.as_ref())
                     .await
                 {
-                    Ok(()) => self.await_next_turn(),
+                    // A subagent's question suspends no turn of ours.
+                    Ok(()) if !child => self.await_next_turn(),
+                    Ok(()) => {}
                     Err(error) => tracing::warn!(?error, "permission answer not taken"),
                 }
             }
@@ -147,10 +151,10 @@ impl Session {
     }
 
     async fn answer_ask(&mut self, ask: &Value, result: &Value) -> Result<(), String> {
-        if result["action"] != "accept" {
+        let content = &result["content"];
+        if result["action"] != "accept" || !within_form(ask, content) {
             return Err("The question was not answered.".into());
         }
-        let content = &result["content"];
         let custom = content["custom"]
             .as_str()
             .filter(|text| !text.trim().is_empty())
@@ -216,7 +220,7 @@ impl Session {
         self.questions.retain(|(request, question)| {
             let done = settled(question);
             if done && let Some(request) = request {
-                self.adapter.peer.withdraw(*request);
+                self.outbox.extend(self.adapter.peer.withdraw(*request));
             }
             !done
         });
@@ -229,6 +233,27 @@ impl Session {
     pub(super) fn drop_questions(&mut self) {
         self.drop_matching(|_| true);
     }
+}
+
+/// Whether `content` is an answer the form of `ask` offered: its fields, their types, and
+/// only offered options.
+fn within_form(ask: &Value, content: &Value) -> bool {
+    let choices = &ask["choices"];
+    let options = choices["options"].as_array();
+    let offered = |value: &Value| {
+        value.is_string()
+            && options.is_none_or(|all| all.iter().any(|option| option["label"] == *value))
+    };
+    content.as_object().is_some_and(|fields| {
+        fields.iter().all(|(name, value)| match name.as_str() {
+            "answer" if choices["multiple"] == true => value
+                .as_array()
+                .is_some_and(|values| values.iter().all(offered)),
+            "answer" => offered(value),
+            "custom" => options.is_some() && choices["allow_custom"] == true && value.is_string(),
+            _ => false,
+        })
+    })
 }
 
 /// The form of an `ask` question.

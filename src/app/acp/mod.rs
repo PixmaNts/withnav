@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt};
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::mpsc;
 use withnav_client::client::Client;
 
 use super::{AcpArgs, EXIT_DONE};
@@ -29,6 +29,8 @@ use session::{Msg, Open};
 const PROTOCOL_VERSION: u64 = 1;
 /// Longest message accepted: a few images at the attachment limit, base64 encoded.
 const MAX_LINE_BYTES: usize = 24 * 1024 * 1024;
+/// Messages held for stdout or for a session; past it, whoever produces them waits.
+const QUEUE: usize = 64;
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -72,50 +74,55 @@ impl Fault {
 
 /// The client at the other end of stdout.
 struct Peer {
-    out: mpsc::UnboundedSender<Value>,
+    out: mpsc::Sender<Value>,
     next_id: AtomicU64,
     /// Requests sent to the client and not answered, and the session that waits for each.
-    waiting: Mutex<HashMap<u64, mpsc::UnboundedSender<Msg>>>,
+    waiting: Mutex<HashMap<u64, mpsc::Sender<Msg>>>,
     /// The client can show a form (`clientCapabilities.elicitation.form`).
     forms: AtomicBool,
 }
 
 impl Peer {
-    fn send(&self, mut message: Value) {
+    /// Writes one message, waiting while the client does not read.
+    async fn send(&self, mut message: Value) {
         message["jsonrpc"] = json!("2.0");
         // The writer is gone only when the process is about to end.
-        let _ = self.out.send(message);
+        let _ = self.out.send(message).await;
     }
 
-    fn answer(&self, id: &Value, result: Result<Value, Fault>) {
-        match result {
-            Ok(result) => self.send(json!({"id": id, "result": result})),
-            Err(fault) => self
-                .send(json!({"id": id, "error": {"code": fault.code, "message": fault.message}})),
-        }
+    async fn answer(&self, id: &Value, result: Result<Value, Fault>) {
+        let message = match result {
+            Ok(result) => json!({"id": id, "result": result}),
+            Err(fault) => {
+                json!({"id": id, "error": {"code": fault.code, "message": fault.message}})
+            }
+        };
+        self.send(message).await;
     }
 
-    fn update(&self, session: &str, update: Value) {
-        self.send(json!({
-            "method": "session/update",
-            "params": {"sessionId": session, "update": update},
-        }));
+    async fn refuse(&self, id: &Value, code: i64, message: impl Into<String>) {
+        let message = message.into();
+        self.answer(id, Err(Fault { code, message })).await;
     }
 
-    /// Sends a request to the client; its answer reaches `to` as [`Msg::Reply`].
-    fn request(&self, method: &str, params: Value, to: mpsc::UnboundedSender<Msg>) -> u64 {
+    /// A request to the client, to be sent; its answer reaches `to` as [`Msg::Reply`].
+    fn request(&self, method: &str, params: Value, to: mpsc::Sender<Msg>) -> (u64, Value) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         lock(&self.waiting).insert(id, to);
-        self.send(json!({"id": id, "method": method, "params": params}));
-        id
+        (id, json!({"id": id, "method": method, "params": params}))
     }
 
     /// Withdraws a request: its answer, if one still comes, is dropped.
-    fn withdraw(&self, id: u64) {
-        if lock(&self.waiting).remove(&id).is_some() {
-            self.send(json!({"method": "$/cancel_request", "params": {"requestId": id}}));
-        }
+    fn withdraw(&self, id: u64) -> Option<Value> {
+        lock(&self.waiting)
+            .remove(&id)
+            .map(|_| json!({"method": "$/cancel_request", "params": {"requestId": id}}))
     }
+}
+
+/// `session/update` of one session.
+fn notification(session: &str, update: Value) -> Value {
+    json!({"method": "session/update", "params": {"sessionId": session, "update": update}})
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -128,34 +135,46 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct Adapter {
     peer: Peer,
     args: AcpArgs,
-    client: OnceCell<Client>,
-    sessions: Mutex<HashMap<String, mpsc::UnboundedSender<Msg>>>,
+    client: tokio::sync::Mutex<Option<Client>>,
+    initialized: AtomicBool,
+    sessions: Mutex<HashMap<String, mpsc::Sender<Msg>>>,
 }
 
 impl Adapter {
-    /// The background server, joined or started on the first request that needs it.
-    async fn client(&self) -> Result<&Client, Fault> {
-        self.client
-            .get_or_try_init(|| async {
-                let wanted = super::connect::Wanted::from_env(self.args.models.as_deref())?;
-                let owner = super::connect::ensure_server(&wanted).await?;
-                // A command such as `/compact` answers only after its model call.
-                Ok::<_, anyhow::Error>(
-                    Client::new(owner.url, Some(owner.token))
-                        .with_request_timeout(Duration::from_secs(600)),
-                )
-            })
+    /// The background server, joined or started on the first request that needs it, and
+    /// again after [`Self::forget_client`].
+    async fn client(&self) -> Result<Client, Fault> {
+        let mut held = self.client.lock().await;
+        if let Some(client) = &*held {
+            return Ok(client.clone());
+        }
+        let joined = async {
+            let wanted = super::connect::Wanted::from_env(self.args.models.as_deref())?;
+            let owner = super::connect::ensure_server(&wanted).await?;
+            // A command such as `/compact` answers only after its model call.
+            Ok::<_, anyhow::Error>(
+                Client::new(owner.url, Some(owner.token))
+                    .with_request_timeout(Duration::from_secs(600)),
+            )
+        };
+        let client = joined
             .await
-            .map_err(|error| Fault::internal(format!("cannot reach nav serve: {error:#}")))
+            .map_err(|error| Fault::internal(format!("cannot reach nav serve: {error:#}")))?;
+        Ok(held.insert(client).clone())
     }
 
-    fn session(&self, id: &str) -> Option<mpsc::UnboundedSender<Msg>> {
+    /// The server stopped answering: the next request looks for the owner again.
+    async fn forget_client(&self) {
+        self.client.lock().await.take();
+    }
+
+    fn session(&self, id: &str) -> Option<mpsc::Sender<Msg>> {
         lock(&self.sessions).get(id).cloned()
     }
 }
 
 pub async fn run(args: AcpArgs) -> anyhow::Result<i32> {
-    let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let (out, mut outgoing) = mpsc::channel::<Value>(QUEUE);
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
         while let Some(message) = outgoing.recv().await {
@@ -175,21 +194,19 @@ pub async fn run(args: AcpArgs) -> anyhow::Result<i32> {
             forms: AtomicBool::new(false),
         },
         args,
-        client: OnceCell::new(),
+        client: tokio::sync::Mutex::default(),
+        initialized: AtomicBool::new(false),
         sessions: Mutex::default(),
     });
     let mut input = tokio::io::BufReader::new(tokio::io::stdin());
     loop {
         match read_line(&mut input).await? {
             Line::End => break,
-            Line::TooLong => adapter.peer.answer(
-                &Value::Null,
-                Err(Fault {
-                    code: PARSE_ERROR,
-                    message: format!("message longer than {MAX_LINE_BYTES} bytes"),
-                }),
-            ),
-            Line::Text(line) => receive(&adapter, &line),
+            Line::TooLong => {
+                let why = format!("message longer than {MAX_LINE_BYTES} bytes");
+                adapter.peer.refuse(&Value::Null, PARSE_ERROR, why).await
+            }
+            Line::Text(line) => receive(&adapter, &line).await,
         }
     }
     // End of input: stop at once. The server keeps the sessions and their turns; a question
@@ -234,40 +251,45 @@ async fn read_line(input: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<L
     }
 }
 
-/// Routes one message. Nothing here waits: each request runs in its own task or its session's.
-fn receive(adapter: &Arc<Adapter>, line: &[u8]) {
+/// Routes one message. It waits only for room in a queue: each request runs in its own task
+/// or its session's.
+async fn receive(adapter: &Arc<Adapter>, line: &[u8]) {
     if line.iter().all(u8::is_ascii_whitespace) {
         return;
     }
     let peer = &adapter.peer;
+    // Nothing new is taken on while the client reads nothing.
+    let _ = peer.out.reserve().await;
     let Ok(message) = serde_json::from_slice::<Value>(line) else {
-        peer.answer(
-            &Value::Null,
-            Err(Fault {
-                code: PARSE_ERROR,
-                message: "not a JSON message".into(),
-            }),
-        );
-        return;
+        return peer
+            .refuse(&Value::Null, PARSE_ERROR, "not a JSON message")
+            .await;
     };
     let id = message.get("id").cloned();
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        match id.as_ref().and_then(Value::as_u64) {
-            // The answer to a request of ours.
-            Some(number) if message.get("result").is_some() || message.get("error").is_some() => {
-                if let Some(to) = lock(&peer.waiting).remove(&number) {
-                    let _ = to.send(Msg::Reply(number, message.get("result").cloned()));
-                }
-            }
-            _ => peer.answer(
-                &id.unwrap_or(Value::Null),
-                Err(Fault {
-                    code: INVALID_REQUEST,
-                    message: "not a JSON-RPC request".into(),
-                }),
-            ),
+    let valid_id = id
+        .as_ref()
+        .is_none_or(|id| id.is_null() || id.is_string() || id.is_i64() || id.is_u64());
+    let versioned = message["jsonrpc"] == "2.0";
+    let method = message.get("method").and_then(Value::as_str);
+    let (result, error) = (message.get("result"), message.get("error"));
+    // The answer to a request of ours. Only a well-formed one carries a result: anything
+    // else settles the request with nothing, and so allows nothing.
+    if method.is_none()
+        && (result.is_some() || error.is_some())
+        && let Some(number) = id.as_ref().and_then(Value::as_u64)
+    {
+        let to = lock(&peer.waiting).remove(&number);
+        if let Some(to) = to {
+            let result = result.filter(|_| versioned && error.is_none());
+            let _ = to.send(Msg::Reply(number, result.cloned())).await;
         }
         return;
+    }
+    let shown = id.clone().filter(|_| valid_id).unwrap_or_default();
+    let Some(method) = method.filter(|_| versioned && valid_id) else {
+        return peer
+            .refuse(&shown, INVALID_REQUEST, "not a JSON-RPC 2.0 request")
+            .await;
     };
     let method = method.to_string();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -276,29 +298,39 @@ fn receive(adapter: &Arc<Adapter>, line: &[u8]) {
         if method == "session/cancel"
             && let Some(to) = adapter.session(&session)
         {
-            let _ = to.send(Msg::Cancel);
+            let _ = to.send(Msg::Cancel).await;
         }
         return;
     };
     match method.as_str() {
-        "initialize" => peer.answer(&id, initialize(adapter, &params)),
+        "initialize" => {
+            if adapter.initialized.load(Ordering::Relaxed) {
+                return peer
+                    .refuse(&id, INVALID_REQUEST, "already initialized")
+                    .await;
+            }
+            let result = initialize(adapter, &params);
+            adapter.initialized.store(result.is_ok(), Ordering::Relaxed);
+            peer.answer(&id, result).await
+        }
         "session/new" | "session/load" | "session/resume" => {
-            if let Err(fault) = open(adapter, &method, id.clone(), &params) {
-                peer.answer(&id, Err(fault));
+            if let Err(fault) = open(adapter, &method, id.clone(), &params).await {
+                peer.answer(&id, Err(fault)).await;
             }
         }
         "session/list" => {
             let adapter = Arc::clone(adapter);
             tokio::spawn(async move {
                 let result = list(&adapter, &params).await;
-                adapter.peer.answer(&id, result);
+                adapter.peer.answer(&id, result).await;
             });
         }
         "session/close" => {
             // Closing what is not open succeeds.
-            match lock(&adapter.sessions).remove(&session) {
-                Some(to) if to.send(Msg::Close(id.clone())).is_ok() => {}
-                _ => peer.answer(&id, Ok(json!({}))),
+            let to = lock(&adapter.sessions).remove(&session);
+            match to {
+                Some(to) if to.send(Msg::Close(id.clone())).await.is_ok() => {}
+                _ => peer.answer(&id, Ok(json!({}))).await,
             }
         }
         "session/prompt" | "session/set_config_option" => {
@@ -307,26 +339,19 @@ fn receive(adapter: &Arc<Adapter>, line: &[u8]) {
             } else {
                 Msg::Configure(id.clone(), params.clone())
             };
-            if adapter
-                .session(&session)
-                .is_none_or(|to| to.send(msg).is_err())
-            {
-                peer.answer(
-                    &id,
-                    Err(Fault {
-                        code: RESOURCE_NOT_FOUND,
-                        message: format!("session not open: {session}"),
-                    }),
-                );
+            let delivered = match adapter.session(&session) {
+                Some(to) => to.send(msg).await.is_ok(),
+                None => false,
+            };
+            if !delivered {
+                let why = format!("session not open: {session}");
+                peer.refuse(&id, RESOURCE_NOT_FOUND, why).await;
             }
         }
-        _ => peer.answer(
-            &id,
-            Err(Fault {
-                code: METHOD_NOT_FOUND,
-                message: format!("unknown method: {method}"),
-            }),
-        ),
+        _ => {
+            let why = format!("unknown method: {method}");
+            peer.refuse(&id, METHOD_NOT_FOUND, why).await
+        }
     }
 }
 
@@ -353,7 +378,12 @@ fn initialize(adapter: &Adapter, params: &Value) -> Result<Value, Fault> {
 }
 
 /// `session/new`, `session/load` and `session/resume`.
-fn open(adapter: &Arc<Adapter>, method: &str, id: Value, params: &Value) -> Result<(), Fault> {
+async fn open(
+    adapter: &Arc<Adapter>,
+    method: &str,
+    id: Value,
+    params: &Value,
+) -> Result<(), Fault> {
     let cwd = params["cwd"].as_str().unwrap_or_default().to_string();
     if !Path::new(&cwd).is_absolute() {
         return Err(Fault::invalid("cwd must be an absolute path"));
@@ -382,13 +412,14 @@ fn open(adapter: &Arc<Adapter>, method: &str, id: Value, params: &Value) -> Resu
             }
         }
     };
-    let (to, inbox) = mpsc::unbounded_channel();
+    let (to, inbox) = mpsc::channel(QUEUE);
     // A stored session is addressable from now on: what the client sends before the answer
     // waits in its inbox.
     if let Open::Load(session) | Open::Resume(session) = &open {
         // Opened again: the earlier reader stops, or every update would be sent twice.
-        if let Some(earlier) = lock(&adapter.sessions).insert(session.clone(), to.clone()) {
-            let _ = earlier.send(Msg::Replaced);
+        let earlier = lock(&adapter.sessions).insert(session.clone(), to.clone());
+        if let Some(earlier) = earlier {
+            let _ = earlier.send(Msg::Replaced).await;
         }
     }
     let adapter = Arc::clone(adapter);

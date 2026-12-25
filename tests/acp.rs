@@ -932,21 +932,426 @@ async fn bypass_is_an_option_that_skips_questions_and_keeps_a_written_deny() {
     assert_eq!(value(options), (json!("mode"), json!("off")));
     second.leave().await;
 
-    // A cancel resumes the session, which switches bypass off: the client is told.
-    let set = json!({"sessionId": session, "configId": "bypass", "value": "on"});
-    client.call("session/set_config_option", set).await;
-    client
-        .request("session/prompt", prompt(&session, "wait"))
+    client.leave().await;
+}
+
+fn allow(id: &Value) -> Value {
+    json!({"id": id, "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}})
+}
+
+async fn second_client(home: &Home, session: &str) -> Client {
+    let mut second = home.client();
+    second
+        .call("initialize", json!({"protocolVersion": 1}))
         .await;
+    second
+        .open("session/resume", json!({"sessionId": session}))
+        .await;
+    second
+}
+
+async fn cancel(client: &mut Client, session: &str) {
     client
         .send(json!({"method": "session/cancel", "params": {"sessionId": session}}))
         .await;
-    let told = client
-        .until(|m| {
-            update(m) == "config_option_update"
-                && value(&m["params"]["update"]["configOptions"]).1 == "off"
-        })
+}
+
+#[tokio::test]
+async fn only_an_explicit_selection_of_an_offered_option_grants() {
+    let selected = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+    let bad = [
+        json!({"result": {"outcome": {"outcome": "cancelled", "optionId": "allow_once"}}}),
+        json!({"result": {"optionId": "allow_once"}}),
+        json!({"result": {"outcome": {"outcome": "selected", "optionId": "allow_forever"}}}),
+        json!({"result": selected, "error": {"code": 1, "message": "no"}}),
+        json!({"jsonrpc": "1.0", "result": selected}),
+    ];
+    for reply in bad {
+        let home = Home::scripted(vec![bash("touch ran"), text_response("ok")]).await;
+        let (mut client, session) = home.session(json!({})).await;
+        let id = client
+            .request("session/prompt", prompt(&session, "go"))
+            .await;
+        let ask = client
+            .requested("session/request_permission")
+            .await
+            .pop()
+            .unwrap();
+        let mut message = reply.clone();
+        message["id"] = ask["id"].clone();
+        if message["jsonrpc"].is_null() {
+            message["jsonrpc"] = json!("2.0");
+        }
+        client.raw(message.to_string().as_bytes()).await;
+        client.response(id).await;
+        // A second answer to the same request changes nothing either.
+        client.send(allow(&ask["id"])).await;
+        client.call("session/list", json!({})).await;
+        assert!(!home.ws().join("ran").exists(), "granted by {reply}");
+        client.leave().await;
+    }
+}
+
+#[tokio::test]
+async fn a_form_answer_outside_the_offer_is_not_sent() {
+    let ask = http_sse(&sse_body(&[&tool_call_chunk(
+        "call-1",
+        "ask",
+        &json!({"question": "Which?", "options": [{"label": "red"}, {"label": "blue"}]}),
+    )]));
+    for content in [
+        json!({"answer": ["blue"]}),
+        json!({"answer": "blue", "custom": 7}),
+    ] {
+        let home = Home::scripted(vec![ask.clone(), text_response("taken")]).await;
+        let (mut client, session) = home.session(json!({"elicitation": {"form": {}}})).await;
+        let id = client
+            .request("session/prompt", prompt(&session, "go"))
+            .await;
+        let form = client.requested("elicitation/create").await.pop().unwrap();
+        client
+            .send(json!({"id": form["id"], "result": {"action": "accept", "content": content}}))
+            .await;
+        let seen = client.response(id).await;
+        let text = said(&seen, "agent_message_chunk");
+        assert!(text.contains("still waits"), "{content}: {text}");
+        client.leave().await;
+    }
+}
+
+#[tokio::test]
+async fn answering_a_subagent_permission_leaves_the_prompt_to_end() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "delegate"))
         .await;
-    assert!(!told.is_empty());
+    let mut pending = Vec::new();
+    let call = |name: &str, args: Value| tool_call_chunk("call-1", name, &args);
+    let (_, parent) = provider.requests.recv().await.unwrap();
+    parent
+        .send(call("task", json!({"agent": "mousse", "prompt": "CHILD"})))
+        .unwrap();
+    drop(parent);
+    let (_, child) = common::sse::request_matching(&mut provider.requests, &mut pending, |b| {
+        b.contains("CHILD") && !b.contains("delegate")
+    })
+    .await;
+    child
+        .send(call("bash", json!({"command": "touch child"})))
+        .unwrap();
+    drop(child);
+    let (_, parent) = common::sse::request_matching(&mut provider.requests, &mut pending, |b| {
+        b.contains("delegate")
+    })
+    .await;
+    let ask = client
+        .requested("session/request_permission")
+        .await
+        .pop()
+        .unwrap();
+    client.send(allow(&ask["id"])).await;
+    common::server::wait_for("the child ran", || home.ws().join("child").exists()).await;
+    parent.send(text_chunk("parent done")).unwrap();
+    drop(parent);
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
     client.leave().await;
+}
+
+#[tokio::test]
+async fn cancel_and_close_touch_only_this_clients_own_prompt() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "go"))
+        .await;
+    let (_, answer) = provider.requests.recv().await.unwrap();
+    let mut other = second_client(&home, &session).await;
+    cancel(&mut other, &session).await;
+    other
+        .call("session/close", json!({"sessionId": session}))
+        .await;
+    answer.send(text_chunk("whole")).unwrap();
+    drop(answer);
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+    assert_eq!(said(&seen, "agent_message_chunk"), "whole");
+    client.leave().await;
+    other.leave().await;
+}
+
+#[tokio::test]
+async fn cancel_withdraws_the_permission_and_keeps_the_session_and_its_bypass() {
+    let home = Home::scripted(vec![
+        bash("touch ran"),
+        bash("touch begun; sleep 60"),
+        text_response("next"),
+    ])
+    .await;
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "ask"))
+        .await;
+    let ask = client
+        .requested("session/request_permission")
+        .await
+        .pop()
+        .unwrap();
+    cancel(&mut client, &session).await;
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "cancelled");
+    assert!(
+        seen.iter()
+            .any(|m| m["method"] == "$/cancel_request" && m["params"]["requestId"] == ask["id"])
+    );
+
+    let set = json!({"sessionId": session, "configId": "bypass", "value": "on"});
+    client.call("session/set_config_option", set).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "sleep"))
+        .await;
+    common::server::wait_for("the command started", || home.ws().join("begun").exists()).await;
+    cancel(&mut client, &session).await;
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "cancelled");
+    let id = client
+        .request("session/prompt", prompt(&session, "again"))
+        .await;
+    let seen = client.response(id).await;
+    assert_eq!(said(&seen, "agent_message_chunk"), "next");
+    assert!(
+        !seen.iter().any(|m| {
+            let options = &m["params"]["update"]["configOptions"];
+            options.to_string().contains(r#""currentValue":"off""#)
+        }),
+        "bypass stays on"
+    );
+    assert!(!home.ws().join("ran").exists());
+    client.leave().await;
+}
+
+#[tokio::test]
+async fn a_restarted_server_is_found_again_and_no_prompt_is_sent_twice() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "first"))
+        .await;
+    let _held = provider.requests.recv().await.unwrap();
+    let owner = home._guard.pid().unwrap();
+    std::process::Command::new("kill")
+        .args(["-9", &owner.to_string()])
+        .status()
+        .unwrap();
+    let lost = client.response(id).await.pop().unwrap();
+    assert!(
+        lost["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown"),
+        "{lost}"
+    );
+
+    let id = client
+        .request("session/prompt", prompt(&session, "second"))
+        .await;
+    let (body, answer) = provider.requests.recv().await.unwrap();
+    let sent_again = body.matches("\"content\":\"first\"").count();
+    assert!(sent_again <= 1, "{body}");
+    answer.send(text_chunk("back")).unwrap();
+    drop(answer);
+    let seen = client.response(id).await;
+    assert_eq!(said(&seen, "agent_message_chunk"), "back", "{seen:?}");
+    client.leave().await;
+}
+
+#[tokio::test]
+async fn a_client_that_reads_nothing_is_made_to_wait() {
+    let home = Home::scripted(vec![]).await;
+    let mut client = home.client();
+    let junk = b"x\n".repeat(512 * 1024);
+    let input = client.input.as_mut().unwrap();
+    let taken = tokio::time::timeout(Duration::from_secs(5), input.write_all(&junk)).await;
+    assert!(
+        taken.is_err(),
+        "every line was taken in with nothing read back"
+    );
+}
+
+#[tokio::test]
+async fn a_bad_envelope_and_a_second_initialize_are_refused() {
+    let home = Home::scripted(vec![]).await;
+    let mut client = home.client();
+    client
+        .raw(br#"{"id": 90, "method": "initialize", "params": {"protocolVersion": 1}}"#)
+        .await;
+    assert_eq!(client.read().await["error"]["code"], -32600);
+    for id in ["{}", "1.5", "true"] {
+        let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"session/list"}}"#);
+        client.raw(line.as_bytes()).await;
+        let refused = client.read().await;
+        assert_eq!(refused["error"]["code"], -32600, "{id}");
+        assert!(refused["id"].is_null());
+    }
+    let version = json!({"protocolVersion": 1});
+    let first = client.call("initialize", version.clone()).await;
+    assert!(first["result"].is_object());
+    let again = client.call("initialize", version).await;
+    assert_eq!(again["error"]["code"], -32600);
+    client.leave().await;
+}
+
+#[tokio::test]
+async fn under_bypass_the_floor_still_asks_and_a_written_loop_deny_still_refuses() {
+    use withnav::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let config = home.env.root.join("config/withnav/config.json");
+    let written = std::fs::read(&config).unwrap();
+    let (mut client, session) = home.session(json!({})).await;
+    let set = json!({"sessionId": session, "configId": "bypass", "value": "on"});
+    client.call("session/set_config_option", set).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "floor"))
+        .await;
+    let (_, answer) = provider.requests.recv().await.unwrap();
+    let command = format!("echo x >> {}", config.display());
+    answer
+        .send(tool_call_chunk(
+            "call-1",
+            "bash",
+            &json!({"command": command}),
+        ))
+        .unwrap();
+    drop(answer);
+    let ask = client
+        .requested("session/request_permission")
+        .await
+        .pop()
+        .unwrap();
+    assert!(
+        ask["params"]["toolCall"]["title"]
+            .as_str()
+            .unwrap()
+            .contains("config.json")
+    );
+    assert_eq!(std::fs::read(&config).unwrap(), written);
+    cancel(&mut client, &session).await;
+    client.response(id).await;
+    client.leave().await;
+
+    // The loop check asks nothing under bypass; only a written `doom_loop` deny stops it.
+    let same = bash("echo x >> loop");
+    let home = Home::scripted(vec![
+        same.clone(),
+        same.clone(),
+        same,
+        text_response("done"),
+    ])
+    .await;
+    withnav::permission::store::PermissionStore::open(home.env.root.join("data/withnav"))
+        .unwrap()
+        .add(
+            "doom_loop",
+            "*",
+            Effect::Deny,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let (mut client, session) = home.session(json!({})).await;
+    let set = json!({"sessionId": session, "configId": "bypass", "value": "on"});
+    client.call("session/set_config_option", set).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "loop"))
+        .await;
+    let seen = client.response(id).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|m| m["method"] == "session/request_permission")
+    );
+    let ran = std::fs::read_to_string(home.ws().join("loop")).unwrap();
+    assert_eq!(ran, "x\nx\n", "the third identical call is refused");
+    client.leave().await;
+}
+
+#[tokio::test]
+async fn an_expired_permission_is_not_asked_again() {
+    let home = Home::scripted(vec![bash("touch ran")]).await;
+    let (mut client, session) = home.session(json!({})).await;
+    client
+        .request("session/prompt", prompt(&session, "go"))
+        .await;
+    client.requested("session/request_permission").await;
+    let owner: Value = serde_json::from_slice(
+        &std::fs::read(home.env.root.join("data/withnav/server/owner.json")).unwrap(),
+    )
+    .unwrap();
+    reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/v1/sessions/{session}/stop",
+            owner["port"]
+        ))
+        .bearer_auth(owner["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client.leave().await;
+
+    let mut back = home.client();
+    back.call("initialize", json!({"protocolVersion": 1})).await;
+    back.open("session/load", json!({"sessionId": session}))
+        .await;
+    back.until(|m| update(m) == "available_commands_update")
+        .await;
+    let listed = back.request("session/list", json!({})).await;
+    let rest = back.response(listed).await;
+    assert!(
+        !rest
+            .iter()
+            .any(|m| m["method"] == "session/request_permission"),
+        "{rest:?}"
+    );
+    back.leave().await;
+}
+
+#[tokio::test]
+async fn what_happened_while_the_stream_was_lost_is_shown_on_rejoining() {
+    let home = Home::scripted(vec![text_response("missed"), text_response("mine")]).await;
+    let (mut client, session) = home.session(json!({})).await;
+    let owner: Value = serde_json::from_slice(
+        &std::fs::read(home.env.root.join("data/withnav/server/owner.json")).unwrap(),
+    )
+    .unwrap();
+    reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/v1/sessions/{session}/stop",
+            owner["port"]
+        ))
+        .bearer_auth(owner["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut other = second_client(&home, &session).await;
+    let id = other
+        .request("session/prompt", prompt(&session, "theirs"))
+        .await;
+    other.response(id).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "ours"))
+        .await;
+    let seen = client.response(id).await;
+    assert_eq!(said(&seen, "user_message_chunk"), "theirs");
+    assert_eq!(said(&seen, "agent_message_chunk"), "missedmine");
+    client.leave().await;
+    other.leave().await;
 }

@@ -102,6 +102,8 @@ pub enum Control {
     Continue,
     Steer,
     Interrupt(ulid::Ulid),
+    /// Cancel the running turn, or withdraw what it waits for; the session stays.
+    CancelTurn,
     DeliverySteer,
     DeliveryInterrupt(ulid::Ulid),
     Compact(CompactRequest),

@@ -86,8 +86,8 @@ The client gets: new, loaded (with history), resumed, listed and closed conversa
 text, links, embedded text and images (when the model is declared to take them); answers, reasoning,
 tool calls with their file and the diff of an edit, context use and slash commands; permission
 requests; and the model, reasoning level, agent and bypass as options. Bypass is off unless the
-client switches it on; written denies and the fixed floor still apply, and it goes off again after a
-cancel, a stop or a restart of the server.
+client switches it on; written denies and the fixed floor still apply, the loop check asks only what
+is written as a `doom_loop` deny, and it goes off again after a stop or a restart of the server.
 
 What differs from the other clients:
 
@@ -97,7 +97,10 @@ What differs from the other clients:
   next one.
 - **MCP servers** configured in the client are not connected, and nav says so in the conversation.
   Declare them in [nav's configuration](mcp-servers.md).
-- **Cancel** stops the conversation as Stop does in the other clients, then resumes it.
+- **Cancel** ends the running turn of a prompt sent from this client, and nothing else: the
+  conversation, its session secrets and bypass stay. Closing a conversation here does not stop it.
+- After the server restarts or the conversation is stopped elsewhere, the next request joins it
+  again. A prompt that was running is never sent again.
 - A permission left unanswered when the client leaves stays pending in nav. Nothing is allowed.
 - `/new`, `/stop`, `/bypass` and MCP prompt commands are not offered.
 

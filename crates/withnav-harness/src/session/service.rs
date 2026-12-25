@@ -2256,6 +2256,19 @@ impl Service {
     /// Sets the bypass of a root session, then of each of its live children,
     /// under the root's bypass gate. A child that ended meanwhile is skipped;
     /// any other child failure is reported after the rest were tried.
+    /// Cancels the running turn of `id`, or withdraws the permission or question it waits
+    /// for. The session, its streams, its secrets and its bypass stay.
+    pub async fn cancel_turn(&self, id: SessionId) -> Result<(), ServerError> {
+        let handle = self.routable_handle(id).await?;
+        if handle.parent_session_id.is_some() {
+            return Err(ServerError::ChildReadOnly);
+        }
+        if !handle.status.cancel_turn() {
+            return Err(ServerError::SessionStopping);
+        }
+        Ok(())
+    }
+
     pub async fn set_bypass(
         &self,
         id: SessionId,

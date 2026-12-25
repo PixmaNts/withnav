@@ -458,6 +458,14 @@ impl Client {
         self.json(request).await
     }
 
+    /// Cancels the running turn; the session stays live.
+    pub async fn cancel_turn(&self, id: &str) -> Result<(), String> {
+        let path = format!("/v1/sessions/{}/cancel", encode_segment(id));
+        self.json::<serde_json::Value>(self.post(&path))
+            .await
+            .map(drop)
+    }
+
     pub async fn delete_session(&self, id: &str) -> Result<bool, String> {
         let response = self
             .authorized(self.http.delete(format!(

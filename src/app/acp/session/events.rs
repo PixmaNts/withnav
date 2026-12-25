@@ -14,6 +14,12 @@ impl Session {
             return;
         }
         self.last_seq = Some(event.seq);
+        if !matches!(
+            event.kind.as_str(),
+            "llm.delta" | "context.updated" | "context.compacting" | "mcp.status"
+        ) {
+            self.stored_seq = self.last_seq;
+        }
         let p = &event.payload;
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         match event.kind.as_str() {
@@ -30,6 +36,8 @@ impl Session {
                     }
                 }
             }
+            // Stopped in nav: what runs here is over.
+            "session.end" if !self.replaying => self.finish("cancelled"),
             "turn.start" => {
                 self.running = true;
                 self.stop_reason = "end_turn";
@@ -109,7 +117,13 @@ impl Session {
                 }
             }
             "permission.requested" => {
+                // A subagent's calls are numbered apart from this session's.
+                let child = p["child_session_id"].as_str();
                 let id = text(&p["tool_call_id"]);
+                let id = match child {
+                    Some(child) => format!("{child}/{id}"),
+                    None => id,
+                };
                 let arguments = text(&p["arguments"]);
                 // Cut to 4 KiB by the server, so it may not be JSON any more.
                 let args = serde_json::from_str(&arguments)
@@ -133,6 +147,7 @@ impl Session {
                         },
                     ),
                     always: p["always_label"].as_str().map(str::to_string),
+                    child: child.is_some(),
                     call,
                 });
             }
@@ -141,12 +156,18 @@ impl Session {
                 self.drop_matching(|question| {
                     matches!(question, Question::Permission { request_id, .. } if *request_id == settled)
                 });
-                // Only an allowed call runs and reports its own end.
-                if !p["resolution"]
+                let allowed = p["resolution"]
                     .as_str()
-                    .is_some_and(|r| r.starts_with("allow"))
-                {
-                    self.settle(&text(&p["tool_call_id"]), "interrupted", "");
+                    .is_some_and(|r| r.starts_with("allow"));
+                let id = text(&p["tool_call_id"]);
+                if let Some(child) = p["child_session_id"].as_str() {
+                    // A subagent's calls run out of this stream: their end is never seen here.
+                    let status = if allowed { "ok" } else { "denied" };
+                    let note = "Run by a subagent; its output is not shown here.";
+                    self.settle(&format!("{child}/{id}"), status, note);
+                } else if !allowed {
+                    // Only an allowed call runs and reports its own end.
+                    self.settle(&id, "interrupted", "");
                 }
             }
             "agent.yield" => {

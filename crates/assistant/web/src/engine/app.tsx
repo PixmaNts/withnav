@@ -86,9 +86,15 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     void refreshKeptList()
     try {
-      // A failed read of the agents' questions keeps the page: the task's page reads them itself.
-      const [tasks, cards, asks] = await Promise.all([listTasks(), listPendingCards(), listAgentAsks().then((read) => read.asks, () => [])])
-      setLoad({ status: "ready", data: { tasks, cards, asks, at: new Date() }, error: null })
+      // A failed read of the agents' questions keeps those read before, and says so: an empty list would
+      // say that nothing waits.
+      let unread: string | null = null
+      const [tasks, cards, asks] = await Promise.all([listTasks(), listPendingCards(), listAgentAsks().then((read) => read.asks, (e: unknown) => {
+        if (e instanceof EngineError && e.status === 401) throw e
+        unread = `demandes des agents, ${describe(e)}`
+        return null
+      })])
+      setLoad((l) => ({ status: "ready", data: { tasks, cards, asks: asks ?? (l.status === "ready" ? l.data.asks : []), at: new Date() }, error: unread }))
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       // Keep what was read before, and say the last read failed.

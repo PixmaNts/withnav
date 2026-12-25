@@ -67,10 +67,13 @@ export type EngineInterruption = {
   incident_id?: string
 }
 
-/** A permission question of an outside agent, waiting for the owner; `parts` is the whole call. */
+/**
+ * A permission question of an outside agent, waiting for the owner. `parts`, the whole call, comes only when one
+ * task's questions are read.
+ */
 export type AgentQuestion = {
-  id: string; task_id: string; task_title: string; agent: string; parts: { label: string; text: string }[]
-  can_allow: boolean; why_not?: string; asked_at: string; expires_at: string
+  id: string; task_id: string; task_title: string; agent: string; parts?: { label: string; text: string }[]
+  can_allow: boolean; why_not?: string; allow_name?: string; masked?: boolean; expires_at: string
 }
 export type AgentDecision = { task_id: string; what: string; allowed: boolean; by: string }
 export type AgentAsks = { asks: AgentQuestion[]; decided: AgentDecision[] }
@@ -657,8 +660,9 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
   throw error
 }
 
-export async function listAgentAsks(): Promise<AgentAsks> {
-  const body = await getOne("/api/v1/agent-asks")
+/** A summary of every question; with `task`, its whole questions and what was answered. */
+export async function listAgentAsks(task?: string): Promise<AgentAsks> {
+  const body = await getOne(task === undefined ? "/api/v1/agent-asks" : `/api/v1/agent-asks?task=${encodeURIComponent(task)}`)
   if (!body || !Array.isArray(body.asks) || !Array.isArray(body.decided)) throw new EngineError(200, "réponse illisible")
   return body as unknown as AgentAsks
 }

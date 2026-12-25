@@ -38,7 +38,7 @@ beforeEach(() => {
       posts.push({ path, body: JSON.parse(String(init.body)), headers: init.headers as Record<string, string> })
       return answer()
     }
-    if (path === "/api/v1/agent-asks") return json({ asks, decided })
+    if (path.split("?")[0] === "/api/v1/agent-asks") return asks ? json({ asks, decided }) : new Response("", { status: 500 })
     if (path === "/api/v1/tasks/t1") return json(detail)
     return new Response("", { status: 404 })
   }))
@@ -60,6 +60,48 @@ describe("an agent's question on the task page", () => {
     await settle()
     expect(posts).toEqual([{ path: "/api/v1/agent-asks/a1/answer", body: { task_id: "t1", allow: true }, headers: expect.objectContaining({ "x-assistant-request": "1" }) }])
     expect(button("Autoriser une fois")).toBeUndefined()
+  })
+
+  it("lays out the whole call before the buttons, cutting nothing", async () => {
+    page(); await settle()
+    const panel = document.querySelector('[data-section="agent-asks"]')!
+    const texts = Array.from(panel.querySelectorAll("pre"))
+    expect(texts).toHaveLength(2)
+    for (const text of texts) {
+      for (let node: Element | null = text; node && node !== panel.parentElement; node = node.parentElement) {
+        expect(node.getAttribute("class") ?? "").not.toMatch(/max-h-|overflow-(auto|hidden|scroll|y-)|line-clamp|truncate/)
+      }
+      expect(text.compareDocumentPosition(button("Autoriser une fois")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
+  it("announces how many questions wait, and keeps the focus after an answer", async () => {
+    vi.useFakeTimers()
+    asks = []
+    page(); await settle()
+    const status = document.querySelector('[data-section="agent-asks"] [role="status"]')!
+    expect(status.textContent).toBe("Aucune demande n’attend votre accord.")
+    asks = [ask, { ...ask, id: "a2" }]
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_500) })
+    expect(document.querySelector('[data-section="agent-asks"] [role="status"]')).toBe(status)
+    expect(status.textContent).toBe("2 demandes attendent votre accord.")
+    answer = () => { asks = [{ ...ask, id: "a2" }]; return json({ allowed: true }) }
+    await act(async () => { fireEvent.click(button("Autoriser une fois")!) })
+    await settle()
+    expect(document.activeElement!.getAttribute("data-ask")).toBe("a2")
+    answer = () => { asks = []; return json({ allowed: true }) }
+    await act(async () => { fireEvent.click(button("Refuser")!) })
+    await settle()
+    expect(document.activeElement!.textContent).toBe("Autorisations")
+  })
+
+  it("keeps the questions it had and says so when a read fails", async () => {
+    vi.useFakeTimers()
+    page(); await settle()
+    asks = null as unknown as unknown[]
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_500) })
+    expect(button("Refuser")).toBeDefined()
+    expect(document.body.textContent).toContain("Demandes non relues")
   })
 
   it("offers only the refusal, with the reason, when it may not be allowed", async () => {
@@ -93,6 +135,25 @@ describe("an agent's question on the task page", () => {
     expect(button("Refuser")).toBeDefined()
     expect(document.body.textContent).toContain("Run ls")
     expect(document.body.textContent).not.toContain("Elsewhere")
+  })
+
+  it("tells the agent's name of the option, the masking and whose answer it was", async () => {
+    asks = [{ ...ask, allow_name: "allow all edits", masked: true }]
+    decided = [{ task_id: "t1", what: "ls", allowed: true, by: "vous" }]
+    page(); await settle()
+    expect(document.body.textContent).toContain("l’option que l’agent appelle « allow all edits »")
+    expect(document.body.textContent).toContain("Un secret est masqué ici")
+    expect(document.body.textContent).toContain("Vous avez autorisé · ls")
+  })
+
+  it("follows an agent's work past the twelve minutes of an ordinary turn", async () => {
+    vi.useFakeTimers()
+    asks = []
+    page(); await settle()
+    await act(async () => { await vi.advanceTimersByTimeAsync(40 * 60_000) })
+    detail = { ...detail, state: "done", revision: 3, result: { answer: "Fini.", tools: [] } }
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(document.body.textContent).toContain("Fini.")
   })
 
   it("keeps the list once the work has ended", async () => {

@@ -33,6 +33,7 @@ mod cancel;
 mod conversation_attachments;
 mod conversation_search;
 mod conversations;
+pub(crate) use conversations::KEEP_FREE;
 mod devices;
 mod displays;
 mod events;

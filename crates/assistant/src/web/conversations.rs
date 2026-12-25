@@ -73,6 +73,9 @@ pub struct ConversationLimits {
     pub keep_free: u64,
 }
 
+/// The free space an upload or a received file leaves on the disk.
+pub(crate) const KEEP_FREE: u64 = 500_000_000;
+
 impl Default for ConversationLimits {
     fn default() -> Self {
         Self {
@@ -80,7 +83,7 @@ impl Default for ConversationLimits {
             uploads: 2,
             wait: std::time::Duration::from_secs(10),
             // The engine stops admitting work below this much.
-            keep_free: 500_000_000,
+            keep_free: KEEP_FREE,
         }
     }
 }

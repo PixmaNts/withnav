@@ -222,13 +222,19 @@ sudo -u bosco ssh-keygen -t ed25519 -N '' -C bosco -f /var/lib/bosco/.ssh/id_ed2
 sudo cat /var/lib/bosco/.ssh/id_ed25519.pub
 ```
 
-Ajoutez cette ligne au fichier `~/.ssh/authorized_keys` du compte choisi sur l’autre machine, de préférence un compte sans droits d’administration. Connectez-vous ensuite une fois, pour comparer et accepter l’empreinte de la machine :
+Ajoutez cette ligne au fichier `~/.ssh/authorized_keys` du compte choisi sur l’autre machine, de préférence un compte sans droits d’administration. Relevez l’empreinte de cette machine, sur la machine elle-même :
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Puis connectez-vous une fois depuis le serveur de Bosco. N’acceptez que si l’empreinte affichée est la même :
 
 ```bash
 sudo -u bosco ssh vous@machine true
 ```
 
-Si vous avez changé `stateDir`, remplacez `/var/lib/bosco` par votre dossier. Cette clé fait partie des sauvegardes de Bosco. Pour retirer l’accès, effacez la ligne de `authorized_keys`.
+Si vous avez changé `stateDir`, remplacez `/var/lib/bosco` par votre dossier. Cette clé n’a pas de mot de passe : qui la copie a le même accès que Bosco. Les sauvegardes faites par Bosco ne la contiennent pas ; après une restauration ailleurs, créez-en une nouvelle. Pour retirer l’accès, effacez la ligne de `authorized_keys`.
 
 ## Les sauvegardes
 

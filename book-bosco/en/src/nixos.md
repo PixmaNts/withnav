@@ -222,13 +222,19 @@ sudo -u bosco ssh-keygen -t ed25519 -N '' -C bosco -f /var/lib/bosco/.ssh/id_ed2
 sudo cat /var/lib/bosco/.ssh/id_ed25519.pub
 ```
 
-Add that line to the `~/.ssh/authorized_keys` file of the account you choose on the other machine, preferably one without administration rights. Then connect once, to compare and accept the machine’s fingerprint:
+Add that line to the `~/.ssh/authorized_keys` file of the account you choose on the other machine, preferably one without administration rights. Read the fingerprint of that machine, on the machine itself:
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Then connect once from Bosco’s server. Accept only if the fingerprint shown is the same:
 
 ```bash
 sudo -u bosco ssh you@machine true
 ```
 
-If you changed `stateDir`, replace `/var/lib/bosco` with your folder. This key is part of Bosco’s backups. To take the access back, delete the line from `authorized_keys`.
+If you changed `stateDir`, replace `/var/lib/bosco` with your folder. This key has no password: whoever copies it has the same access as Bosco. The backups Bosco makes do not contain it; after a restore elsewhere, create a new one. To take the access back, delete the line from `authorized_keys`.
 
 ## Backups
 

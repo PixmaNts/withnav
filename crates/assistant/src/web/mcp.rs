@@ -419,7 +419,7 @@ fn one_reference(value: &str) -> bool {
 
 /// Whether the variable `name` changes how a program is found or loaded, whatever its case: Windows
 /// ignores it.
-fn changes_loading(name: &str) -> bool {
+pub(crate) fn changes_loading(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     LOADER_NAMES.contains(&name.as_str())
         || LOADER_PREFIXES

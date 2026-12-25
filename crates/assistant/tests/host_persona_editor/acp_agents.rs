@@ -1,0 +1,274 @@
+//! Outside agents: declared by the owner, tried only on his press, prepared by the Coordinator's
+//! `acp_agent_draft`, which writes and starts nothing.
+
+use super::*;
+
+const AGENTS: &str = "/api/v1/admin/acp-agents";
+const TEST: &str = "/api/v1/admin/acp-agents-test";
+const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/acp_agent.py");
+
+fn fake(scenario: &str) -> Value {
+    json!(["python3", FAKE, scenario])
+}
+
+fn agent(host: &Host, scenario: &str) -> Value {
+    json!({"id": "nav", "name": "nav ici", "command": fake(scenario),
+           "folder": host._root.path()})
+}
+
+fn file(host: &Host) -> Option<String> {
+    std::fs::read_to_string(host.dirs.config_dir.join("acp-agents.json")).ok()
+}
+
+async fn answer(host: &Host, method: &str, path: &str, body: &Value) -> (StatusCode, Value) {
+    let response = host.owner(method, path, body).await;
+    let status = response.status();
+    (status, json_body(response).await)
+}
+
+async fn listed(host: &Host) -> Value {
+    json_body(host.read(AGENTS).await).await
+}
+
+async fn create(host: &Host, agent: Value) -> (StatusCode, Value) {
+    let revision = listed(host).await["revision"].clone();
+    let body = json!({"revision": revision, "agent": agent});
+    answer(host, "POST", AGENTS, &body).await
+}
+
+async fn tried(host: &Host, agent: &Value) -> (StatusCode, Value) {
+    let body = json!({"command": agent["command"], "folder": agent["folder"]});
+    answer(host, "POST", TEST, &body).await
+}
+
+// Given no agent
+// When the owner declares, pauses, edits and removes one
+// Then each change is on the revision he read, a stale one is refused and changes nothing
+#[tokio::test]
+async fn an_agent_is_declared_paused_edited_and_removed() {
+    let host = Host::new().await;
+    let first = listed(&host).await;
+    assert_eq!(first["agents"], json!([]));
+    let (status, body) = create(&host, agent(&host, "bypass")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["agents"][0]["mode"], "bypass");
+    assert_eq!(body["agents"][0]["enabled"], true);
+    assert_eq!(body["agents"][0]["tried"], Value::Null);
+
+    let kept = file(&host);
+    let stale = json!({"revision": first["revision"], "enabled": false});
+    let (status, refused) = answer(&host, "PATCH", &format!("{AGENTS}/nav"), &stale).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (StatusCode::CONFLICT, &json!("acp_changed"))
+    );
+    assert_eq!(file(&host), kept);
+    let (status, refused) = create(&host, agent(&host, "bypass")).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (StatusCode::CONFLICT, &json!("acp_exists"))
+    );
+
+    let pause = json!({"revision": body["revision"], "enabled": false});
+    let (status, paused) = answer(&host, "PATCH", &format!("{AGENTS}/nav"), &pause).await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    let mut edited = agent(&host, "bypass");
+    edited["mode"] = json!("own");
+    let edit = json!({"revision": paused["revision"], "agent": edited});
+    let (status, saved) = answer(&host, "PUT", &format!("{AGENTS}/nav"), &edit).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["agents"][0]["mode"], "own");
+    assert_eq!(saved["agents"][0]["enabled"], false);
+
+    let gone = json!({"revision": saved["revision"]});
+    let (status, left) = answer(&host, "DELETE", &format!("{AGENTS}/nav"), &gone).await;
+    assert_eq!((status, &left["agents"]), (StatusCode::OK, &json!([])));
+}
+
+// Given a token in the command or written as a variable's value, a folder that does not exist,
+//   and a damaged file
+// When the owner saves
+// Then nothing is written and no answer repeats the token; over ssh the folder is not looked at
+#[tokio::test]
+async fn what_cannot_be_declared_is_refused_and_a_damaged_file_is_kept() {
+    let host = Host::new().await;
+    let secret = "ghp_AbCdEf0123456789AbCdEf0123456789";
+    let with = |key: &str, value: Value| {
+        let mut agent = agent(&host, "bypass");
+        agent[key] = value;
+        agent
+    };
+    for (asked, why) in [
+        (with("command", json!(["nav", "--token", secret])), "token"),
+        (with("env", json!({"API_KEY": secret})), "env_value"),
+        (with("folder", json!("/no/such/folder")), "folder_missing"),
+    ] {
+        let (status, refused) = create(&host, asked).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["errors"][0]["message"], why, "{refused}");
+        assert!(!refused.to_string().contains(secret));
+    }
+    assert_eq!(file(&host), None);
+    let mut remote = with("command", json!(["ssh", "main", "nav", "acp"]));
+    remote["folder"] = json!("/no/such/folder");
+    assert_eq!(create(&host, remote).await.0, StatusCode::CREATED);
+
+    let path = host.dirs.config_dir.join("acp-agents.json");
+    std::fs::write(&path, "{\"agents\": [").unwrap();
+    let response = host.read(AGENTS).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "acp_unreadable");
+    let body = json!({"revision": "x", "agent": agent(&host, "bypass")});
+    let (status, refused) = answer(&host, "POST", AGENTS, &body).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (StatusCode::CONFLICT, &json!("acp_unreadable"))
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"agents\": [");
+}
+
+// Given an agent that names a secret
+// When the owner removes the secret
+// Then he is told the agent uses it
+#[tokio::test]
+async fn a_secret_an_agent_names_is_in_use() {
+    let host = Host::new().await;
+    assistant::secrets::set(&host.dirs.config_dir, "nav_key", "sentinel-value").unwrap();
+    let mut asked = agent(&host, "bypass");
+    asked["env"] = json!({"API_KEY": "{secret:nav_key}"});
+    assert_eq!(create(&host, asked).await.0, StatusCode::CREATED);
+    let (status, refused) =
+        answer(&host, "DELETE", "/api/v1/admin/secrets/nav_key", &json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["code"], "secret_in_use");
+    assert_eq!(refused["errors"][0]["code"], "agent");
+    assert_eq!(refused["errors"][0]["message"], "nav ici");
+}
+
+// Given scripted agents
+// When the owner tries each
+// Then the answer says what it is, whether it offers bypass and whether it asks to sign in, or why
+//   it failed; a try writes nothing, and only the save that follows records it
+#[tokio::test]
+async fn a_try_says_what_the_agent_is_and_the_save_records_it() {
+    let host = Host::new().await;
+    let asked = agent(&host, "bypass");
+    let (status, found) = tried(&host, &asked).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["ok"], true, "{found}");
+    assert_eq!(found["tried"]["agent"], "fake");
+    assert_eq!(found["tried"]["version"], "1.2");
+    assert_eq!(found["tried"]["bypass"], true);
+    assert!(found["path"].as_str().unwrap().ends_with("/python3"));
+    assert_eq!(file(&host), None);
+
+    let (_, saved) = create(&host, asked.clone()).await;
+    assert_eq!(saved["agents"][0]["tried"]["agent"], "fake", "{saved}");
+    // Another environment or command was never tried.
+    let mut edited = asked;
+    edited["command"] = fake("normal");
+    let edit = json!({"revision": saved["revision"], "agent": edited});
+    let (_, saved) = answer(&host, "PUT", &format!("{AGENTS}/nav"), &edit).await;
+    assert_eq!(saved["agents"][0]["tried"], Value::Null, "{saved}");
+
+    let (_, own) = tried(&host, &agent(&host, "normal")).await;
+    assert_eq!(own["tried"]["bypass"], false, "{own}");
+    let (_, sign_in) = tried(&host, &agent(&host, "sign-in")).await;
+    assert_eq!(sign_in["tried"]["sign_in_needed"], true, "{sign_in}");
+    for (command, problem) in [
+        (json!(["no-such-agent-program"]), "not_found"),
+        (json!(["true"]), "not_acp"),
+    ] {
+        let mut asked = agent(&host, "bypass");
+        asked["command"] = command;
+        let (_, failed) = tried(&host, &asked).await;
+        assert_eq!(failed["ok"], false, "{failed}");
+        assert_eq!(failed["problem"], problem, "{failed}");
+    }
+}
+
+// Given a try of a program that never answers
+// When the page gives up
+// Then the program is stopped, and another try was refused while it ran
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_given_up_stops_the_process() {
+    let host = Host::new().await;
+    let mut asked = agent(&host, "bypass");
+    asked["command"] = json!(["sh", "-c", "echo $$ > pid; sleep 60"]);
+    let pid = host._root.path().join("pid");
+    let trying = tried(&host, &asked);
+    let watching = async {
+        for _ in 0..200 {
+            if std::fs::read_to_string(&pid).is_ok_and(|p| p.ends_with('\n')) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (status, busy) = tried(&host, &asked).await;
+        assert_eq!(
+            (status, &busy["code"]),
+            (StatusCode::CONFLICT, &json!("acp_busy"))
+        );
+    };
+    tokio::select! {
+        answered = trying => panic!("the try answered: {answered:?}"),
+        () = watching => {}
+    }
+    let process = std::path::PathBuf::from("/proc")
+        .join(std::fs::read_to_string(&pid).unwrap().trim())
+        .join("stat");
+    // Gone, or a zombie waiting to be reaped.
+    let running = || std::fs::read_to_string(&process).is_ok_and(|s| !s.contains(") Z "));
+    for _ in 0..100 {
+        if !running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!running(), "the process outlived the request");
+}
+
+// Given the Coordinator
+// When it prepares an agent, with or without a token in its arguments
+// Then a draft comes back on the file's revision, nothing is written or started, and a token is
+//   refused without being repeated
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_prepares_an_agent_and_starts_nothing() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let id = host.create("coordinator").await;
+    let marker = host._root.path().join("started");
+    let args = json!({"id": "nav", "command": ["touch", marker], "folder": "/srv"});
+    let requests = host
+        .turn_all("coordinator", &id, &format!("call acp_agent_draft {args}"))
+        .await;
+    assert!(support::offered(&requests[0]).contains(&"acp_agent_draft".to_owned()));
+    let draft = tool_json(requests.last().unwrap());
+    assert_eq!(draft["saved"], false, "{draft}");
+    assert_eq!(draft["draft"]["command"], args["command"]);
+    assert_eq!(draft["draft"]["mode"], "bypass");
+    assert_eq!(
+        draft["draft"]["base_revision"],
+        listed(&host).await["revision"]
+    );
+    assert_eq!(file(&host), None);
+    assert!(!marker.exists());
+
+    let secret = "ghp_AbCdEf0123456789AbCdEf0123456789";
+    for extra in [
+        json!({"command": ["nav", "--token", secret]}),
+        json!({"env": {"API_KEY": secret}}),
+        json!({"env": {"API_KEY": "{env:HOME}"}}),
+    ] {
+        let mut args = args.clone();
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        let requests = host
+            .turn_all("coordinator", &id, &format!("call acp_agent_draft {args}"))
+            .await;
+        let result = tool_result(requests.last().unwrap());
+        assert!(result.contains("Administration › Secrets"), "{result}");
+        assert!(!result.contains(secret), "{result}");
+    }
+}

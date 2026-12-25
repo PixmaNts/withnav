@@ -12,6 +12,7 @@ tools:
   settings_read: true
   settings_draft: true
   mcp_draft: true
+  acp_agent_draft: true
   runs_read: true
   cards_read: true
   task_create: true

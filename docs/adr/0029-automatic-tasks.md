@@ -114,6 +114,33 @@ conversation (and which unattended turns cannot call), or by a workflow's `task.
 literal `"send_result": "telegram"`, shown on the approval card. Such a task ending `done` with a
 text answer sends its result whoever started it; every other answer stays in the web app.
 
+## Amendment (2026-12-25): the shell and fetch a persona holds work with nobody there
+
+Until this date `bash` and `fetch` ran only in the owner's own conversations, and any call put to
+him ended the turn `blocked`. The owner decided that a persona holding these rights uses them on
+its own, judged as `nav` judges a command (ADR 0015), and that a refusal must say why so the agent
+can try another way.
+
+- **Where.** A delegated turn and a task started by the board or by the owner's button. The grant is
+  what he ticked; read-only access still removes `bash`. Engine writes, questions to him and further
+  delegation stay as they were. A scheduled mission is unchanged, and so is a workflow's agent step.
+- **Who decides.** The decision order of ADR 0015, unchanged. The goal of a delegation, and the
+  fields of a task the owner or a persona wrote, reach the permission flow as the delegation that
+  supplies the request, within its scope; never as the owner's own words. The fields of a task a
+  workflow made, which may hold text from outside, supply no request.
+- **Nobody to ask.** A call the order would put to him is refused to the agent, which is told what
+  judged it, why and what would be accepted, never a score, and the turn goes on. After three such
+  refusals the next one stops the turn on its card, as before. A turn that says it cannot go on
+  (`BLOQUÉ :`), or gets nothing done after such a refusal, ends its task `blocked` with what was
+  refused and why. A refused call never runs.
+- **No judge.** With no decision model, or one that fails, the written rules decide; with none, the
+  call is refused and the agent and the task name the setting (Administration > Rôles > « Décision »).
+- **Trace.** The task's evidence keeps each shell and fetch call that ran (its start, whether it
+  succeeded, what let it run) and each refusal.
+
+A call judged safe still runs on the judgement alone: `bash` is not a sandbox, and the judge is a
+model. That is the trade the owner made.
+
 ## Notes
 
 2026-12-22. Of the « Not built » list above, three exist since: dependencies between tasks (`after`), the pause of a

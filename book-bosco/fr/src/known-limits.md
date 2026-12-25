@@ -44,6 +44,9 @@ Ce qui peut surprendre dans la version 0.15.0, et quoi faire à la place.
 **L’heure d’une réponse redemandée ne se change pas.**\
 → Retirez-la, puis gardez de nouveau la réponse depuis sa conversation.
 
+**Une commande ou une lecture web lancée sans vous est jugée par un modèle.** Il peut se tromper, et `bash` n’est pas un bac à sable. Sans modèle pour « Décision », seul ce qu’une règle autorise est lancé.\
+→ Pour une limite certaine, écrivez une règle de refus, ou ne donnez pas le droit.
+
 ## Rappels et Telegram
 
 **Un rappel ne s’affiche que dans la page.**\

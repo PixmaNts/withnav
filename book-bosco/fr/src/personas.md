@@ -28,6 +28,8 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 
 **Attention à `bash`.** Il exécute des commandes avec votre compte utilisateur. Le dossier du persona ne l’enferme pas.
 
+**Sans vous.** Un persona qui a `bash` ou `fetch` les utilise aussi quand personne n’est là : un travail confié par le Coordinateur, une tâche automatique, une tâche que vous lancez. Chaque appel est jugé : vos règles, puis s’il ne fait que lire, s’il se défait, s’il touche un secret, s’il agit à l’extérieur et s’il sert l’objectif. Un appel refusé ne part pas ; le persona en lit la raison et essaie autrement, ou la tâche devient « Bloquée » avec la raison. La tâche montre ce qui a été lancé et ce qui l’a autorisé. Il faut un modèle pour « Décision » (**Administration > Rôles**) ; sans lui, seules vos règles écrites laissent passer un appel. Une mission programmée ne fait ni l’un ni l’autre.
+
 « Accès » sur « Lecture seule » retire au persona ses outils d’écriture et `bash`, mais ne change rien aux outils des serveurs MCP.
 
 ## Après une mise à jour

@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: a persona holding the shell or `fetch` now uses them on its own in a delegated turn and in a
+  task, judged like a command in nav. A refused call says why, so the persona tries another way; the
+  task keeps what ran and what was refused. Without a « Décision » model only your written rules let
+  them run.
 - Bosco, Telegram: a photo or an image sent as a file, with its caption, reaches the persona as on the
   page; an album is one message. Voice, video, other files, stickers, locations and forwarded content
   are answered with one line instead of being ignored.

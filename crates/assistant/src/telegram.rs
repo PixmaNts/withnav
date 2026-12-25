@@ -76,7 +76,7 @@ use assistant_core::display;
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{OwnerZone, Zone, to_local};
 use assistant_engine::cards::Surface;
-use assistant_engine::{CardAnswered, Engine};
+use assistant_engine::{CardAnswered, Engine, WorkflowPauseAction};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1608,7 +1608,7 @@ impl Inner {
         let first_time = snapshot.notified.is_none();
         let cursor = snapshot.finished_cursor;
         let backups = self.backups.get().cloned();
-        let (found, latest, runs) = tokio::task::spawn_blocking(move || {
+        let (found, latest, runs, stopped) = tokio::task::spawn_blocking(move || {
             let mut found = alerts(&engine, web_url.as_deref())?;
             if let Some((key, line)) = backups.and_then(|backups| backups.problem()) {
                 found.lines.push(Alert { key, line });
@@ -1625,7 +1625,14 @@ impl Inner {
             } else {
                 finished_runs_after(&engine, cursor)?
             };
-            Ok::<_, ChannelError>((found, latest, runs))
+            let named = snapshot
+                .episodes
+                .iter()
+                .map(|episode| episode.workflow.as_str())
+                .chain(runs.iter().map(|run| run.workflow_id.as_str()));
+            let stopped = stopped_by_owner(&engine, named)
+                .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+            Ok::<_, ChannelError>((found, latest, runs, stopped))
         })
         .await
         .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
@@ -1661,6 +1668,9 @@ impl Inner {
                 state.finished_cursor = Some(last.finished_sequence);
             }
             apply_finished_runs(&runs, &mut state.episodes, &mut state.recoveries, now);
+            state
+                .episodes
+                .retain(|episode| !stopped.contains(&episode.workflow));
             // Keep one group per workflow with unresolved incidents, preserving the opening
             // time and announcement history across polls while any incident stays unresolved.
             let previous = std::mem::take(&mut state.unknown_incidents);
@@ -2719,12 +2729,17 @@ fn build_digest(
     }
     let mut problems = Vec::new();
     if has_snapshot {
-        if previous.episodes.is_empty() {
-            for episode in open_episodes(engine, now_secs)? {
-                problems.push(episode_line(&episode, zone));
-            }
+        let recomputed;
+        let episodes = if previous.episodes.is_empty() {
+            recomputed = open_episodes(engine, now_secs)?;
+            &recomputed
         } else {
-            for episode in &previous.episodes {
+            &previous.episodes
+        };
+        let named = episodes.iter().map(|episode| episode.workflow.as_str());
+        let stopped = stopped_by_owner(engine, named).map_err(failed)?;
+        for episode in episodes {
+            if !stopped.contains(&episode.workflow) {
                 problems.push(episode_line(episode, zone));
             }
         }
@@ -2904,6 +2919,37 @@ fn all_workflows(engine: &Engine) -> Result<Vec<WorkflowItem>, assistant_engine:
         }
     }
     Ok(items)
+}
+
+/// The workflows among `named` whose failures are no longer news: retired by the owner, paused,
+/// or of a paused persona. An invalidated one still is.
+fn stopped_by_owner<'a>(
+    engine: &Engine,
+    named: impl Iterator<Item = &'a str>,
+) -> Result<HashSet<String>, assistant_engine::EngineError> {
+    let named: HashSet<&str> = named.collect();
+    let mut stopped = HashSet::new();
+    if named.is_empty() {
+        return Ok(stopped);
+    }
+    let paused = engine.paused_personas()?;
+    for workflow in all_workflows(engine)? {
+        if !named.contains(workflow.id.as_str()) {
+            continue;
+        }
+        let held = workflow.state == "disabled"
+            || workflow
+                .persona
+                .as_ref()
+                .is_some_and(|persona| paused.contains(persona))
+            || engine
+                .preview_workflow_pause(&workflow.id, WorkflowPauseAction::Pause)?
+                .is_some_and(|preview| preview.control.paused);
+        if held {
+            stopped.insert(workflow.id);
+        }
+    }
+    Ok(stopped)
 }
 
 /// The open failure episodes of the engine's finished runs, when the notification state does not

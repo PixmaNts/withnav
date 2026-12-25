@@ -6512,6 +6512,64 @@ async fn a_reminder_comes_after_six_hours_with_the_new_count() {
     host.personas.close().await;
 }
 
+// Given an announced failure, six hours ago
+// When the owner retires the workflow, pauses it, or pauses its persona
+// Then no reminder follows and the next summary does not name it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_the_owner_stopped_is_not_recalled() {
+    for way in ["retired", "paused", "persona paused"] {
+        let bot = FakeBot::start().await;
+        let host = Host::with_provider(outage_model().await, None).await;
+        let mut config = json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                                "notify": {"enabled": true, "max_per_hour": 5}});
+        host.telegram_file(&config);
+        host.activate(&agent_note_workflow("classify")).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let (_, state) = host.note_state("classify", "A", "DOWN").await;
+        assert_eq!(state, "failed");
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        assert_eq!(bot.sent().await.len(), 1);
+
+        match way {
+            "retired" => {
+                let body = json!({"state": "enabled", "active_version": 1});
+                let path = "/api/v1/workflows/classify/retire";
+                let answered = host.owner("POST", path, &body).await;
+                assert_eq!(answered.status(), StatusCode::OK);
+            }
+            "paused" => {
+                let action = assistant_engine::WorkflowPauseAction::Pause;
+                let preview = host.engine.preview_workflow_pause("classify", action);
+                let token = preview.unwrap().unwrap().preview_token.unwrap();
+                let done = host
+                    .engine
+                    .apply_workflow_pause("classify", action, &token.0);
+                assert!(matches!(
+                    done.await.unwrap(),
+                    assistant_engine::WorkflowPauseOutcome::Applied(_)
+                ));
+            }
+            _ => host.engine.pause_persona("budget").await.unwrap(),
+        }
+
+        let mut state = host.state();
+        state["episodes"][0]["announced_at"] = json!(0);
+        state["last_digest_day"] = json!("2020-01-01");
+        std::fs::write(
+            host.dirs.data_dir.join("telegram-state.json"),
+            state.to_string(),
+        )
+        .unwrap();
+        config["digest_at"] = json!("00:00");
+        host.telegram_file(&config);
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let sent = bot.sent().await;
+        assert_eq!(sent.len(), 2, "{way}: the summary alone: {sent:?}");
+        assert!(!sent[1].contains("classify"), "{way}: {}", sent[1]);
+        host.personas.close().await;
+    }
+}
+
 // Given notify on with one message an hour, the hour's slot already spent, and three failing
 //   workflows whose first one fails again while the budget is full
 // When the channel polls twice while the budget is full, then after the hour is free

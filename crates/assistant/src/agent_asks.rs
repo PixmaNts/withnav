@@ -395,3 +395,33 @@ pub(crate) fn part(label: &str, text: String) -> AgentAskPart {
         text,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use assistant_core::time::zone::PARIS;
+
+    // Given quiet hours, those of the moment or not
+    // When a question is asked
+    // Then it waits as long as a card asked at the same moment would
+    #[test]
+    fn a_question_waits_as_long_as_a_card() {
+        let now = OffsetDateTime::now_utc().time().hour();
+        let hours = |from: u8, to: u8| {
+            QuietHours::parse(
+                &format!("{:02}:00", from % 24),
+                &format!("{:02}:00", to % 24),
+            )
+            .unwrap()
+        };
+        // One window holds the present moment in Paris (UTC+1 or +2), one does not.
+        for quiet in [hours(now, now + 5), hours(now + 8, now + 10)] {
+            let card = card_deadline(OffsetDateTime::now_utc(), false, &quiet, &PARIS).unwrap();
+            let asked = OffsetDateTime::from(Asks::default().deadline(&quiet, &PARIS));
+            assert!(
+                (asked - card).abs() < time::Duration::seconds(5),
+                "{asked} {card}"
+            );
+        }
+    }
+}

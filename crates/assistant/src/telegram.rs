@@ -1107,18 +1107,22 @@ impl TelegramChannel {
     async fn run_until(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut jobs = JoinSet::new();
         // Beside the polling: an agent's question must not wait for the end of a long read.
-        // Dropped, hence stopped, with this future.
-        let mut asking = JoinSet::new();
+        // A stop is heeded between two cards, never halfway through sending one.
         let inner = Arc::clone(&self.inner);
-        asking.spawn(async move {
+        let mut stopping = stop.clone();
+        tokio::spawn(async move {
             let Some(mut changed) = inner.host.upgrade().map(|h| h.agent_runs.asks.subscribe())
             else {
                 return;
             };
             loop {
                 inner.send_agent_asks().await;
-                if changed.changed().await.is_err() {
-                    return;
+                tokio::select! {
+                    biased;
+                    _ = stopping.wait_for(|stop| *stop) => return,
+                    more = changed.changed() => if more.is_err() {
+                        return;
+                    },
                 }
             }
         });

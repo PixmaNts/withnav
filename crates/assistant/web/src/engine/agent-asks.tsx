@@ -56,7 +56,7 @@ export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: Engine
       {asks.map((ask) => (
         <div key={ask.id} role="group" aria-label={`Autorisation demandée par ${ask.agent}`} className="flex min-w-0 flex-col gap-2 rounded-xl border border-warn bg-card p-4">
           <p className="m-0 flex items-center gap-2 font-medium"><ShieldCheckIcon aria-hidden className="size-4 shrink-0" />{ask.agent} attend votre accord</p>
-          <Observed label={`Appel demandé par ${ask.agent}`}>
+          <Observed block label={`Appel demandé par ${ask.agent}`}>
             <span className="flex min-w-0 flex-col gap-2">
               {ask.parts.map((part, i) => (
                 <span key={i} className="flex min-w-0 flex-col gap-0.5">

@@ -653,20 +653,17 @@ fn page_only(why: &str) -> String {
 
 /// The card as written, cut to one message when it cannot approve, with why it cannot.
 fn finish(id: String, card: Written, head: usize, refusal: Option<String>, always: bool) -> Card {
-    let fits = units(&card.text) <= CHUNK;
     let mut text = card.text;
     if let Some(refusal) = &refusal {
-        if !fits || units(&text) + units(refusal) + 2 > CHUNK {
-            // Room for the line that says why.
-            let mut used = 0;
-            text = text
-                .chars()
-                .take_while(|c| {
-                    used += c.len_utf16();
-                    used <= (CHUNK - 200).max(head)
-                })
-                .collect();
-        }
+        // Room for the line that says why.
+        let mut used = 0;
+        text = text
+            .chars()
+            .take_while(|c| {
+                used += c.len_utf16();
+                used <= (CHUNK - 200).max(head)
+            })
+            .collect();
         text.push_str(&format!("\n\n{refusal}"));
     }
     let kept = units(&text);

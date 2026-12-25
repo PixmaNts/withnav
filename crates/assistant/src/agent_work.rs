@@ -25,6 +25,7 @@ use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use crate::acp::{self, End, Mode, Outcome, PermissionRequest, Work};
 use crate::acp_agents::{Agents, BYPASS, Declared, Unready, runnable};
+use crate::agent_asks::{Asks, Record};
 use crate::introspection::HostCell;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
@@ -43,12 +44,11 @@ const RENEWALS_PER_LEASE: u32 = 10;
 const MAX_ANSWER: usize = 8 * 1024;
 const MAX_TOOL_BYTES: usize = 3 * 1024;
 const MAX_TOOLS: usize = 50;
-const MAX_REFUSED_BYTES: usize = 1024;
+const MAX_DECIDED_BYTES: usize = 1536;
 /// How often, and how far apart, a task's end is written when the store fails.
 const CLOSE_TRIES: u32 = 5;
 const CLOSE_WAIT: Duration = Duration::from_millis(500);
 const MAX_LINE: usize = 200;
-const MAX_REFUSED: usize = 10;
 const TITLE_CHARS: usize = 80;
 const MAY_GO_ON: &str =
     "L’agent n’a pas confirmé l’arrêt : le travail peut continuer là où il tourne.";
@@ -61,6 +61,8 @@ pub(crate) struct AgentRuns {
     closing: CancellationToken,
     /// Shorter deadline and lease, set by a test that cannot wait them out.
     limits: Mutex<Option<(Duration, Duration)>>,
+    /// The permission questions of these works.
+    pub(crate) asks: Arc<Asks>,
 }
 
 impl AgentRuns {
@@ -279,7 +281,7 @@ async fn delegate(
     };
     let (deadline, lease) = host.agent_runs.limits();
     let task = AgentTask {
-        title,
+        title: title.clone(),
         goal: goal.to_owned(),
         agent_id: agent.id.clone(),
         agent_name: agent.name.clone(),
@@ -337,12 +339,15 @@ async fn delegate(
         let stopping = host.agent_runs.closing.is_cancelled();
         if !stopping {
             running.retain(|_, (_, run)| !run.is_finished());
+            let asks = Arc::clone(&host.agent_runs.asks);
+            asks.begin(&task_id, &title, &agent.name);
             let run = run(
                 engine.clone(),
                 process,
                 work,
                 claim.clone(),
                 host.agent_runs.closing.clone(),
+                asks,
             );
             running.insert(task_id.clone(), (cancel, tokio::spawn(run)));
         }
@@ -384,21 +389,16 @@ struct Claim {
     lease: Duration,
 }
 
-/// Answers a permission question of an agent. Nobody is asked yet, so every one is refused and
-/// noted on the task; asking the owner is to be put here.
+/// Puts a permission question of an agent before the owner and waits for its answer, its
+/// deadline or its withdrawal.
 async fn answer_permission(
-    refused: Arc<Mutex<Vec<String>>>,
+    asks: Arc<Asks>,
+    engine: Engine,
+    task: String,
     request: PermissionRequest,
 ) -> Option<String> {
-    let what = request.call["title"]
-        .as_str()
-        .or_else(|| request.call["kind"].as_str())
-        .unwrap_or("action sans nom");
-    let mut refused = refused.lock().unwrap_or_else(PoisonError::into_inner);
-    if refused.len() < MAX_REFUSED {
-        refused.push(line(what));
-    }
-    None
+    let expires = asks.deadline(&engine.quiet_hours(), engine.owner_zone().1);
+    asks.ask(&task, request, expires)?.answered().await
 }
 
 /// One run, from the agent's start to its task's end, keeping the task's lock while it lives.
@@ -408,13 +408,18 @@ async fn run(
     work: Work,
     claim: Claim,
     closing: CancellationToken,
+    asks: Arc<Asks>,
 ) {
     let cancel = work.cancel.clone();
-    let refused: Arc<Mutex<Vec<String>>> = Arc::default();
-    let asked = Arc::clone(&refused);
     let outcome = {
+        let (asked, engine_of_asks, task) = (Arc::clone(&asks), engine.clone(), claim.task.clone());
         let run = acp::run(&agent, work, move |request| {
-            answer_permission(Arc::clone(&asked), request)
+            answer_permission(
+                Arc::clone(&asked),
+                engine_of_asks.clone(),
+                task.clone(),
+                request,
+            )
         });
         tokio::pin!(run);
         let mut beat = tokio::time::interval(claim.lease / RENEWALS_PER_LEASE);
@@ -437,13 +442,10 @@ async fn run(
             }
         }
     };
-    let refused = refused
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let decided = asks.end(&claim.task);
     let end = conclude(
         outcome,
-        &refused,
+        &decided,
         closing.is_cancelled(),
         cancel.is_cancelled(),
     );
@@ -509,7 +511,7 @@ fn keep_end(text: &str, max: usize) -> &str {
 
 /// What the task records of `outcome`. `closing`: the host is stopping. `stopped`: a stop was
 /// asked for this run.
-fn conclude(outcome: Outcome, refused: &[String], closing: bool, stopped: bool) -> AgentEnd {
+fn conclude(outcome: Outcome, decided: &Record, closing: bool, stopped: bool) -> AgentEnd {
     let mut notes: Vec<String> = Vec::new();
     let whole = decisions::redact_text(&outcome.answer);
     let answer = keep_end(&whole, MAX_ANSWER);
@@ -564,16 +566,29 @@ fn conclude(outcome: Outcome, refused: &[String], closing: bool, stopped: bool) 
     if let Some(note) = &outcome.mode_note {
         notes.push(line(note));
     }
-    if !refused.is_empty() {
-        let refused = refused.join(" ; ");
-        let mut end = refused.len().min(MAX_REFUSED_BYTES);
-        while !refused.is_char_boundary(end) {
-            end -= 1;
+    // The latest first, so that the bytes left out are the oldest answers'.
+    let mut permissions: Vec<Value> = Vec::new();
+    let mut size = 0;
+    for (what, how) in decided.last.iter().rev() {
+        let permission = json!({"what": what, "allowed": how.allowed(), "by": how.by()});
+        size += permission.to_string().len() + 1;
+        if size > MAX_DECIDED_BYTES {
+            break;
         }
-        notes.push(format!(
-            "Demandes d’autorisation refusées (Bosco ne les relaie pas encore) : {}",
-            &refused[..end]
-        ));
+        permissions.push(permission);
+    }
+    permissions.reverse();
+    let listed = permissions.iter().filter(|p| p["allowed"] == true).count();
+    let allowed = decided.allowed - listed;
+    match decided.allowed + decided.refused - permissions.len() {
+        0 => {}
+        1 => notes.push(format!(
+            "1 autre demande d’autorisation n’est pas listée, dont {allowed} autorisée par vous."
+        )),
+        n => notes.push(format!(
+            "{n} autres demandes d’autorisation ne sont pas listées, dont {allowed} autorisées \
+             par vous."
+        )),
     }
     if answer.len() < whole.len() {
         notes.push("Le début de la réponse est coupé : seule la fin est gardée.".into());
@@ -599,6 +614,9 @@ fn conclude(outcome: Outcome, refused: &[String], closing: bool, stopped: bool) 
         result.insert("answer".into(), json!(answer));
     }
     result.insert("tools".into(), json!(tools));
+    if !permissions.is_empty() {
+        result.insert("permissions".into(), json!(permissions));
+    }
     if !notes.is_empty() {
         result.insert("notes".into(), json!(notes));
     }
@@ -614,6 +632,7 @@ fn conclude(outcome: Outcome, refused: &[String], closing: bool, stopped: bool) 
 mod tests {
     use super::*;
     use crate::acp::ToolUse;
+    use crate::agent_asks::Settled;
 
     fn outcome(end: End) -> Outcome {
         Outcome {
@@ -636,7 +655,7 @@ mod tests {
         for (closing, state) in [(true, TaskState::Failure), (false, TaskState::Cancelled)] {
             let end = conclude(
                 outcome(End::NotStarted { why: "x".into() }),
-                &[],
+                &Record::default(),
                 closing,
                 true,
             );
@@ -645,6 +664,24 @@ mod tests {
             assert!(result.contains("rien reçu"), "{result}");
             assert!(!result.contains("inconnu"), "{result}");
         }
+    }
+
+    // Given 21 answers of which one is no longer listed
+    // When the end is written
+    // Then the note says so in the singular
+    #[test]
+    fn one_unlisted_answer_is_said_in_the_singular() {
+        let decided = Record {
+            last: vec![("ls".to_owned(), Settled::Refused); 20].into(),
+            allowed: 1,
+            refused: 20,
+        };
+        let result = conclude(outcome(End::Finished), &decided, false, false).result;
+        let notes = result["notes"].to_string();
+        assert!(
+            notes.contains("1 autre demande d’autorisation n’est pas listée, dont 1 autorisée"),
+            "{notes}"
+        );
     }
 
     // Given 60 tools, and a long answer and titles in characters of several bytes
@@ -661,15 +698,19 @@ mod tests {
         let mut short = outcome(End::Finished);
         short.answer = "ok".into();
         short.tools = vec![tool("a"); 60];
-        let result = conclude(short, &[], false, false).result;
+        let result = conclude(short, &Record::default(), false, false).result;
         assert!(result["tools"].as_array().unwrap().len() <= MAX_TOOLS);
         assert!(result["notes"].to_string().contains("coupée"), "{result}");
 
         let mut long = outcome(End::Finished);
         long.answer = "漢\n\"".repeat(20_000);
         long.tools = vec![tool(&"漢".repeat(400)); 100];
-        let refused = vec!["漢".repeat(200); MAX_REFUSED];
-        let result = conclude(long, &refused, false, false).result.to_string();
+        let decided = Record {
+            last: vec![("漢".repeat(200), Settled::Allowed); 20].into(),
+            allowed: 100,
+            refused: 0,
+        };
+        let result = conclude(long, &decided, false, false).result.to_string();
         assert!(result.len() <= 13 * 1024, "{}", result.len());
     }
 }

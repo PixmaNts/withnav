@@ -14,8 +14,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useHashArg } from "../app"
 import { Loading, Observed } from "../ui"
-import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
+import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch, type AgentQuestion } from "./api"
 import { TimersPanel } from "./reminder-views"
+import { AgentAsksPanel } from "./agent-asks"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
 import { nameOf, usePersonaIds } from "./persona-names"
@@ -29,7 +30,7 @@ import {
   canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
-type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
+type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; at: Date; reread: () => void; onSignedOut: () => void }
 
 // The tab survives a visit to a task's detail and back, and Aujourd'hui can open the done ones.
 type Tab = "open" | "done" | "all"
@@ -68,7 +69,7 @@ export function EngineWork(props: Props) {
 
 const WHO_ALL = "all"
 
-function WorkList({ tasks, at, reread, onSignedOut }: Props) {
+function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
   const current = useSyncExternalStore(subscribeTab, () => tab, () => "open" as Tab)
   const shownView = useSyncExternalStore(subscribeTab, () => view, () => "board" as View)
   const [state, setState] = useState("all")
@@ -112,7 +113,7 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
           <AlarmIcon aria-hidden className="size-4" />Rappels et missions
         </button>
       </div>
-      {board ? <WorkBoard tasks={tasks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
+      {board ? <WorkBoard tasks={tasks} asks={asks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
       <div className="flex flex-wrap items-center gap-2">
         <Tabs value={current} onValueChange={(v) => { if (v === "open" || v === "done" || v === "all") setTab(v) }}>
           <TabsList aria-label="Tâches affichées">
@@ -577,6 +578,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
 
       <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="flex min-w-0 flex-col gap-4">
+          {task.agent && <AgentAsksPanel task={task} onAnswered={reread} onSignedOut={onSignedOut} />}
           <section ref={next} tabIndex={-1} aria-labelledby="t-next" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
             <dl className="m-0 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 @max-[30rem]:grid-cols-1">
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>

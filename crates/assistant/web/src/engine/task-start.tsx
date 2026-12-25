@@ -117,7 +117,10 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
   )
 }
 
-/** Follow a visible running task for the host's turn budget, with time for opening and recording it. */
+/**
+ * Follow a visible running task for the host's turn budget, with time for opening and recording it. An outside
+ * agent's work has no such bound, its waits for the owner not counting: it is followed until it ends.
+ */
 export function TaskTurnWatch({ task, onRead, onSignedOut, watchStoppable }: {
   task: EngineTask & Pick<EngineTaskDetail, "stoppable">; onRead: (task: EngineTaskDetail | null) => void; onSignedOut: () => void
   watchStoppable?: boolean
@@ -129,9 +132,10 @@ export function TaskTurnWatch({ task, onRead, onSignedOut, watchStoppable }: {
   })
   const signOut = useEffectEvent(onSignedOut)
   const { id, revision } = task
+  const unbounded = !!task.agent
   useEffect(() => {
     const controller = new AbortController()
-    const deadline = performance.now() + 12 * 60_000
+    const deadline = unbounded ? Infinity : performance.now() + 12 * 60_000
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
       try {
@@ -146,6 +150,6 @@ export function TaskTurnWatch({ task, onRead, onSignedOut, watchStoppable }: {
     }
     timer = setTimeout(poll, 1_000)
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [id, revision])
+  }, [id, revision, unbounded])
   return null
 }

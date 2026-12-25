@@ -2,6 +2,8 @@
 pub mod config;
 mod connection;
 pub mod probe;
+#[cfg(unix)]
+pub mod process;
 mod prompt;
 mod redaction;
 mod resource;
@@ -11,6 +13,7 @@ pub use prompt::{
     BLOCK_CLOSE as PROMPT_BLOCK_CLOSE, BLOCK_OPEN as PROMPT_BLOCK_OPEN, Fetched, PromptCommand,
     PromptRun, captain_prose, carries_prompt,
 };
+pub use redaction::{StderrTail, redact, redact_value};
 pub use tool::{DirectOutcome, DirectText, McpTool, UnknownOutcome};
 pub use ui_error::{McpUiError, UI_ERROR_DETAIL_CHARS};
 

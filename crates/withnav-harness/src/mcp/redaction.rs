@@ -44,7 +44,7 @@ fn upper_hex(text: &str) -> String {
     out
 }
 
-pub(super) fn redact(text: &str, secrets: &[String]) -> String {
+pub fn redact(text: &str, secrets: &[String]) -> String {
     let mut forms: Vec<String> = secrets
         .iter()
         .filter(|s| !s.is_empty())
@@ -62,7 +62,7 @@ pub(super) fn redact(text: &str, secrets: &[String]) -> String {
 
 /// Redacts every string and object key of a JSON value before it is serialised, where a
 /// secret is still in its raw form.
-pub(super) fn redact_value(value: &Value, secrets: &[String]) -> Value {
+pub fn redact_value(value: &Value, secrets: &[String]) -> Value {
     match value {
         Value::String(text) => Value::String(redact(text, secrets)),
         Value::Array(items) => {
@@ -79,7 +79,7 @@ pub(super) fn redact_value(value: &Value, secrets: &[String]) -> Value {
 }
 
 #[derive(Default)]
-pub(super) struct StderrTail {
+pub struct StderrTail {
     pending: Vec<u8>,
     bytes: VecDeque<u8>,
 }

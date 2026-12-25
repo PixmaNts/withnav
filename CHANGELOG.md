@@ -8,6 +8,19 @@ requests land in `develop`.
 
 ## [0.16.0] - 2026-12-25
 
+### After updating
+
+- Bosco: a persona that already holds « Shell » or `fetch` can now use them with nobody there: in work
+  the Coordinator hands it, in a task you start, and in an automatic task if they are on for it.
+  A task you wrote counts as your request, so what it asks for may run without a card, a deletion
+  included. To prevent it, untick the right, turn off its automatic tasks, or write a `deny` rule.
+  With no model set for « Décision » (Administration › Rôles), only your written rules let such a call
+  run.
+- Bosco: version 0.15.0 cannot open the database once 0.16.0 has started. Make a backup
+  first: going back needs it, and what happened since is lost. The NixOS module makes one itself.
+- Bosco: new permissions of the Coordinator are offered on Aujourd'hui. To let it entrust work to an
+  outside agent, tick the agent in its sheet, then open a new conversation.
+
 ### Added
 
 - Bosco: the Coordinator can entrust a work to a declared outside agent you tick in its sheet

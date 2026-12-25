@@ -104,7 +104,8 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
 1. Open **« Administration »**, then **« Mises à jour »** (updates).
 2. Read what is new.
-3. Click the **« Installer »** (install) button followed by the version number.
+3. Make a [backup](#back-up): an old version cannot open a database that a new one has updated.
+4. Click the **« Installer »** (install) button followed by the version number.
 
 Bosco checks the signature, restarts and reloads the page. If the new version does not answer, it puts the old one back.
 
@@ -113,6 +114,8 @@ If the machine lost power during the installation and Bosco no longer starts, pu
 ```sh
 ln -sfn OLD_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
+
+If the old version refuses the database, because the new one has already updated it, [restore](#restore-on-the-same-machine) a backup made before the installation. What happened since is lost.
 
 The page looks for a new version once a day and never installs anything without you. Updates are offered only if Bosco runs as a [service](install.md#4-prepare-the-service).
 

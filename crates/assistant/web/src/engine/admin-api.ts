@@ -1118,7 +1118,7 @@ export function secretUsers(error: EngineError): string {
     return { code, named: rest.join(" : ") }
   })
   const used = found.filter((f) => f.code !== "unreadable")
-    .map((f) => (f.code === "server" ? `serveur MCP ${f.named}` : f.code === "extension" ? `extension « ${f.named} »` : f.named))
+    .map((f) => (f.code === "server" ? `serveur MCP ${f.named}` : f.code === "extension" ? `extension « ${f.named} »` : f.code === "agent" ? `agent extérieur « ${f.named} »` : f.named))
   const unread = found.filter((f) => f.code === "unreadable").map((f) => f.named)
   return [
     used.length ? `Il est utilisé par : ${used.join(", ")}. Ces connexions seront touchées.` : "",

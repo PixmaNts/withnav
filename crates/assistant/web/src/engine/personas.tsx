@@ -761,7 +761,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   web: ["Web", "Lire une adresse http(s) avec fetch"],
   shell: ["Shell", "Commandes générales avec bash"],
   memory: ["Mémoire", "Noter un fait que vous lui demandez de retenir"],
-  connections: ["Serveurs MCP", "Préparer la feuille qui connecte un service, que vous enregistrez"],
+  connections: ["Connexions", "Préparer la feuille qui connecte un service ou déclare un agent extérieur, que vous enregistrez"],
   settings: ["Réglages de Bosco", "Lire les réglages et préparer un changement que vous enregistrez"],
   displays: ["Réponses dessinées", "Dessiner une réponse et préparer la boîte pour la garder"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],

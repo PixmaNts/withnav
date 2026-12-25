@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Bosco: declare an outside agent that speaks the Agent Client Protocol (for example `nav acp`, here
+  or through `ssh`) in Administration › Agents extérieurs, try it, edit it, pause it or remove it,
+  or ask the Coordinator to prepare its sheet. Bosco cannot give it work yet. On an existing home,
+  the Coordinator gets the new permission from the update offered on Aujourd'hui.
 - `nav acp`: nav as an Agent Client Protocol (version 1) agent for Zed and other ACP clients, over
   stdin and stdout, or over SSH. Conversations stay in the WithNav server, so a cut connection does
   not stop the work.

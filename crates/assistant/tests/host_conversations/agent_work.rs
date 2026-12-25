@@ -397,3 +397,33 @@ async fn the_persona_draft_can_name_an_agent() {
     assert_eq!(view["declared_agents"][0]["name"], "Helper");
     host.personas.close().await;
 }
+
+// Given a task of the Coordinator's own, started by the owner: a turn nobody attends
+// When its model calls agent_delegate
+// Then nothing is entrusted
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_turn_entrusts_nothing() {
+    let (host, _folder) = agent_host("bypass").await;
+    let id = host.new_task("Own task", "", "persona:coordinator").await;
+    let task = host.task_detail(&id).await;
+    let revision = format!("\"{}\"", task["revision"]);
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+        ("if-match", revision.as_str()),
+    ];
+    let response = host
+        .send("POST", &format!("/api/v1/tasks/{id}/start"), "", &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    ended(&host, &id).await;
+    let asked = host.tool_messages().await.join("\n");
+    assert!(
+        asked.contains("agent_delegate") && !asked.contains("task_id"),
+        "{asked}"
+    );
+    let board = json_body(host.read("/api/v1/tasks?category=agent").await).await;
+    assert_eq!(board["items"].as_array().unwrap().len(), 0, "{board}");
+    host.personas.close().await;
+}

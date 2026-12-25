@@ -203,4 +203,13 @@ describe("a task entrusted to an outside agent", () => {
     expect(document.querySelector('[data-action="task-reopen"]')).toBeNull()
     expect(writes()).toEqual([])
   })
+
+  it("says the agent works, not the Coordinator, while it runs", async () => {
+    host({ board: [{ ...AGENT_TASK, state: "running", result: undefined }] })
+    await open("taches")
+    expect((await screen.findByRole("article")).textContent).toContain("Un agent extérieur y travaille")
+    await go("taches/t-shelf")
+    await waitFor(() => expect(document.querySelector('[data-section="task-turn-running"]')?.textContent).toBe("L’agent Helper travaille en arrière-plan. Le résultat apparaîtra ici."))
+    expect(document.body.textContent).not.toContain("Une conversation d’un persona la tient")
+  })
 })

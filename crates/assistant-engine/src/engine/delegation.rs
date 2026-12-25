@@ -3946,4 +3946,35 @@ mod tests {
                 .is_none()
         );
     }
+
+    // Given a persona the owner paused
+    // When it entrusts work
+    // Then nothing starts and no task is written
+    #[tokio::test]
+    async fn a_paused_persona_entrusts_nothing() {
+        let (_dir, _clock, engine) = auto_engine();
+        engine
+            .store
+            .execute_batch_for_test(
+                "INSERT INTO persona(id,state) VALUES ('coordinator','paused') \
+                 ON CONFLICT(id) DO UPDATE SET state='paused';"
+                    .into(),
+            )
+            .await;
+        let refused = engine
+            .start_agent_task(
+                "coordinator",
+                shelf(),
+                "a",
+                Duration::from_secs(60),
+                auto_now(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(EngineError::Invalid(_))),
+            "{refused:?}"
+        );
+        let tasks = engine.tasks(&Default::default()).unwrap();
+        assert!(tasks.items.is_empty());
+    }
 }

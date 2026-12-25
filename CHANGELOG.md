@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### Added
 
+- `nav acp`: nav as an Agent Client Protocol (version 1) agent for Zed and other ACP clients, over
+  stdin and stdout, or over SSH. Conversations stay in the WithNav server, so a cut connection does
+  not stop the work.
 - Bosco, Telegram: a photo or an image sent as a file, with its caption, reaches the persona as on the
   page; an album is one message. Voice, video, other files, stickers, locations and forwarded content
   are answered with one line instead of being ignored.

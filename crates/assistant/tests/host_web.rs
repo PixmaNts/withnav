@@ -1280,6 +1280,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ),
         ("POST", "/api/v1/extension-files", Class::Owner),
         ("GET", "/api/v1/extension-media/{key}", Class::Owner),
+        ("POST", "/api/v1/extensions/{id}/page", Class::Owner),
+        ("GET", "/api/v1/extension-page/{token}", Class::Owner),
         ("GET", "/api/v1/personas", Class::Read),
         ("GET", "/api/v1/personas/{persona}/tools", Class::Read),
         (

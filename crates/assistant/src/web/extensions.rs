@@ -9,14 +9,15 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::{HostState, problem};
-use crate::extensions::{Agree, Extensions, Pressed};
+use crate::auth;
+use crate::extensions::{Agree, Extensions, PAGE_POLICY, Pressed};
 
 /// `422 extension_refused`, its message in the owner's words.
 fn refused(message: String) -> Response {
@@ -74,6 +75,57 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
 
 pub(super) async fn detail(State(state): State<HostState>, Path(id): Path<String>) -> Response {
     found(blocking(&state, move |extensions| extensions.detail(&id)).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfPage {
+    view: String,
+    version: i64,
+}
+
+/// `POST /api/v1/extensions/{id}/page`: an address that serves the extension's own page once, to
+/// this browser session.
+pub(super) async fn open_page(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let asked = match read::<OfPage>(body) {
+        Ok(asked) => asked,
+        Err(response) => return *response,
+    };
+    let session = auth::session_cookie(&headers).map(str::to_owned);
+    let address = blocking(&state, move |extensions| {
+        extensions.open_page(&id, &asked.view, asked.version, session)
+    })
+    .await;
+    found(address.map(|token| Some(json!({"address": format!("/api/v1/extension-page/{token}")}))))
+}
+
+/// `GET /api/v1/extension-page/{token}`: that one load.
+pub(super) async fn page(
+    State(state): State<HostState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let extensions = match extensions(&state) {
+        Ok(extensions) => extensions,
+        Err(response) => return *response,
+    };
+    let Some(document) = extensions.take_page(&token, auth::session_cookie(&headers)) else {
+        return problem::not_found();
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CONTENT_SECURITY_POLICY, PAGE_POLICY),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_DNS_PREFETCH_CONTROL, "off"),
+    ];
+    (headers, document).into_response()
 }
 
 /// `GET /api/v1/cards/{id}/extension`: what the card of an extension shows beyond its sentence.

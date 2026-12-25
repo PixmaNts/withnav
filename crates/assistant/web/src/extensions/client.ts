@@ -4,14 +4,14 @@ import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../
 import { EngineError } from "../engine/api"
 
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
-export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean }
+export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
 export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
 export type Meeting = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string; waiting: number }
 export type ExtensionItem = { id: string; title: string; state: string; version?: number; written?: number; reason?: string; card_id?: string; views: ViewItem[]; drops: ToolItem[]; meetings?: Meeting[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
 export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[]; silenced?: boolean }
-export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string; new?: string[]; install?: string }
+export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string; new?: string[]; install?: string; data?: unknown }
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
 /** What an answer does to the data, in Bosco’s sentences; `rows` are the owner’s own. */
 export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
@@ -38,7 +38,7 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string =>
 
 const item = (o: Json): ExtensionItem => ({
   id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), written: num(o.written), reason: str(o.reason), card_id: str(o.card_id),
-  views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place), icon: str(v.icon), color: str(v.color), held: v.held === true })),
+  views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place), icon: str(v.icon), color: str(v.color), held: v.held === true, html: v.html === true })),
   meetings: list(o.meetings, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, writes: m.writes === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble), waiting: num(m.waiting) ?? 0 })),
   drops: list(o.drops, (t) => ({ name: text(t.name), label: text(t.label), description: text(t.description), fields: list(t.fields, fieldOf).filter((f) => f !== null) })),
 })
@@ -60,8 +60,11 @@ const of = (id: string, what = "") => `/api/v1/extensions/${encodeURIComponent(i
 
 export async function openView(id: string, view: string, given: With, again = false): Promise<ViewShown> {
   const o = await post(of(id, "/view"), { view, with: given, again }).then(read)
-  return { version: num(o.version) ?? 0, display: displayOf(o.display), at: str(o.at), error: str(o.error), new: Array.isArray(o.new) ? strings(o.new) : undefined, install: str(o.install) }
+  return { version: num(o.version) ?? 0, display: displayOf(o.display), at: str(o.at), error: str(o.error), new: Array.isArray(o.new) ? strings(o.new) : undefined, install: str(o.install), data: o.data }
 }
+
+/** An address that serves the extension's own page once, to this browser. */
+export const openPage = (id: string, view: string, version: number) => post(of(id, "/page"), { view, version }).then(read).then((o) => text(o.address))
 
 /** A name for one press. `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */
 const callName = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")

@@ -155,6 +155,195 @@ async function keptAnswer(page, errors) {
   check("the page logs no console error", errors.length === 0, errors.join(" | "))
 }
 
+/** An extension's own page: what he sees of it, and everything a hostile one tries. */
+async function ownPage(page, errors) {
+  const { sink, keep } = input
+  await page.goto(link)
+  await shell(page).waitFor()
+  const frameOf = (p) => p.frameLocator("iframe[title^='Page de l’extension']")
+  const iframe = page.locator("iframe[title^='Page de l’extension']")
+  const header = page.getByText(/Page écrite par l’extension « Voyage », version \d+/)
+  // Past the colours' transitions, or a change of theme is caught half way.
+  const shoot = async (p, name) => { if (keep) { await p.waitForTimeout(600); await p.screenshot({ path: `${keep}/${name}.png`, fullPage: true }) } }
+
+  // The card: its sentence, and the page among the files.
+  await page.goto(`${url}/#aujourdhui`)
+  await page.getByText("Elle apporte sa propre page « Sondes »").waitFor()
+  const card = await page.locator("main").innerText()
+  check("the card says what the page receives and could send", card.includes("même celles qu’elle n’affiche pas"), card.slice(0, 600))
+  check("and does not say there is no access to the Internet at all", card.includes("Son programme n’a pas accès à Internet.") && !card.includes("N’a aucun accès"), card.slice(0, 900))
+  await page.getByText(/Le code : \d+ fichiers/).first().click()
+  check("the card shows the HTML like the other files", (await page.getByText("page.html", { exact: true }).count()) > 0)
+  for (const [width, height] of [[390, 844], [1280, 800]]) {
+    for (const scheme of ["dark", "light"]) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.setViewportSize({ width, height })
+      await painted(page)
+      await shoot(page, `card-${width}-${scheme}`)
+    }
+  }
+  await page.getByRole("button", { name: "Approuver", exact: true }).click()
+  await page.getByText("Elle apporte sa propre page « Sondes »").waitFor({ state: "detached" })
+
+  await page.goto(`${url}/#page/trip/page`)
+  await header.waitFor()
+  await frameOf(page).locator("#total", { hasText: "330" }).waitFor()
+  check("the page draws from the view's data, under Bosco's header", true)
+  check("the page does not take the focus", await page.evaluate(() => document.activeElement?.tagName !== "IFRAME"))
+  await frameOf(page).locator("#people").fill("3")
+  check("its controls work", (await frameOf(page).locator("#total").innerText()).includes("990"))
+  check("the frame has scripts and nothing else", (await iframe.getAttribute("sandbox")) === "allow-scripts", await iframe.getAttribute("sandbox"))
+  const colour = await frameOf(page).locator("#total").evaluate((e) => getComputedStyle(e).color)
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    for (const scheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.setViewportSize({ width, height })
+      await painted(page)
+      check(`at ${width} px, ${scheme}, nothing sticks out`, (await overflow(page)).length === 0, (await overflow(page)).join())
+      await shoot(page, `page-${width}-${scheme}`)
+    }
+  }
+  check("the theme reaches the page, light then dark", colour !== (await frameOf(page).locator("#total").evaluate((e) => getComputedStyle(e).color)))
+  await page.emulateMedia({ colorScheme: "light" })
+  await page.setViewportSize({ width: 1280, height: 800 })
+
+  // However far he scrolls, whose page it is stays in sight, and the frame never covers it.
+  const pinned = page.locator("[data-page-header]")
+  for (const [width, height] of [[390, 844], [360, 320]]) {
+    await page.setViewportSize({ width, height })
+    await painted(page)
+    await iframe.evaluate((e) => e.scrollIntoView({ block: "end" }))
+    await painted(page)
+    const seen = await pinned.evaluate((e) => {
+      const box = e.getBoundingClientRect(), main = document.querySelector("main").getBoundingClientRect()
+      const at = document.elementFromPoint(box.x + 8, box.y + 8)
+      const frame = document.querySelector("iframe").getBoundingClientRect()
+      return { inside: box.top >= main.top - 1 && box.bottom <= main.bottom, above: e.contains(at), room: Math.round(Math.min(frame.bottom, main.bottom) - box.bottom), header: Math.round(box.height), text: e.innerText }
+    }).catch((error) => ({ error: error.message }))
+    check(`at ${width}x${height}, scrolled, the page's header stays in sight above the frame`, seen.inside && seen.above && seen.room >= 60 && seen.text.includes("N’y tapez jamais un mot de passe."), JSON.stringify(seen))
+    check(`at ${width}x${height} nothing sticks out`, (await overflow(page)).length === 0, (await overflow(page)).join())
+    if (keep && height === 320) { await page.waitForTimeout(600); await page.screenshot({ path: `${keep}/scrolled-360x320.png` }) }
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  check("« Ajouter une étape » is not disabled", await page.getByRole("button", { name: "Ajouter une étape" }).isEnabled())
+
+  await press(page, "Ajouter une étape")
+  await page.getByRole("dialog").waitFor()
+  check("behind a dialog of Bosco the frame is inert", await iframe.evaluate((e) => e.inert))
+  await page.keyboard.press("Escape")
+  await page.getByRole("dialog").waitFor({ state: "detached" })
+  check("and usable again once it closes", !(await iframe.evaluate((e) => e.inert)))
+
+  await press(page, "Voir sans mise en page")
+  await page.getByText("Train", { exact: true }).waitFor()
+  check("« Voir sans mise en page » shows Bosco's display and no frame", (await iframe.count()) === 0)
+  await shoot(page, "native-1280-light")
+  await press(page, "Voir avec sa mise en page")
+  await frameOf(page).locator("#total").waitFor()
+
+  // Version 2 is approved while version 1 is open.
+  await page.evaluate(async () => {
+    for (;;) {
+      const cards = await (await fetch("/api/v1/cards?state=pending")).json()
+      const card = cards.items.find((c) => c.change?.target_kind === "extension")
+      if (card) return fetch(`/api/v1/cards/${card.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ option: "approve", binding: card.binding }) })
+      await new Promise((done) => setTimeout(done, 200))
+    }
+  })
+  await frameOf(page).locator("h1", { hasText: "Version deux" }).waitFor({ timeout: 40_000 })
+  check("a change of version closes the old page and opens the new one", (await page.getByText("version 2").count()) > 0 && (await iframe.count()) === 1)
+
+  // One address: once, and for the session that asked.
+  const mint = () => page.evaluate(async () => (await (await fetch("/api/v1/extensions/probe/page", { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ view: "page", version: 1 }) })).json()).address)
+  const status = (p, address) => p.evaluate(async (a) => (await fetch(a)).status, address)
+  const other = await stranger(page)
+  await other.goto(input.second)
+  await shell(other).waitFor()
+  const address = await mint()
+  check("another paired browser cannot use the address", (await status(other, address)) === 404)
+  const nobody = await stranger(page)
+  await nobody.goto(url)
+  check("nor a browser that is not paired", (await status(nobody, address)) === 401)
+  check("the session that asked loads it once", (await status(page, address)) === 200)
+  check("and never a second time", (await status(page, address)) === 404)
+  const top = await mint()
+  const alone = await page.context().newPage()
+  await alone.goto(`${url}${top}`)
+  check("opened on its own the document has no origin, so no cookie and no storage", await alone.evaluate(() => window.origin === "null"))
+  await alone.close()
+
+  // Every attempt of a hostile page.
+  const hostile = (mode) => `${url}/#page/probe/page?${encodeURIComponent(JSON.stringify({ mode }))}`
+  const tabs = () => page.context().pages().length
+  const before = tabs()
+  await page.goto(hostile("probe"))
+  const report = frameOf(page).locator("#done")
+  await report.waitFor()
+  const found = JSON.parse(await frameOf(page).locator("#out").innerText())
+  for (const [name, got] of Object.entries(found)) check(`hostile page: ${name}`, got === "blocked", got)
+  check("hostile page: no window opened", tabs() === before, String(tabs() - before))
+  check("hostile page: Bosco's address did not change", page.url() === hostile("probe"), page.url())
+
+  // Nothing of the automation touches the frame here: it would count as his own gesture.
+  await page.goto(hostile("focus"))
+  await iframe.waitFor()
+  await page.waitForTimeout(1500)
+  check("hostile page: it cannot take the focus by itself", await page.evaluate(() => document.activeElement?.tagName !== "IFRAME"))
+
+  const falls = async (mode, words) => {
+    await page.goto(`${url}/#aujourdhui`)
+    await page.goto(hostile(mode))
+    await page.getByText(words).waitFor({ timeout: 30_000 })
+    check(`${mode}: the display takes its place, with one line`, (await iframe.count()) === 0 && (await page.getByText("Sonde native", { exact: true }).count()) > 0)
+    check(`${mode}: Bosco's address did not change`, page.url() === hostile(mode), page.url())
+  }
+  await falls("throw", "Cette page a une erreur.")
+  await falls("later", "Cette page a une erreur.")
+  await falls("reject", "Cette page a une erreur.")
+  await falls("flood", "Cette page envoie trop de messages.")
+  await falls("huge", "Cette page envoie ce que Bosco n’attend pas.")
+  await falls("away", "Cette page a essayé d’aller ailleurs.")
+  const own = []
+  page.on("response", (r) => { if (r.frame() !== page.mainFrame() && new URL(r.url()).pathname === "/api/v1/extensions") own.push(r.status()) })
+  await falls("home", "Cette page a essayé d’aller ailleurs.")
+  check("home: a page that goes to an address of Bosco does not carry his session", own.join() === "401", own.join() || "no answer seen")
+  await falls("submit", /Cette page (a essayé d’aller ailleurs|a une erreur)\.|Cette page ne répond/).catch(async () => {
+    // A blocked form leaves the page where it was: then nothing fell, and nothing left.
+    check("submit: the form is refused and the page stays", (await iframe.count()) === 1)
+  })
+  await falls("hollow", "Cette page n’affiche rien.")
+  await page.goto(hostile("slow"))
+  await frameOf(page).getByText("Visible").waitFor()
+  await page.waitForTimeout(8_000)
+  check("a page that shows something while it still works keeps its place", (await iframe.count()) === 1 && await frameOf(page).getByText("Visible").isVisible())
+  await falls("throw", "Cette page a une erreur.")
+  await press(page, "Toujours sans mise en page")
+  await page.goto(hostile("probe"))
+  await page.getByText("Sonde native", { exact: true }).waitFor()
+  check("« Toujours sans mise en page » holds for that extension", (await iframe.count()) === 0)
+  await page.goto(`${url}/#page/trip/page`)
+  await iframe.waitFor()
+  check("and for that one alone", true)
+
+  await page.goto(`${url}/#page/blank/page`)
+  const gave = await page.getByText("Cette page n’affiche rien.").waitFor({ timeout: 15_000 }).then(() => true, () => false)
+  check("a page that draws nothing gives way to the display", gave && (await iframe.count()) === 0)
+
+  // Last: the process that runs the frozen page may be the one a next frame would get.
+  await page.goto(`${url}/#page/probe/page?${encodeURIComponent(JSON.stringify({ mode: "freeze" }))}`)
+  await press(page, "Voir avec sa mise en page")
+  await page.getByText(/Cette page ne répond (plus|pas)\./).waitFor({ timeout: 30_000 })
+  check("freeze: the display takes its place and Bosco still answers", (await iframe.count()) === 0 && (await page.getByText("Sonde native", { exact: true }).count()) > 0)
+  await page.goto(`${url}/#aujourdhui`)
+  await page.getByText("330 € pour une personne.").waitFor()
+  check("on Aujourd'hui there is the display and never a page", (await page.locator("iframe").count()) === 0)
+  const got = await (await fetch(sink)).json()
+  check("no request reached the outside", got.requests === 0, JSON.stringify(got))
+  // What the hostile page was refused is logged by the browser; anything else is a fault of Bosco's page.
+  const ours = errors.filter((e) => !/Content Security Policy|focus-without-user-activation|sandbox|Refused|Blocked|hostile|SecurityError|uncaught: later|status of 40|frame-ancestors|Failed to load resource|Framing/i.test(e))
+  check("the page logs no console error of its own", ours.length === 0, ours.join(" | ").slice(0, 900))
+}
+
 const contextOptions = () => ({
   locale: "fr-FR",
   viewport: { width: 1280, height: 800 },
@@ -465,7 +654,7 @@ async function main() {
     page.setDefaultTimeout(20_000)
     const errors = listen(page)
     try {
-      await { pictures, firstStart, mainScreens, keptAnswer, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
+      await { pictures, firstStart, mainScreens, keptAnswer, ownPage, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
     } catch (error) {
       await page.screenshot({ path: `${shots}/failure.png` }).catch(() => {})
       check("the page answers the journey", false, `${error.message} | ${errors.join(" | ")}`)

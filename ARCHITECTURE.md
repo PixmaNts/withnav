@@ -986,6 +986,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   conversation's attachment store with the page's limits, albums are gathered into one message, the
   rest is answered with what is not read. A download address holds the bot token: none of its
   errors is logged or shown.
+- A permission request answered by buttons on Telegram is `telegram/approvals.rs`: `ask_owner`
+  takes a card and a place and yields the owner's press, once; a request from another source goes
+  through it. The cards live in memory. Whether Always may answer is
+  `web/conversations.rs::always_may_answer`, shared with the page.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
@@ -1032,6 +1036,15 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
+- A page of its own (`html = "page.html"`, a view of the bar): checked in `assistant-core`
+  `extension/page.rs` (nothing loaded from outside, with the line), served once per address under its
+  own policy by `crates/assistant/src/extensions/page.rs` with the helper it talks through, framed
+  `sandbox="allow-scripts"` by `web/src/extensions/page.tsx`, which gives it the view's `data` and
+  falls back to the display. It only reads. A page that loops freezes the whole tab where the frame
+  shares its process (Firefox, seen 2026-12-25: it offers to stop the page, and Bosco then falls back), and
+  the next opening after a kill shows the display; a bare
+  connection (a navigation, a preconnect) and WebRTC cannot be forbidden, which the card says.
+  nav's MCP Apps (`src/server/mcp_app.rs`) keep their own store: their policy and permissions differ.
 
 - MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
   (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at

@@ -146,11 +146,21 @@ For work that comes back and needs judgement (a watch, a selection), Bosco puts 
 
 The extension has to open each action to workflows, and you approve the workflow: its card says which extension and which action, and whether it writes. The extension’s page says which workflows read or write in it. If a new version of the extension changes an action, its card names the workflows that will stop working; they are not run blindly and say why. An open page reads itself again when a workflow has written.
 
+## A page of its own
+
+When you need to handle what you read (a slider, a filter, a layout), an extension can bring its own HTML page. Ask the Coordinateur. The card says it first: the page receives the data of the view, even what it does not show, and what you type in it; it could send them elsewhere, which no browser lets anyone prevent entirely. The card shows its HTML, the difference at each change and the whole file.
+
+- The page is only among your applications, never on Aujourd’hui nor in a conversation.
+- Bosco writes above it « Page écrite par l’extension « … », version N » and « N’y tapez jamais un mot de passe » (never type a password there), always in sight, and draws a dashed line around it. Everything inside that frame comes from it.
+- It only reads. To act, Bosco’s buttons are above it, as always. What you set in it is lost at the next opening.
+- « Voir sans mise en page » shows Bosco’s display; « Toujours sans mise en page » keeps that choice for this extension, in this browser.
+- If the page draws nothing, has an error or gets stuck, Bosco’s display takes its place. In Firefox and on some phones, a stuck page freezes the whole tab. Firefox on a computer, after a click, shows « Cette page ralentit Firefox » (this page slows Firefox down): « Arrêter » (stop) frees it, and Bosco shows its own display. Else quit the browser and open it again: closing the tab may not be enough.
+
 ## What it does not do yet
 
 - It sends nothing by itself: not when a page is shown, not at a rendez-vous, not from a conversation. Only your press sends, to an address named on the card or with a tool you allowed.
 - It watches nothing as it changes: it starts no workflow, and no other persona uses it in conversation.
-- It brings no persona and no page written in HTML.
+- It brings no persona.
 - It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).
 
 ## Write your own

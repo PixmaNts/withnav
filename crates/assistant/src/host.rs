@@ -58,6 +58,10 @@ pub struct PermissionAsk {
     /// The tool the call needs, and the harness's one-line account of what it would do.
     pub tool: String,
     pub reason: String,
+    /// The call's arguments as the card holds them: JSON, unless the harness shortened them.
+    pub arguments: String,
+    /// What Always would save, as the card offers it; `None` when it does not offer it.
+    pub always_label: Option<String>,
     /// Binds the answer to this call and this turn: an answer for another one is stale.
     pub call_digest: Option<String>,
     pub turn_id: Option<String>,
@@ -202,6 +206,7 @@ pub(crate) async fn answer_and_wait(
     ask: &PermissionAsk,
     decision: withnav_harness::agent::permissions::PermissionDecision,
     timeout: Duration,
+    submitted: impl FnOnce() + Send,
 ) -> Result<TurnEnd, HostError> {
     let parse = |value: &str| {
         value
@@ -237,6 +242,7 @@ pub(crate) async fn answer_and_wait(
             withnav_harness::error::ServerError::PermissionStale,
         ));
     }
+    submitted();
     wait_turn(live, timeout, false).await
 }
 
@@ -274,6 +280,8 @@ async fn wait_turn(
                         request_id,
                         tool: field("tool").unwrap_or_default(),
                         reason: field("reason").unwrap_or_default(),
+                        arguments: field("arguments").unwrap_or_default(),
+                        always_label: field("always_label"),
                         call_digest: field("call_digest"),
                         turn_id: field("turn_id"),
                     });

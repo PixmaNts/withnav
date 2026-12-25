@@ -659,7 +659,6 @@ impl PersonaHost {
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
         use withnav_harness::agent::permissions::PermissionDecision;
-        let service = self.service_of(persona.borrow())?;
         let decision = if allow {
             PermissionDecision::AllowOnce
         } else {
@@ -667,7 +666,23 @@ impl PersonaHost {
                 message: Some("The owner declined this.".into()),
             }
         };
-        let end = answer_and_wait(&service, session, ask, decision, timeout).await?;
+        self.decide(persona.borrow(), session, ask, decision, timeout, || {})
+            .await
+    }
+
+    /// [`Self::answer_permission`] with any decision; `submitted` runs once the session has
+    /// taken it.
+    pub(crate) async fn decide(
+        &self,
+        persona: &Persona,
+        session: SessionId,
+        ask: &PermissionAsk,
+        decision: withnav_harness::agent::permissions::PermissionDecision,
+        timeout: Duration,
+        submitted: impl FnOnce() + Send,
+    ) -> Result<PersonaReply, HostError> {
+        let service = self.service_of(persona)?;
+        let end = answer_and_wait(&service, session, ask, decision, timeout, submitted).await?;
         Ok(PersonaReply {
             session_id: session,
             outcome: end.outcome,

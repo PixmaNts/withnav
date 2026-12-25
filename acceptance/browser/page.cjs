@@ -163,13 +163,15 @@ async function ownPage(page, errors) {
   const frameOf = (p) => p.frameLocator("iframe[title^='Page de l’extension']")
   const iframe = page.locator("iframe[title^='Page de l’extension']")
   const header = page.getByText(/Page écrite par l’extension « Voyage », version \d+/)
-  const shoot = async (p, name) => { if (keep) await p.screenshot({ path: `${keep}/${name}.png`, fullPage: true }) }
+  // Past the colours' transitions, or a change of theme is caught half way.
+  const shoot = async (p, name) => { if (keep) { await p.waitForTimeout(600); await p.screenshot({ path: `${keep}/${name}.png`, fullPage: true }) } }
 
   // The card: its sentence, and the page among the files.
   await page.goto(`${url}/#aujourdhui`)
   await page.getByText("Elle apporte sa propre page « Sondes »").waitFor()
   const card = await page.locator("main").innerText()
-  check("the card says the extension brings its own page and what could leave", card.includes("WebRTC"), card.slice(0, 600))
+  check("the card says what the page receives and could send", card.includes("même celles qu’elle n’affiche pas"), card.slice(0, 600))
+  check("and does not say there is no access to the Internet at all", card.includes("Son programme n’a pas accès à Internet.") && !card.includes("N’a aucun accès"), card.slice(0, 900))
   await page.getByText(/Le code : \d+ fichiers/).first().click()
   check("the card shows the HTML like the other files", (await page.getByText("page.html", { exact: true }).count()) > 0)
   for (const [width, height] of [[390, 844], [1280, 800]]) {
@@ -204,6 +206,26 @@ async function ownPage(page, errors) {
   check("the theme reaches the page, light then dark", colour !== (await frameOf(page).locator("#total").evaluate((e) => getComputedStyle(e).color)))
   await page.emulateMedia({ colorScheme: "light" })
   await page.setViewportSize({ width: 1280, height: 800 })
+
+  // However far he scrolls, whose page it is stays in sight, and the frame never covers it.
+  const pinned = page.locator("[data-page-header]")
+  for (const [width, height] of [[390, 844], [360, 320]]) {
+    await page.setViewportSize({ width, height })
+    await painted(page)
+    await iframe.evaluate((e) => e.scrollIntoView({ block: "end" }))
+    await painted(page)
+    const seen = await pinned.evaluate((e) => {
+      const box = e.getBoundingClientRect(), main = document.querySelector("main").getBoundingClientRect()
+      const at = document.elementFromPoint(box.x + 8, box.y + 8)
+      const frame = document.querySelector("iframe").getBoundingClientRect()
+      return { inside: box.top >= main.top - 1 && box.bottom <= main.bottom, above: e.contains(at), room: Math.round(Math.min(frame.bottom, main.bottom) - box.bottom), header: Math.round(box.height), text: e.innerText }
+    }).catch((error) => ({ error: error.message }))
+    check(`at ${width}x${height}, scrolled, the page's header stays in sight above the frame`, seen.inside && seen.above && seen.room >= 60 && seen.text.includes("N’y tapez jamais un mot de passe."), JSON.stringify(seen))
+    check(`at ${width}x${height} nothing sticks out`, (await overflow(page)).length === 0, (await overflow(page)).join())
+    if (keep && height === 320) { await page.waitForTimeout(600); await page.screenshot({ path: `${keep}/scrolled-360x320.png` }) }
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  check("« Ajouter une étape » is not disabled", await page.getByRole("button", { name: "Ajouter une étape" }).isEnabled())
 
   await press(page, "Ajouter une étape")
   await page.getByRole("dialog").waitFor()
@@ -276,6 +298,8 @@ async function ownPage(page, errors) {
     check(`${mode}: Bosco's address did not change`, page.url() === hostile(mode), page.url())
   }
   await falls("throw", "Cette page a une erreur.")
+  await falls("later", "Cette page a une erreur.")
+  await falls("reject", "Cette page a une erreur.")
   await falls("flood", "Cette page envoie trop de messages.")
   await falls("huge", "Cette page envoie ce que Bosco n’attend pas.")
   await falls("away", "Cette page a essayé d’aller ailleurs.")
@@ -296,6 +320,10 @@ async function ownPage(page, errors) {
   await iframe.waitFor()
   check("and for that one alone", true)
 
+  await page.goto(`${url}/#page/blank/page`)
+  const gave = await page.getByText("Cette page n’affiche rien.").waitFor({ timeout: 15_000 }).then(() => true, () => false)
+  check("a page that draws nothing gives way to the display", gave && (await iframe.count()) === 0)
+
   // Last: the process that runs the frozen page may be the one a next frame would get.
   await page.goto(`${url}/#page/probe/page?${encodeURIComponent(JSON.stringify({ mode: "freeze" }))}`)
   await press(page, "Voir avec sa mise en page")
@@ -307,7 +335,7 @@ async function ownPage(page, errors) {
   const got = await (await fetch(sink)).json()
   check("no request reached the outside", got.requests === 0, JSON.stringify(got))
   // What the hostile page was refused is logged by the browser; anything else is a fault of Bosco's page.
-  const ours = errors.filter((e) => !/Content Security Policy|focus-without-user-activation|sandbox|Refused|Blocked|hostile|SecurityError|status of 40|frame-ancestors|Failed to load resource|Framing/i.test(e))
+  const ours = errors.filter((e) => !/Content Security Policy|focus-without-user-activation|sandbox|Refused|Blocked|hostile|SecurityError|uncaught: later|status of 40|frame-ancestors|Failed to load resource|Framing/i.test(e))
   check("the page logs no console error of its own", ours.length === 0, ours.join(" | ").slice(0, 900))
 }
 

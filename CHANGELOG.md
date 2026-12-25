@@ -11,8 +11,8 @@ requests land in `develop`.
 - Bosco: an extension may bring its own HTML page for a view of the bar, for sliders, filters and
   layouts Bosco's displays do not have. The page only reads: it receives the view's data, the theme
   and the language, and can ask for nothing. Bosco's display stays the fallback, and is what shows
-  on Aujourd'hui and in the chat. The approval card shows the HTML and says that what the page
-  displays could be sent elsewhere by the browser's direct connections.
+  on Aujourd'hui and in the chat. The approval card shows the HTML and says that the page receives
+  the view's data and what is typed in it, and could send them elsewhere.
 
 ## [0.15.0] - 2026-12-24
 

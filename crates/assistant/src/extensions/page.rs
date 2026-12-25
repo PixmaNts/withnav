@@ -23,8 +23,14 @@ const PENDING: usize = 16;
 /// `web/src/extensions/page.tsx`.
 const HELPER: &str = r#"<meta charset="utf-8"><style>html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans,system-ui,sans-serif)}body{padding:12px;overflow-wrap:anywhere}</style><script>(() => {
   const say = (kind) => parent.postMessage({ bosco: kind }, "*")
-  let last = null, draw = null
-  const give = () => { if (draw && last) draw(last) }
+  let last = null, draw = null, drawn = false
+  // Only the author's own drawing says the page is there: this helper answers for a page that has none.
+  const give = () => {
+    if (!draw || !last) return
+    let made
+    try { made = draw(last) } catch { return say("error") }
+    Promise.resolve(made).then(() => { if (!drawn) { drawn = true; say("drawn") } }, () => say("error"))
+  }
   window.bosco = (callback) => { draw = callback; give() }
   addEventListener("error", () => say("error"))
   addEventListener("unhandledrejection", () => say("error"))

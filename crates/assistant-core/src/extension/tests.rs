@@ -769,10 +769,12 @@ fn a_page_that_loads_from_outside_is_a_fault_that_names_the_line() {
     super::read("garden", &with_page(&page_toml(), inside)).unwrap();
 }
 
-// The sentence the owner approves: the page, and what no browser lets Bosco forbid.
+// The sentences the owner approves: what the page receives and could send, and no « n'a aucun
+// accès à Internet » beside it, which the page would make untrue.
 #[test]
-fn the_card_says_the_extension_brings_its_own_page_and_what_could_leave() {
-    let manifest = super::read("garden", &with_page(&page_toml(), PAGE)).unwrap();
+fn the_card_says_what_the_page_receives_and_keeps_the_no_access_to_the_program() {
+    let toml = page_toml().replace("fetch = [\"https://api.example.org\"]", "fetch = []");
+    let manifest = super::read("garden", &with_page(&toml, PAGE)).unwrap();
     let all = abilities(&manifest, &Tools::new(), &|_| None);
     let risk = all
         .iter()
@@ -781,8 +783,14 @@ fn the_card_says_the_extension_brings_its_own_page_and_what_could_leave() {
     assert!(risk.warn);
     assert_eq!(
         risk.text,
-        "Elle apporte sa propre page « Jardin », écrite par elle. Ce que cette page affiche pourrait être envoyé ailleurs par les connexions directes du navigateur (WebRTC, ou la seule ouverture d’une connexion, qu’aucun navigateur ne permet à une page d’interdire)."
+        "Elle apporte sa propre page « Jardin ». Cette page reçoit les données de la vue, même celles qu’elle n’affiche pas, et ce que vous y tapez ; elle pourrait les envoyer ailleurs, ce qu’aucun navigateur ne permet d’empêcher tout à fait."
     );
+    let none: Vec<_> = all
+        .iter()
+        .filter(|a| a.about == "none")
+        .map(|a| a.text.as_str())
+        .collect();
+    assert_eq!(none, ["Son programme n’a pas accès à Internet."]);
     assert!(
         rights(&manifest, &Tools::new()).contains(&"montrer sa propre page « Jardin »".to_owned())
     );

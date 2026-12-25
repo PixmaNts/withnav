@@ -148,13 +148,13 @@ L’extension doit ouvrir chaque action aux workflows, et vous devez approuver l
 
 ## Une page écrite par elle
 
-Quand il faut manipuler ce qu’on lit (un curseur, un filtre, une mise en page), une extension peut apporter sa propre page HTML. Demandez-le au Coordinateur. La carte le dit avant tout : la page est écrite par l’extension, et ce qu’elle affiche pourrait être envoyé ailleurs par les connexions directes du navigateur, qu’aucun navigateur ne permet à une page d’interdire. La carte montre son HTML, et la différence à chaque changement.
+Quand il faut manipuler ce qu’on lit (un curseur, un filtre, une mise en page), une extension peut apporter sa propre page HTML. Demandez-le au Coordinateur. La carte le dit avant tout : la page reçoit les données de la vue, même celles qu’elle n’affiche pas, et ce que vous y tapez ; elle pourrait les envoyer ailleurs, ce qu’aucun navigateur ne permet d’empêcher tout à fait. La carte montre son HTML, la différence à chaque changement et le fichier entier.
 
 - La page est seulement dans vos applications, jamais sur Aujourd’hui ni dans une conversation.
-- Bosco écrit au-dessus « Page écrite par l’extension « … », version N » et l’entoure d’un trait discontinu. Tout ce qui est dans ce cadre vient d’elle : n’y tapez aucun mot de passe.
+- Bosco écrit au-dessus « Page écrite par l’extension « … », version N » et « N’y tapez jamais un mot de passe », toujours visibles, et l’entoure d’un trait discontinu. Tout ce qui est dans ce cadre vient d’elle.
 - Elle lit seulement. Pour agir, les boutons de Bosco sont au-dessus, comme toujours. Ce que vous y réglez est perdu à la prochaine ouverture.
 - « Voir sans mise en page » montre l’affichage de Bosco ; « Toujours sans mise en page » le retient pour cette extension, dans ce navigateur.
-- Si la page ne répond pas, a une erreur ou se bloque, l’affichage de Bosco la remplace. Dans Firefox et sur certains téléphones, une page bloquée fige tout l’onglet, et fermer l’onglet peut ne pas suffire : arrêtez le script si le navigateur le propose, sinon quittez le navigateur et rouvrez-le. Bosco montre alors son affichage.
+- Si la page n’affiche rien, a une erreur ou se bloque, l’affichage de Bosco la remplace. Dans Firefox et sur certains téléphones, une page bloquée fige tout l’onglet. Firefox sur ordinateur, après un clic, affiche « Cette page ralentit Firefox » : « Arrêter » rend la main, et Bosco montre son affichage. Sinon quittez le navigateur et rouvrez-le : fermer l’onglet peut ne pas suffire.
 
 ## Ce qu’elle ne fait pas encore
 

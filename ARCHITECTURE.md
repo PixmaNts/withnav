@@ -1032,7 +1032,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   own policy by `crates/assistant/src/extensions/page.rs` with the helper it talks through, framed
   `sandbox="allow-scripts"` by `web/src/extensions/page.tsx`, which gives it the view's `data` and
   falls back to the display. It only reads. A page that loops freezes the whole tab where the frame
-  shares its process (Firefox, read 2026-12-25), so the next opening shows the display; a bare
+  shares its process (Firefox, seen 2026-12-25: it offers to stop the page, and Bosco then falls back), and
+  the next opening after a kill shows the display; a bare
   connection (a navigation, a preconnect) and WebRTC cannot be forbidden, which the card says.
   nav's MCP Apps (`src/server/mcp_app.rs`) keep their own store: their policy and permissions differ.
 

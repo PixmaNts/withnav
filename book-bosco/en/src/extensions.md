@@ -148,13 +148,13 @@ The extension has to open each action to workflows, and you approve the workflow
 
 ## A page of its own
 
-When you need to handle what you read (a slider, a filter, a layout), an extension can bring its own HTML page. Ask the Coordinateur. The card says it first: the page is written by the extension, and what it shows could be sent elsewhere by the browser’s direct connections, which no browser lets a page forbid. The card shows its HTML, and the difference at each change.
+When you need to handle what you read (a slider, a filter, a layout), an extension can bring its own HTML page. Ask the Coordinateur. The card says it first: the page receives the data of the view, even what it does not show, and what you type in it; it could send them elsewhere, which no browser lets anyone prevent entirely. The card shows its HTML, the difference at each change and the whole file.
 
 - The page is only among your applications, never on Aujourd’hui nor in a conversation.
-- Bosco writes above it « Page écrite par l’extension « … », version N » and draws a dashed line around it. Everything inside that frame comes from it: type no password there.
+- Bosco writes above it « Page écrite par l’extension « … », version N » and « N’y tapez jamais un mot de passe » (never type a password there), always in sight, and draws a dashed line around it. Everything inside that frame comes from it.
 - It only reads. To act, Bosco’s buttons are above it, as always. What you set in it is lost at the next opening.
 - « Voir sans mise en page » shows Bosco’s display; « Toujours sans mise en page » keeps that choice for this extension, in this browser.
-- If the page does not answer, has an error or gets stuck, Bosco’s display takes its place. In Firefox and on some phones, a stuck page freezes the whole tab, and closing the tab may not be enough: stop the script if the browser offers to, else quit the browser and open it again. Bosco then shows its own display.
+- If the page draws nothing, has an error or gets stuck, Bosco’s display takes its place. In Firefox and on some phones, a stuck page freezes the whole tab. Firefox on a computer, after a click, shows « Cette page ralentit Firefox » (this page slows Firefox down): « Arrêter » (stop) frees it, and Bosco shows its own display. Else quit the browser and open it again: closing the tab may not be enough.
 
 ## What it does not do yet
 

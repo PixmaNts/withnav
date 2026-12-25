@@ -139,6 +139,8 @@ HOSTILE = r"""<!doctype html>
       window.focus()
       field.focus()
     }
+    if (mode === "later") setTimeout(() => { throw new Error("later") }, 300)
+    if (mode === "reject") return Promise.reject(new Error("async"))
     if (mode === "throw") throw new Error("hostile")
     if (mode === "flood") for (let i = 0; i < 5000; i++) parent.postMessage({ bosco: "alive" }, "*")
     if (mode === "huge") parent.postMessage({ bosco: "call", tool: "add", with: { name: "x".repeat(8e6) } }, "*")
@@ -185,6 +187,23 @@ input = { mode = "string?" }
 }
 
 
+# The helper answers for it, and it draws nothing.
+BLANK = {
+    "extension.toml": """id = "blank"
+title = "Vide"
+api = 1
+[views.page]
+place = "bar"
+html = "page.html"
+""",
+    "main.py": """def page():
+    return {"title": "Vide", "summary": "Affichage seul", "data": {}, "blocks": []}
+""",
+    "page.html": "<!doctype html><body></body>",
+    "tests/one.json": '{"title": "Vide", "steps": [{"call": "page", "expect": {"shows": ["Affichage seul"]}}]}',
+}
+
+
 def probe_program(sink, bosco):
     return f"""def page(mode=None):
     data = {{"mode": mode, "sink": "{sink['tcp']}", "udp": "{sink['udp']}", "bosco": "{bosco}"}}
@@ -224,6 +243,8 @@ def run(report, world):
         assistant.request("POST", f"cards/{card['id']}/answer", {"option": "approve", "binding": card["binding"]})
 
     propose(TRIP, "trip")
+    approve()
+    propose(BLANK, "blank")
     approve()
     two = dict(TRIP)
     two["page.html"] = two["page.html"].replace("<h1>Le voyage</h1>", "<h1>Version deux</h1>")

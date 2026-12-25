@@ -353,7 +353,7 @@ pub fn abilities(
             say(
                 "risk",
                 format!(
-                    "Elle apporte sa propre page « {title} », écrite par elle. Ce que cette page affiche pourrait être envoyé ailleurs par les connexions directes du navigateur (WebRTC, ou la seule ouverture d’une connexion, qu’aucun navigateur ne permet à une page d’interdire)."
+                    "Elle apporte sa propre page « {title} ». Cette page reçoit les données de la vue, même celles qu’elle n’affiche pas, et ce que vous y tapez ; elle pourrait les envoyer ailleurs, ce qu’aucun navigateur ne permet d’empêcher tout à fait."
                 ),
                 true,
             );
@@ -518,14 +518,26 @@ pub fn abilities(
             false,
         );
     }
+    // A page of its own can send what it receives: what follows is then true of the program alone.
+    let page = manifest.views.iter().any(|view| view.html.is_some());
     if outside.is_empty() {
-        say("none", "N’a aucun accès à Internet.".to_owned(), false);
+        let text = if page {
+            "Son programme n’a pas accès à Internet."
+        } else {
+            "N’a aucun accès à Internet."
+        };
+        say("none", text.to_owned(), false);
     } else if reach.act.is_empty() && !reach.read.iter().any(|name| acts(tools, name)) {
         // « Elle y lit » alone would be untrue of one that hands his files over.
-        let text = if reach.files.is_empty() {
-            "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."
-        } else {
-            "Ne commande et ne modifie rien à l’extérieur."
+        let text = match (page, reach.files.is_empty()) {
+            (false, true) => {
+                "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."
+            }
+            (false, false) => "Ne commande et ne modifie rien à l’extérieur.",
+            (true, true) => {
+                "Son programme ne commande et ne modifie rien à l’extérieur : il y lit, à des adresses qu’il écrit lui-même."
+            }
+            (true, false) => "Son programme ne commande et ne modifie rien à l’extérieur.",
         };
         say("none", text.to_owned(), false);
     }

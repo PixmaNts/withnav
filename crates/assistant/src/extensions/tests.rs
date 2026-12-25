@@ -14,7 +14,8 @@ use super::*;
 fn block(file: &str) -> String {
     let guide = concat!(
         include_str!("../../assets/skills/extension-authoring/SKILL.md"),
-        include_str!("../../assets/skills/extension-meetings/SKILL.md")
+        include_str!("../../assets/skills/extension-meetings/SKILL.md"),
+        include_str!("../../assets/skills/extension-pages/SKILL.md")
     );
     let (_, after) = guide.split_once(&format!("\n`{file}`")).expect(file);
     let (_, code) = after.split_once("```").unwrap();
@@ -793,4 +794,15 @@ fn texts_count_and_the_files_of_a_call_are_bounded() {
     let two = home.extensions.drop_file("b.pdf", &large).unwrap();
     let why = take(json!({"one": one, "two": two})).err().unwrap();
     assert!(why.contains("dépassent 10 Mo ensemble"), "{why}");
+}
+
+// What the model copies from the guide of the pages is accepted, and draws.
+#[test]
+fn the_example_page_of_the_guide_is_a_good_extension() {
+    let files: Files = ["extension.toml", "main.py", "page.html"]
+        .into_iter()
+        .map(|file| (file.to_owned(), block(&format!("page: {file}"))))
+        .collect();
+    let manifest = assistant_core::extension::read("trip", &files).unwrap();
+    assert_eq!(manifest.views[0].html.as_deref(), Some("page.html"));
 }

@@ -224,9 +224,10 @@ impl Extensions {
                     out.withheld.push(what);
                 }
             }
-            let display = done
-                .result
-                .and_then(|value| shown(&self.pictures(value, &approved), &draft.manifest));
+            let display = done.result.and_then(|mut value| {
+                super::check::page_data(&mut value, Some(view))?;
+                shown(&self.pictures(value, &approved), &draft.manifest)
+            });
             match display {
                 Ok(None) => {}
                 Ok(Some(display)) => out.shows.push(Shown {

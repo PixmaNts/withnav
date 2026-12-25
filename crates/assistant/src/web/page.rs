@@ -64,7 +64,8 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// The page's policy: its own inline scripts only, inline styles and data: fonts and images
-/// (the bundle inlines them), connections to this origin only, never framed.
+/// (the bundle inlines them), connections to this origin only, never framed. It frames its own origin
+/// alone, for the pages of extensions: a frame therefore cannot go anywhere else either.
 pub(crate) fn content_security_policy() -> &'static str {
     static POLICY: OnceLock<String> = OnceLock::new();
     POLICY.get_or_init(|| {
@@ -76,7 +77,7 @@ pub(crate) fn content_security_policy() -> &'static str {
             format!("'self' {}", scripts.join(" "))
         };
         format!(
-            "default-src 'none'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'none'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         )
     })
 }

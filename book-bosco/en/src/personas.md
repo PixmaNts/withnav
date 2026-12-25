@@ -30,6 +30,8 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 
 **Without you.** A persona holding `bash` or `fetch` also uses them when nobody is there: work the Coordinator hands it, an automatic task, a task you start. Each call is judged: your rules, then whether it only reads, can be undone, touches a secret, acts outside, and serves the goal. A refused call does not run; the persona is told why and tries another way, or the task becomes **« Bloquée »** with the reason. The task shows what ran and why it was allowed. This needs a model for **« Décision »** (**Administration > Rôles**); without it only your written rules let a call run. What counts as your request: your own words in the turn that hands the work over (not the Coordinator’s wording of it), and a task you wrote or start yourself. A task a persona created and Bosco started on its own gives none: only what reads, can be undone or changes nothing runs. A scheduled mission runs neither.
 
+**Act on another machine.** With **« Shell »**, a persona also works through `ssh` on the machines that Bosco’s account can already reach, with nothing to install there. Write for example “look at the disk space of `my-server`”. It neither creates nor reads any key: you open the access, one machine at a time ([on NixOS](nixos.md#open-another-machine-to-them)).
+
 **« Accès »** (access) set to **« Lecture seule »** (read only) removes the persona’s writing tools and `bash`, but changes nothing for the tools of MCP servers.
 
 ## After an update

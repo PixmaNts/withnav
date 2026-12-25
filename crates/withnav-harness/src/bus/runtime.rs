@@ -34,8 +34,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub use compact::{
-    CheckpointSaver, CompactReply, CompactRequest, Compacted, Control, FOCUS_MAX_CHARS,
-    deferred_wire,
+    CancelOutcome, CheckpointSaver, CompactReply, CompactRequest, Compacted, Control,
+    FOCUS_MAX_CHARS, deferred_wire,
 };
 pub use model::{
     BoxFuture, Install, ModelReply, ModelRequest, ModelSettings, ModelSwitch, ModelSwitcher,
@@ -627,6 +627,16 @@ impl RuntimeStatus {
                 Control::Steer
             })
             .is_ok()
+    }
+    /// Asks the runtime to cancel the work of `command`; `None` when the runtime is gone.
+    /// With the outcome comes when that turn began.
+    pub(crate) async fn cancel_turn(&self, command: Ulid) -> Option<(CancelOutcome, Ulid)> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.controls
+            .tx
+            .send(Control::CancelTurn(command, reply))
+            .ok()?;
+        answer.await.ok()
     }
     /// Guidance accompanying a renewal must not enqueue another wake.
     pub fn queue_budget_note(&self, mut content: String) -> bool {
@@ -1791,6 +1801,8 @@ async fn runtime_loop(
                 let (transcript,claimed)=status.steering.claim_replacements(actor.transcript.clone());
                 if !claimed && !restart { continue; }
                 if claimed {
+                    // The turn is the replacement's now: an earlier message no longer names it.
+                    inbox.forget_turn();
                     // A claimed replacement supersedes the old turn's progress doubt.
                     status.watchdog.resume();
                     if let Some(request)=actor.pending_permission().cloned() {
@@ -1819,7 +1831,23 @@ async fn runtime_loop(
                         if actor.has_pending() || status.progress_parked()
                             || !status.steering.has_wake() { continue; }
                         actor.transcript = status.steering.apply(actor.transcript.clone());
+                        inbox.forget_turn();
                         Some(Inbound::Continue)
+                    }
+                    Control::CancelTurn(command, reply) => {
+                        let outcome = inbox.cancel(command);
+                        if outcome == CancelOutcome::Cancelled {
+                            if actor.has_pending() && !status.progress_parked() {
+                                withdraw_pending(&mut actor, &status, &sequencer, active_task_id);
+                                snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
+                                let _ = reply.send((outcome, inbox.turn_since()));
+                            } else {
+                                let _ = reply.send((CancelOutcome::Over, inbox.turn_since()));
+                            }
+                        } else {
+                            let _ = reply.send((outcome, inbox.turn_since()));
+                        }
+                        continue;
                     }
                     Control::Interrupt(id) => {
                         if status.progress_parked() { continue; }
@@ -1934,11 +1962,16 @@ async fn runtime_loop(
             crate::agent::permissions::PermissionOrigin,
         )> = match inbound {
             Inbound::Continue => {
-                let (transcript, _) = status.steering.claim_replacements(actor.transcript.clone());
+                let (transcript, claimed) =
+                    status.steering.claim_replacements(actor.transcript.clone());
+                if claimed {
+                    inbox.forget_turn();
+                }
                 actor.transcript = transcript;
                 None
             }
             Inbound::Completion => {
+                inbox.forget_turn();
                 active_task_id = Some(Ulid::generate());
                 None
             }
@@ -2140,6 +2173,7 @@ async fn runtime_loop(
         let actor_cancel = actor.cancel.clone();
         let mut interrupted_for_input = false;
         let mut replacement = None;
+        let mut turn_cancelled = false;
         let mut outcome = {
             let gate = actor.host.gate.clone();
             let session = gate.as_ref().map(|_| _session_id.to_string());
@@ -2202,6 +2236,14 @@ async fn runtime_loop(
                             Control::McpTools(request) => { mcp_waiting = Some(request); }
                             Control::Bypass(request) => { bypass::apply(&status, &sequencer, request, None).await; }
                             Control::Steer => {}
+                            Control::CancelTurn(command, reply) => {
+                                let outcome = inbox.cancel(command);
+                                let _ = reply.send((outcome, inbox.turn_since()));
+                                if outcome != CancelOutcome::Cancelled { continue; }
+                                turn_cancelled = true;
+                                actor_cancel.cancel();
+                                break (&mut turn_fut).await;
+                            }
                             Control::Interrupt(id) => {
                                 if !status.steering.has_interrupt(id) { continue; }
                                 replacement = Some(id);
@@ -2541,7 +2583,13 @@ async fn runtime_loop(
         // Every terminal outcome saves the transcript, a cancelled turn too.
         snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
 
-        if interrupted_for_input && !session_cancel.is_cancelled() {
+        if turn_cancelled && !session_cancel.is_cancelled() {
+            actor.cancel = session_cancel.child_token();
+            // The turn may have parked on a question as the cancel arrived.
+            if actor.has_pending() {
+                withdraw_pending(&mut actor, &status, &sequencer, active_task_id);
+            }
+        } else if interrupted_for_input && !session_cancel.is_cancelled() {
             actor.cancel = session_cancel.child_token();
             if let Some(id) = replacement {
                 replacement_waiting = status.steering.has_interrupt(id);
@@ -2717,6 +2765,36 @@ fn publish_resolved_with_review(
         candidate = candidate.with_correlation_id(task);
     }
     let _ = sequencer.publish(candidate);
+}
+
+/// Ends the question or permission a cancelled turn waits on.
+fn withdraw_pending(
+    actor: &mut AgentActor,
+    status: &RuntimeStatus,
+    sequencer: &Sequencer,
+    task_id: Option<Ulid>,
+) {
+    if let Some(request) = actor.pending_permission().cloned() {
+        actor.interrupt_pending_permission();
+        publish_resolved(
+            sequencer,
+            task_id,
+            &request,
+            PermissionResolution::Cancelled,
+        );
+    } else {
+        actor.pending = None;
+        actor.settle_unanswered_calls();
+    }
+    actor.state = AgentState::Idle;
+    status.end_turn(actor);
+    let idle = AgentStateChanged {
+        actor_id: ROOT_ACTOR_ID.into(),
+        from: "yielded".into(),
+        to: "idle".into(),
+        reason: Some("cancelled".into()),
+    };
+    let _ = sequencer.publish(Candidate::new(EventKind::AgentState, to_value(&idle)));
 }
 
 /// The next compaction request; waits forever once there is no channel.

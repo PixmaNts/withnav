@@ -52,6 +52,16 @@ impl Service {
     /// THEN drop the registry entry. Idempotent: a conversation that is
     /// already closed (or only stored) is a no-op; unknown is a 404.
     pub async fn close_session(&self, id: SessionId) -> Result<(), ServerError> {
+        self.close_session_waking(id, true).await
+    }
+
+    /// [`Self::close_session`]; with `wake` false a child's parent is not woken for its end,
+    /// and reads it on its next turn.
+    pub(super) async fn close_session_waking(
+        &self,
+        id: SessionId,
+        wake: bool,
+    ) -> Result<(), ServerError> {
         let _gate = self.lifecycle_gate(id).await?;
         self.ensure_not_archived(id).await?;
         self.wait_child_operation(id).await;
@@ -62,14 +72,14 @@ impl Service {
             self.secrets.end_session(id);
         }
         if let Some(parent) = parent {
-            self.finish_child(
-                parent,
-                id,
-                "stopped",
-                Some("stopped_by_owner".into()),
-                String::new(),
-            )
-            .await?;
+            let reason = Some("stopped_by_owner".into());
+            if wake {
+                self.finish_child(parent, id, "stopped", reason, String::new())
+                    .await?;
+            } else {
+                self.record_child_end(parent, id, "stopped", reason, String::new())
+                    .await?;
+            }
         }
         Ok(())
     }

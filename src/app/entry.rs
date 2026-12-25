@@ -18,7 +18,10 @@ pub fn main() -> anyhow::Result<()> {
 async fn run() -> anyhow::Result<()> {
     let command = Cli::parse().into_command();
     match &command {
-        crate::app::Commands::Lsp(_) => crate::app::lsp::init_tracing_stderr(),
+        // stdout carries protocol frames only.
+        crate::app::Commands::Lsp(_) | crate::app::Commands::Acp(_) => {
+            crate::app::lsp::init_tracing_stderr()
+        }
         crate::app::Commands::Tui(_) => crate::app::init_tui_logging(),
         // Provider bodies and URLs can contain secrets. Doctor deliberately has
         // no tracing subscriber, even when RUST_LOG requests wire diagnostics.

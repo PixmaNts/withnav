@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### Added
 
+- `nav acp`: nav as an Agent Client Protocol (version 1) agent for Zed and other ACP clients, over
+  stdin and stdout, or over SSH. Conversations stay in the WithNav server, so a cut connection does
+  not stop the work.
 - Bosco: an extension may bring its own HTML page for a view of the bar, for sliders, filters and
   layouts Bosco's displays do not have. The page only reads: it receives the view's data, the theme
   and the language, and can ask for nothing. Bosco's display stays the fallback, and is what shows

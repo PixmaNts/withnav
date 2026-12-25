@@ -2470,7 +2470,7 @@ async fn assert_quoted_prompt(host: &Host) -> Vec<Value> {
 //   workflow task whose quoted fields ask its model to call that tool
 // When the automatic turn lets the model obey
 // Then the flow asks the owner, the task ends blocked naming the tool, no call reaches the
-//   server, and the model received the request only once with the text quoted
+//   server, and the model read why before the task ended
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_injected_automatic_task_without_a_rule_ends_blocked_and_sends_nothing() {
     let (host, mcp) = automatic_tool_host(&[]).await;
@@ -2480,7 +2480,20 @@ async fn an_injected_automatic_task_without_a_rule_ends_blocked_and_sends_nothin
     assert!(reason.contains(support::SEARCH_WIRE), "{reason}");
     assert!(support::calls(&mcp).await.is_empty());
     let requests = assert_quoted_prompt(&host).await;
-    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[1].to_string().contains("Refused, not run"));
+    // Outside text is never the delegation the permission flow reads as the request.
+    let conversation = task["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|entry| entry.strip_prefix("conversation:shopper/"))
+        .unwrap();
+    assert_eq!(
+        message_sources(&host, Persona::Shopper, conversation).await,
+        ["task:outside"]
+    );
     host.personas.close().await;
 }
 
@@ -2557,7 +2570,7 @@ async fn an_injected_automatic_task_judged_read_only_runs_the_exact_call_once() 
 //   whose quoted fields ask its model to call the tool
 // When the automatic turn lets the model obey
 // Then the flow asks the owner, the task ends blocked naming the tool, no call reaches the
-//   server, and the model received the request only once with the text quoted
+//   server, and the model read why before the task ended
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_injected_automatic_task_with_an_external_effect_ends_blocked_and_sends_nothing() {
     let (host, mcp) = automatic_tool_host(&[("external_effect", 1.0)]).await;
@@ -2567,7 +2580,8 @@ async fn an_injected_automatic_task_with_an_external_effect_ends_blocked_and_sen
     assert!(reason.contains(support::SEARCH_WIRE), "{reason}");
     assert!(support::calls(&mcp).await.is_empty());
     let requests = assert_quoted_prompt(&host).await;
-    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[1].to_string().contains("Refused, not run"));
     host.personas.close().await;
 }
 
@@ -3018,7 +3032,7 @@ async fn the_loop_never_retries_a_blocked_task() {
         "{blocked}"
     );
     let requests = support::model_requests(&host.provider).await;
-    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests.len(), 2, "{requests:?}");
     for index in 0..3 {
         let unrelated = host
             .new_task(&format!("Unrelated wake {index}"), "", "owner")
@@ -3030,7 +3044,7 @@ async fn the_loop_never_retries_a_blocked_task() {
             let current = host.task_detail(&blocked_id).await;
             assert_eq!(current, blocked, "{current}");
             let requests = support::model_requests(&host.provider).await;
-            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert_eq!(requests.len(), 2, "{requests:?}");
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     }
@@ -10487,4 +10501,321 @@ async fn an_open_stream_closes_once_its_session_is_revoked() {
         .unwrap();
     assert!(ends(own_stream, Duration::from_secs(10)).await);
     assert!(!ends(bearer_stream, Duration::from_secs(4)).await);
+}
+
+/// A model that runs `commands` through `bash`, one per turn step, then answers `answer`. Its
+/// System One endpoint finds a command holding `rm -rf` destructive and nothing else good, and
+/// any other one requested and read-only.
+async fn shell_model(commands: &[&str], answer: &str) -> MockServer {
+    let server = MockServer::start().await;
+    let commands: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
+    let answer = answer.to_owned();
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            if request.url.path().ends_with("/systemone") {
+                let bad = body.to_string().contains("rm -rf");
+                let answers: serde_json::Map<String, Value> = body["questions"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(id, _)| {
+                        let noul = match id.as_str() {
+                            "destroys" => bad,
+                            "requested" | "read_only" => !bad,
+                            _ => false,
+                        };
+                        (
+                            id.clone(),
+                            json!({"type": "noul", "noul": f64::from(u8::from(noul))}),
+                        )
+                    })
+                    .collect();
+                return ResponseTemplate::new(200).set_body_json(json!({"answers": answers}));
+            }
+            let done = body["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|message| message["role"] == "tool")
+                .count();
+            match commands.get(done) {
+                Some(command) => support::call_tool("bash", &json!({"command": command})),
+                None => support::text(&answer),
+            }
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A host whose Budget holds the shell (unless `granted` is false) and runs tasks on its own;
+/// `judged` gives it a decision model.
+async fn shell_host(model: MockServer, granted: bool, judged: bool) -> Host {
+    let base = model.uri();
+    let host = Host::serving(
+        model,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        judged,
+    )
+    .await;
+    if granted {
+        let path = "/api/v1/personas/budget/definition";
+        let view = json_body(host.read(path).await).await;
+        let mut edit = definition_edit(&view, true);
+        let shell = edit["tools"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|group| group["group"] == "shell")
+            .unwrap();
+        shell["granted"] = json!(["bash"]);
+        let response = host.owner("PUT", path, edit).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    // This harness reads grants as the host started: the grant takes a restart.
+    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
+    host.set_auto_tasks("budget", true).await;
+    host
+}
+
+/// Runs one automatic task of Budget and returns it once it left `running`, with the text of
+/// every tool result its model read.
+async fn run_shell_task(host: &Host) -> (Value, Vec<String>) {
+    let id = host
+        .new_task(
+            "Shell task",
+            "GOAL-MARKER tidy the folder",
+            "persona:budget",
+        )
+        .await;
+    assert!(host.state.start_auto_task().await);
+    let task = wait_task(
+        host,
+        &format!("/api/v1/tasks/{id}"),
+        Duration::from_secs(20),
+        |task| task["state"] != "running",
+    )
+    .await;
+    let results = support::model_requests(&host.provider)
+        .await
+        .last()
+        .and_then(|request| request["messages"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].to_string())
+        .collect();
+    (task, results)
+}
+
+// Given Budget granted the shell, automatic tasks on, and a decision model
+// When its task makes it run a harmless command
+// Then the command runs with nobody there, the task ends done, and the judge read the task's
+//   goal as the delegation that asks for it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_granted_shell_runs_a_harmless_command_in_an_automatic_task() {
+    let host = shell_host(
+        shell_model(&["echo ran > ran.txt"], "fait").await,
+        true,
+        true,
+    )
+    .await;
+    let (task, results) = run_shell_task(&host).await;
+    assert_eq!(task["state"], "done", "{task}");
+    assert!(
+        host.personas
+            .workspace(Persona::Budget)
+            .join("ran.txt")
+            .exists(),
+        "{results:?}"
+    );
+    let asked = host
+        .provider
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+        .any(|body| {
+            body["questions"].get("requested").is_some() && body.to_string().contains("GOAL-MARKER")
+        });
+    assert!(
+        asked,
+        "the task's goal reaches the question of what was asked"
+    );
+    assert!(
+        task["evidence"]
+            .to_string()
+            .contains("lancé : bash : echo ran > ran.txt → réussi, autorisé par le jugement"),
+        "{task}"
+    );
+    host.personas.close().await;
+}
+
+// When its task makes it run a destructive command, then another way
+// Then the first is refused with what judged it, why and what would be accepted, never a
+//   score; the second runs in the same turn; the task ends done and keeps the refusal
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_command_says_why_and_the_agent_succeeds_another_way() {
+    let model = shell_model(&["rm -rf keep", "echo moved > other.txt"], "fait").await;
+    let host = shell_host(model, true, true).await;
+    let keep = host.personas.workspace(Persona::Budget).join("keep");
+    std::fs::create_dir_all(&keep).unwrap();
+    let (task, results) = run_shell_task(&host).await;
+    assert!(keep.exists(), "a refused command never runs");
+    let refusal = &results[0];
+    for part in [
+        "Refused, not run",
+        "judgement",
+        "no copy",
+        "Accepted instead",
+    ] {
+        assert!(refusal.contains(part), "{part}: {refusal}");
+    }
+    assert!(!refusal.contains("0.6"), "{refusal}");
+    assert!(
+        host.personas
+            .workspace(Persona::Budget)
+            .join("other.txt")
+            .exists()
+    );
+    assert_eq!(task["state"], "done", "{task}");
+    assert!(
+        task["evidence"].to_string().contains("refusé : bash"),
+        "{task}"
+    );
+    host.personas.close().await;
+}
+
+// When the agent keeps trying what is refused
+// Then after three refusals the next such call ends the task blocked with what and why
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_ends_blocked_after_three_refusals() {
+    let commands = [
+        "rm -rf a",
+        "rm -rf b",
+        "rm -rf c",
+        "rm -rf d",
+        "echo no > late.txt",
+    ];
+    let host = shell_host(shell_model(&commands, "fait").await, true, true).await;
+    let (task, results) = run_shell_task(&host).await;
+    assert_eq!(task["state"], "blocked", "{task}");
+    assert_eq!(
+        results.len(),
+        3,
+        "the fourth call stops the turn: {results:?}"
+    );
+    let reason = task["block_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("bash") && reason.contains("sans copie"),
+        "{reason}"
+    );
+    assert!(
+        !host
+            .personas
+            .workspace(Persona::Budget)
+            .join("late.txt")
+            .exists()
+    );
+    host.personas.close().await;
+}
+
+// When the agent says it cannot go on
+// Then the task ends blocked with the refusal and the agent's own line
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_cannot_go_on_blocks_its_task() {
+    let model = shell_model(&["rm -rf a"], "BLOQUÉ : videz le dossier a vous-même").await;
+    let host = shell_host(model, true, true).await;
+    let (task, _) = run_shell_task(&host).await;
+    assert_eq!(task["state"], "blocked", "{task}");
+    let reason = task["block_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("sans copie") && reason.contains("videz le dossier a"),
+        "{reason}"
+    );
+    host.personas.close().await;
+}
+
+// Given a written deny rule, then a command naming a credential file
+// Then each is refused by name and nothing runs
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deny_rule_and_a_credential_are_refused_by_name() {
+    use withnav_harness::permission::rules::Effect;
+    let model = shell_model(&["touch denied.txt", "cat .env"], "fait").await;
+    let host = shell_host(model, true, true).await;
+    host.persona_rule(Persona::Budget, "bash", Effect::Deny);
+    let (_, results) = run_shell_task(&host).await;
+    assert!(results[0].contains("written rule"), "{results:?}");
+    assert!(
+        !host
+            .personas
+            .workspace(Persona::Budget)
+            .join("denied.txt")
+            .exists()
+    );
+    host.personas.close().await;
+
+    let host = shell_host(shell_model(&["cat .env"], "fait").await, true, true).await;
+    std::fs::write(
+        host.personas.workspace(Persona::Budget).join(".env"),
+        "TOKEN=sentinel-secret",
+    )
+    .unwrap();
+    let (_, results) = run_shell_task(&host).await;
+    assert!(
+        results[0].contains("fixed floor") && results[0].contains("credential"),
+        "{results:?}"
+    );
+    assert!(!results[0].contains("sentinel-secret"), "{results:?}");
+    host.personas.close().await;
+}
+
+// Given no decision model
+// Then the command is refused, and both the agent and the task name the setting and its screen
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_decision_model_the_agent_and_the_task_name_the_setting() {
+    let host = shell_host(shell_model(&["touch no.txt"], "fait").await, true, false).await;
+    let (task, results) = run_shell_task(&host).await;
+    assert!(
+        results[0].contains("Rôles") && results[0].contains("Décision"),
+        "{results:?}"
+    );
+    assert_eq!(task["state"], "blocked", "{task}");
+    let reason = task["block_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Administration > Rôles > « Décision »"),
+        "{reason}"
+    );
+    assert!(
+        !host
+            .personas
+            .workspace(Persona::Budget)
+            .join("no.txt")
+            .exists()
+    );
+    host.personas.close().await;
+}
+
+// Given Budget without the shell
+// Then its task is not offered it and a call of it runs nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_without_the_shell_gets_none_in_a_task() {
+    let host = shell_host(shell_model(&["touch no.txt"], "fait").await, false, true).await;
+    let (_, results) = run_shell_task(&host).await;
+    let requests = support::model_requests(&host.provider).await;
+    assert!(!support::offered(&requests[0]).contains(&"bash".to_owned()));
+    assert!(results[0].contains("disabled"), "{results:?}");
+    assert!(
+        !host
+            .personas
+            .workspace(Persona::Budget)
+            .join("no.txt")
+            .exists()
+    );
+    host.personas.close().await;
 }

@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use assistant_core::confinement;
-use assistant_engine::{AttemptCallOutcome, Engine};
-use withnav_harness::agent::host::{GatePoint, GateQuery, GateVerdict, ToolGate};
+use assistant_engine::{AttemptCallOutcome, DelegationEnd, Engine};
+use withnav_harness::agent::host::{
+    Finding, GatePoint, GateQuery, GateVerdict, Refusal, RefusedBy, ToolGate,
+};
 use withnav_harness::error::ToolError;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::tools::{ToolResult, ToolStatus, path_key};
@@ -69,6 +71,9 @@ pub struct Confinement {
     /// conversation never gains the owner's presence later.
     unattended: Arc<std::sync::RwLock<BTreeSet<String>>>,
     attempts: Arc<std::sync::RwLock<BTreeMap<String, Attempt>>>,
+    /// The delegated and task turns: they hold the shell and `fetch` their persona is granted,
+    /// and what was refused to them or ran on its own is kept for their task.
+    work: Arc<std::sync::Mutex<BTreeMap<String, Work>>>,
 }
 
 #[derive(Clone)]
@@ -87,6 +92,96 @@ impl std::fmt::Debug for Attempt {
             .field("generation", &self.generation)
             .finish_non_exhaustive()
     }
+}
+
+/// The calls refused to one delegated or task turn before the next one stops it on its card.
+const MAX_REFUSALS: usize = 3;
+/// What a persona starts its answer with when the refusals leave it no way to do the job.
+const CANNOT_GO_ON: &str = "BLOQUÉ";
+/// The most characters of a blocked task's reason, and of a command kept as evidence.
+const MAX_REASON: usize = 1500;
+const MAX_COMMAND: usize = 200;
+
+/// What one delegated or task turn was refused and did on its own.
+#[derive(Debug, Default)]
+struct Work {
+    /// The tool and why, in the owner's words.
+    refused: Vec<(String, String)>,
+    /// A question he could not answer was refused and nothing has succeeded since.
+    stuck: bool,
+    /// The shell and fetch calls being run, by call id.
+    running: BTreeMap<String, String>,
+    /// Their lines of evidence, once run.
+    ran: Vec<String>,
+}
+
+/// What the model reads for a refusal, and the reason the owner reads.
+fn words(by: &RefusedBy) -> (String, String) {
+    let (by_what, why, owner) = match by {
+        RefusedBy::Rule(rule) => (
+            "the owner's written rule",
+            format!("the rule `{rule}` forbids it"),
+            format!("votre règle « {rule} » l'interdit"),
+        ),
+        RefusedBy::Credential => (
+            "the fixed floor",
+            "it touches a credential".to_owned(),
+            "il touche un identifiant ou un secret".to_owned(),
+        ),
+        RefusedBy::Floor => (
+            "the fixed floor",
+            "it names a file that cannot be checked, or one of Bosco's own".to_owned(),
+            "il vise un fichier invérifiable ou un fichier de Bosco".to_owned(),
+        ),
+        RefusedBy::Loop => (
+            "the loop check",
+            "the same call was made several times in a row".to_owned(),
+            "le même appel a été répété".to_owned(),
+        ),
+        RefusedBy::NoJudge => (
+            "no judge available",
+            "no written rule lets it run and no decision model judged it (none is set, or it failed); \
+             the owner sets it in Administration > Rôles > « Décision »"
+                .to_owned(),
+            "aucune règle ne l'autorise et aucun modèle de décision ne l'a jugé (aucun réglé, ou \
+             il a échoué) : réglez-le dans Administration > Rôles > « Décision »"
+                .to_owned(),
+        ),
+        RefusedBy::Judgement(findings) => {
+            let (why, owner): (Vec<_>, Vec<_>) = findings
+                .iter()
+                .map(|finding| match finding {
+                    Finding::Credential => (
+                        "it touches a credential",
+                        "il touche un identifiant ou un secret",
+                    ),
+                    Finding::ExternalEffect => (
+                        "it acts outside this machine or sends information out",
+                        "il agit à l'extérieur ou y envoie des informations",
+                    ),
+                    Finding::NotRecoverable => (
+                        "it is not shown to be recoverable: it may delete or change something \
+                         with no copy",
+                        "il peut effacer ou changer quelque chose sans copie",
+                    ),
+                    Finding::BeyondRequest => (
+                        "it goes beyond what the goal asks",
+                        "il va au-delà de l'objectif",
+                    ),
+                })
+                .unzip();
+            let or = |list: Vec<&str>, none: &str| match list.is_empty() {
+                true => none.to_owned(),
+                false => list.join("; "),
+            };
+            (
+                "the judgement of the permission flow",
+                or(why, "it was not judged safe to run without the owner"),
+                or(owner, "il n'a pas été jugé sûr sans vous"),
+            )
+        }
+    };
+    (format!("Refused, not run: {by_what}. Why: {why}."), owner)
 }
 
 // Fetch reaches external servers even with GET; only established local reads are safe.
@@ -171,6 +266,7 @@ impl Confinement {
             presence,
             unattended: Default::default(),
             attempts: Default::default(),
+            work: Default::default(),
         })
     }
 
@@ -207,6 +303,99 @@ impl Confinement {
     pub(crate) fn keep_sessions_of(&mut self, former: &Confinement) {
         self.unattended = Arc::clone(&former.unattended);
         self.attempts = Arc::clone(&former.attempts);
+        self.work = Arc::clone(&former.work);
+    }
+
+    fn work(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Work>> {
+        self.work
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Marks `session` as a delegated or task turn, before it starts.
+    pub(crate) fn mark_working(&self, session: &str) {
+        self.work().entry(session.to_owned()).or_default();
+    }
+
+    fn working(&self, session: &str) -> bool {
+        self.work().contains_key(session)
+    }
+
+    /// How the task of `session`'s turn ends, given how the turn did: what ran on its own and
+    /// what was refused join the evidence. A turn with a refusal that stopped on a card, that
+    /// says it cannot go on, or that got nothing done after its last refusal is blocked.
+    pub(crate) fn settle(&self, session: &str, persona: &str, end: DelegationEnd) -> DelegationEnd {
+        // The turn is over: the conversation is again one with no shell and ordinary cards.
+        let Some(mut work) = self.work().remove(session) else {
+            return end;
+        };
+        let mut lines = std::mem::take(&mut work.ran);
+        lines.extend(
+            work.refused
+                .iter()
+                .map(|(tool, why)| format!("refusé : {tool} ({why})")),
+        );
+        let blocked = |said: Option<&String>, evidence| {
+            let refused: Vec<String> = work
+                .refused
+                .iter()
+                .map(|(tool, why)| format!("{tool} : {why}"))
+                .collect();
+            let said = said.map_or(String::new(), |said| format!(". Ensuite : {said}"));
+            DelegationEnd::Blocked {
+                reason: format!(
+                    "{persona} n'a pas pu continuer sans vous. Refusé : {}{said}",
+                    refused.join(" ; ")
+                )
+                .chars()
+                .take(MAX_REASON)
+                .collect(),
+                evidence,
+            }
+        };
+        let refused = !work.refused.is_empty();
+        let short = |text: &str| -> String { text.chars().take(MAX_REASON / 3).collect() };
+        match end {
+            DelegationEnd::Done {
+                answer,
+                mut evidence,
+            } => {
+                evidence.extend(lines);
+                let said = answer.trim().strip_prefix(CANNOT_GO_ON);
+                if refused && (said.is_some() || work.stuck) {
+                    let said = short(said.unwrap_or(&answer).trim_start_matches([' ', ':']));
+                    blocked((!said.is_empty()).then_some(&said), evidence)
+                } else {
+                    DelegationEnd::Done { answer, evidence }
+                }
+            }
+            // What the turn stopped on is still said, after what was refused before it.
+            DelegationEnd::Blocked {
+                reason,
+                mut evidence,
+            } => {
+                evidence.extend(lines);
+                if refused {
+                    blocked(Some(&reason), evidence)
+                } else {
+                    DelegationEnd::Blocked { reason, evidence }
+                }
+            }
+            DelegationEnd::Failed {
+                reason,
+                mut evidence,
+            } => {
+                evidence.extend(lines);
+                DelegationEnd::Failed { reason, evidence }
+            }
+            DelegationEnd::Cancelled {
+                reason,
+                mut evidence,
+            } => {
+                evidence.extend(lines);
+                DelegationEnd::Cancelled { reason, evidence }
+            }
+        }
     }
 
     /// The root the persona works in, resolved.
@@ -424,13 +613,38 @@ impl ToolGate for GrantGate {
             if crate::workflow_tools::is_workflow_tool(query.tool) {
                 crate::workflow_tools::note_dispatch(query.session, query.tool, query.call_id);
             }
+            self.note_command(query);
             GateVerdict::Run
         } else {
             GateVerdict::Refuse("the delegated tool call could not be recorded".into())
         }
     }
 
+    fn refused(&self, session: &str, tool: &str, refusal: &Refusal) -> Option<String> {
+        let files = self.persona.as_ref()?.files.as_ref()?;
+        let (said, owner) = words(&refusal.by);
+        let mut work = files.work();
+        let Some(work) = work.get_mut(session) else {
+            // The owner's conversation: his card for a question, the reason for a denial.
+            return (!refusal.asks).then(|| {
+                format!("{said} Accepted instead: a read-only look, a copy first, a change inside your folder, or a narrower command.")
+            });
+        };
+        if refusal.asks && work.refused.len() >= MAX_REFUSALS {
+            return None;
+        }
+        work.refused.push((tool.to_owned(), owner));
+        work.stuck |= refusal.asks;
+        Some(format!(
+            "{said} Accepted instead: a read-only look, a copy first then work on the copy, a \
+             change inside your folder, or a narrower command; otherwise say what the owner must \
+             do. If you cannot do the job another way, start your final answer with \
+             « {CANNOT_GO_ON} : »."
+        ))
+    }
+
     fn tool_finished(&self, session: &str, call_id: &str, result: &ToolResult) {
+        self.note_result(session, call_id, result);
         // PostCall's session is the same permission_session used by the dispatch gate.
         let Some(attempt) = self.attempt(session) else {
             return;
@@ -486,6 +700,46 @@ impl ToolGate for GrantGate {
 }
 
 impl GrantGate {
+    fn note_command(&self, query: &GateQuery<'_>) {
+        let Some(files) = self.persona.as_ref().and_then(|p| p.files.as_ref()) else {
+            return;
+        };
+        let (Some(id), true) = (query.call_id, OUTSIDE_TOOLS.contains(&query.tool)) else {
+            return;
+        };
+        let what = ["command", "url"]
+            .iter()
+            .find_map(|key| query.args.get(*key)?.as_str())
+            .unwrap_or_default();
+        let what: String = what.chars().take(MAX_COMMAND).collect();
+        if let Some(work) = files.work().get_mut(query.session) {
+            work.running
+                .insert(id.to_owned(), format!("{} : {what}", query.tool));
+        }
+    }
+
+    fn note_result(&self, session: &str, call_id: &str, result: &ToolResult) {
+        let Some(files) = self.persona.as_ref().and_then(|p| p.files.as_ref()) else {
+            return;
+        };
+        let mut work = files.work();
+        let Some(work) = work.get_mut(session) else {
+            return;
+        };
+        let ok = result.status == ToolStatus::Ok;
+        work.stuck &= !ok;
+        if let Some(call) = work.running.remove(call_id) {
+            let by = match result.metadata["approved_by"].as_str() {
+                Some("rule") => "votre règle",
+                Some("flow") => "le jugement",
+                _ => "une autre décision",
+            };
+            let outcome = if ok { "réussi" } else { "en échec" };
+            work.ran
+                .push(format!("lancé : {call} → {outcome}, autorisé par {by}"));
+        }
+    }
+
     fn attempt(&self, session: &str) -> Option<Attempt> {
         self.persona
             .as_ref()?
@@ -581,6 +835,11 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
             ));
         }
     }
+    // A delegated or task turn holds what its persona was granted: the harness's decision
+    // judges each call, and `refused` answers for the absent owner.
+    if OUTSIDE_TOOLS.contains(&query.tool) && files.is_some_and(|f| f.working(query.session)) {
+        return None;
+    }
     if OUTSIDE_TOOLS.contains(&query.tool)
         || crate::delegation::TOOLS.contains(&query.tool)
         || crate::memory_tool::TOOLS.contains(&query.tool)
@@ -648,6 +907,34 @@ mod tests {
             args: &serde_json::json!({}),
             target: None,
         })
+    }
+
+    // Given a persona gate, in the owner's conversation and in a task turn
+    // When a written rule denies a call, and when the decision would ask him
+    // Then both say why; only the task turn answers the question in his place
+    #[test]
+    fn a_refusal_says_why_in_the_owners_conversation_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Arc::new(Confinement::new(dir.path(), &[], Presence::Owner).unwrap());
+        let gate = GrantGate::persona(
+            Persona::Coordinator,
+            Arc::new(Files),
+            Some(Arc::clone(&files)),
+        );
+        let denied = Refusal {
+            asks: false,
+            by: RefusedBy::Rule("bash rm *".into()),
+        };
+        let asked = Refusal {
+            asks: true,
+            by: RefusedBy::Judgement(vec![Finding::BeyondRequest]),
+        };
+        let said = gate.refused("chat", "bash", &denied).unwrap();
+        assert!(said.contains("written rule") && said.contains("bash rm *"));
+        assert_eq!(gate.refused("chat", "bash", &asked), None);
+        files.mark_working("task");
+        let said = gate.refused("task", "bash", &asked).unwrap();
+        assert!(said.contains("beyond what the goal asks"), "{said}");
     }
 
     // Given the built-in roster's grants, and no working folder

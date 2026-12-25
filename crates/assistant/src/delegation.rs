@@ -23,7 +23,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::TaskDetail;
+use assistant_api::web::{Provenance, TaskDetail};
 use assistant_engine::{DelegationEnd, Engine, EngineError, NewTask};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -244,6 +244,9 @@ async fn delegate(
         }
     };
     let task_id = started.task.item.id.clone();
+    host.files(&turn.target)
+        .expect("a served persona")
+        .mark_working(&conversation);
     let prompt = format!("{BRIEF}{goal}");
     let (end, tools) = match track_attempt(
         host,
@@ -321,6 +324,7 @@ pub(crate) struct Turn {
     pub service: withnav_harness::session::Service,
     pub id: SessionId,
     pub target: Persona,
+    files: Option<Arc<crate::grants::Confinement>>,
 }
 
 /// Opens a new conversation of `target` in its own service, as a conversation the owner starts
@@ -348,6 +352,7 @@ pub(crate) async fn open_turn(
         service,
         id,
         target: target.clone(),
+        files: Some(files),
     })
 }
 
@@ -386,6 +391,7 @@ pub(crate) async fn open_task_turn(
             service,
             id,
             target: target.clone(),
+            files: host.files(target),
         }),
         Ok(Ok(Err((_, reason)))) => Err(OpenTaskError::Failed(reason)),
         Ok(Err(_)) => Err(OpenTaskError::Failed(
@@ -457,13 +463,25 @@ pub(crate) async fn run_owner_task(
     cancel: &CancellationToken,
 ) {
     let task = &started.task.item;
+    // Only what the owner or a persona wrote supplies the request the permission flow reads:
+    // a workflow's fields, which may carry text from outside, never do.
     let source = match start {
+        _ if !matches!(
+            started.task.item.provenance,
+            Provenance::Owner | Provenance::Persona
+        ) || task.creator.kind == "workflow" =>
+        {
+            "task:outside"
+        }
         TaskStart::Owner => "task:owner",
         TaskStart::Board => "task:auto",
     };
     let end = match open_task_turn(&host, &target, cancel).await {
         Ok(turn) => {
             if track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await {
+                host.files(&turn.target)
+                    .expect("a served persona")
+                    .mark_working(&turn.id.to_string());
                 let prompt = task_instruction(&started.task, start);
                 let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
                     .await
@@ -675,6 +693,10 @@ async fn run_turn_inner(
             reason: "The persona's turn failed.".into(),
             evidence,
         },
+    };
+    let end = match turn.files.as_ref() {
+        Some(files) => files.settle(&turn.id.to_string(), target, end),
+        None => end,
     };
     if !closed
         && !matches!(end, DelegationEnd::Done { .. })

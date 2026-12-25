@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent } from "react"
 import { ArrowsLeftRightIcon, CaretDownIcon, LockSimpleIcon, PlayIcon, QuotesIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
-import { EngineError, editTask, editable, getTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
+import { EngineError, editTask, editable, getTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch, type AgentQuestion } from "./api"
 import { colorOf, nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
@@ -104,13 +104,13 @@ function refusalOf(t: EngineTask, to: ColumnId): string | null {
 
 type Notice = { tone: "ok" | "bad"; text: string; reread?: string }
 
-type Props = { tasks: EngineTask[]; personas: string[]; reread: () => void; onSignedOut: () => void }
+type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; personas: string[]; reread: () => void; onSignedOut: () => void }
 
 /** Who-filter: survives a visit to a task's detail and back. */
 let boardWho = "all"
 let closedAll = false
 
-export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
+export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props) {
   const [who, setWhoState] = useState(boardWho)
   const setWho = (w: string) => { boardWho = w; setWhoState(w) }
   const [allClosed, setAllClosedState] = useState(closedAll)
@@ -244,7 +244,7 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
                 <ul role="list" aria-label={col.name} className="m-0 flex list-none flex-col gap-2 p-0">
                   {cards.map((t) => (
                     <li key={t.id}>
-                      <Card task={t} unavailable={!!busy} busy={busy === t.id} needsRead={needsRead(t)} dragging={drag?.id === t.id}
+                      <Card task={t} asking={asks?.some((a) => a.task_id === t.id)} unavailable={!!busy} busy={busy === t.id} needsRead={needsRead(t)} dragging={drag?.id === t.id}
                         onDragStart={(e) => {
                           if (e.dataTransfer) {
                             e.dataTransfer.setData("application/x-withnav-task", t.id)
@@ -345,8 +345,8 @@ function Chip({ on, onClick, label, n, color, filter }: { on: boolean; onClick: 
   )
 }
 
-function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove, onEditWait, onStart }: {
-  task: EngineTask; busy: boolean; unavailable: boolean; needsRead: boolean; dragging: boolean
+function Card({ task, asking, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove, onEditWait, onStart }: {
+  task: EngineTask; asking?: boolean; busy: boolean; unavailable: boolean; needsRead: boolean; dragging: boolean
   onDragStart: (e: DragEvent) => void; onDragEnd: () => void; onReread: () => void; onMove: (m: Move) => void; onEditWait: () => void
   onStart?: () => void
 }) {
@@ -387,6 +387,7 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
           className="hidden size-6 shrink-0 cursor-grab place-items-center rounded border text-muted-foreground select-none hover:text-foreground active:cursor-grabbing [@media(pointer:fine)]:grid"><ArrowsLeftRightIcon className="size-3.5" /></span>}
       </div>
       {task.agent && <p data-section="task-agent-name" className="m-0 text-[11px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">Confiée à l’agent {task.agent.name}</p>}
+      {asking && <p data-section="task-asking" className="m-0 text-xs font-semibold text-warn">Attend votre accord</p>}
       {startedBy && <p data-section="started-by" className="m-0 text-[11px] leading-snug text-muted-foreground">{startedBy}</p>}
       {after && <p data-section="task-after" className="m-0 rounded-md bg-muted px-2 py-1.5 text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">{after}</p>}
       {!closed && flagged && !locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{nextMove(task).who}</p>}

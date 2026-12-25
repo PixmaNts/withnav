@@ -9,7 +9,7 @@ import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
 import { UpdatePill, useUpdateOffer } from "./admin/updates"
 import { needsFirstRun } from "./admin/shared"
-import { EngineError, listPendingCards, listTasks, logout, reasonOf, type EngineCard, type EngineTask } from "./api"
+import { EngineError, listAgentAsks, listPendingCards, listTasks, logout, reasonOf, type AgentQuestion, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
 import { refreshKeptList } from "./kept"
@@ -65,7 +65,7 @@ const SIDE_NAV_PX = 224
 const APPS_PX = 208
 const APPS_FOLDED_PX = 56
 
-export type Data = { tasks: EngineTask[]; cards: EngineCard[]; at: Date }
+export type Data = { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
 
 const describe = (e: unknown) => reasonOf(e)
@@ -86,8 +86,9 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     void refreshKeptList()
     try {
-      const [tasks, cards] = await Promise.all([listTasks(), listPendingCards()])
-      setLoad({ status: "ready", data: { tasks, cards, at: new Date() }, error: null })
+      // A failed read of the agents' questions keeps the page: the task's page reads them itself.
+      const [tasks, cards, asks] = await Promise.all([listTasks(), listPendingCards(), listAgentAsks().then((read) => read.asks, () => [])])
+      setLoad({ status: "ready", data: { tasks, cards, asks, at: new Date() }, error: null })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       // Keep what was read before, and say the last read failed.
@@ -456,5 +457,5 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; lo
       </div>
     </Page>
   )
-  return screen === "taches" ? <EngineWork tasks={load.data.tasks} at={load.data.at} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} reread={retry} onSignedOut={onSignedOut} />
+  return screen === "taches" ? <EngineWork tasks={load.data.tasks} asks={load.data.asks} at={load.data.at} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} reread={retry} onSignedOut={onSignedOut} />
 }

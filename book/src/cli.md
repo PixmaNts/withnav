@@ -87,7 +87,7 @@ text, links, embedded text and images (when the model is declared to take them);
 tool calls with their file and the diff of an edit, context use and slash commands; permission
 requests; and the model, reasoning level, agent and bypass as options. Bypass is off unless the
 client switches it on; written denies and the fixed floor still apply. The loop check asks nothing under bypass (a written
-`doom_loop` deny still refuses). Bypass it goes off again after a stop or a restart of the server.
+`doom_loop` deny still refuses). Bypass goes off again after a stop or a restart of the server.
 
 What differs from the other clients:
 

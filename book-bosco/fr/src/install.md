@@ -1,6 +1,6 @@
 # Installer Bosco
 
-À la fin de cette page, Bosco tourne en permanence sur votre machine. Les commandes ci-dessous sont pour la version 0.15.0 sur `x86_64`. Sur `aarch64`, remplacez ce mot dans les noms de fichiers.
+À la fin de cette page, Bosco tourne en permanence sur votre machine. Les commandes ci-dessous sont pour la version 0.16.0 sur `x86_64`. Sur `aarch64`, remplacez ce mot dans les noms de fichiers.
 
 Tout tient dans un seul dossier, `~/bosco-home`. Toutes les commandes de ce guide le nomment avec `--home`. **N’oubliez jamais cette option** : sans elle, le programme cherche ses données ailleurs et ne les trouve pas.
 
@@ -10,8 +10,8 @@ Prenez l’archive dont le nom commence par `bosco-`, et sa signature, sur la [p
 
 ```sh
 cd ~
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.15.0/bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.15.0/bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz.minisig
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.16.0/bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.16.0/bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz.minisig
 ```
 
 ## 2. Vérifier la signature
@@ -19,7 +19,7 @@ curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.15.0/bosco-0.1
 Installez `minisign` avec le gestionnaire de paquets de votre système, puis :
 
 ```sh
-minisign -Vm bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+minisign -Vm bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
 ```
 
 Si la vérification échoue, n’installez pas cette archive.
@@ -28,9 +28,9 @@ Si la vérification échoue, n’installez pas cette archive.
 
 ```sh
 mkdir -m 700 ~/bosco-home
-mkdir -p ~/bosco-home/bin/0.15.0
-tar -xzf bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/0.15.0 --strip-components=1
-ln -s 0.15.0 ~/bosco-home/bin/current
+mkdir -p ~/bosco-home/bin/0.16.0
+tar -xzf bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/0.16.0 --strip-components=1
+ln -s 0.16.0 ~/bosco-home/bin/current
 ```
 
 L’archive contient deux programmes, `bosco` et `bosco-n1-worker`. Gardez-les ensemble. Le lien `bin/current` désigne la version utilisée : une mise à jour le changera, vos commandes resteront les mêmes.

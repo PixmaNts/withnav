@@ -27,7 +27,7 @@ const HELPER: &str = r#"<meta charset="utf-8"><style>html,body{margin:0;backgrou
   // Only something to see, once the author's own function has run, says the page is there.
   const look = () => {
     if (drawn || !called || !document.body) return
-    drawn = !!document.body.innerText.trim() || !!document.body.querySelector("svg,canvas,img,input,button,select,textarea,meter,progress")
+    drawn = !!document.body.innerText.trim() || [...document.body.querySelectorAll("svg,canvas,img,input,button,select,textarea,meter,progress")].some((e) => { const { width, height } = e.getBoundingClientRect(); return width * height > 0 && getComputedStyle(e).visibility === "visible" })
     if (drawn) say("drawn")
   }
   const give = () => {

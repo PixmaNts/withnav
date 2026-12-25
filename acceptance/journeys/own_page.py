@@ -132,7 +132,7 @@ HOSTILE = r"""<!doctype html>
   const later = () => new Promise((done) => setTimeout(done, 700))
   bosco(async ({ data }) => {
     const { mode, sink, udp, bosco: home } = data
-    if (mode === "hollow") return
+    if (mode === "hollow") return document.body.insertAdjacentHTML("beforeend", "<input type=hidden><button style='visibility:hidden'>x</button>")
     out.textContent = "…"
     if (mode === "focus") {
       const field = document.createElement("input")

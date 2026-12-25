@@ -183,6 +183,8 @@ pub struct Trace {
     /// decisions that were made, not the plain invocations of the tools, so such
     /// a call writes no row.
     pub unconstrained: bool,
+    /// The rules could not be read: no rule, flow or bypass was consulted.
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -369,7 +371,10 @@ fn unreadable(error: Error) -> Decision {
             reason: format!("the permission rules could not be read: {error}"),
             always: Vec::new(),
         },
-        trace: Trace::default(),
+        trace: Trace {
+            unreadable: true,
+            ..Trace::default()
+        },
     }
 }
 

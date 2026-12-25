@@ -43,15 +43,18 @@ conversations. The host's own rules (asking the owner before a consequential act
 apart and are not edited here.";
 
 /// What granting `fetch` means.
-const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included, in the owner's \
-conversations only, through the same permission flow as nav (it may run, or ask the owner on a \
-card, which allows that one call). Web search is an MCP server's tool, granted per server below.";
+const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included, through the \
+same permission flow as nav. In the owner's conversations it may run or ask him on a card, which \
+allows that one call. It also runs without him in delegated work and tasks, each call judged by \
+his rules then by the Decision model; without that model only his rules let one run. Web search \
+is an MCP server's tool, granted per server below.";
 
 /// What granting the shell means.
 const SHELL_NOTE: &str = "bash runs any command, starting in the persona's folder, Python \
 included (python3), with the owner's account: it is not confined to the folder and not a \
-sandbox. It runs in the owner's conversations only, through the same permission flow as nav (it \
-may run, or ask the owner on a card, which allows that one call); Bosco's own \
+sandbox. In the owner's conversations it may run or ask him on a card, which allows that one \
+call. It also runs without him in delegated work and tasks, each command judged by his rules \
+then by the Decision model; without that model only his rules let one run. Bosco's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
 const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact the owner asks it \
@@ -71,8 +74,9 @@ owner's save schedules a mission, and each firing then runs a model turn.";
 const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
 owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
 tools, memory and folder), and its answer comes back. The owner is not in that conversation: it \
-gets no shell, fetch, engine write or question to the owner, and a call needing the owner's \
-approval stops it, reported blocked. Each delegation is a task on the board.";
+gets no engine write and no question to the owner. Its shell and fetch run without him, each call \
+judged by his rules then by the Decision model; a call that would need his approval is refused \
+with its reason, and it tries another way or reports blocked. Each delegation is a task on the board.";
 
 /// The editor of the definitions of one running host.
 #[derive(Clone)]
@@ -144,6 +148,8 @@ pub struct DefinitionView {
     pub auto_tasks_per_hour: Option<usize>,
     /// What turning automatic tasks on does, for the owner.
     pub auto_tasks_note: &'static str,
+    /// Whether a « Décision » model is set to judge a command run without the owner.
+    pub decision_model: bool,
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
@@ -1324,6 +1330,7 @@ impl PersonaEditor {
             auto_tasks_concurrent: definition.auto_tasks_concurrent,
             auto_tasks_per_hour: definition.auto_tasks_per_hour,
             auto_tasks_note: AUTO_TASKS_NOTE,
+            decision_model: crate::persona_readers::decision_model(&self.core),
             applied,
             only_model: definition.only_model,
             readers: crate::persona_readers::readers(&self.core, persona, definition),

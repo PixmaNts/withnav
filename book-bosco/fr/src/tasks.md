@@ -19,7 +19,7 @@ Vous pouvez aussi demander au Coordinateur de la créer.
 1. Ouvrez la tâche.
 2. Cliquez sur « Lancer », puis confirmez.
 
-Le persona travaille seul, dans sa propre conversation. Sa réponse s’affiche sur la tâche. Pendant ce temps, il ne peut ni vous poser de question, ni lire le web, ni exécuter de commande. S’il a besoin de votre accord, la tâche devient « Bloquée ».
+Le persona travaille seul, dans sa propre conversation. Sa réponse s’affiche sur la tâche. Pendant ce temps, il ne peut pas vous poser de question. Il ne lit le web ou n’exécute une commande que si vous lui avez donné ces droits ([ce qui est jugé](personas.md)). S’il ne peut pas avancer sans vous, la tâche devient « Bloquée ».
 
 « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée.
 

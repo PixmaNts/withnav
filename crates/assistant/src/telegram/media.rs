@@ -433,9 +433,7 @@ impl Inner {
         for kept in self.snapshot_state()?.unsent {
             let (chat_id, topic, text) = &kept;
             let (chat_id, topic) = (*chat_id, *topic);
-            if self.declared(chat_id, topic) {
-                self.send(&Target { chat_id, topic }, text).await?;
-            }
+            self.tell_again(&Target { chat_id, topic }, text).await?;
             self.update_state(|state| {
                 if let Some(at) = state.unsent.iter().position(|other| other == &kept) {
                     state.unsent.remove(at);
@@ -453,17 +451,30 @@ impl Inner {
             }
         }
         for ((chat_id, topic), updates) in lost {
-            if self.declared(chat_id, topic) {
-                self.send(
-                    &Target { chat_id, topic },
-                    "Bosco a redémarré pendant qu’il recevait votre envoi : il est perdu. \
-                     Renvoyez-le.",
-                )
-                .await?;
-            }
+            self.tell_again(
+                &Target { chat_id, topic },
+                "Bosco a redémarré pendant qu’il recevait votre envoi : il est perdu. \
+                 Renvoyez-le.",
+            )
+            .await?;
             self.received(&updates);
         }
         Ok(())
+    }
+
+    /// Sends a kept notice to a place still declared. One that Telegram itself refuses (a topic
+    /// deleted since) is given up: kept, it would hold back every later one for ever.
+    async fn tell_again(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
+        if !self.declared(target.chat_id, target.topic) {
+            return Ok(());
+        }
+        match self.send(target, text).await {
+            Err(ChannelError::Api(refusal)) => {
+                tracing::warn!(%refusal, "a kept Telegram notice was given up");
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     async fn handle_media(&self, place: &Place, open: Open) -> Result<(), ChannelError> {

@@ -4501,6 +4501,7 @@ struct FakeBot {
     slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>>,
     /// How many of the next `sendMessage` calls fail for good.
     mute: Arc<std::sync::atomic::AtomicUsize>,
+    gone: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl FakeBot {
@@ -4515,6 +4516,8 @@ impl FakeBot {
         let slow: Arc<std::sync::Mutex<std::collections::HashMap<String, Duration>>> =
             Arc::default();
         let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let gone: Arc<std::sync::atomic::AtomicI64> = Arc::default();
+        let deleted = Arc::clone(&gone);
         let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
         let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
         Mock::given(method("GET"))
@@ -4564,6 +4567,14 @@ impl FakeBot {
                     ResponseTemplate::new(403).set_body_json(json!({
                         "ok": false, "error_code": 500, "description": "Internal Server Error"
                     }))
+                } else if request.url.path().ends_with("/sendMessage")
+                    && serde_json::from_slice::<Value>(&request.body).unwrap()["message_thread_id"]
+                        == json!(deleted.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    ResponseTemplate::new(400).set_body_json(json!({
+                        "ok": false, "error_code": 400,
+                        "description": "Bad Request: message thread not found"
+                    }))
                 } else if request.url.path().ends_with("/getFile") {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     let id = body["file_id"].as_str().unwrap();
@@ -4591,6 +4602,7 @@ impl FakeBot {
             odd,
             slow,
             mute,
+            gone,
         }
     }
 
@@ -4615,6 +4627,11 @@ impl FakeBot {
     /// The next `count` calls of `sendMessage` fail for good.
     fn fails_sends(&self, count: usize) {
         self.mute.store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Forum topic `topic` is deleted: what is sent there is refused.
+    fn deletes_topic(&self, topic: i64) {
+        self.gone.store(topic, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Replaces what `getUpdates` answers.

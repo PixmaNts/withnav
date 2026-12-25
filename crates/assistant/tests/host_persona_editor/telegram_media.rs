@@ -715,6 +715,35 @@ async fn a_refusal_that_does_not_reach_him_is_sent_again_in_its_own_words() {
     host.personas.close().await;
 }
 
+// Given two refusals that did not reach him, one in a topic deleted since
+// When the channel sends them again
+// Then the deleted topic's is given up and the other one arrives
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_for_a_deleted_topic_holds_back_no_other() {
+    let (bot, host) = opened(true).await;
+    let voice = json!({"voice": {"file_id": "v", "duration": 2}});
+    let mut in_topic = forum_update(1, OWNER_ID, Some(3), "");
+    let message = in_topic["message"].as_object_mut().unwrap();
+    message.remove("text");
+    message.extend(voice.as_object().unwrap().clone());
+    bot.fails_sends(1);
+    bot.queue(vec![in_topic]);
+    host.channel(&bot).poll_once().await.unwrap();
+    // The first one again, then the second.
+    bot.fails_sends(2);
+    bot.queue(vec![media(2, voice)]);
+    host.channel(&bot).poll_once().await.unwrap();
+    assert_eq!(host.state()["unsent"].as_array().unwrap().len(), 2);
+    bot.deletes_topic(3);
+    bot.queue(vec![]);
+    host.channel(&bot).poll_once().await.unwrap();
+    host.channel(&bot).poll_once().await.unwrap();
+    assert!(host.state().get("unsent").is_none(), "{}", host.state());
+    let texts = bot.texts().await;
+    assert_eq!(texts.last(), texts.first(), "{texts:?}");
+    host.personas.close().await;
+}
+
 /// A channel whose next turn cannot start: the persona's service closes just before it is sent.
 fn closing_before_the_turn(bot: &FakeBot, host: &Host) -> assistant::telegram::TelegramChannel {
     let service = host

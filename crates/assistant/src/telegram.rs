@@ -2228,6 +2228,10 @@ impl Inner {
             .map_err(|error| match error {
                 BotError::Request(error) => ChannelError::Request(error),
                 BotError::RateLimited(wait) => ChannelError::RateLimited(wait),
+                // Telegram's own fault, or a token to correct: the same call may pass later.
+                BotError::Refused { code, description } if code >= 500 || code == 401 => {
+                    ChannelError::Request(format!("{method}: {description}"))
+                }
                 BotError::Refused { description, .. } => {
                     ChannelError::Api(format!("{method}: {description}"))
                 }

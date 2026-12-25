@@ -385,8 +385,10 @@ impl Session {
             return self.decide(id, pick(&options, None));
         }
         let (call, incomplete) = self.calls.whole(&params["toolCall"]);
+        let shown = redact_value(&call, &self.link.secrets);
         let request = PermissionRequest {
-            call: redact_value(&call, &self.link.secrets),
+            masked: shown != call,
+            call: shown,
             options: options.clone(),
             incomplete,
         };

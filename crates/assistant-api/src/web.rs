@@ -63,6 +63,56 @@ pub struct TaskAgent {
     pub version: Option<String>,
 }
 
+/// What one part of a call shows: its name, and the call's own text with what reads as a
+/// credential hidden and hidden characters written out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAskPart {
+    pub label: String,
+    pub text: String,
+}
+
+/// A permission question of an outside agent, waiting for the owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAsk {
+    pub id: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub agent: String,
+    pub parts: Vec<AgentAskPart>,
+    /// Whether it may be allowed; `why_not` says why when it may not.
+    pub can_allow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<String>,
+    pub asked_at: String,
+    /// When it is refused for lack of an answer.
+    pub expires_at: String,
+}
+
+/// What a running work was allowed or refused so far: by « vous », « délai », « retirée » or
+/// « limite » (too many questions at once).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDecision {
+    pub task_id: String,
+    pub what: String,
+    pub allowed: bool,
+    pub by: String,
+}
+
+/// `GET /api/v1/agent-asks`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAsks {
+    pub asks: Vec<AgentAsk>,
+    pub decided: Vec<AgentDecision>,
+}
+
+/// `POST /api/v1/agent-asks/{id}/answer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAskAnswer {
+    pub task_id: String,
+    pub allow: bool,
+}
+
 /// A task as every list and the change stream show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskItem {

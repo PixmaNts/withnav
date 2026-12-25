@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "telegram_agent_asks.rs"]
+mod agents;
+
 fn bash(command: &str) -> String {
     format!("call bash {command}")
 }

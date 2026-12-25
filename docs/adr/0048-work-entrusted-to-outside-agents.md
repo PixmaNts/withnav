@@ -39,4 +39,10 @@ the link is lost it cannot know what it did.
 - The call follows the ordinary permission flow, exactly as `persona_delegate`: the owner's
   rule decides it, else the « Décision » model may allow a call he asked for without a card,
   else he is asked.
-- Permission questions of the agent are refused until they are relayed to the owner.
+- A permission question of the agent is put to the owner, on the task's page and in his private
+  Telegram chat: allow once (the single `allow_once` option, never « always », which would be the
+  agent's rule and not Bosco's) or refuse. A call not shown whole can only be refused. The
+  question lives in memory with its run and takes one answer: withdrawn, run ended or restart, it
+  is gone and nothing later grants it. Without an answer within a card's deadline (quiet hours
+  included) it is refused and the work goes on. The task keeps a bounded record of the answers;
+  a Bosco that is killed outright loses that record with the run.

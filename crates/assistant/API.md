@@ -212,8 +212,19 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 
 A work the Coordinator entrusts to a declared outside agent (`agent_delegate`, the right
 `agents` of its definition) is a task of category `agent` with `agent: {id, name, mode_wanted, mode?, version?}`
-and, once ended, `result: {answer?, error?, tools: [{title, kind, status}], notes?}`. It is
+and, once ended, `result: {answer?, error?, tools: [{title, kind, status}], permissions?:
+[{what, allowed, by}], notes?}`, `by` being `vous`, `délai`, `retirée` or `limite`. It is
 stopped by `POST /api/v1/tasks/{id}/stop` while `stoppable`; it is never relaunched or reopened.
+
+The permission questions of the running works live in memory and take one answer. A question
+holds `{id, task_id, task_title, agent, parts: [{label, text}], can_allow, why_not?, asked_at,
+expires_at}`; `parts` is the whole call, credentials hidden and hidden characters written out.
+At most 8 of one work wait at once; more are refused.
+
+| Route | Class | |
+|---|---|---|
+| `GET /api/v1/agent-asks` | Read | `{asks, decided: [{task_id, what, allowed, by}]}`: what waits, and what the running works were allowed or refused |
+| `POST /api/v1/agent-asks/{id}/answer` | Owner | `{task_id, allow}`; `{allowed}`. `409 ask_gone` when it no longer waits (answered, refused at its deadline, withdrawn, work ended, restart) and `409 allow_refused` when it can only be refused, with what happened in the message; nothing is granted. `400 malformed` |
 
 - **Public**: no credential; at most 120 requests per minute per client address, counted apart for
   exchanging a link, for signing in with the password, for signing in at the provider and for all the others

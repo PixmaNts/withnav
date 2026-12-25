@@ -112,9 +112,42 @@ def ask_for(tool_call, request_id):
     read()
 
 
+def asks():
+    """Sends the questions of `ask.json`, under the ids q1, q2…"""
+    with open("ask.json") as file:
+        wanted = json.load(file)
+    for n, one in enumerate(wanted, 1):
+        send({"id": f"q{n}", "method": "session/request_permission", "params": {
+            "sessionId": SESSION, "toolCall": one["toolCall"],
+            "options": one.get("options", ALLOW_REJECT)}})
+    return len(wanted)
+
+
+def answered(count):
+    """Says what each of `count` answers chose, in the order they came."""
+    for _ in range(count):
+        answer = read()
+        outcome = answer["result"]["outcome"]
+        say(f'{answer["id"]}={outcome.get("optionId", outcome["outcome"])} ')
+
+
 def prompt(request):
     end = lambda reason="end_turn": reply(request, {"stopReason": reason})
-    if SCENARIO in ("permission", "permission-unknown-option"):
+    if SCENARIO == "ask":
+        answered(asks())
+        end()
+    elif SCENARIO in ("ask-withdraw", "ask-dies"):
+        asks()
+        while not os.path.exists("go"):
+            time.sleep(0.05)
+        if SCENARIO == "ask-dies":
+            sys.exit(3)
+        send({"method": "$/cancel_request", "params": {"requestId": "q1"}})
+        answered(1)
+        while not os.path.exists("end"):
+            time.sleep(0.05)
+        end()
+    elif SCENARIO in ("permission", "permission-unknown-option"):
         ask(ALLOW_REJECT)
         outcome = read()["result"]["outcome"]
         say(outcome.get("optionId", outcome["outcome"]))

@@ -3,11 +3,10 @@
 //! reaches it, with a small provider on loopback that signs its tokens.
 
 use std::ffi::OsStr;
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use assistant::pairing::PairingStore;
@@ -24,6 +23,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "support/logs.rs"]
+mod logs;
 #[path = "support/provider.rs"]
 mod provider;
 #[path = "support/vault.rs"]
@@ -1275,38 +1276,12 @@ async fn a_release_without_it_can_use_the_same_database() {
     assert_eq!(home.ways().await, link_and_oidc());
 }
 
-static LOGGED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-struct Log;
-
-impl Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        LOGGED.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Everything this test binary logs from here on, whatever the level.
-fn capture_logs() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        tracing_subscriber::fmt()
-            .with_env_filter("trace")
-            .with_writer(|| Log)
-            .init();
-    });
-}
-
 // Given this way used well and badly, with all logs kept
 // When the answers and the logs are searched
 // Then the secret, the codes, the tokens and the identity are in none of them
 #[tokio::test]
 async fn nothing_private_is_answered_or_logged() {
-    capture_logs();
+    let logs = logs::Capture::start();
     let provider = Provider::start().await;
     let (home, mut owner) = Home::linked(&provider).await;
     let mut phone = Browser::default();
@@ -1331,7 +1306,7 @@ async fn nothing_private_is_answered_or_logged() {
         answered.push_str(&text(answer).await);
     }
     answered.push_str(&home.health().await.to_string());
-    let logged = String::from_utf8_lossy(&LOGGED.lock().unwrap()).into_owned();
+    let logged = logs.text();
     assert!(logged.contains("identity"), "a refused identity is logged");
     for (what, said) in [("answers", &answered), ("logs", &logged)] {
         for hidden in [SECRET, "code-marker", "access-marker", OWNER, STRANGER] {

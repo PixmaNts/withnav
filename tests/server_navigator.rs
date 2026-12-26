@@ -357,9 +357,6 @@ async fn a_wake_while_the_cognition_yields_is_queued_behind_the_ask_answer() {
     let id = state.create_session(&ws, None, true).await.expect("create");
 
     // Turn 1: the cognition yields on ask.
-    // Subscribe before sending: `collect_until` matches live events only,
-    // and a fast turn would otherwise be over (in the replay) before the
-    // subscription existed.
     let sub = subscribe(&state, id).await;
     send_text(&state, id, "add an auth remove command").await;
     let yielded = collect_until(sub, |e| {

@@ -2,8 +2,6 @@
 //! tool result and error redaction, submission parameter validations, persistence scope separation,
 //! and character-count threshold behavior.
 
-use std::time::Duration;
-
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -11,8 +9,8 @@ mod common;
 use common::deadline::Deadline;
 use common::server::{TestServerConfig, create_session, post_message, spawn_server, stored_events};
 use common::sse::{
-    SseEnd, SseFrame, http_sse, read_sse, spawn_capturing_provider, spawn_streaming_provider,
-    sse_body, text_chunk, tool_call_chunk,
+    SseEnd, SseFrame, http_sse, read_sse, read_sse_when_connected, spawn_capturing_provider,
+    spawn_streaming_provider, sse_body, text_chunk, tool_call_chunk,
 };
 use withnav::provider::openai::ChatMessage;
 
@@ -44,17 +42,24 @@ async fn secrets(base: &str, id: &str) -> Value {
         .expect("secrets json")
 }
 
-/// Reads the whole stream from the start until `turn.end` number `turns` arrived.
+fn turn_ends(frames: &[SseFrame]) -> usize {
+    frames
+        .iter()
+        .filter(|f| f.kind().as_deref() == Some("turn.end"))
+        .count()
+}
+
+/// Reads the whole stream from the start until `turn.end` number `turns` arrived; panics
+/// when the stream stops first, so a missing turn never passes as an empty one.
 async fn frames_until_turns(base: &str, id: &str, turns: usize) -> Vec<SseFrame> {
-    read_sse(base, id, None, |frames| {
-        frames
-            .iter()
-            .filter(|f| f.kind().as_deref() == Some("turn.end"))
-            .count()
-            >= turns
-    })
-    .await
-    .frames
+    let read = read_sse(base, id, None, |frames| turn_ends(frames) >= turns).await;
+    assert!(
+        turn_ends(&read.frames) >= turns,
+        "expected {turns} turn.end, the stream stopped ({:?}) after {}",
+        read.end,
+        turn_ends(&read.frames)
+    );
+    read.frames
 }
 
 fn payloads(frames: &[SseFrame], kind: &str) -> Vec<Value> {
@@ -95,8 +100,9 @@ async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
     // snapshot), so the subscriber must connect before the turn runs to observe llm.delta frames.
     let base_clone = base.clone();
     let id_clone = id.clone();
+    let (connected, reader_connected) = tokio::sync::oneshot::channel();
     let reader = tokio::spawn(async move {
-        read_sse(&base_clone, &id_clone, None, |frames| {
+        read_sse_when_connected(&base_clone, &id_clone, None, connected, |frames| {
             frames
                 .iter()
                 .any(|f| f.kind().as_deref() == Some("turn.end"))
@@ -104,10 +110,11 @@ async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
         .await
     });
 
-    // Allow the SSE connection to establish and attach to the sequencer's live broadcast channel.
-    tokio::time::sleep(Duration::from_millis(150))
+    // The server accepts the subscriber before any live delta is sent.
+    reader_connected
         .bounded(file!(), line!())
-        .await;
+        .await
+        .expect("the SSE subscription is attached");
 
     let (_request, chunks) = provider
         .requests

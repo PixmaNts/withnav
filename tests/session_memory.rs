@@ -68,7 +68,7 @@ async fn a_bare_scope_word_is_part_of_the_remembered_text() {
 
 #[tokio::test]
 async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
-    use common::server::{collect_until, send_text};
+    use common::server::{collect_until, collect_until_live, send_text};
     use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk};
     let answer = http_sse(&sse_body(&[&text_chunk("Done")]));
     // The child, the parent woken by the child's result, then one turn each for the root and the
@@ -96,7 +96,7 @@ async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
     ] {
         let sub = state.subscribe(session, None).await.unwrap();
         send_text(&state, session, marker).await;
-        collect_until(sub, |event| event.kind == "turn.end").await;
+        collect_until_live(sub, |event| event.kind == "turn.end").await;
     }
     // Requests arrive in no fixed order (the parent is woken by its child's result), so each one
     // is identified by the last message it carries.

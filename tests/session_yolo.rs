@@ -149,6 +149,7 @@ async fn a_resume_in_yolo_does_not_revive_a_pending_permission() {
     let requested = wait_for_kind(&first, id, "permission.requested").await;
     wait_for_kind(&first, id, "turn.end").await;
     await_transcript(&first, id).await;
+    first.service().simulate_process_death().await;
 
     // The process "dies"; the next one starts with yolo on.
     let second = config().state();

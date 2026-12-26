@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use withnav::navigator;
 
 mod common;
+use common::deadline::Deadline;
 use common::navigator::{
     LspClient, Nav, RemarkAnswer as Answer, ScriptedCommenter as MockCommenter, ScriptedFim,
     ScriptedReflexContext, URI, base_text, big_edit, captain_message, feed_with_session,
@@ -1202,6 +1203,7 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     let clients = Arc::new(withnav_provider::openai::ClientCache::new());
     let preflight = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),
@@ -1277,7 +1279,10 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     assert_eq!(server_info["method"], "withnav/serverInfo");
 
     drop(buf_reader);
-    let _ = tokio::time::timeout(Duration::from_secs(2), serve_task).await;
+    serve_task
+        .bounded(file!(), line!())
+        .await
+        .expect("the connection task did not panic");
 }
 
 #[tokio::test]
@@ -1501,6 +1506,7 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     let clients = Arc::new(withnav_provider::openai::ClientCache::new());
     let preflight_a = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),
@@ -1510,6 +1516,7 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     .unwrap();
     let preflight_b = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),

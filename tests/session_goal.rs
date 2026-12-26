@@ -323,7 +323,7 @@ async fn turn(state: &AppState, id: ulid::Ulid, provider: &CapturingProvider, te
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(state, id, text).await;
     wait_for("the chat request", || provider.bodies().len() == before + 1).await;
-    common::server::collect_until(sub, |e| e.kind == "turn.end").await;
+    common::server::collect_until_live(sub, |e| e.kind == "turn.end").await;
 }
 
 // Given a goal with two criteria

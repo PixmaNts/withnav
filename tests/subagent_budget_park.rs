@@ -6,7 +6,7 @@ use withnav::server::AppState;
 mod common;
 use common::deadline::Deadline;
 use common::server::TestServerConfig;
-use common::sse::{spawn_streaming_provider, text_chunk, tool_call_chunk};
+use common::sse::{request_matching, spawn_streaming_provider, text_chunk, tool_call_chunk};
 
 async fn spawn_linked_child(
     state: &AppState,
@@ -25,32 +25,6 @@ async fn spawn_linked_child(
         .await
         .unwrap();
     (parent, child)
-}
-
-/// The next provider request whose body satisfies `wanted`. Requests that arrive
-/// first and do not match are kept in `pending` for a later call.
-async fn request_matching(
-    requests: &mut tokio::sync::mpsc::Receiver<(
-        String,
-        tokio::sync::mpsc::UnboundedSender<String>,
-    )>,
-    pending: &mut Vec<(String, tokio::sync::mpsc::UnboundedSender<String>)>,
-    wanted: impl Fn(&str) -> bool,
-) -> (String, tokio::sync::mpsc::UnboundedSender<String>) {
-    if let Some(index) = pending.iter().position(|(body, _)| wanted(body)) {
-        return pending.remove(index);
-    }
-    loop {
-        let (body, stream) = requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .expect("provider closed");
-        if wanted(&body) {
-            return (body, stream);
-        }
-        pending.push((body, stream));
-    }
 }
 
 /// A child's own turn: a request holding a message whose content is exactly

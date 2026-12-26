@@ -28,7 +28,8 @@ fn message_received_type_roundtrips_optional_captain_selection() {
     assert_eq!(selected.selected_skill.as_ref().unwrap().name, "review");
     assert_eq!(serde_json::to_value(selected).unwrap(), payload);
 }
-use common::server::{TestServerConfig, captain_command, collect_until};
+use common::deadline::Deadline;
+use common::server::{TestServerConfig, captain_command, collect_until_live};
 use common::sse::CapturingProvider;
 use common::sse::{
     http_sse, spawn_capturing_provider, sse_body, text_response as answer, tool_call_chunk,
@@ -67,7 +68,7 @@ async fn yolo_loads_both_skill_paths_without_validation_requests_or_records() {
                 .await
                 .unwrap();
         }
-        let events = collect_until(sub, |e| {
+        let events = collect_until_live(sub, |e| {
             e.kind == "turn.end" && e.payload["outcome"] == "done"
         })
         .await;
@@ -113,7 +114,7 @@ async fn both_skill_paths_hold_the_snapshot_until_captain_validation() {
                     .await
                     .unwrap();
             }
-            let events = collect_until(sub, |e| e.kind == "permission.requested").await;
+            let events = collect_until_live(sub, |e| e.kind == "permission.requested").await;
             let request = events
                 .iter()
                 .find(|e| e.kind == "permission.requested")
@@ -151,7 +152,7 @@ async fn both_skill_paths_hold_the_snapshot_until_captain_validation() {
             )
             .await;
             assert_eq!(status, axum::http::StatusCode::OK, "{response}");
-            collect_until(sub, |e| {
+            collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
@@ -185,7 +186,7 @@ async fn once_is_turn_local_and_pending_resume_never_loads_the_skill() {
     for turn in 0..2 {
         let sub = state.subscribe(id, None).await.unwrap();
         common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({"target_actor_id":"agent:main","content":[{"type":"text","text":format!("turn {turn}")},{"type":"skill","name":"ask-matt"}]}))).await;
-        let events = collect_until(sub, |e| {
+        let events = collect_until_live(sub, |e| {
             e.kind == "permission.requested" && e.payload["tool"] == "skill"
         })
         .await;
@@ -207,7 +208,7 @@ async fn once_is_turn_local_and_pending_resume_never_loads_the_skill() {
             )
             .await;
             assert_eq!(status, axum::http::StatusCode::OK);
-            collect_until(sub, |e| {
+            collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
@@ -274,7 +275,7 @@ async fn persisted_skill_validation_reuses_then_asks_on_edit_and_revocation() {
         }
         let sub = state.subscribe(id, Some(after)).await.unwrap();
         common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({"target_actor_id":"agent:main","content":[{"type":"text","text":format!("turn {turn}")},{"type":"skill","name":"ask-matt"}]}))).await;
-        let events = collect_until(sub, |e| {
+        let events = collect_until_live(sub, |e| {
             if turn == 1 {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             } else {
@@ -302,7 +303,7 @@ async fn persisted_skill_validation_reuses_then_asks_on_edit_and_revocation() {
             )
             .await;
             assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-            collect_until(sub, |e| {
+            collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
@@ -386,7 +387,7 @@ async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
         .send(captain_command(id, text.to_string()))
         .await
         .expect("send");
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -446,7 +447,7 @@ async fn captain_selection_loads_the_skill_before_the_first_model_request() {
         "target_actor_id":"agent:main", "content":[{"type":"text","text":"follow this workflow"},{"type":"skill","name":"ask-matt"}]
     }))).await;
     assert_eq!(status, axum::http::StatusCode::OK);
-    let events = collect_until(sub, |event| event.kind == "turn.end").await;
+    let events = collect_until_live(sub, |event| event.kind == "turn.end").await;
     let selected = events
         .iter()
         .find(|event| event.kind == "message.received")
@@ -639,7 +640,7 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
             })
             .await
     });
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     assert!(
         state
             .run_command(id, "agent", "no-skills")
@@ -649,7 +650,7 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
     );
     barrier.release.notify_one();
     pending.await.unwrap().unwrap();
-    let events = collect_until(sub, |event| {
+    let events = collect_until_live(sub, |event| {
         event.kind == "command.result" && event.payload["name"] == "skill"
     })
     .await;
@@ -729,7 +730,7 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
             })
             .await
     });
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     assert!(
         state
             .run_command(id, "agent", "no-skills")
@@ -739,7 +740,7 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
     );
     barrier.release.notify_one();
     pending.await.unwrap().unwrap();
-    collect_until(sub, |event| {
+    collect_until_live(sub, |event| {
         event.kind == "command.result" && event.payload["name"] == "skill"
     })
     .await;
@@ -1062,7 +1063,7 @@ async fn a_deny_rule_refuses_a_validated_skill_on_both_entry_points() {
                     .await
                     .unwrap();
             }
-            let events = collect_until(sub, |e| {
+            let events = collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
@@ -1123,7 +1124,7 @@ async fn degraded_skill_requests_refuse_always_without_consuming_the_request() {
             .send(captain_command(id, "load ask-matt".into()))
             .await
             .unwrap();
-        let events = collect_until(sub, |e| e.kind == "permission.requested").await;
+        let events = collect_until_live(sub, |e| e.kind == "permission.requested").await;
         let request = events
             .iter()
             .find(|e| e.kind == "permission.requested")
@@ -1167,7 +1168,7 @@ async fn degraded_skill_requests_refuse_always_without_consuming_the_request() {
         .await;
         assert_eq!(status, axum::http::StatusCode::OK, "{body}");
         let sub = state.subscribe(id, None).await.unwrap();
-        collect_until(sub, |e| e.kind == "task.done").await;
+        collect_until_live(sub, |e| e.kind == "task.done").await;
         assert!(
             provider.bodies().join("\n").contains("STEP ONE"),
             "Once still loads the skill"

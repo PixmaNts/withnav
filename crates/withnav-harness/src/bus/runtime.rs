@@ -1202,14 +1202,6 @@ impl RuntimeStatus {
         *self.lock_context() = Some(tracker);
     }
 
-    /// The variant name that is selected: the pending one when a change is
-    /// waiting for the running turn to end, else the active one.
-    pub fn selected_variant(&self) -> Option<String> {
-        let slot = self.slot();
-        let chosen = slot.pending.as_ref().unwrap_or(&slot.active);
-        chosen.as_ref().map(|(name, _)| name.clone())
-    }
-
     /// Selects `variant` (`None` clears it). Returns `true` when it takes
     /// effect now, `false` when a turn is running and it waits for the next
     /// turn.

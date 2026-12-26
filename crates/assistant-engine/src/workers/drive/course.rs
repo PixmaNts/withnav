@@ -145,8 +145,14 @@ pub(super) fn closed_before(
     Ok(None)
 }
 
-/// Whether the time since `started` already takes the rest of the run's allowance.
-pub(super) fn spent(clock: &Arc<dyn Clock>, started: Instant, at: &RunPosition) -> bool {
+/// Whether the time since `started` already takes the rest of the run's allowance. Only the test
+/// hook runs between the two, so in production this reads no time: a step's own time is charged
+/// when its work is committed.
+pub(super) fn allowance_spent_before_step(
+    clock: &Arc<dyn Clock>,
+    started: Instant,
+    at: &RunPosition,
+) -> bool {
     let work_elapsed = clock
         .monotonic_now()
         .checked_duration_since(started)

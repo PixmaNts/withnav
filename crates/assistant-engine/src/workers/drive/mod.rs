@@ -43,8 +43,8 @@ use crate::store::runs::FinishOutcome;
 use crate::workers::checkpoint::CompletedNode;
 use assistant_core::definitions::blocks;
 use course::{
-    Commit, Script, closed_before, commit, enter_iteration, loop_back, origin_of, position,
-    read_script, refused, resume, spent,
+    Commit, Script, allowance_spent_before_step, closed_before, commit, enter_iteration, loop_back,
+    origin_of, position, read_script, refused, resume,
 };
 use ending::{Ending, end};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -55,8 +55,10 @@ use std::sync::Arc;
 use step::{Step, StepEnd, Stop, take_step};
 use tokio::sync::Notify;
 
-/// Who claims the runs, and for how long a claim holds without renewal. A drain finishes each
-/// run well within the lease: its steps are local and immediate.
+/// Who claims the runs, and for how long a claim holds without renewal. An agent turn, a decision
+/// and a tool call are given no longer than the claim still holds; an agent turn with tools,
+/// several turns or a declared result, a decision and a step of a loop's body renew it first when
+/// too little is left.
 const OWNER: &str = "engine-driver";
 
 pub(crate) const LEASE_MS: i64 = 60_000;
@@ -112,9 +114,9 @@ pub(crate) type BeforeStep = dyn Fn(&str, &str) -> bool + Send + Sync;
 
 /// The runs a drain claims: those an event from one of its sources started, one at a time per
 /// workflow. Every other run stays queued for its own worker.
-struct DemoWork(Vec<String>);
+struct SourceWork(Vec<String>);
 
-impl Limits for DemoWork {
+impl Limits for SourceWork {
     fn parallel_limit(&self, _: &str) -> Option<u32> {
         Some(1)
     }
@@ -236,7 +238,8 @@ async fn drain_ids(
                 error = ?error,
                 "requeuing an expired run failed; the drain goes on without it"
             ),
-            // No step this driver runs starts an effect, so this is a run another path wrote.
+            // No step this driver runs starts a verifiable effect (a tool call is a read, an
+            // idempotent write or a call never sent again), so this is a run another path wrote.
             // Its verification belongs to effect recovery; it must not stop every other run.
             Ok(ReclaimOutcome::Verify { hold, .. }) => tracing::warn!(
                 run_id = hold.run_id(),
@@ -249,7 +252,7 @@ async fn drain_ids(
     // Several runs at once, so one long step does not hold back every other workflow; `Limits`
     // still gives each workflow one run at a time, in order.
     let mut finished = 0;
-    let work = Arc::new(DemoWork(sources));
+    let work = Arc::new(SourceWork(sources));
     let mut going = FuturesUnordered::new();
     // A hook stands for a process that dies at that point, in the middle of one run.
     let at_once = if before_finish.is_some() || before_step.is_some() {
@@ -303,7 +306,7 @@ async fn drain_ids(
 async fn claim(
     store: &Store,
     clock: &Arc<dyn Clock>,
-    work: &Arc<DemoWork>,
+    work: &Arc<SourceWork>,
 ) -> Result<Option<ClaimedRun>, EngineError> {
     let now = || crate::run::clock_ms(clock.as_ref()).map_err(run_error);
     store.wake_schedules(now()?, Some(&work.0)).await?;
@@ -388,7 +391,7 @@ async fn drive(
                 {
                     break 'step Stop::Left(Driven::Stopped);
                 }
-                if spent(&clock, started, &at) {
+                if allowance_spent_before_step(&clock, started, &at) {
                     break 'step Stop::End(Ending::Outcome(FinishOutcome::TimedOut));
                 }
                 if let Some(loop_step) = loop_step

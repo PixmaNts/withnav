@@ -55,10 +55,14 @@ impl PermissionStore {
         }
         let mut connection = Connection::open(database)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !transaction.table_exists(None, "permission_rules")? {
+        // A file that is no database any more has no rule to move: the host keeps the rest.
+        if !connection
+            .table_exists(None, "permission_rules")
+            .unwrap_or(false)
+        {
             return Ok((0, 0));
         }
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rows: Vec<(i64, String, String)> = transaction
             .prepare(
                 "SELECT id, scope, scope_value FROM permission_rules

@@ -303,6 +303,32 @@ fn a_restored_script_can_still_be_run() {
     }
 }
 
+// Given a backup whose permission database was damaged and is no database any more
+// When it is restored
+// Then the rest of the home is back, and that file as it was
+#[test]
+fn a_damaged_permission_database_does_not_cost_the_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    write_file(&source.join("data/withnav.db"), &[7; 8192], 0o600);
+    make_db(&source.join("data/engine.db"), "rows", "engine-row", 23);
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source, &backup_dir).status.success());
+    let home = root.path().join("restored");
+    let output = restore(&backup_dir, &home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let engine = home.join("data/engine.db");
+    assert_eq!(read_rows(&engine, "rows"), ["engine-row"]);
+    assert_eq!(
+        std::fs::read(home.join("data/withnav.db")).unwrap(),
+        [7; 8192]
+    );
+}
+
 // Given a backup read from a read-only disc, which shows every file as readable by all and writable
 //   by nobody
 // When it is restored

@@ -11,6 +11,7 @@ use withnav::session::CommandOutcome;
 use withnav_client_api::goal::{MAX_CRITERIA, MAX_CRITERION_CHARS, MAX_OBJECTIVE_CHARS};
 
 mod common;
+use common::long::{SUMMARY, WINDOW};
 use common::server::{TestServerConfig, send_text, stored_events, temp_workspace, wait_for};
 use common::sse::{CapturingProvider, spawn_capturing_provider, text_response as answer};
 use common::talk::Talk;
@@ -395,10 +396,6 @@ async fn requests_carry_the_goal_block_only_while_it_is_active() {
     turn(&state, id, &provider, "cleared").await;
     assert_eq!(goal_block(&request(&provider, 3)), None);
 }
-
-/// A window small enough that four long turns overrun its budget.
-const WINDOW: u64 = 20_000;
-const SUMMARY: &str = "Goal: finish the parser.\nNext: run the tests.";
 
 // Given a long conversation with an active goal
 // When it is compacted and the next turn runs

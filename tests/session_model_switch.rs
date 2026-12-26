@@ -2,42 +2,25 @@
 //! turn, refused while something waits or the conversation does not fit, the
 //! stored and replayed `model.changed`, and a resume on the new model.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use withnav::bus::event::EventEnvelope;
 use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, clients, collect_until_live, send_text, wait_for};
+use common::long::{Env, SUMMARY, all_text, body, env, history, seeded, state_at};
+use common::server::stored_events;
+use common::server::{collect_until_live, send_text, wait_for};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body,
     text_chunk, tool_call_chunk,
 };
 use common::talk::Talk;
 
-const SUMMARY: &str = "Goal: finish the parser.\nNext: run the tests.";
-
-struct Env {
-    _tmp: tempfile::TempDir,
-    root: PathBuf,
-    ws: PathBuf,
-}
-
-fn env() -> Env {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_path_buf();
-    let ws = root.join("ws");
-    std::fs::create_dir_all(&ws).expect("ws");
-    Env {
-        _tmp: tmp,
-        root,
-        ws,
-    }
-}
+/// Words in each seeded answer.
+const WORDS: usize = 1200;
 
 fn answer(text: &str) -> Vec<u8> {
     http_sse(&sse_body(&[&text_chunk(text)]))
@@ -53,127 +36,7 @@ fn state(
     window_a: u64,
     window_b: u64,
 ) -> AppState {
-    state_at(env, &a.url, &b.url, window_a, window_b, false, "high")
-}
-
-/// [`state`] over two base URLs; `discovery_a` makes provider `a` an OmniRoute
-/// one, whose aliases without variants offer one per reported effort tier.
-fn state_at(
-    env: &Env,
-    a_url: &str,
-    b_url: &str,
-    window_a: u64,
-    window_b: u64,
-    discovery_a: bool,
-    default_variant: &str,
-) -> AppState {
-    let config = TestServerConfig::mock(&env.root, a_url)
-        .chat_tools(window_a)
-        .config();
-    let entry = |provider: &str, model: &str, window: u64| {
-        json!({
-            "provider": provider, "model": model, "supports_tools": true,
-            "context_window": window, "reasoning_history": "preserve"
-        })
-    };
-    let mut other = entry("b", "model-b", window_b);
-    other["variants"] = json!({
-        "low": {"reasoning_effort": "low"},
-        "high": {"reasoning_effort": "high"}
-    });
-    other["default_variant"] = json!(default_variant);
-    let provider = |url: &str| {
-        let mut p = json!({"base_url": url, "api_key_env": "WITHNAV_TEST_KEY", "headers": {},
-               "connect_timeout_ms": 2000, "request_timeout_ms": 600_000});
-        if discovery_a && url == a_url {
-            p["catalog_format"] = json!("omniroute");
-        }
-        p
-    };
-    std::fs::write(
-        config.models_path.as_ref().expect("models path"),
-        json!({
-            "providers": {"a": provider(a_url), "b": provider(b_url)},
-            "models": {
-                "a/model-a": entry("a", "model-a", window_a),
-                "b/model-b": other,
-            }
-        })
-        .to_string(),
-    )
-    .expect("models.json");
-    std::fs::write(
-        config.config_dir.join("auth.json"),
-        json!({"a": {"api_key": "key-a"}, "b": {"api_key": "key-b"}}).to_string(),
-    )
-    .expect("auth.json");
-    std::fs::write(config.config_dir.join("config.json"),json!({"agents":{"build":{"model":"a/model-a"},"plan":{"model":"a/model-a"}},"permissions":{"scratch_dirs":[]}}).to_string()).unwrap();
-    AppState::new(config, clients()).expect("state")
-}
-
-fn history(turns: usize, reasoning: bool) -> Vec<ChatMessage> {
-    (0..turns)
-        .flat_map(|n| {
-            [
-                ChatMessage::User {
-                    provenance: Default::default(),
-                    content: format!("request {n}"),
-                    images: Vec::new(),
-                },
-                ChatMessage::Assistant {
-                    content: Some(format!("answer {n} {}", "word ".repeat(1200))),
-                    reasoning_content: reasoning.then(|| format!("thinking {n}")),
-                    tool_calls: vec![],
-                    opaque: None,
-                },
-            ]
-        })
-        .collect()
-}
-
-/// A live session that resumed from a stored conversation of `turns` turns.
-async fn seeded(state: &AppState, ws: &Path, turns: usize, reasoning: bool) -> ulid::Ulid {
-    seeded_with(state, ws, history(turns, reasoning)).await
-}
-
-/// A live session that resumed from the stored `transcript`.
-async fn seeded_with(state: &AppState, ws: &Path, transcript: Vec<ChatMessage>) -> ulid::Ulid {
-    let id = state.open(ws).await;
-    state.close(id).await;
-    state
-        .history()
-        .save_transcript(id, transcript)
-        .await
-        .unwrap();
-    state
-        .create_or_resume_session(ws, None, false, Some(id))
-        .await
-        .expect("resume");
-    id
-}
-
-async fn stored(state: &AppState, id: ulid::Ulid, kind: &str) -> Vec<EventEnvelope> {
-    let sub = state.follow(id).await;
-    match sub.replay {
-        withnav::bus::ResumeOutcome::Replay(events) => {
-            events.into_iter().filter(|e| e.kind == kind).collect()
-        }
-        other => panic!("expected replay, got {other:?}"),
-    }
-}
-
-fn body(provider: &CapturingProvider, index: usize) -> Value {
-    serde_json::from_str(&provider.bodies()[index]).expect("request body")
-}
-
-fn all_text(request: &Value) -> String {
-    request["messages"]
-        .as_array()
-        .expect("messages")
-        .iter()
-        .filter_map(|m| m["content"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+    state_at(env, &a.url, &b.url, window_a, window_b, false, Some("high"))
 }
 
 async fn turn_done(state: &AppState, id: ulid::Ulid, text: &str) {
@@ -193,7 +56,7 @@ async fn an_idle_switch_sends_the_next_request_to_the_new_model_with_its_default
     let a = spawn_capturing_provider(vec![]).await;
     let b = spawn_capturing_provider(vec![answer("from b")]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded(&state, &env.ws, 2, true).await;
+    let id = seeded(&state, &env.ws, history(2, WORDS, true)).await;
     let sub = state.follow(id).await;
 
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
@@ -238,7 +101,7 @@ async fn an_idle_switch_sends_the_next_request_to_the_new_model_with_its_default
     let unchanged = unchanged.data.unwrap();
     assert_eq!(unchanged["model"], data["model"]);
     assert_eq!(unchanged["changed"], false);
-    assert_eq!(stored(&state, id, "model.changed").await.len(), 1);
+    assert_eq!(stored_events(&state, id, "model.changed").await.len(), 1);
 
     turn_done(&state, id, "go on").await;
     assert!(a.bodies().is_empty(), "the old provider is not used again");
@@ -268,7 +131,7 @@ async fn reasoning_is_kept_for_the_same_resolved_identity() {
     let a = spawn_capturing_provider(vec![answer("ok")]).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded(&state, &env.ws, 2, true).await;
+    let id = seeded(&state, &env.ws, history(2, WORDS, true)).await;
 
     let out = state.run_command(id, "model", "a/model-a").await.unwrap();
     assert!(out.ok, "{out:?}");
@@ -285,12 +148,12 @@ async fn the_same_alias_is_a_no_op() {
     let a = spawn_capturing_provider(vec![]).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded(&state, &env.ws, 1, false).await;
+    let id = seeded(&state, &env.ws, history(1, WORDS, false)).await;
 
     let out = state.run_command(id, "model", "a/model-a").await.unwrap();
     assert!(out.ok, "{out:?}");
     assert_eq!(out.data.unwrap()["changed"], false);
-    assert!(stored(&state, id, "model.changed").await.is_empty());
+    assert!(stored_events(&state, id, "model.changed").await.is_empty());
     assert_eq!(
         state.history().meta(id).await.unwrap().unwrap().model,
         "a/model-a"
@@ -308,7 +171,7 @@ async fn a_switch_during_a_turn_applies_after_it() {
     let a = spawn_gated_provider(vec![answer("old model")], release.clone()).await;
     let b = spawn_capturing_provider(vec![answer("new model")]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded(&state, &env.ws, 1, false).await;
+    let id = seeded(&state, &env.ws, history(1, WORDS, false)).await;
     let sub = state.follow(id).await;
 
     send_text(&state, id, "first").await;
@@ -344,7 +207,7 @@ async fn a_switch_is_refused_while_an_ask_waits() {
     let a = spawn_capturing_provider(vec![http_sse(&sse_body(&[&ask]))]).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded(&state, &env.ws, 1, false).await;
+    let id = seeded(&state, &env.ws, history(1, WORDS, false)).await;
     let sub = state.follow(id).await;
     send_text(&state, id, "go").await;
     collect_until_live(sub, |e| {
@@ -356,7 +219,7 @@ async fn a_switch_is_refused_while_an_ask_waits() {
     assert!(!out.ok);
     assert!(out.error.unwrap().contains("waiting for"));
     assert_eq!(state.summary(id).await.model, "a/model-a");
-    assert!(stored(&state, id, "model.changed").await.is_empty());
+    assert!(stored_events(&state, id, "model.changed").await.is_empty());
 }
 
 // Given a gated tool call waiting for a decision
@@ -378,7 +241,7 @@ async fn a_switch_is_refused_while_a_permission_request_waits() {
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(!out.ok);
     assert_eq!(state.summary(id).await.model, "a/model-a");
-    assert!(stored(&state, id, "model.changed").await.is_empty());
+    assert!(stored_events(&state, id, "model.changed").await.is_empty());
 }
 
 // Given a /compact whose summary is still in flight
@@ -391,7 +254,7 @@ async fn a_switch_is_refused_during_a_compaction() {
     let a = spawn_gated_provider(vec![answer(SUMMARY)], release.clone()).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 20_000, 128_000);
-    let id = seeded(&state, &env.ws, 4, false).await;
+    let id = seeded(&state, &env.ws, history(4, WORDS, false)).await;
 
     let compacting = {
         let state = state.clone();
@@ -417,7 +280,7 @@ async fn a_target_too_small_for_the_conversation_is_refused_and_nothing_changes(
     let a = spawn_capturing_provider(vec![]).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 128_000, 8_000);
-    let id = seeded(&state, &env.ws, 4, false).await;
+    let id = seeded(&state, &env.ws, history(4, WORDS, false)).await;
     let before = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
 
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
@@ -432,7 +295,7 @@ async fn a_target_too_small_for_the_conversation_is_refused_and_nothing_changes(
     let meta = state.history().meta(id).await.unwrap().unwrap();
     assert_eq!(meta.model, "a/model-a");
     assert!(!meta.model_resolution.unwrap().contains("model-b"));
-    assert!(stored(&state, id, "model.changed").await.is_empty());
+    assert!(stored_events(&state, id, "model.changed").await.is_empty());
     let after = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
     assert_eq!(after, before);
     assert_eq!(state.summary(id).await.model, "a/model-a");
@@ -447,7 +310,7 @@ async fn a_resume_after_a_switch_uses_the_new_model() {
     let a = spawn_capturing_provider(vec![]).await;
     let b = spawn_capturing_provider(vec![answer("still b")]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded(&state, &env.ws, 2, false).await;
+    let id = seeded(&state, &env.ws, history(2, WORDS, false)).await;
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(out.ok, "{out:?}");
     state.close(id).await;
@@ -461,7 +324,7 @@ async fn a_resume_after_a_switch_uses_the_new_model() {
     let summary = state.summary(id).await;
     assert_eq!(summary.model, "b/model-b");
     assert_eq!(summary.variant.as_deref(), Some("high"));
-    assert_eq!(stored(&state, id, "model.changed").await.len(), 1);
+    assert_eq!(stored_events(&state, id, "model.changed").await.len(), 1);
 
     turn_done(&state, id, "after the restart").await;
     assert!(a.bodies().is_empty());
@@ -473,7 +336,7 @@ async fn a_resume_after_a_switch_uses_the_new_model() {
     // A second switch counts on from the stored one.
     let back = state.run_command(id, "model", "a/model-a").await.unwrap();
     assert!(back.ok, "{back:?}");
-    let events = stored(&state, id, "model.changed").await;
+    let events = stored_events(&state, id, "model.changed").await;
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].payload["revision"], 2);
     assert_eq!(events[1].payload["revision"], 3);
@@ -566,7 +429,7 @@ async fn a_resume_keeps_the_reasoning_boundary_of_the_switch() {
     let a = spawn_capturing_provider(vec![]).await;
     let b = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded_with(&state, &env.ws, rich_history()).await;
+    let id = seeded(&state, &env.ws, rich_history()).await;
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(out.ok, "{out:?}");
     let meta = state.history().meta(id).await.unwrap().unwrap();
@@ -604,7 +467,7 @@ async fn a_switch_whose_event_cannot_be_stored_changes_nothing() {
     let a = spawn_capturing_provider(vec![answer("still a")]).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = seeded(&state, &env.ws, 2, true).await;
+    let id = seeded(&state, &env.ws, history(2, WORDS, true)).await;
     // Reject only the selection event, leaving ordinary refusal events writable.
     let conn = rusqlite::Connection::open(env.root.join("history.db")).unwrap();
     conn.execute_batch(
@@ -623,7 +486,7 @@ async fn a_switch_whose_event_cannot_be_stored_changes_nothing() {
     assert_eq!(meta.reasoning_floor, None);
     assert!(!meta.model_resolution.unwrap().contains("model-b"));
     assert_eq!(state.summary(id).await.model, "a/model-a");
-    assert!(stored(&state, id, "model.changed").await.is_empty());
+    assert!(stored_events(&state, id, "model.changed").await.is_empty());
     conn.execute_batch("DROP TRIGGER reject_model_change")
         .unwrap();
 
@@ -641,12 +504,12 @@ async fn a_switch_whose_event_cannot_be_stored_changes_nothing() {
 
     let retry = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(retry.ok, "{retry:?}");
-    assert_eq!(stored(&state, id, "model.changed").await.len(), 1);
+    assert_eq!(stored_events(&state, id, "model.changed").await.len(), 1);
 }
 
 /// The `command.result` events, in stream order, as (name, ok, operation id).
 async fn results(state: &AppState, id: ulid::Ulid) -> Vec<(String, bool, String)> {
-    stored(state, id, "command.result")
+    stored_events(state, id, "command.result")
         .await
         .into_iter()
         .filter(|e| e.payload["name"] != "watchdog")
@@ -671,7 +534,7 @@ async fn deferred_controls_run_in_the_order_they_were_accepted() {
     let a = spawn_gated_provider(vec![answer("turn answer")], release.clone()).await;
     let b = spawn_capturing_provider(vec![answer(SUMMARY)]).await;
     let state = state(&env, &a, &b, 20_000, 20_000);
-    let id = seeded(&state, &env.ws, 4, false).await;
+    let id = seeded(&state, &env.ws, history(4, WORDS, false)).await;
     let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
@@ -712,7 +575,7 @@ async fn deferred_controls_are_cancelled_in_order_before_session_end() {
     let a = spawn_gated_provider(vec![answer("never read")], release.clone()).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 20_000, 20_000);
-    let id = seeded(&state, &env.ws, 4, false).await;
+    let id = seeded(&state, &env.ws, history(4, WORDS, false)).await;
 
     send_text(&state, id, "go").await;
     wait_for("the turn's request", || a.bodies().len() == 1).await;
@@ -732,11 +595,11 @@ async fn deferred_controls_are_cancelled_in_order_before_session_end() {
         (cancelled[1].0.as_str(), cancelled[1].2.as_str()),
         ("model", switch.operation_id.to_string().as_str())
     );
-    let events = stored(&state, id, "command.result").await;
-    let end = stored(&state, id, "session.end").await;
+    let events = stored_events(&state, id, "command.result").await;
+    let end = stored_events(&state, id, "session.end").await;
     let last_result = events.iter().map(|e| e.seq).max().unwrap();
     assert!(last_result < end.last().expect("session.end").seq);
-    assert!(stored(&state, id, "model.changed").await.is_empty());
+    assert!(stored_events(&state, id, "model.changed").await.is_empty());
     assert_eq!(
         state.history().meta(id).await.unwrap().unwrap().model,
         "a/model-a"
@@ -771,7 +634,7 @@ async fn the_fit_check_measures_the_projection_the_target_will_receive() {
             ]
         })
         .collect();
-    let id = seeded_with(&state, &env.ws, heavy).await;
+    let id = seeded(&state, &env.ws, heavy).await;
     let before = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
     let budget_b = 20_000 - 5_000 - 4_096;
     assert!(
@@ -811,7 +674,7 @@ async fn a_variant_read_against_the_old_model_is_not_installed_after_a_switch() 
         128_000,
         128_000,
         true,
-        "low",
+        Some("low"),
     );
     let id = state.open(&env.ws).await;
 

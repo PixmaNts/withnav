@@ -10,16 +10,19 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use withnav::bus::event::EventEnvelope;
-use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
+use common::long::{self, body, history};
 use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
     text_chunk, tool_call_chunk,
 };
 use common::talk::Talk;
+
+/// Words in each seeded answer.
+const WORDS: usize = 1400;
 
 struct Env {
     _tmp: tempfile::TempDir,
@@ -59,10 +62,6 @@ fn answer(text: &str) -> Vec<u8> {
     http_sse(&sse_body(&[&text_chunk(text)]))
 }
 
-fn body(provider: &CapturingProvider, index: usize) -> Value {
-    serde_json::from_str(&provider.bodies()[index]).expect("request body")
-}
-
 async fn turn(state: &AppState, id: Ulid, text: &str) -> Vec<EventEnvelope> {
     let sub = state.follow(id).await;
     let after = sub_seq(state, id).await;
@@ -88,35 +87,7 @@ async fn window(state: &AppState, id: Ulid) -> u64 {
 
 /// A live conversation resumed from `turns` long exchanges.
 async fn seeded(env: &Env, turns: usize) -> Ulid {
-    let transcript = (0..turns)
-        .flat_map(|n| {
-            [
-                ChatMessage::User {
-                    provenance: Default::default(),
-                    content: format!("request {n}"),
-                    images: Vec::new(),
-                },
-                ChatMessage::Assistant {
-                    content: Some(format!("answer {n} {}", "word ".repeat(1400))),
-                    reasoning_content: None,
-                    tool_calls: vec![],
-                    opaque: None,
-                },
-            ]
-        })
-        .collect();
-    let id = env.state.open(&env.ws).await;
-    env.state.close(id).await;
-    env.state
-        .history()
-        .save_transcript(id, transcript)
-        .await
-        .unwrap();
-    env.state
-        .create_or_resume_session(&env.ws, None, false, Some(id))
-        .await
-        .unwrap();
-    id
+    long::seeded(&env.state, &env.ws, history(turns, WORDS, false)).await
 }
 
 // Given a turn that is reading a file when the model's limits are saved

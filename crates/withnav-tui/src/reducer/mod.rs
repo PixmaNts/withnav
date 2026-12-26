@@ -777,9 +777,21 @@ fn apply(s: &mut State, e: ClientEvent, background: bool) -> Result<Vec<Effect>,
             push_local(s, BlockKind::Notice(text));
         }
         ClientEvent::QuestionAnswered {
-            call_id, result, ..
-        } => {
-            if let Err(error) = result {
+            call_id,
+            result,
+            revision,
+            ..
+        } => match result {
+            Ok(_) => {
+                // The server took the answer: only now does the typed text leave the editor,
+                // and only if it was not edited since.
+                if !background {
+                    effects.push(Effect::ClearEditor { revision });
+                } else if s.draft_revision == revision {
+                    s.draft.clear();
+                }
+            }
+            Err(error) => {
                 for block in &mut s.conversation.blocks {
                     if let BlockKind::Question(p) = &mut block.kind
                         && p.call_id == call_id
@@ -790,7 +802,7 @@ fn apply(s: &mut State, e: ClientEvent, background: bool) -> Result<Vec<Effect>,
                     }
                 }
             }
-        }
+        },
         ClientEvent::Commands { result, .. } => {
             if let Ok(body) = result {
                 s.server_commands = body.commands;

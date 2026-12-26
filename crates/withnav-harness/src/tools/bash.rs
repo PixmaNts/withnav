@@ -2,7 +2,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -16,7 +16,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::ToolError;
 use crate::tools::{DEFAULT_BASH_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES};
-use crate::tools::{Tool, ToolContext, ToolResult, ToolStatus, bash_grace_ms, bound_output};
+use crate::tools::{
+    Tool, ToolContext, ToolErrorObj, ToolResult, ToolStatus, bash_grace_ms, bound_output,
+};
 
 const READER_JOIN_DEADLINE_MS: u64 = 500;
 
@@ -216,8 +218,8 @@ async fn run_bash_in(
         }
     };
 
-    let stdout_text = join_reader(&mut out_reader).await;
-    let stderr_text = join_reader(&mut err_reader).await;
+    let (stdout_text, stderr_text) =
+        tokio::join!(join_reader(&mut out_reader), join_reader(&mut err_reader));
 
     let mut combined = String::new();
     combined.push_str(&stdout_text);
@@ -227,12 +229,39 @@ async fn run_bash_in(
         }
         combined.push_str(&stderr_text);
     }
-    let (output, truncated) = bound_output(&combined, DEFAULT_MAX_OUTPUT_BYTES);
     match ending {
-        Ending::Canceled => return Ok(ToolResult::interrupted_with(output)),
-        Ending::TimedOut => return Err(ToolError::Timeout),
+        Ending::Canceled => {
+            let (output, _) = bound_output(&combined, DEFAULT_MAX_OUTPUT_BYTES);
+            return Ok(ToolResult::interrupted_with(output));
+        }
+        Ending::TimedOut => {
+            let seconds = timeout_ms as f64 / 1000.0;
+            let mut text = combined;
+            if !text.trim().is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("[timed out after {seconds} s]"));
+            let (output, truncated) = bound_output(&text, DEFAULT_MAX_OUTPUT_BYTES);
+            let mut result = ToolResult {
+                status: ToolStatus::Error,
+                output,
+                truncated: None,
+                error: Some(ToolErrorObj {
+                    code: "timeout".into(),
+                    plugin_id: None,
+                    message: "tool execution timed out".into(),
+                }),
+                metadata: Value::Null,
+                images: Vec::new(),
+            };
+            if let Some(orig) = truncated {
+                result = result.with_truncation(orig);
+            }
+            return Ok(result);
+        }
         Ending::Exited(_) => {}
     }
+    let (output, truncated) = bound_output(&combined, DEFAULT_MAX_OUTPUT_BYTES);
     let code = exit_status.and_then(|s| s.code()).unwrap_or(-1);
     let status = if code == 0 {
         ToolStatus::Ok
@@ -254,55 +283,59 @@ async fn run_bash_in(
 }
 
 struct Reader {
-    handle: tokio::task::JoinHandle<String>,
+    handle: tokio::task::JoinHandle<()>,
+    buffer: Arc<Mutex<Vec<u8>>>,
 }
 
 fn spawn_reader<R>(reader: R) -> Reader
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let shared = Arc::clone(&buffer);
     let handle = tokio::spawn(async move {
-        let mut buf = Vec::new();
+        let mut kept = 0usize;
+        let cap = DEFAULT_MAX_OUTPUT_BYTES * 2;
         let mut r = BufReader::new(reader);
         let mut chunk = [0u8; 64 * 1024];
         loop {
             // Drain excess output in larger reads without slowing the command or
             // closing its pipe (which could deliver SIGPIPE).
-            let read_size = if buf.len() < DEFAULT_MAX_OUTPUT_BYTES * 2 {
-                8192
-            } else {
-                chunk.len()
-            };
+            let read_size = if kept < cap { 8192 } else { chunk.len() };
             match r.read(&mut chunk[..read_size]).await {
                 Ok(0) => break,
                 Ok(n) => {
-                    if buf.len() < DEFAULT_MAX_OUTPUT_BYTES * 2 {
-                        let remaining = DEFAULT_MAX_OUTPUT_BYTES * 2 - buf.len();
-                        buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                    let take = n.min(cap.saturating_sub(kept));
+                    if take > 0 {
+                        let mut buf = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        buf.extend_from_slice(&chunk[..take]);
+                        kept += take;
                     }
                 }
                 Err(_) => break,
             }
         }
-        String::from_utf8_lossy(&buf).into_owned()
     });
-    Reader { handle }
+    Reader { handle, buffer }
+}
+
+impl Reader {
+    fn snapshot(&self) -> String {
+        let buf = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&buf).into_owned()
+    }
 }
 
 async fn join_reader(reader: &mut Reader) -> String {
-    match tokio::time::timeout(
+    // Wait briefly for the pipe to close, then take what was read so far. A program the
+    // command left running keeps the pipe open: the reader stays alive (dropping it would
+    // close the pipe and deliver SIGPIPE to that program) and its buffer keeps growing.
+    let _ = tokio::time::timeout(
         Duration::from_millis(READER_JOIN_DEADLINE_MS),
         &mut reader.handle,
     )
-    .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err(_)) => String::new(),
-        Err(_) => {
-            reader.handle.abort();
-            String::new()
-        }
-    }
+    .await;
+    reader.snapshot()
 }
 
 #[cfg(unix)]
@@ -532,7 +565,7 @@ mod tests {
     async fn timeout_returns_timeout_within_bound() {
         let tmp = tempfile::tempdir().unwrap();
         let start = std::time::Instant::now();
-        let err = run_bash(
+        let res = run_bash(
             "sleep 30",
             &ctx(tmp.path()),
             CancellationToken::new(),
@@ -540,10 +573,83 @@ mod tests {
             200,
         )
         .await
-        .unwrap_err();
+        .unwrap();
         let elapsed = start.elapsed();
-        assert!(matches!(err, ToolError::Timeout));
+        assert_eq!(res.status, ToolStatus::Error);
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
+        assert!(
+            res.output.contains("[timed out after 1 s]"),
+            "{:?}",
+            res.output
+        );
         assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_background_program_does_not_hide_the_output_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let start = std::time::Instant::now();
+        let res = run_bash(
+            "echo resultat; sleep 5 &",
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            5000,
+            200,
+        )
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(res.status, ToolStatus::Ok);
+        assert!(res.output.contains("resultat"), "{:?}", res.output);
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_background_program_can_still_write_after_the_tool_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("wrote");
+        let cmd = format!(
+            "echo resultat; (sleep 1; echo apres; touch '{}') &",
+            marker.display()
+        );
+        let res = run_bash(&cmd, &ctx(tmp.path()), CancellationToken::new(), 5000, 200)
+            .await
+            .unwrap();
+        assert_eq!(res.status, ToolStatus::Ok);
+        assert!(res.output.contains("resultat"), "{:?}", res.output);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the background program could not write after the tool returned"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_timed_out_command_keeps_its_partial_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let res = run_bash(
+            "echo resultat; sleep 30",
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            1000,
+            200,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status, ToolStatus::Error);
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
+        assert!(res.output.contains("resultat"), "{:?}", res.output);
+        assert!(
+            res.output.contains("[timed out after 1 s]"),
+            "{:?}",
+            res.output
+        );
     }
 
     #[tokio::test]
@@ -598,7 +704,7 @@ mod tests {
     async fn kill_path_reaches_child_that_ignores_term() {
         let tmp = tempfile::tempdir().unwrap();
         let start = std::time::Instant::now();
-        let err = run_bash(
+        let res = run_bash(
             "trap '' TERM; sleep 30",
             &ctx(tmp.path()),
             CancellationToken::new(),
@@ -606,9 +712,10 @@ mod tests {
             300,
         )
         .await
-        .unwrap_err();
+        .unwrap();
         let elapsed = start.elapsed();
-        assert!(matches!(err, ToolError::Timeout));
+        assert_eq!(res.status, ToolStatus::Error);
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
         assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
     }
 

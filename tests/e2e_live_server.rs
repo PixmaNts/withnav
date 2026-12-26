@@ -56,7 +56,6 @@ async fn live_server_edit_and_test_through_the_bus() {
         bind: "127.0.0.1:0".parse().expect("bind"),
         models_path: Some(root.join("models.json")),
         config_dir,
-        allow_non_loopback: false,
         bearer_token: None,
         history_db: root.join("history.db"),
         data_dir: root.join("data"),

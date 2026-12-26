@@ -32,6 +32,15 @@ requests land in `develop`.
   failed read of the history database; after a restart an invalid `request_secret` is no longer
   restored as an empty question; and a permission question answered by bypass no longer stays
   pending in the history.
+- nav and Bosco: a command that leaves a program running, or that exceeds its time limit, gives the
+  agent what it had written, and the program it left goes on writing (on Windows it still ends with
+  the command); a search in a large project no longer waits for a second walk of the tree; a
+  conversation opened with an image is named after the next message, and one opened with a server's
+  prompt after its command, not the server's text.
+- nav: the goal check calls a criterion contradicted only on a quoted command or file change, and
+  takes no status for a criterion it did not send; with several folders open, the remark model reads
+  a file of any of them; `nav acp` says when a permission answer or a cancel failed; in the terminal,
+  an answer you typed stays in the field until the server takes it.
 
 ## [0.16.0] - 2026-12-25
 

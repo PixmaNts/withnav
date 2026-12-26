@@ -151,6 +151,8 @@ pub enum ClientEvent {
     QuestionAnswered {
         generation: Generation,
         call_id: String,
+        /// The editor revision of the text sent, echoed from `Effect::AnswerQuestion`.
+        revision: u64,
         result: Result<SubmitResponse, String>,
     },
     /// The answer to a secret request (or a secret given later) came back.
@@ -284,7 +286,11 @@ pub enum Action {
     QuestionToggle,
     QuestionDismiss,
     QuestionCustom,
-    AnswerQuestion(withnav_client_api::tools::AskAnswer),
+    AnswerQuestion {
+        answer: withnav_client_api::tools::AskAnswer,
+        /// The editor revision of the text sent, so the editor is cleared only once accepted.
+        revision: u64,
+    },
     /// Opens the secret prompt on the newest secret request of the conversation.
     OpenSecret,
     /// Sends the value typed in the secret prompt (the reducer takes it from the prompt).
@@ -341,6 +347,7 @@ pub enum Effect {
     AnswerQuestion {
         session_id: String,
         answer: withnav_client_api::tools::AskAnswer,
+        revision: u64,
     },
     /// Carries the value to the secrets endpoint; its `Debug` never prints it.
     SubmitSecret {

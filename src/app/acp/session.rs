@@ -119,7 +119,8 @@ pub(super) async fn run(
         Open::Load(id) | Open::Resume(id) => Some(id.clone()),
     };
     let opened = async {
-        let mut session = Session::open(Arc::clone(&adapter), stored.clone(), &cwd, to).await?;
+        let mut session =
+            Session::open(Arc::clone(&adapter), stored.clone(), &cwd, to.clone()).await?;
         if stored.is_some() {
             session.replay(loading).await?;
         }
@@ -129,7 +130,13 @@ pub(super) async fn run(
         Ok(session) => session,
         Err(fault) => {
             if let Some(id) = &stored {
-                lock(&adapter.sessions).remove(id);
+                let mut sessions = lock(&adapter.sessions);
+                if sessions
+                    .get(id)
+                    .is_some_and(|earlier| earlier.same_channel(&to))
+                {
+                    sessions.remove(id);
+                }
             }
             adapter.peer.answer(&request, Err(fault)).await;
             // Whatever was sent ahead of the answer is refused with it.

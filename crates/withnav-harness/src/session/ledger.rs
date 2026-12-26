@@ -230,8 +230,13 @@ impl Folder {
         let outcome = match (status, code) {
             (ToolStatus::Ok | ToolStatus::Error, Some(code)) => CommandOutcome::Exited { code },
             (ToolStatus::Ok, None) => CommandOutcome::Exited { code: 0 },
+            // The last line is the reason: a command stopped at its time limit has all it
+            // printed above it, which would fill the digest and hide the command from a quote.
             (ToolStatus::Error, None) => CommandOutcome::Failed {
-                error: tail(&one_line(out), MAX_TEXT_CHARS),
+                error: tail(
+                    &one_line(out.trim_end().lines().last().unwrap_or_default()),
+                    MAX_TEXT_CHARS,
+                ),
             },
             (ToolStatus::Denied, _) => CommandOutcome::Denied,
             (ToolStatus::Interrupted, _) => CommandOutcome::Interrupted,

@@ -51,6 +51,33 @@ or specification).
   archived: git keeps it. First move what is still true to a living document.
 - **Finish, show, stop.** No endless polishing.
 
+## Bosco's words
+
+One word, one meaning, in the code, the routes, the screens and what the model reads. The last column is
+what the code still says: use the new word in new code, and do not add an old one.
+
+| Word | On screen | Meaning | Still in the code |
+|---|---|---|---|
+| persona | persona | a collaborator: instructions, model, tools, folder | agent |
+| Bosco | Bosco | the built-in persona the owner talks to first; alone prepares personas, workflows and apps | Coordinator |
+| subagent | sous-agent | a persona called by another, never with more rights | |
+| outside agent | agent extérieur | another program reached over ACP | |
+| client | client | where the owner talks: Telegram, the Conversation view | surface, channel |
+| conversation, turn | conversation, tour | an exchange with a persona; from a message to the end of its answer. An internal turn has no owner | session, thread |
+| question | question | what the work needs from the owner before it goes on: text, choice, permission, secret. Ends answered, ignored or expired | ask, card, agent ask |
+| proposal | proposition | something prepared that does not exist until the owner accepts it | card, draft, sheet |
+| task | tâche | one thing to do, with an assignee and a state | |
+| scheduled task | tâche programmée | a task made again at its time | mission |
+| workflow, run | workflow, exécution | steps written and accepted in advance; one pass through them | |
+| trigger | déclencheur | what starts work: a time, a webhook, a source, a finished task, a button | meeting, wake |
+| reminder | rappel | a trigger that only tells the owner something | timer, notice |
+| source | source | a web address read again and again; news there is a trigger | |
+| app | app | a small program with its data and tools, written by Bosco | extension |
+| page, widget | page, widget | an app's own space in the bar; its place on Aujourd'hui | view |
+| view | vue | a part of the web interface shipped with Bosco | screen, page |
+| display | affichage | an answer laid out in a conversation; the owner may pin it | drawing |
+| Space | Espace | everything Bosco keeps for the owner | |
+
 ## Agent skills
 
 ### Issue tracker

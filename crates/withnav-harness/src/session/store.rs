@@ -5,6 +5,15 @@
 //! fed by an `std::sync::mpsc` channel; read methods open their own
 //! connection in `tokio::task::spawn_blocking`. WAL mode.
 //!
+//! Seven writes deliberately bypass that thread and open their own
+//! connection: `create_child_link`, `claim_watchdog_stop`,
+//! `repair_permission_mirrors`, `deliver_completion`, `enqueue_watchdog_if`,
+//! `consume_completions_shared` and `finish_child_link_sync`. Each needs its
+//! own transaction around a decision taken outside the queue (a fence, a
+//! gate, a claim), and routing it through the single writer would either
+//! serialize a decision that must stay immediate or hold a lock across a
+//! wait. ADR 0009 records the decision; this header used to say the opposite.
+//!
 //! Writes: every write is ONE transaction (an event insert and the
 //! `last_seq` bump commit together or not at all), and every write is
 //! acknowledged through a oneshot: its caller gets that write's own outcome.

@@ -3509,10 +3509,6 @@ impl FlowRuntime {
         self.instinct = instinct;
         self
     }
-    /// Editor hosts can replace the no-op sink without replacing the workspace runtime.
-    pub fn set_effects(&self, effects: Arc<dyn FlowEffects>) {
-        *self.effects.write().unwrap_or_else(|e| e.into_inner()) = effects;
-    }
     pub fn effects(&self) -> Arc<dyn FlowEffects> {
         self.effects
             .read()
@@ -3542,19 +3538,6 @@ impl FlowRuntime {
         }
     }
 
-    /// Bind the hook to a session, not the instinct provider's identity.
-    pub fn tool_hook(
-        self: &Arc<Self>,
-        session_id: String,
-        selected: Arc<std::sync::Mutex<crate::session::service::SelectedModel>>,
-    ) -> Arc<dyn crate::agent::flow_hook::ToolCallFlows> {
-        let effects = self
-            .effects
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        self.tool_hook_with_effects(session_id, selected, effects)
-    }
     pub fn tool_hook_with_effects(
         self: &Arc<Self>,
         session_id: String,

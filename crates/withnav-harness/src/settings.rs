@@ -169,10 +169,6 @@ impl Settings {
         }
         set(&mut self.root, &key.split('.').collect::<Vec<_>>(), value);
     }
-    /// Assignment-mode detection from the same parsed object as its typed getters.
-    pub fn has_assignment_configuration(&self) -> bool {
-        self.root.contains_key("agents") || self.root.contains_key("default_agent")
-    }
     pub fn permissions_scratch_dirs(&self) -> Result<Vec<PathBuf>, String> {
         match self
             .root
@@ -541,13 +537,12 @@ mod tests {
         .unwrap();
         let captured = load(dir.path()).unwrap();
         std::fs::write(path(dir.path()), "{}").unwrap();
-        assert!(captured.has_assignment_configuration());
         assert_eq!(captured.default_agent().unwrap(), "plan");
         assert_eq!(
             captured.agent_assignment("plan").unwrap().unwrap().variant,
             AssignmentVariant::Named("named".into())
         );
-        assert!(!load(dir.path()).unwrap().has_assignment_configuration());
+        assert_eq!(load(dir.path()).unwrap().default_agent().unwrap(), "build");
     }
     #[test]
     #[cfg(unix)]

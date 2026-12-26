@@ -12,7 +12,8 @@ pub const BUILD: &str = r#"{"agents":{"build":{"model":"mock/mock-model"}}}"#;
 pub const BUILD_AND_PLAN: &str =
     r#"{"agents":{"build":{"model":"mock/mock-model"},"plan":{"model":"mock/mock-model"}}}"#;
 
-/// What a run printed and how it ended. Dropping it stops the owner the run may have left.
+/// What a run printed and how it ended. Dropping it stops the owner the run may have left, which it
+/// finds under the run's root: drop it before the temporary directory.
 #[derive(Debug)]
 pub struct Ran {
     output: Output,

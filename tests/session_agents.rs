@@ -855,7 +855,7 @@ async fn http_creates_with_an_agent_and_shows_it() {
 // Then the request carries the plan role
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withnav_run_agent_selects_the_role() {
-    let (provider, ok) = run_agent_case("plan", 1).await;
+    let (_env, provider, ok) = run_agent_case("plan", 1).await;
     assert_eq!(ok.status.code(), Some(0), "{ok:?}");
     let request = sent(&provider, 0);
     assert!(request[1].1.contains("plan mode"), "{request:?}");
@@ -863,13 +863,14 @@ async fn withnav_run_agent_selects_the_role() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withnav_run_agent_rejects_an_unknown_role() {
-    let (_provider, bad) = run_agent_case("wizard", 0).await;
+    let (_env, _provider, bad) = run_agent_case("wizard", 0).await;
     assert_eq!(bad.status.code(), Some(1), "{bad:?}");
     let stderr = String::from_utf8_lossy(&bad.stderr);
     assert!(stderr.contains("unknown agent 'wizard'"), "{stderr}");
 }
 
-async fn run_agent_case(agent: &'static str, responses: usize) -> (CapturingProvider, Ran) {
+/// The environment comes back too: [`Ran`] finds the owner to stop in its files.
+async fn run_agent_case(agent: &'static str, responses: usize) -> (Env, CapturingProvider, Ran) {
     let env = Env::new();
     let provider = provider(responses).await;
     let cfg = config(&env, &provider);
@@ -887,7 +888,7 @@ async fn run_agent_case(agent: &'static str, responses: usize) -> (CapturingProv
     })
     .await
     .unwrap();
-    (provider, output)
+    (env, provider, output)
 }
 
 // Given a session created as plan, with no message sent

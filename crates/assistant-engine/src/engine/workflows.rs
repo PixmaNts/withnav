@@ -683,13 +683,22 @@ mod tests {
                 "task",
                 json!({"id": "k", "task": {"create": {"assignee": "owner", "title": "'Payer'", "category": "c", "data": {}}}}),
             ),
-            ("if", json!({"id": "k", "if": "e.x", "then": [], "else": []})),
-            ("tool", json!({"id": "k", "tool": {"server": "banque", "name": "lire"}})),
+            (
+                "if",
+                json!({"id": "k", "if": "e.x", "then": [], "else": []}),
+            ),
+            (
+                "tool",
+                json!({"id": "k", "tool": {"server": "banque", "name": "lire"}}),
+            ),
             (
                 "agent",
                 json!({"id": "k", "agent": {"goal": "Résume.", "max_output_tokens": 100, "timeout_s": 30}}),
             ),
-            ("loop", json!({"id": "k", "loop": {"over": "e.x", "max": 2, "do": []}})),
+            (
+                "loop",
+                json!({"id": "k", "loop": {"over": "e.x", "max": 2, "do": []}}),
+            ),
             (
                 "decide",
                 json!({"id": "k", "decide": {"question": "q", "model": "m", "answers": {"oui": [], "unsure": []}}}),
@@ -706,9 +715,15 @@ mod tests {
                 "find_tasks",
                 json!({"id": "k", "find_tasks": {"none": [], "one": [], "several": []}}),
             ),
-            ("seen", json!({"id": "k", "seen": {"set": "s", "mode": "add"}})),
+            (
+                "seen",
+                json!({"id": "k", "seen": {"set": "s", "mode": "add"}}),
+            ),
             ("call", json!({"id": "k", "call": {"workflow": "tri"}})),
-            ("schedule", json!({"id": "k", "schedule": {"in_minutes": 15}})),
+            (
+                "schedule",
+                json!({"id": "k", "schedule": {"in_minutes": 15}}),
+            ),
         ];
         for (kind, step) in steps {
             let drawn = graph(&json!({"steps": [step]}), &[]);
@@ -718,9 +733,15 @@ mod tests {
                 "{kind}: {drawn:?}"
             );
         }
-        let call = graph(&json!({"steps": [{"id": "k", "call": {"workflow": "tri"}}]}), &[]);
+        let call = graph(
+            &json!({"steps": [{"id": "k", "call": {"workflow": "tri"}}]}),
+            &[],
+        );
         assert_eq!(call.nodes[1].label, "lance le workflow tri");
-        let wait = graph(&json!({"steps": [{"id": "k", "schedule": {"in_minutes": 15}}]}), &[]);
+        let wait = graph(
+            &json!({"steps": [{"id": "k", "schedule": {"in_minutes": 15}}]}),
+            &[],
+        );
         assert_eq!(wait.nodes[1].label, "attend 15 minutes");
     }
 

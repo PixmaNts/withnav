@@ -66,7 +66,10 @@ fn a_list_entry_that_is_not_an_object_is_reported_not_crashing() {
         "from": {"read": "tasks_read", "values": ["result.total"]}}]));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, "blocks[0].items[0]");
-    assert!(found[0].1.contains("must be an object with a label"), "{found:?}");
+    assert!(
+        found[0].1.contains("must be an object with a label"),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -75,7 +78,10 @@ fn a_chart_series_that_is_not_an_object_is_reported_not_crashing() {
         "from": {"read": "tasks_read", "rows": "result.items", "x": "month", "y": ["shop.sum"]}}]));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, "blocks[0].series[0]");
-    assert!(found[0].1.contains("must be an object with a name"), "{found:?}");
+    assert!(
+        found[0].1.contains("must be an object with a name"),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -85,7 +91,8 @@ fn an_address_longer_than_a_link_allows_is_left_out_whole() {
         {"title": "Long", "link": long},
         {"title": "Court", "link": "https://a.test/x"}
     ]);
-    let block = json!({"type": "list", "from": {"read": "r", "rows": "", "title": "title", "url": "link"}});
+    let block =
+        json!({"type": "list", "from": {"read": "r", "rows": "", "title": "title", "url": "link"}});
     let reads = [Read {
         name: "r",
         held: Held::Own(&value),

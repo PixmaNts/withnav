@@ -1033,7 +1033,10 @@ fn a_failed_persona_task_is_relaunched_not_reopened_while_the_owners_reopens() {
         .unwrap();
     assert!(matches!(refused, Edit::Refused(_)), "{refused:?}");
     let after = engine.task(&theirs).unwrap().unwrap();
-    assert_eq!((after.item.state.as_str(), after.item.revision), ("failure", 1));
+    assert_eq!(
+        (after.item.state.as_str(), after.item.revision),
+        ("failure", 1)
+    );
     let reopened = rt
         .block_on(engine.edit_task_as_owner(&mine, 1, reopen, morning()))
         .unwrap();

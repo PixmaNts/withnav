@@ -834,11 +834,7 @@ impl ToolGate for GrantGate {
         else {
             return false;
         };
-        ToolCeiling::OnlyWithServers {
-            names,
-            mcp_servers,
-        }
-        .permits(query.tool)
+        ToolCeiling::OnlyWithServers { names, mcp_servers }.permits(query.tool)
     }
 }
 

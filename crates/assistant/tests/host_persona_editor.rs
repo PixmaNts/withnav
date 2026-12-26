@@ -3517,10 +3517,8 @@ async fn a_delegated_turn_that_ends_without_text_fails_its_task() {
     let text = tool_result(requests.last().unwrap());
     assert!(text.contains("delegation_failed"), "{text}");
     let outer = tool_json(requests.last().unwrap());
-    let body: Value =
-        serde_json::from_str(outer["output"].as_str().unwrap_or_default()).unwrap_or_else(|_| {
-            panic!("the tool's body is not JSON: {}", outer["output"])
-        });
+    let body: Value = serde_json::from_str(outer["output"].as_str().unwrap_or_default())
+        .unwrap_or_else(|_| panic!("the tool's body is not JSON: {}", outer["output"]));
     assert_eq!(body["state"], "failure", "{body}");
     let task_id = body["task_id"].as_str().expect("a task id");
     let task = host.task_detail(task_id).await;

@@ -24,8 +24,7 @@ pub const ASK_AGAIN: &str =
     "Bosco ne relance jamais un travail confié à un agent : redemandez-le dans la conversation.";
 /// What the owner reads when a failed persona task is put back to todo instead of being
 /// relaunched: it may already have called an outside tool.
-const RELAUNCH_NOT_REOPEN: &str =
-    "une tâche échouée d’un persona se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
+const RELAUNCH_NOT_REOPEN: &str = "une tâche échouée d’un persona se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
 
 use assistant_core::kanban::fits;
 pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE};
@@ -539,7 +538,9 @@ impl Engine {
         // attempt with a new owner, not a retry of the failed one.
         let assignee_changed = task.assignee != previous_assignee;
         let target = match edit.state.as_deref() {
-            None if assignee_changed && previous_state == TaskState::Failure => Some(TaskState::Todo),
+            None if assignee_changed && previous_state == TaskState::Failure => {
+                Some(TaskState::Todo)
+            }
             None => None,
             Some("todo") => Some(TaskState::Todo),
             Some("waiting") => Some(TaskState::Waiting),

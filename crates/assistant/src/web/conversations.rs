@@ -1172,7 +1172,10 @@ pub(super) async fn events(
 fn page_event(mut event: EventEnvelope) -> EventEnvelope {
     if event.kind == "permission.requested"
         && let Some(payload) = event.payload.as_object_mut()
-        && let Some(tool) = payload.get("tool").and_then(|tool| tool.as_str()).map(str::to_owned)
+        && let Some(tool) = payload
+            .get("tool")
+            .and_then(|tool| tool.as_str())
+            .map(str::to_owned)
         && payload
             .get("always_label")
             .is_some_and(|label| !label.is_null())

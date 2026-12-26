@@ -1255,6 +1255,7 @@ impl Service {
         let agent = agent.to_string();
         let goal = prompt.to_string();
         let cancel = parent_handle.session_cancel.clone();
+        let test_points = self.test_points.clone();
         if let Err(error) = parent_handle
             .sequencer
             .commit_acked(
@@ -1264,6 +1265,7 @@ impl Service {
                         if cancel.is_cancelled() {
                             return Err("parent cancelled before child commit".into());
                         }
+                        test_points.park(ParkPoint::ChildCommit).await;
                         history
                             .create_child_link(child, agent, goal, frozen, cap, envelope)
                             .await
@@ -2516,6 +2518,12 @@ impl Service {
     #[doc(hidden)]
     pub fn pause_child_publication(&self, barrier: ChildPreparationBarrier) {
         self.test_points.pause_child_publication(barrier)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn pause_child_commit(&self, barrier: ChildPreparationBarrier) {
+        self.test_points.pause_child_commit(barrier)
     }
 
     #[cfg(any(test, feature = "test-support"))]

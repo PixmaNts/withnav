@@ -705,6 +705,13 @@ function browser() {
 
 // The shipped panel page in a real browser, with an app document served the way the WithNav
 // server serves one: its own CSP header, no `allow-same-origin`. Only the VS Code API is a stand-in.
+//
+// The run is driven by the page, not by a clock: the panel's stand-in reports the app's
+// `ui/open-link` back to the server, whose answer is what ends the run. An earlier version
+// waited for the browser to finish `--dump-dom` under `--virtual-time-budget`, and virtual time
+// stops while the browser waits on real work, so on a slower runner the dump happened before the
+// app's frame had run (GitHub Linux, 2026-12-26: "the app never reached the bridge" after 20 s,
+// three green runs before it). Every step now waits on the step before it.
 test("the shipped panel page runs an app in its sandbox: ui/initialize reaches the bridge and the parent stays unreadable", async (t) => {
   const exe = browser();
   if (!exe) { t.skip("no Chromium or Chrome on PATH (set WITHNAV_TEST_BROWSER)"); return; }
@@ -718,7 +725,16 @@ test("the shipped panel page runs an app in its sandbox: ui/initialize reaches t
     });
     parent.postMessage({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }, "*");
   </script>`;
+  // What the app reached, once it did; the server's answer ends the run.
+  let reached;
+  const opened = new Promise((resolve) => { reached = resolve; });
   const server = http.createServer((request, response) => {
+    if (request.url.startsWith("/opened")) {
+      reached(new URL(request.url, "http://127.0.0.1").searchParams);
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end("<!doctype html><title>done</title>");
+      return;
+    }
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; sandbox allow-scripts allow-forms",
@@ -727,24 +743,45 @@ test("the shipped panel page runs an app in its sandbox: ui/initialize reaches t
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
-  const frameUrl = `http://127.0.0.1:${server.address().port}/mcp-app/token`;
+  const port = server.address().port;
+  const frameUrl = `http://127.0.0.1:${port}/mcp-app/token`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "withnav-panel-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  // Only acquireVsCodeApi is replaced: what the panel posts to VS Code lands on the root element.
+  // Only acquireVsCodeApi is replaced: what the panel posts to VS Code is reported to the
+  // server above, which is what ends the run. A navigation, not a `fetch`: the panel's own
+  // policy is `default-src 'none'`, so the page can reach nothing, and only leaving it works.
   const page = renderMcpAppHtml("nonce1", defaultApp, "key", frameUrl).replace(
     "acquireVsCodeApi()",
-    `{ postMessage: (m) => { if (m.type === "openExternal") document.documentElement.setAttribute("data-opened", m.url); } }`,
+    `{ postMessage: (m) => { if (m.type === "openExternal") location.assign("http://127.0.0.1:${port}/opened?url=" + encodeURIComponent(m.url)); } }`,
   );
   fs.writeFileSync(path.join(dir, "panel.html"), page);
   // Asynchronous: the app server above must keep answering while the browser runs.
-  const run = await new Promise((resolve) => execFile(exe, [
-    "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server",
-    `--user-data-dir=${path.join(dir, "profile")}`, "--dump-dom", "--virtual-time-budget=10000",
-    `file://${path.join(dir, "panel.html")}`,
-  ], { encoding: "utf8", timeout: 60000 }, (error, stdout, stderr) => resolve({ stdout, stderr })));
-  const opened = /data-opened="([^"]*)"/.exec(run.stdout ?? "");
-  assert.ok(opened, `the app never reached the bridge: ${run.stdout}\n${run.stderr}`);
-  const url = new URL(opened[1].replace(/&amp;/g, "&"));
+  let child;
+  const browserRun = new Promise((resolve) => {
+    child = execFile(exe, [
+      "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server",
+      `--user-data-dir=${path.join(dir, "profile")}`, `file://${path.join(dir, "panel.html")}`,
+    ], { encoding: "utf8", timeout: 120000 }, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
+  });
+  // Nothing outlives the test: the browser would otherwise hold the profile directory.
+  t.after(() => { try { child.kill("SIGKILL"); } catch {} });
+  // The page reports the app's link once the app reached the bridge; the timer only ends a run
+  // that never gets there, and it names what the browser said so the cause is readable. It is
+  // cleared once the run ends, so it never holds the test process open.
+  let limit;
+  const run = await Promise.race([
+    opened,
+    new Promise((resolve) => { limit = setTimeout(() => resolve(undefined), 60000); }),
+  ]);
+  clearTimeout(limit);
+  if (!run) {
+    const said = await Promise.race([
+      browserRun,
+      new Promise((resolve) => setTimeout(() => resolve({ note: "the browser was still running" }), 2000)),
+    ]);
+    assert.fail(`the app never reached the bridge within 60 s: ${JSON.stringify(said)}`);
+  }
+  const url = new URL(run.get("url"));
   assert.equal(url.searchParams.get("init"), "2025-11-25", "ui/initialize was answered by the panel");
   assert.equal(url.searchParams.get("parent"), "blocked", "the sandboxed app cannot read the panel");
 });

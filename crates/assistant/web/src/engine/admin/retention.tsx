@@ -7,8 +7,8 @@ import { Loading, plural } from "../../ui"
 import { EngineError } from "../api"
 import { getRetention, resumeRetention, writeRetention, type AdminRetention } from "../admin-api"
 import { Banner, FieldError, Group, type Notify } from "./parts"
-import { dateLabel, describe, explain } from "./shared"
-import { ownerZone } from "../owner-zone"
+import { describe, explain } from "./shared"
+import { ownerZone, momentFr } from "../owner-zone"
 
 const MAX_DAYS = 3650
 /** A date with its year and time: the owner compares it with a clock, and a wrong one is often wrong by a year. */
@@ -152,7 +152,7 @@ export function RetentionSection({ onSignedOut, notify, onDirty }: { onSignedOut
           </div>
           <p className="m-0 text-meta text-muted-foreground" data-retention-last>
             {retention.last_purge
-              ? <>Dernier passage le <time dateTime={retention.last_purge.at}>{dateLabel(retention.last_purge.at)}</time> : {retention.last_purge.runs === 0 ? "rien à effacer" : `détail de ${runs(retention.last_purge.runs)} effacé`}.</>
+              ? <>Dernier passage le <time dateTime={retention.last_purge.at}>{momentFr(retention.last_purge.at)}</time> : {retention.last_purge.runs === 0 ? "rien à effacer" : `détail de ${runs(retention.last_purge.runs)} effacé`}.</>
               : "Aucun passage terminé pour le moment."}
             {retention.erased_runs > 0 && ` ${runs(retention.erased_runs)} au total sans détail.`}
           </p>

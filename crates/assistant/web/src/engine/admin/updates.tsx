@@ -7,8 +7,9 @@ import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import { getUpdate, getUpdateStatus, installUpdate, type UpdateStatus, type UpdateView } from "../admin-api"
 import { Banner, Hint, PageHead, ReadError, type Notify } from "./parts"
-import { dateLabel, describe } from "./shared"
+import { describe } from "./shared"
 import { megabytesFr } from "../sizes"
+import { momentFr } from "../owner-zone"
 
 /**
  * Administration › Mises à jour: the release offered with its changelog, « Installer » or « Plus tard », and the
@@ -263,7 +264,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
       )}
       {status?.step === "done" && status.version === view.current && (
         <Banner tone="ok" data-section="update-done" title={`Vous utilisez maintenant ${status.version}.`}>
-          {status.updated_at ? `Le service a redémarré le ${dateLabel(status.updated_at)} ; tout est à jour.` : "Tout est à jour."}
+          {status.updated_at ? `Le service a redémarré le ${momentFr(status.updated_at)} ; tout est à jour.` : "Tout est à jour."}
         </Banner>
       )}
       {status && running(status) && <Progress status={status} reconnecting={reconnecting} />}
@@ -279,7 +280,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
             <span className="rounded-full bg-tint px-2 text-meta font-medium text-accent-text">Disponible</span>
             <span className="font-heading text-lead font-semibold">Bosco {offer.version}</span>
             <span className="text-meta text-muted-foreground">
-              {[offer.published_at ? `publiée le ${dateLabel(offer.published_at)}` : null, offer.size > 0 ? megabytesFr(offer.size) : null, "signée"].filter(Boolean).join(" · ")}
+              {[offer.published_at ? `publiée le ${momentFr(offer.published_at)}` : null, offer.size > 0 ? megabytesFr(offer.size) : null, "signée"].filter(Boolean).join(" · ")}
             </span>
           </div>
           {offer.notes.trim()
@@ -304,7 +305,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
       )}
       {enabled && !running(status) && (
         <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
-          {view.checked_at && <span>Dernière vérification : {dateLabel(view.checked_at)}.</span>}
+          {view.checked_at && <span>Dernière vérification : {momentFr(view.checked_at)}.</span>}
           <Button size="sm" variant="ghost" data-action="update-refresh" onClick={() => void read(true)}><ArrowClockwiseIcon aria-hidden />Vérifier maintenant</Button>
         </div>
       )}

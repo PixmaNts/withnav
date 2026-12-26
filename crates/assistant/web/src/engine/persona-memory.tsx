@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { shortDateFr } from "./owner-zone"
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react"
 import { ArrowCounterClockwiseIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -112,7 +112,7 @@ export async function saveMemory(id: string, onUnauthorized: () => void): Promis
 
 const dateFr = (iso: string) => {
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short", year: "numeric" })
+  return Number.isNaN(d.getTime()) ? "" : shortDateFr(d)
 }
 
 /**

@@ -10,7 +10,8 @@ import {
   cancelPairingLink, createPairingLink, disconnectDevice, disconnectOtherDevices, listDevices, type AdminDevice, type AdminDevices,
 } from "../admin-api"
 import { Group, Hint, PageHead } from "./parts"
-import { dateLabel, describe } from "./shared"
+import { describe } from "./shared"
+import { momentFr } from "../owner-zone"
 
 /** How often the list is read again while a link is on screen, to show the device it paired. */
 const POLL_MS = 5000
@@ -282,9 +283,9 @@ function DeviceRow({ device, busy, asked, ask, disconnect }: { device: AdminDevi
           {device.current && <span className="rounded-full bg-tint px-2 text-meta text-info">Cet appareil</span>}
         </p>
         <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-          {device.opened_with === "password" ? "Connecté avec le mot de passe" : device.opened_with === "oidc" ? "Connecté par le fournisseur d’identité" : "Appairé"} le {dateLabel(device.paired_at)}{device.opened_from && ` depuis ${device.opened_from}`}.{" "}
-          {device.last_used_at ? `Dernière utilisation : ${dateLabel(device.last_used_at)}, à quelques minutes près${device.last_from ? `, depuis ${device.last_from}` : ""}.` : "Dernière utilisation inconnue."}{" "}
-          Expire le {dateLabel(device.expires_at)}.
+          {device.opened_with === "password" ? "Connecté avec le mot de passe" : device.opened_with === "oidc" ? "Connecté par le fournisseur d’identité" : "Appairé"} le {momentFr(device.paired_at)}{device.opened_from && ` depuis ${device.opened_from}`}.{" "}
+          {device.last_used_at ? `Dernière utilisation : ${momentFr(device.last_used_at)}, à quelques minutes près${device.last_from ? `, depuis ${device.last_from}` : ""}.` : "Dernière utilisation inconnue."}{" "}
+          Expire le {momentFr(device.expires_at)}.
         </p>
       </div>
       {!device.current && (asked ? (

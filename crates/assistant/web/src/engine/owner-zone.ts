@@ -23,6 +23,8 @@ export const momentFr = (iso: string) => {
 }
 /** [momentFr] of an instant that may be absent. */
 export const dateTimeFr = (iso: string | undefined): string | null => (iso ? momentFr(iso) : null)
+/** The day with its year, « 18 déc. 2026 », in the owner's zone. */
+export const shortDateFr = (d: Date) => d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short", year: "numeric" })
 /** The time of day in the owner's zone, « 14:05 ». */
 export const hourFr = (d: Date) => d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
 /** The day with its weekday and no year, « ven. 18 déc. », in the owner's zone. */

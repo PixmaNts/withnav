@@ -1,4 +1,3 @@
-import { momentFr } from "../owner-zone"
 import { plural } from "../../ui"
 import { EngineError, reasonOf } from "../api"
 import { CAPABILITIES } from "../admin-api"
@@ -298,8 +297,6 @@ export function consumerOf(entry: string): Consumer {
   if (entry.startsWith("workflow ")) return { kind: "workflow", name: entry.slice("workflow ".length), label: entry.slice("workflow ".length) }
   return { kind: "role", name: entry, label: roleLabel(entry) }
 }
-
-export { momentFr as dateLabel }
 
 /**
  * Why a model a role names cannot serve a call: absent from the catalogue, or switched off, alone or with its

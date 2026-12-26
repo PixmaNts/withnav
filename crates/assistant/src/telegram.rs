@@ -2237,7 +2237,11 @@ impl Inner {
                 self.answer_callback(&query_id, None).await;
                 self.clear_keyboard(message).await;
             }
-            CardAnswered::NotPending(card) => {
+            // Nothing was approved. Silent, it would look like an approval that was recorded.
+            CardAnswered::NotPending(card)
+            | CardAnswered::Withdrawn(card)
+            | CardAnswered::StaleBase(card)
+            | CardAnswered::Invalidated(card) => {
                 self.clear_keyboard(message).await;
                 self.answer_callback(&query_id, Some(settled_card_fr(&card)))
                     .await;
@@ -3500,10 +3504,8 @@ pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
         .unwrap_or_default()
 }
 
-/// What a press on a card that no longer waits is answered with: a card someone answered, one
-/// whose deadline passed, and one a newer proposal replaced are three different things, and a
-/// press on a settled card used to be told "this question already got an answer" for all three.
-/// The page already names each state its own way (`cards.tsx:45`).
+/// What a press on a card that no longer waits is answered with. Nobody answered an expired card or
+/// a withdrawn one: said to be answered, they would tell the owner of a decision he never took.
 fn settled_card_fr(card: &CardItem) -> &'static str {
     match card.state.as_str() {
         "expired" => "Trop tard, cette question a expiré.",

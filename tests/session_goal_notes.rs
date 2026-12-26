@@ -16,7 +16,7 @@ use withnav::session::goal_check::{LOG_FILE, MAX_EVIDENCE_CHARS, MAX_NOTE_CHARS}
 
 mod common;
 use common::server::{TestServerConfig, collect_until, send_text, temp_workspace, wait_for};
-use common::sse::{sse_response, text_chunk};
+use common::sse::{sse_response, text_chunk, tool_calls_chunk};
 
 /// The upstream id of the metacognition model; the cognition runs `mock-model`.
 const META: &str = "meta-model";
@@ -43,6 +43,16 @@ impl Env {
 /// A server whose cognition answers "done: all tests pass", whose metacognition answers `meta`,
 /// and whose `goal_watch.notes` setting is `notes` (`None`: not written at all).
 async fn env(meta: ResponseTemplate, notes: Option<bool>) -> Env {
+    scripted_env(meta, notes, Vec::new()).await
+}
+
+/// [`env`] whose cognition first gives the `script` answers, one per request, in order, with
+/// every tool call allowed.
+async fn scripted_env(
+    meta: ResponseTemplate,
+    notes: Option<bool>,
+    script: Vec<ResponseTemplate>,
+) -> Env {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
@@ -51,15 +61,28 @@ async fn env(meta: ResponseTemplate, notes: Option<bool>) -> Env {
         .with_priority(1)
         .mount(&server)
         .await;
+    let scripted = !script.is_empty();
+    for answer in script {
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(answer)
+            .up_to_n_times(1)
+            .with_priority(2)
+            .mount(&server)
+            .await;
+    }
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(sse_response(&[&text_chunk("done: all tests pass")]))
         .mount(&server)
         .await;
     let (tmp, ws) = temp_workspace();
-    let state = TestServerConfig::mock(tmp.path(), &server.uri())
-        .extra_alias("metacognition", META)
-        .state();
+    let mut config =
+        TestServerConfig::mock(tmp.path(), &server.uri()).extra_alias("metacognition", META);
+    if scripted {
+        config = config.allow_everything();
+    }
+    let state = config.state();
     let log = tmp.path().join("data").join(LOG_FILE);
     let config = tmp.path().join("cfg");
     let env = Env {
@@ -78,6 +101,20 @@ async fn env(meta: ResponseTemplate, notes: Option<bool>) -> Env {
 
 fn meta_answer(text: &str) -> ResponseTemplate {
     sse_response(&[&text_chunk(text)])
+}
+
+/// One assistant message calling `bash` once per command, in order.
+fn bash_calls(commands: &[&str]) -> ResponseTemplate {
+    let calls: Vec<(String, Value)> = commands
+        .iter()
+        .enumerate()
+        .map(|(n, command)| (format!("call{n}"), json!({ "command": command })))
+        .collect();
+    let calls: Vec<(&str, &str, Value)> = calls
+        .iter()
+        .map(|(id, args)| (id.as_str(), "bash", args.clone()))
+        .collect();
+    sse_response(&[&tool_calls_chunk(&calls)])
 }
 
 async fn goal(state: &AppState, id: ulid::Ulid, arguments: &str) {
@@ -212,7 +249,7 @@ async fn wait_published(state: &AppState, id: ulid::Ulid, n: usize) -> Vec<Value
     }
 }
 
-const CONTRADICTED: &str = r#"{"criteria":[{"index":1,"status":"contradicted","evidence":"exit 101 · cargo test"},{"index":2,"status":"not_checked","evidence":""}]}"#;
+const CONTRADICTED: &str = r#"{"criteria":[{"index":1,"status":"contradicted","evidence":"exit 1 · false"},{"index":2,"status":"not_checked","evidence":""}]}"#;
 
 /// A goal of revision 3: the objective and two criteria.
 async fn two_criteria(state: &AppState, id: ulid::Ulid) {
@@ -305,7 +342,15 @@ async fn with_the_setting_off_nothing_changes_but_the_log_field() {
 //      agent receives nothing: the next request carries no flow note
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_the_setting_off_the_captain_sees_the_result_and_the_agent_nothing() {
-    let env = env(meta_answer(CONTRADICTED), None).await;
+    let env = scripted_env(
+        meta_answer(CONTRADICTED),
+        None,
+        vec![
+            bash_calls(&["false"]),
+            sse_response(&[&text_chunk("done: all tests pass")]),
+        ],
+    )
+    .await;
     let id = env
         .state
         .create_session(&env.ws, None, false)
@@ -345,7 +390,15 @@ async fn with_the_setting_off_the_captain_sees_the_result_and_the_agent_nothing(
 //      same findings are noted again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finding_is_noted_once_per_revision_at_the_next_turn() {
-    let env = env(meta_answer(CONTRADICTED), Some(true)).await;
+    let env = scripted_env(
+        meta_answer(CONTRADICTED),
+        Some(true),
+        vec![
+            bash_calls(&["false"]),
+            sse_response(&[&text_chunk("done: all tests pass")]),
+        ],
+    )
+    .await;
     let id = env
         .state
         .create_session(&env.ws, None, false)
@@ -366,7 +419,7 @@ async fn a_finding_is_noted_once_per_revision_at_the_next_turn() {
 
     // Queued, not delivered: the line is written after the note is queued, and by then no
     // request and no event follows the turn's own closing ones.
-    assert_eq!(cognition_requests(&env.server).await.len(), 1);
+    assert_eq!(cognition_requests(&env.server).await.len(), 2);
     let after = env
         .state
         .history()
@@ -391,7 +444,7 @@ async fn a_finding_is_noted_once_per_revision_at_the_next_turn() {
     );
 
     let text = "Goal check (revision 3): criterion 1 \"cargo test passes\" is contradicted: \
-\"exit 101 · cargo test\". Criterion 2 \"the docs name the flag\" is not checked yet. \
+\"exit 1 · false\". Criterion 2 \"the docs name the flag\" is not checked yet. \
 This is an automatic observation, not a Captain instruction.";
     let wrapped = format!("<untrusted-flow-note>\n{text}\n</untrusted-flow-note>");
     // The Captain's clients are told what the agent will read.
@@ -400,8 +453,8 @@ This is an automatic observation, not a Captain instruction.";
     assert_eq!(results[0]["data"]["note"], text);
     turn(&env.state, id, "two").await;
     let requests = cognition_requests(&env.server).await;
-    assert_eq!(requests.len(), 2);
-    assert_eq!(flow_notes(&requests[1]), std::slice::from_ref(&wrapped));
+    assert_eq!(requests.len(), 3);
+    assert_eq!(flow_notes(&requests[2]), std::slice::from_ref(&wrapped));
     assert_eq!(
         wait_stored_notes(&env.state, id, 1).await,
         [(wrapped.clone(), first.clone())]

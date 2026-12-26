@@ -225,7 +225,7 @@ async fn a_child_turn_is_never_checked() {
 async fn a_valid_answer_is_logged_with_bounded_evidence() {
     let long = "x".repeat(MAX_EVIDENCE_CHARS + 180);
     let answer = format!(
-        r#"Here you go: {{"criteria":[{{"index":1,"status":"contradicted","evidence":"{long}"}},{{"index":2,"status":"not_checked","evidence":"exit 101"}},{{"index":7,"status":"supported","evidence":""}}]}}"#
+        r#"Here you go: {{"criteria":[{{"index":1,"status":"not_checked","evidence":"{long}"}},{{"index":2,"status":"not_checked","evidence":"exit 101"}},{{"index":7,"status":"supported","evidence":""}}]}}"#
     );
     let env = env(meta_answer(&answer), true).await;
     let id = env
@@ -252,7 +252,7 @@ async fn a_valid_answer_is_logged_with_bounded_evidence() {
     assert_eq!(
         line["statuses"],
         json!([
-            {"index": 1, "status": "contradicted", "evidence": "x".repeat(MAX_EVIDENCE_CHARS)},
+            {"index": 1, "status": "not_checked", "evidence": "x".repeat(MAX_EVIDENCE_CHARS)},
             {"index": 2, "status": "not_checked", "evidence": "exit 101"},
         ])
     );

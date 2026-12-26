@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, clockAt, listWorkflows, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
-import { readCard, readDefinition } from "./definition"
+import { cardDefinitions, parseDefinition } from "./definition"
 import { answerAndDescribe, CardView } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { ClockStatus } from "./workflows"
@@ -30,15 +30,15 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a workflow started once by the clock, before activation", () => {
   it("reads the instant exactly as written, and says when it cannot", () => {
-    expect(clockAt(readDefinition(JSON.stringify(definition)))).toBe(AT)
-    expect(clockAt(readDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] })))).toBeUndefined()
-    expect(clockAt(readDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "clock.once@1" }] })))).toBeNull()
+    expect(clockAt(parseDefinition(JSON.stringify(definition)))).toBe(AT)
+    expect(clockAt(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] })))).toBeUndefined()
+    expect(clockAt(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "clock.once@1" }] })))).toBeNull()
   })
 
   it("shows the instant and its limits on the card, and activates it", () => {
     const answer = vi.fn(async () => {})
     const card = cardOf(definition)
-    expect(activatable(readCard(card))).toBe(true)
+    expect(activatable(cardDefinitions(card))).toBe(true)
     render(<CardView card={card} onAnswer={answer} />)
     const section = screen.getByRole("region", { name: "Départ à heure fixe" })
     expect(section.querySelector("[data-clock-at]")!.textContent).toBe(AT)
@@ -52,13 +52,13 @@ describe("a workflow started once by the clock, before activation", () => {
 
   it("keeps a clock workflow calling an MCP tool on the exact right check", () => {
     const withTool = { ...definition, steps: [lookup, ...definition.steps] }
-    expect(activatable(readCard(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
-    expect(activatable(readCard(cardOf(withTool)))).toBe(false)
+    expect(activatable(cardDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
+    expect(activatable(cardDefinitions(cardOf(withTool)))).toBe(false)
   })
 
   it("never activates a clock subscription without a readable instant", () => {
     const card = cardOf({ ...definition, subscribe: [{ event: "clock.once@1", at: "" }] })
-    expect(activatable(readCard(card))).toBe(false)
+    expect(activatable(cardDefinitions(card))).toBe(false)
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-clock-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()

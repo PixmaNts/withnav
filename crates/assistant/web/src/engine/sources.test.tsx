@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, sourceCard, sourceRightsCheck, type EngineCard, type EngineSource } from "./api"
-import { readCard } from "./definition"
+import { cardDefinitions } from "./definition"
 import { CardView } from "./cards"
 import { EngineWorkflows } from "./workflows"
 
@@ -41,9 +41,9 @@ describe("a source change card", () => {
   it("shows its description, exact network access, schedule, program and event fields, and activates", () => {
     const answer = vi.fn(async () => {})
     const card = sourceCardOf()
-    expect(sourceCard(readCard(card))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
-    expect(sourceRightsCheck(readCard(card)).kind).toBe("ok")
-    expect(activatable(readCard(card))).toBe(true)
+    expect(sourceCard(cardDefinitions(card))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
+    expect(sourceRightsCheck(cardDefinitions(card)).kind).toBe("ok")
+    expect(activatable(cardDefinitions(card))).toBe(true)
     render(<CardView card={card} onAnswer={answer} />)
     const section = screen.getByRole("region", { name: "Source HTTP" })
     expect(section.querySelector("[data-source-description]")!.textContent).toBe("Lit le flux des prix")
@@ -58,9 +58,9 @@ describe("a source change card", () => {
   })
 
   it("refuses activation when the net right does not match the URL or the definition is unreadable", () => {
-    expect(activatable(readCard(sourceCardOf(definition, ["net:https://other.example"])))).toBe(false)
-    expect(activatable(readCard(sourceCardOf({ ...definition, program: "" })))).toBe(false)
-    expect(sourceCard(readCard(sourceCardOf(definition)))?.fields).toEqual([
+    expect(activatable(cardDefinitions(sourceCardOf(definition, ["net:https://other.example"])))).toBe(false)
+    expect(activatable(cardDefinitions(sourceCardOf({ ...definition, program: "" })))).toBe(false)
+    expect(sourceCard(cardDefinitions(sourceCardOf(definition)))?.fields).toEqual([
       { name: "id", text: "string", optional: false },
       { name: "amount", text: "integer", optional: false },
     ])

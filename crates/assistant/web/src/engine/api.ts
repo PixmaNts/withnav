@@ -1057,7 +1057,7 @@ export function seenStep(step: unknown): SeenStepSpec | null {
   return { step: step.id, set: seen.set, mode: seen.mode, key: seen.key }
 }
 
-/** Every `seen` step of a definition at any depth; null when the text is not a definition or a seen step is malformed. */
+/** Every `seen` step of a definition at any depth; null when it is unreadable, has no steps list or a seen step is malformed. */
 export function seenSteps(definition: Definition | null): { steps: SeenStepSpec[] } | null {
   if (!definition || !Array.isArray(definition.root.steps)) return null
   const steps: SeenStepSpec[] = []
@@ -1073,8 +1073,8 @@ export function seenSteps(definition: Definition | null): { steps: SeenStepSpec[
 export type AskStepSpec = { step: string; context: string; options: string[]; /** The list he picks one item of, in place of options. */ from?: string; urgent: boolean }
 
 /**
- * The workflow's `ask` steps at any depth; null when the text is not a definition or an ask step is not in the
- * shape the engine runs, so the page cannot say what it would ask the owner.
+ * The workflow's `ask` steps at any depth; null when the definition is unreadable, has no steps list or an ask step
+ * is not in the shape the engine runs, so the page cannot say what it would ask the owner.
  */
 export function askSteps(definition: Definition | null): { asks: AskStepSpec[] } | null {
   if (!definition || !Array.isArray(definition.root.steps)) return null
@@ -1103,7 +1103,7 @@ export function askSteps(definition: Definition | null): { asks: AskStepSpec[] }
 }
 
 /**
- * The persona and `agent` steps of a definition, branches included; null when the text is not a definition or an agent
+ * The persona and `agent` steps of a definition, branches included; null when the definition is unreadable or an agent
  * step is not in the shape the engine runs, so the page cannot say what it would ask.
  */
 export function agentAsks(definition: Definition | null): { persona?: string; asks: AgentAsk[] } | null {

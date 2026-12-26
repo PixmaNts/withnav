@@ -1,7 +1,7 @@
 import type { EngineCard } from "./api"
 import { armsOf, objectValue, type ObjectValue } from "./workflow-graph"
 
-/** A definition text read once. Every question a card asks of it starts from this; null is unreadable. */
+/** A parsed definition text. Every question a card asks of it starts from this; null is unreadable. */
 export type Definition = {
   root: ObjectValue
   /** Every step of `root.steps`, at any depth. */
@@ -11,7 +11,7 @@ export type Definition = {
   persona?: string
 }
 
-export function readDefinition(text: string | undefined): Definition | null {
+export function parseDefinition(text: string | undefined): Definition | null {
   let root: ObjectValue | undefined
   try { root = objectValue(JSON.parse(text ?? "")) } catch { return null }
   if (!root) return null
@@ -29,8 +29,8 @@ export function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
   return found
 }
 
-/** A card with the proposed definition and the one it replaces, each read. */
+/** A card with its proposed definition and the one it replaces, each parsed. */
 export type CardReading = { card: EngineCard; proposed: Definition | null; base: Definition | null }
 
-export const readCard = (card: EngineCard): CardReading =>
-  ({ card, proposed: readDefinition(card.change?.definition), base: readDefinition(card.change?.base_definition) })
+export const cardDefinitions = (card: EngineCard): CardReading =>
+  ({ card, proposed: parseDefinition(card.change?.definition), base: parseDefinition(card.change?.base_definition) })

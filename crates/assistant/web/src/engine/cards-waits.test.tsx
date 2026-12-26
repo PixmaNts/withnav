@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { activatable, taskWaits, type EngineCard } from "./api"
-import { readCard, readDefinition } from "./definition"
+import { cardDefinitions, parseDefinition } from "./definition"
 import { CardView } from "./cards"
 
 const definition = {
@@ -28,7 +28,7 @@ afterEach(cleanup)
 
 describe("attentes et recherches de tâches sur la carte d’approbation", () => {
   it("lit la tâche créée en attente et les recherches imbriquées, et rend la carte activable", () => {
-    const read = taskWaits(readDefinition(JSON.stringify(definition)))!
+    const read = taskWaits(parseDefinition(JSON.stringify(definition)))!
     expect(read.creations.map(({ step, creation }) => [step, creation.waiting_for])).toEqual([
       ["open", { reference: "event.payload.reference", supplier: "event.payload.supplier" }],
     ])
@@ -36,9 +36,9 @@ describe("attentes et recherches de tâches sur la carte d’approbation", () =>
       ["match", true, "'attentes'"],
       ["lookup", false, "'attentes'"],
     ])
-    expect(activatable(readCard(card()))).toBe(true)
-    expect(taskWaits(readDefinition("not json"))).toBeNull()
-    expect(taskWaits(readDefinition("{}"))).toBeNull()
+    expect(activatable(cardDefinitions(card()))).toBe(true)
+    expect(taskWaits(parseDefinition("not json"))).toBeNull()
+    expect(taskWaits(parseDefinition("{}"))).toBeNull()
   })
 
   it("montre l’étape, les clés, les critères, les trois issues et la phrase sur les attentes", () => {
@@ -60,7 +60,7 @@ describe("attentes et recherches de tâches sur la carte d’approbation", () =>
 
   it("n’affiche aucune section sans attente ni recherche de tâche", () => {
     const plain = { ...definition, steps: [{ id: "done", output: { route: "'done'" } }] }
-    expect(activatable(readCard(card(plain)))).toBe(true)
+    expect(activatable(cardDefinitions(card(plain)))).toBe(true)
     render(<CardView card={card(plain)} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-section="card-waits"]')).toBeNull()
     expect(screen.queryByText("Attentes et recherches de tâches")).toBeNull()
@@ -107,7 +107,7 @@ describe("attentes et recherches de tâches sur la carte d’approbation", () =>
       task: { create: { assignee: "owner", send_result: "telegram", title: "event.payload.text", category: "notes", data: {} } },
     }
     const body = { ...definition, steps: [step] }
-    expect(taskWaits(readDefinition(JSON.stringify(body)))!.resultRequests).toEqual([{ step: "notify" }])
+    expect(taskWaits(parseDefinition(JSON.stringify(body)))!.resultRequests).toEqual([{ step: "notify" }])
     render(<CardView card={card(body)} onAnswer={async () => {}} />)
     const section = document.querySelector<HTMLElement>('[data-section="card-waits"]')!
     expect(section).toBeTruthy()

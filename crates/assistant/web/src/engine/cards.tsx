@@ -10,7 +10,7 @@ import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
-import { readCard, readDefinition, type CardReading, type Definition } from "./definition"
+import { cardDefinitions, parseDefinition, type CardReading, type Definition } from "./definition"
 import { answeredWords, ChooseList, chosenWords, listOf } from "./cards-choose"
 import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
@@ -591,7 +591,7 @@ function ChangeRequest({ reading, change: bound }: { reading: CardReading; chang
   const change = { ...bound, definition: visible(bound.definition), base_definition: bound.base_definition && visible(bound.base_definition),
     sentence: visible(bound.sentence), does: bound.does && visible(bound.does), starts: bound.starts && visible(bound.starts), base_sentence: bound.base_sentence && visible(bound.base_sentence) }
   // Checked and drawn are two texts, so each is read.
-  const drawn = readCard({ ...card, change })
+  const drawn = cardDefinitions({ ...card, change })
   const again = startAgain(drawn.proposed)
   const cron = cronSchedule(drawn.proposed)
   const lines = change.base_definition === undefined ? null : definitionDiff(change.base_definition, change.definition)
@@ -655,7 +655,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   const late = new Date(card.expires_at).getTime() < Date.now()
   const [sending, setSending] = useState(false)
   const change = card.change
-  const reading = useMemo(() => readCard(card), [card])
+  const reading = useMemo(() => cardDefinitions(card), [card])
   const step = card.subject.kind === "step" ? card.subject : null
   const ask = step ? askDetails(card) : null
   const list = listOf(card)
@@ -818,7 +818,7 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
       if (card.change.retired) {
         return { text: `${name} est enregistrée. Le workflow reste retiré : il ne tournera pas tant que vous ne le remettez pas en service.`, bad: false, workflow: card.change.target_id }
       }
-      const definition = readDefinition(card.change.definition)
+      const definition = parseDefinition(card.change.definition)
       const at = clockAt(definition)
       const done = ownerDoneBinding(definition)
       const cron = cronSchedule(definition)

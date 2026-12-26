@@ -1100,8 +1100,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A card's sentences come from `assistant-engine`'s `engine/workflows.rs` and `engine/reading.rs`
   (what a definition does, without an expression) and from the page's `engine/card-abilities.tsx`
   (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `card-reading.test.tsx` and `workflows.rs` check in every place a step can stand; what the page cannot read is the `alert` part of each request in `engine/cards.tsx`.
-  The page reads a proposed definition once (`engine/definition.ts`), and lists a step's branches in one
-  place, `armsOf` in `engine/workflow-graph.ts`.
+  The page parses a proposed definition (`engine/definition.ts`) once for what it checks and once for what it
+  draws, where hidden characters are written out; after an approval it parses it again to say what starts it.
+  A step's branches are listed in one place, `armsOf` in `engine/workflow-graph.ts`.
 
 - What the owner attaches to a conversation: images follow nav's attachment store, other files go
   to the persona's folder unopened (`persona_files.rs`, `web/conversation_attachments.rs`). The

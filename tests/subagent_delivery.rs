@@ -1857,10 +1857,11 @@ async fn published_notice_is_consumed_after_crash_and_never_consumed_twice() {
     }];
     assert!(
         store
-            .consume_completions(
+            .consume_completions_committed(
                 parent,
                 vec![child, ulid::Ulid::generate()],
-                transcript.clone()
+                transcript.clone(),
+                None
             )
             .bounded(file!(), line!())
             .await
@@ -1886,7 +1887,7 @@ async fn published_notice_is_consumed_after_crash_and_never_consumed_twice() {
             .is_empty()
     );
     store
-        .consume_completions(parent, vec![child], transcript.clone())
+        .consume_completions_committed(parent, vec![child], transcript.clone(), None)
         .bounded(file!(), line!())
         .await
         .unwrap();
@@ -1902,7 +1903,7 @@ async fn published_notice_is_consumed_after_crash_and_never_consumed_twice() {
     );
     assert!(
         store
-            .consume_completions(parent, vec![child], vec![])
+            .consume_completions_committed(parent, vec![child], vec![], None)
             .bounded(file!(), line!())
             .await
             .is_err()

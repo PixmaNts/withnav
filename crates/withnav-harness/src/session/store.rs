@@ -1101,17 +1101,6 @@ impl HistoryStore {
         }).await.map_err(|e| e.to_string())?
     }
 
-    /// Installs the transcript and consumes precisely its appended notices.
-    pub async fn consume_completions(
-        &self,
-        parent: Ulid,
-        children: Vec<Ulid>,
-        transcript: Vec<ChatMessage>,
-    ) -> Result<(), String> {
-        self.consume_completions_committed(parent, children, transcript, None)
-            .await
-    }
-
     /// Transcript, consumption markers and the sequenced message commit together.
     pub async fn consume_completions_committed(
         &self,
@@ -3469,12 +3458,12 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].2, "answer");
         store
-            .consume_completions(parent, vec![child], vec![])
+            .consume_completions_committed(parent, vec![child], vec![], None)
             .await
             .unwrap();
         assert!(
             store
-                .consume_completions(parent, vec![child], vec![])
+                .consume_completions_committed(parent, vec![child], vec![], None)
                 .await
                 .is_err()
         );

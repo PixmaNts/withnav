@@ -725,6 +725,14 @@ mod tests {
                 json!({"id": "k", "schedule": {"in_minutes": 15}}),
             ),
         ];
+        let tried: std::collections::BTreeSet<_> = steps.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(
+            tried,
+            assistant_core::definitions::validator::CHECKED_EXECUTORS
+                .into_iter()
+                .collect(),
+            "a new executor needs its step here"
+        );
         for (kind, step) in steps {
             let drawn = graph(&json!({"steps": [step]}), &[]);
             assert_eq!(drawn.nodes[1].kind, kind, "{drawn:?}");

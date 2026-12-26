@@ -1,39 +1,36 @@
-//! Log capture shared by tests that search what the server wrote.
+//! Log capture shared by the tests that search what the server wrote.
 //!
-//! tracing caches, for the whole process, whether a callsite is of interest to
-//! any subscriber. A test that installs its subscriber thread-locally, after a
-//! neighbour test already ran the same callsite with nothing listening, sees
-//! none of its own lines: the neighbours run first on most schedules (3 of 5
-//! runs at 16 threads, observed 2026-12-26) and the security test refuses to
-//! conclude. Installing one global subscriber once re-enables every callsite,
-//! while the writer keeps one buffer per thread so parallel tests never read
-//! each other's lines.
+//! tracing keeps, for the whole process, whether a callsite interests any subscriber. A test that
+//! listens on its own thread only, after a neighbour ran the same callsite with nobody listening,
+//! gets none of its lines and refuses to conclude (3 of 5 runs at 16 threads, 2026-12-26). So one
+//! subscriber listens for the whole process, and a capture takes the lines of every thread:
+//! passwords, secrets and identities are handled on blocking threads, where a leak must be seen
+//! too. The lines of the tests that run beside come along; they hide nothing.
 
-#![allow(dead_code)]
-
-use std::cell::RefCell;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, Once};
 
-thread_local! {
-    static SINK: RefCell<Option<Arc<Mutex<Vec<u8>>>>> = const { RefCell::new(None) };
-}
+type Buffer = Arc<Mutex<Vec<u8>>>;
 
-fn install() {
+/// The captures under way: each one gets every line.
+static CAPTURES: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
+
+fn listen() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         tracing_subscriber::fmt()
+            // What `bosco` never logs, and everything else whatever the level.
             .with_env_filter("trace,rmcp=off,withnav_harness::mcp=off")
-            .with_writer(|| Sink(SINK.with(|cell| cell.borrow().clone())))
+            .with_writer(|| Lines)
             .init();
     });
 }
 
-struct Sink(Option<Arc<Mutex<Vec<u8>>>>);
+struct Lines;
 
-impl Write for Sink {
+impl Write for Lines {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Some(buffer) = &self.0 {
+        for buffer in CAPTURES.lock().unwrap().iter() {
             buffer.lock().unwrap().extend_from_slice(bytes);
         }
         Ok(bytes.len())
@@ -44,27 +41,27 @@ impl Write for Sink {
     }
 }
 
-/// Captures the lines logged on this thread until dropped.
-pub struct Capture {
-    buffer: Arc<Mutex<Vec<u8>>>,
-    previous: Option<Arc<Mutex<Vec<u8>>>>,
-}
+/// Every line logged in this process, on any thread, until dropped.
+pub struct Capture(Buffer);
 
 impl Capture {
     pub fn start() -> Self {
-        install();
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let previous = SINK.with(|cell| cell.replace(Some(buffer.clone())));
-        Self { buffer, previous }
+        listen();
+        let buffer = Buffer::default();
+        CAPTURES.lock().unwrap().push(buffer.clone());
+        Self(buffer)
     }
 
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.buffer.lock().unwrap()).into_owned()
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        SINK.with(|cell| *cell.borrow_mut() = self.previous.take());
+        CAPTURES
+            .lock()
+            .unwrap()
+            .retain(|other| !Arc::ptr_eq(other, &self.0));
     }
 }

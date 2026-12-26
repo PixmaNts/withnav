@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use withnav_client::client::AnswerError;
 use withnav_client_api::command::ContentBlock;
 use withnav_client_api::protocol::{PermissionAnswer, SubmitRequest};
 use withnav_client_api::tools::AskAnswer;
@@ -136,7 +137,31 @@ impl Session {
                     // A subagent's question suspends no turn of ours.
                     Ok(()) if !child => self.await_next_turn(),
                     Ok(()) => {}
-                    Err(error) => tracing::warn!(?error, "permission answer not taken"),
+                    Err(error) => {
+                        let message = match &error {
+                            AnswerError::Stale => {
+                                "The permission was already settled elsewhere; this answer \
+                                 changed nothing."
+                                    .to_string()
+                            }
+                            AnswerError::AlreadyStarted => {
+                                "The permission was already allowed and the call ran; this \
+                                 answer changed nothing."
+                                    .to_string()
+                            }
+                            AnswerError::Other(error) => {
+                                tracing::warn!(%error, "permission answer not taken");
+                                format!(
+                                    "The permission was not answered: {error}.\nThe permission \
+                                     still waits in nav."
+                                )
+                            }
+                        };
+                        self.say(&format!("{message}\n"));
+                        if !child {
+                            self.finish("end_turn");
+                        }
+                    }
                 }
             }
             Question::Ask(ask) => {

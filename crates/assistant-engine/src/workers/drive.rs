@@ -447,6 +447,19 @@ impl<'d> Step<'_, 'd> {
     fn coded(&self, code: &str, detail: Value) -> StepEnd<'d> {
         StepEnd::coded(code, detail, self.started)
     }
+
+    /// Whether the run may still go on at this step, asked again before and after it reaches
+    /// outside.
+    fn pinned(&self, now: i64) -> Result<Pinned, EngineError> {
+        Ok(self.store.pinned_at(
+            self.token.run_id().to_owned(),
+            self.token.owner().to_owned(),
+            self.token.stored_generation().map_err(run_error)?,
+            self.at.next_node.clone(),
+            self.at.iteration,
+            now,
+        )?)
+    }
 }
 
 /// What a step reads: `now` (the event time), `event`, typed from its approved kind, and the
@@ -1406,8 +1419,6 @@ async fn drive(
                     }
                 }
             }
-            let mut next = located.then;
-            let next_iteration = u64::try_from(at.iteration).unwrap_or_default();
             let here = Step {
                 store,
                 token: &token,
@@ -1420,370 +1431,7 @@ async fn drive(
                 then: located.then,
                 started,
             };
-            let reached = 'step: {
-                if let Some(tool) = located.step.get("tool") {
-                    let Some((next, next_iteration)) = loop_back(
-                        steps,
-                        loop_step,
-                        &at,
-                        &reading,
-                        located.then,
-                        u64::try_from(at.iteration).unwrap_or_default(),
-                    ) else {
-                        break 'step StepEnd::ended(FinishOutcome::Failed);
-                    };
-                    let call = ToolCall {
-                        tool,
-                        next_node: next.unwrap_or(END_NODE).to_owned(),
-                        next_iteration: i64::try_from(next_iteration)
-                            .map_err(|_| run_error(RunError::IterationMismatch))?,
-                        persona: origin.persona,
-                        expires_at,
-                    };
-                    let tools = ports.tools.as_deref();
-                    match call_tool(store, &token, &at, call, &reading, tools, clock.clone())
-                        .await?
-                    {
-                        ToolStep::Committed(result) => {
-                            break 'step StepEnd::Recorded(result);
-                        }
-                        ToolStep::Failed(outcome) => {
-                            break 'step StepEnd::ended(outcome);
-                        }
-                        ToolStep::Unfit(reason) => {
-                            break 'step StepEnd::Ended(Ending::unfit(&reason, started));
-                        }
-                        ToolStep::Code(code) => {
-                            break 'step StepEnd::coded(code, json!({"reason": code}), started);
-                        }
-                        // The run is stopped with an incident: it has ended for this drain.
-                        ToolStep::Stopped => break 'step StepEnd::Left(Driven::Finished),
-                        ToolStep::Lost => break 'step StepEnd::Left(Driven::Lost),
-                        ToolStep::Held => break 'step StepEnd::Held,
-                    }
-                }
-                // Whoever's data this run carries, its own persona's or a caller's, no step hands it
-                // to another model than the one that persona keeps to: calls admitted and versions
-                // approved before included.
-                if ["agent", "decide", "call", "task"]
-                    .iter()
-                    .any(|kind| located.step.get(kind).is_some())
-                    && let Some(agents) = ports.agents.as_deref()
-                {
-                    let mut carried = store.callers_of(token.run_id().to_owned())?;
-                    carried.push(origin.persona.to_owned());
-                    let handed =
-                        serde_json::json!({"persona": origin.persona, "steps": [located.step]});
-                    let mut callees = std::collections::BTreeMap::new();
-                    for found in store.active_workflows()? {
-                        if let Some(id) = found["id"].as_str() {
-                            callees.insert(id.to_owned(), found.clone());
-                        }
-                    }
-                    let refused = carried.iter().find_map(|persona| {
-                        let only = agents.only_model(persona)?;
-                        let (_, model) =
-                            other_reader(&handed, persona, &only, &callees, &|persona| {
-                                agents.kept_to(persona)
-                            })?;
-                        Some(other_reader_words(persona, &only, &model))
-                    });
-                    if let Some(reason) = refused {
-                        break 'step StepEnd::Ended(Ending::unfit(&reason, started));
-                    }
-                }
-                if let Some(agent) = located.step.get("agent") {
-                    let turn = AgentTurn {
-                        agent,
-                        persona: origin.persona,
-                        expires_at: &mut expires_at,
-                    };
-                    let agents = ports.agents.as_deref();
-                    match ask_agent(store, &token, &at, turn, &reading, agents, clock.clone())
-                        .await?
-                    {
-                        AgentStep::Answered(answer) => {
-                            break 'step StepEnd::result(answer, next, next_iteration);
-                        }
-                        AgentStep::Failed(outcome) => {
-                            break 'step StepEnd::ended(outcome);
-                        }
-                        AgentStep::Mismatch(fault) => {
-                            let code = "agent_result_mismatch";
-                            break 'step StepEnd::coded(
-                                code,
-                                json!({"reason": code, "fault": fault}),
-                                started,
-                            );
-                        }
-                        AgentStep::Code(code) => {
-                            break 'step StepEnd::coded(code, json!({"reason": code}), started);
-                        }
-                        AgentStep::Lost => break 'step StepEnd::Left(Driven::Lost),
-                        AgentStep::Held => break 'step StepEnd::Held,
-                    }
-                }
-                if let Some(ask) = located.step.get("ask") {
-                    break 'step ask_step(&here, ask, rules).await?;
-                } else {
-                    let done = if let Some(schedule) = located.step.get("schedule") {
-                        break 'step wait_until(&here, schedule).await?;
-                    } else if let Some(call) = located.step.get("call") {
-                        break 'step call_step(&here, call).await?;
-                    } else if let Some(transform) = located.step.get("transform") {
-                        // One supervised worker process per transform: the runner spawns it and blocks on its
-                        // stdout, so it is called off the async runtime. An absent runner, a failed worker, a
-                        // breached limit or a result outside the declared shape ends the run here under its
-                        // stable code; never a retry, never an in-process fallback.
-                        let Some(runner) = ports.transforms.clone() else {
-                            break 'step StepEnd::coded(
-                                "transform_unavailable",
-                                json!({}),
-                                started,
-                            );
-                        };
-                        let env = reading.env();
-                        let arguments = transform["arguments"].as_object().and_then(|arguments| {
-                            arguments
-                                .iter()
-                                .map(|(name, expression)| {
-                                    Some((
-                                        name.clone(),
-                                        value_to_json(&evaluate_value(expression, &env)?)?,
-                                    ))
-                                })
-                                .collect::<Option<Map<String, Value>>>()
-                        });
-                        // An argument that does not evaluate fails the step as any other expression failure
-                        // would: plain failed, without a call and without a fallback.
-                        let Some(arguments) = arguments else {
-                            break 'step StepEnd::ended(FinishOutcome::Failed);
-                        };
-                        let program = transform["program"].as_str().unwrap_or_default().to_owned();
-                        let cpu_ms = transform
-                            .pointer("/limits/cpu_ms")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(DEFAULT_TRANSFORM_CPU_MS as u64);
-                        let memory_bytes = transform
-                            .pointer("/limits/memory_bytes")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(DEFAULT_TRANSFORM_MEMORY_BYTES as u64);
-                        let output_bytes = transform
-                            .pointer("/limits/output_bytes")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(DEFAULT_TRANSFORM_OUTPUT_BYTES as u64);
-                        let result_bound = usize::try_from(output_bytes).unwrap_or(usize::MAX);
-                        // A panicking runner is a crashed worker, never a panic in the engine.
-                        let request = TransformRequest {
-                            source: Value::Object(arguments),
-                            program,
-                            cpu_ms,
-                            memory_bytes,
-                            output_bytes,
-                        };
-                        let reply = match tokio::task::spawn_blocking(move || runner.run(request))
-                            .await
-                        {
-                            Ok(reply) => reply,
-                            Err(error) => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    error = %error,
-                                    "the transform runner panicked; the run fails as a crashed worker"
-                                );
-                                break 'step StepEnd::coded(
-                                    "transform_worker_crashed",
-                                    json!({}),
-                                    started,
-                                );
-                            }
-                        };
-                        match reply {
-                            // Keep only the declared fields, each of its declared type, before any checkpoint:
-                            // a worker's result is outside data, checked here exactly like a tool's.
-                            TransformReply::Result(value) => {
-                                match declared_result(&value, &transform["result"], result_bound) {
-                                    Some(result) => Some(StepDone::result(result)),
-                                    None => {
-                                        break 'step StepEnd::coded(
-                                            "transform_result_invalid",
-                                            json!({}),
-                                            started,
-                                        );
-                                    }
-                                }
-                            }
-                            TransformReply::Failed { code, message } => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    code = crate::ports::transform::failure_code(code),
-                                    %message,
-                                    "the transform worker failed"
-                                );
-                                break 'step StepEnd::coded(
-                                    crate::ports::transform::failure_code(code),
-                                    json!({}),
-                                    started,
-                                );
-                            }
-                        }
-                    } else if let Some(decide) = located.step.get("decide") {
-                        use crate::ports::models::{
-                            DecideRequest, Decision, ModelError, OutputBounds,
-                        };
-                        let Some(models) = ports.models.as_deref() else {
-                            break 'step StepEnd::ended(FinishOutcome::OutsideServiceUnavailable);
-                        };
-                        let model = located.step["model"].as_str().unwrap_or_default();
-                        let arguments = match decide.get("arguments") {
-                            Some(value) => value.as_object().and_then(|arguments| {
-                                arguments
-                                    .iter()
-                                    .map(|(name, expression)| {
-                                        Some((name.clone(), evaluate(expression, &reading.env())?))
-                                    })
-                                    .collect::<Option<Map<String, Value>>>()
-                            }),
-                            None => Some(Map::new()),
-                        };
-                        let Some(state) = arguments
-                            .map(|args| Value::Object(args).to_string())
-                            .filter(|data| data.len() <= MAX_AGENT_DATA_BYTES)
-                        else {
-                            break 'step StepEnd::ended(FinishOutcome::Failed);
-                        };
-                        let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-                        if expires_at.saturating_sub(now) <= LEASE_MARGIN_MS + 60_000 {
-                            expires_at = match store
-                                .renew_claim(token.clone(), LEASE_MS, clock.clone())
-                                .await
-                            {
-                                Ok(expiry) => expiry,
-                                Err(RunError::StaleClaim) => {
-                                    break 'step StepEnd::Left(Driven::Lost);
-                                }
-                                Err(error) => return Err(run_error(error)),
-                            };
-                        }
-                        let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-                        let elapsed = clock
-                            .monotonic_now()
-                            .checked_duration_since(started)
-                            .unwrap_or_default();
-                        let left = at
-                            .remaining_ms
-                            .saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
-                        let budget = 60_000_i64.min(left).min(
-                            expires_at
-                                .saturating_sub(now)
-                                .saturating_sub(LEASE_MARGIN_MS),
-                        );
-                        if budget <= 0 {
-                            break 'step StepEnd::ended(FinishOutcome::TimedOut);
-                        }
-                        let answers = &decide["answers"];
-                        let Some(branches) = answers.as_object() else {
-                            break 'step StepEnd::ended(FinishOutcome::Failed);
-                        };
-                        if !models.supports(model) {
-                            break 'step StepEnd::ended(FinishOutcome::OutsideServiceUnavailable);
-                        }
-                        match store.pinned_at(
-                            token.run_id().to_owned(),
-                            token.owner().to_owned(),
-                            token.stored_generation().map_err(run_error)?,
-                            at.next_node.clone(),
-                            at.iteration,
-                            now,
-                        )? {
-                            Pinned::Stale => break 'step StepEnd::Left(Driven::Lost),
-                            Pinned::CancelRequested => {
-                                break 'step StepEnd::ended(FinishOutcome::Cancelled);
-                            }
-                            Pinned::PersonaPaused => break 'step StepEnd::Held,
-                            Pinned::Withdrawn => {
-                                break 'step StepEnd::ended(FinishOutcome::Revoked);
-                            }
-                            Pinned::Ready => {}
-                        }
-                        let names: Vec<String> = branches
-                            .keys()
-                            .filter(|name| name.as_str() != "unsure")
-                            .cloned()
-                            .collect();
-                        let request = DecideRequest {
-                            model: model.to_owned(),
-                            question: decide["question"].as_str().unwrap_or_default().to_owned(),
-                            state,
-                            answers: names.clone(),
-                            bounds: OutputBounds {
-                                max_tokens: std::num::NonZeroU32::new(64).unwrap(),
-                                max_bytes: std::num::NonZeroUsize::new(16 * 1024).unwrap(),
-                            },
-                            timeout: std::time::Duration::from_millis(budget as u64),
-                        };
-                        let call =
-                            tokio::time::timeout(request.timeout, models.decide(request.clone()))
-                                .await;
-                        let call = match call {
-                            Ok(call) => request.validate_decision(call),
-                            Err(_) => {
-                                break 'step StepEnd::ended(FinishOutcome::TimedOut);
-                            }
-                        };
-                        let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-                        match store.pinned_at(
-                            token.run_id().to_owned(),
-                            token.owner().to_owned(),
-                            token.stored_generation().map_err(run_error)?,
-                            at.next_node.clone(),
-                            at.iteration,
-                            now,
-                        )? {
-                            Pinned::Stale => break 'step StepEnd::Left(Driven::Lost),
-                            Pinned::CancelRequested => {
-                                break 'step StepEnd::ended(FinishOutcome::Cancelled);
-                            }
-                            Pinned::Withdrawn => {
-                                break 'step StepEnd::ended(FinishOutcome::Revoked);
-                            }
-                            // A pause cuts no step being executed: the decision is kept.
-                            Pinned::PersonaPaused | Pinned::Ready => {}
-                        }
-                        let name = match call.result {
-                            Ok(Decision::Answer(index)) => &names[index],
-                            Ok(Decision::Unsure) => "unsure",
-                            Err(error) => {
-                                tracing::warn!(run_id = token.run_id(), step = %at.next_node, ?error, "decision model failed");
-                                let outcome = match error {
-                                    ModelError::Timeout => FinishOutcome::TimedOut,
-                                    ModelError::Unavailable => {
-                                        FinishOutcome::OutsideServiceUnavailable
-                                    }
-                                    ModelError::InvalidResponse | ModelError::OutputTooLarge => {
-                                        FinishOutcome::InvalidModelResponse
-                                    }
-                                };
-                                let record = json!({"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64,"error":format!("{error:?}")}).to_string();
-                                break 'step StepEnd::Ended(Ending::NoDecision {
-                                    outcome,
-                                    record,
-                                    started,
-                                });
-                            }
-                        };
-                        next = blocks::first(&answers[name]).or(next);
-                        Some(StepDone::result(
-                            json!({"decision":name,"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64}),
-                        ))
-                    } else {
-                        break 'step local_step(&here);
-                    };
-                    StepEnd::of(done, next, next_iteration)
-                }
-            };
+            let reached = take_step(&here, rules, steps, loop_step, &mut expires_at).await?;
             let (done, next, next_iteration) = match reached {
                 StepEnd::Done {
                     done,
@@ -2255,6 +1903,219 @@ fn called_run_ended<'d>(step: &Step<'_, 'd>, workflow: &str) -> Result<StepEnd<'
     Ok(step.done(json!({"outputs": child.outputs})))
 }
 
+/// A `transform` step computes its declared result in one supervised worker process: the runner
+/// spawns it and blocks on its stdout, so it is called off the async runtime. An absent runner, a
+/// failed worker, a breached limit or a result outside the declared shape ends the run here under
+/// its stable code; never a retry, never an in-process fallback.
+async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -> StepEnd<'d> {
+    let Some(runner) = step.ports.transforms.clone() else {
+        return step.coded("transform_unavailable", json!({}));
+    };
+    let env = step.reading.env();
+    let arguments = transform["arguments"].as_object().and_then(|arguments| {
+        arguments
+            .iter()
+            .map(|(name, expression)| {
+                Some((
+                    name.clone(),
+                    value_to_json(&evaluate_value(expression, &env)?)?,
+                ))
+            })
+            .collect::<Option<Map<String, Value>>>()
+    });
+    // An argument that does not evaluate fails the step as any other expression failure
+    // would: plain failed, without a call and without a fallback.
+    let Some(arguments) = arguments else {
+        return StepEnd::ended(FinishOutcome::Failed);
+    };
+    let program = transform["program"].as_str().unwrap_or_default().to_owned();
+    let cpu_ms = transform
+        .pointer("/limits/cpu_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_TRANSFORM_CPU_MS as u64);
+    let memory_bytes = transform
+        .pointer("/limits/memory_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_TRANSFORM_MEMORY_BYTES as u64);
+    let output_bytes = transform
+        .pointer("/limits/output_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_TRANSFORM_OUTPUT_BYTES as u64);
+    let result_bound = usize::try_from(output_bytes).unwrap_or(usize::MAX);
+    // A panicking runner is a crashed worker, never a panic in the engine.
+    let request = TransformRequest {
+        source: Value::Object(arguments),
+        program,
+        cpu_ms,
+        memory_bytes,
+        output_bytes,
+    };
+    let reply = match tokio::task::spawn_blocking(move || runner.run(request)).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                error = %error,
+                "the transform runner panicked; the run fails as a crashed worker"
+            );
+            return step.coded("transform_worker_crashed", json!({}));
+        }
+    };
+    match reply {
+        // Keep only the declared fields, each of its declared type, before any checkpoint:
+        // a worker's result is outside data, checked here exactly like a tool's.
+        TransformReply::Result(value) => {
+            match declared_result(&value, &transform["result"], result_bound) {
+                Some(result) => step.done(result),
+                None => step.coded("transform_result_invalid", json!({})),
+            }
+        }
+        TransformReply::Failed { code, message } => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                code = crate::ports::transform::failure_code(code),
+                %message,
+                "the transform worker failed"
+            );
+            step.coded(crate::ports::transform::failure_code(code), json!({}))
+        }
+    }
+}
+
+/// A `decide` step asks its decision model to pick one of the declared answers, within a minute,
+/// the run's allowance and the claim's lease, which it renews first when it must.
+async fn decide_step<'d>(
+    step: &Step<'_, 'd>,
+    decide: &'d Value,
+    expires_at: &mut i64,
+) -> Result<StepEnd<'d>, EngineError> {
+    use crate::ports::models::{DecideRequest, Decision, ModelError, OutputBounds};
+    let clock = step.clock;
+    let Some(models) = step.ports.models.as_deref() else {
+        return Ok(StepEnd::ended(FinishOutcome::OutsideServiceUnavailable));
+    };
+    let model = step.value["model"].as_str().unwrap_or_default();
+    let arguments = match decide.get("arguments") {
+        Some(value) => value.as_object().and_then(|arguments| {
+            arguments
+                .iter()
+                .map(|(name, expression)| {
+                    Some((name.clone(), evaluate(expression, &step.reading.env())?))
+                })
+                .collect::<Option<Map<String, Value>>>()
+        }),
+        None => Some(Map::new()),
+    };
+    let Some(state) = arguments
+        .map(|args| Value::Object(args).to_string())
+        .filter(|data| data.len() <= MAX_AGENT_DATA_BYTES)
+    else {
+        return Ok(StepEnd::ended(FinishOutcome::Failed));
+    };
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    if expires_at.saturating_sub(now) <= LEASE_MARGIN_MS + 60_000 {
+        *expires_at = match step
+            .store
+            .renew_claim(step.token.clone(), LEASE_MS, clock.clone())
+            .await
+        {
+            Ok(expiry) => expiry,
+            Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
+            Err(error) => return Err(run_error(error)),
+        };
+    }
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    let elapsed = clock
+        .monotonic_now()
+        .checked_duration_since(step.started)
+        .unwrap_or_default();
+    let left = step
+        .at
+        .remaining_ms
+        .saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
+    let budget = 60_000_i64.min(left).min(
+        expires_at
+            .saturating_sub(now)
+            .saturating_sub(LEASE_MARGIN_MS),
+    );
+    if budget <= 0 {
+        return Ok(StepEnd::ended(FinishOutcome::TimedOut));
+    }
+    let answers = &decide["answers"];
+    let Some(branches) = answers.as_object() else {
+        return Ok(StepEnd::ended(FinishOutcome::Failed));
+    };
+    if !models.supports(model) {
+        return Ok(StepEnd::ended(FinishOutcome::OutsideServiceUnavailable));
+    }
+    match step.pinned(now)? {
+        Pinned::Stale => return Ok(StepEnd::Left(Driven::Lost)),
+        Pinned::CancelRequested => return Ok(StepEnd::ended(FinishOutcome::Cancelled)),
+        Pinned::PersonaPaused => return Ok(StepEnd::Held),
+        Pinned::Withdrawn => return Ok(StepEnd::ended(FinishOutcome::Revoked)),
+        Pinned::Ready => {}
+    }
+    let names: Vec<String> = branches
+        .keys()
+        .filter(|name| name.as_str() != "unsure")
+        .cloned()
+        .collect();
+    let request = DecideRequest {
+        model: model.to_owned(),
+        question: decide["question"].as_str().unwrap_or_default().to_owned(),
+        state,
+        answers: names.clone(),
+        bounds: OutputBounds {
+            max_tokens: std::num::NonZeroU32::new(64).unwrap(),
+            max_bytes: std::num::NonZeroUsize::new(16 * 1024).unwrap(),
+        },
+        timeout: std::time::Duration::from_millis(budget as u64),
+    };
+    let call = tokio::time::timeout(request.timeout, models.decide(request.clone())).await;
+    let call = match call {
+        Ok(call) => request.validate_decision(call),
+        Err(_) => return Ok(StepEnd::ended(FinishOutcome::TimedOut)),
+    };
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    match step.pinned(now)? {
+        Pinned::Stale => return Ok(StepEnd::Left(Driven::Lost)),
+        Pinned::CancelRequested => return Ok(StepEnd::ended(FinishOutcome::Cancelled)),
+        Pinned::Withdrawn => return Ok(StepEnd::ended(FinishOutcome::Revoked)),
+        // A pause cuts no step being executed: the decision is kept.
+        Pinned::PersonaPaused | Pinned::Ready => {}
+    }
+    let elapsed_ms = call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+    let usage =
+        json!({"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens});
+    let name = match call.result {
+        Ok(Decision::Answer(index)) => &names[index],
+        Ok(Decision::Unsure) => "unsure",
+        Err(error) => {
+            tracing::warn!(run_id = step.token.run_id(), step = %step.at.next_node, ?error, "decision model failed");
+            let outcome = match error {
+                ModelError::Timeout => FinishOutcome::TimedOut,
+                ModelError::Unavailable => FinishOutcome::OutsideServiceUnavailable,
+                ModelError::InvalidResponse | ModelError::OutputTooLarge => {
+                    FinishOutcome::InvalidModelResponse
+                }
+            };
+            let record = json!({"model":model,"usage":usage,"elapsed_ms":elapsed_ms,"error":format!("{error:?}")}).to_string();
+            return Ok(StepEnd::Ended(Ending::NoDecision {
+                outcome,
+                record,
+                started: step.started,
+            }));
+        }
+    };
+    let next = blocks::first(&answers[name]).or(step.then);
+    Ok(step.goes(
+        next,
+        json!({"decision":name,"model":model,"usage":usage,"elapsed_ms":elapsed_ms}),
+    ))
+}
+
 /// Where a run goes after the step `at.next_node` committed with successor `next` and
 /// `iteration`: a step inside a loop body whose successor is the loop step itself advances to
 /// the next iteration (starting again at the body's first step), or leaves the loop after the
@@ -2524,37 +2385,13 @@ pub(crate) async fn simulated_drive(
     }
 }
 
-/// What a tool step needs besides the run: the step's `tool` object, where the run goes after
-/// it (node and iteration), the workflow's persona and when the claim expires.
+/// What a tool call needs besides the step: its `tool` object, where the run goes after it
+/// (node and iteration) and when the claim expires.
 struct ToolCall<'a> {
     tool: &'a Value,
     next_node: String,
     next_iteration: i64,
-    persona: &'a str,
     expires_at: i64,
-}
-
-/// How a tool step ended.
-enum ToolStep {
-    /// The answer's declared fields, committed with the run's next position.
-    Committed(Value),
-    /// Nothing usable: the run fails at the step, as `Revoked` when the call was withheld (the
-    /// version's right, the persona's grant or a permission rule), `OutsideServiceUnavailable`
-    /// when the tool could not be reached, and `Failed` otherwise (an argument, an error answer,
-    /// an answer without the declared result). The first two leave the workflow's failure
-    /// streak alone.
-    Failed(FinishOutcome),
-    /// The answer's text is not one the step declared: the run fails at the step with this code
-    /// in its path, so the owner reads why.
-    Code(&'static str),
-    /// The outcome is unknown: the run was stopped with an incident; the call is never resent.
-    Stopped,
-    /// The workflow's persona was paused before anything was recorded or sent.
-    Held,
-    /// The claim was lost under the driver.
-    Lost,
-    /// An extension no longer offers its tool as the step expects it: why, in the owner's words.
-    Unfit(String),
 }
 
 /// The code of a run that ends because an extension no longer fits one of its steps: its cause
@@ -2641,18 +2478,120 @@ fn read_answer<T>(
     }
 }
 
+/// Run the step the run is at and say what it came to.
+async fn take_step<'d>(
+    step: &Step<'_, 'd>,
+    rules: &CardRules,
+    steps: &'d Value,
+    loop_step: Option<&'d Value>,
+    expires_at: &mut i64,
+) -> Result<StepEnd<'d>, EngineError> {
+    let value = step.value;
+    if let Some(tool) = value.get("tool") {
+        return tool_step(step, tool, steps, loop_step, *expires_at).await;
+    }
+    if let Some(reason) = other_model(step)? {
+        return Ok(StepEnd::Ended(Ending::unfit(&reason, step.started)));
+    }
+    Ok(if let Some(agent) = value.get("agent") {
+        agent_step(step, agent, expires_at).await?
+    } else if let Some(ask) = value.get("ask") {
+        ask_step(step, ask, rules).await?
+    } else if let Some(schedule) = value.get("schedule") {
+        wait_until(step, schedule).await?
+    } else if let Some(call) = value.get("call") {
+        call_step(step, call).await?
+    } else if let Some(transform) = value.get("transform") {
+        transform_step(step, transform).await
+    } else if let Some(decide) = value.get("decide") {
+        decide_step(step, decide, expires_at).await?
+    } else {
+        local_step(step)
+    })
+}
+
+/// Why the step would hand the run's data to another model than the one a persona keeps to.
+/// Whoever's data this run carries, its own persona's or a caller's, no step does: calls
+/// admitted and versions approved before included.
+fn other_model(step: &Step<'_, '_>) -> Result<Option<String>, EngineError> {
+    let Some(agents) = step.ports.agents.as_deref().filter(|_| {
+        ["agent", "decide", "call", "task"]
+            .iter()
+            .any(|kind| step.value.get(kind).is_some())
+    }) else {
+        return Ok(None);
+    };
+    let mut carried = step.store.callers_of(step.token.run_id().to_owned())?;
+    carried.push(step.origin.persona.to_owned());
+    let handed = serde_json::json!({"persona": step.origin.persona, "steps": [step.value]});
+    let mut callees = std::collections::BTreeMap::new();
+    for found in step.store.active_workflows()? {
+        if let Some(id) = found["id"].as_str() {
+            callees.insert(id.to_owned(), found.clone());
+        }
+    }
+    Ok(carried.iter().find_map(|persona| {
+        let only = agents.only_model(persona)?;
+        let (_, model) = other_reader(&handed, persona, &only, &callees, &|persona| {
+            agents.kept_to(persona)
+        })?;
+        Some(other_reader_words(persona, &only, &model))
+    }))
+}
+
+/// A `tool` step: the run's next position is settled first, as the call's answer is committed
+/// with it.
+async fn tool_step<'d>(
+    step: &Step<'_, 'd>,
+    tool: &Value,
+    steps: &'d Value,
+    loop_step: Option<&'d Value>,
+    expires_at: i64,
+) -> Result<StepEnd<'d>, EngineError> {
+    let Some((next, next_iteration)) = loop_back(
+        steps,
+        loop_step,
+        step.at,
+        step.reading,
+        step.then,
+        step.iteration(),
+    ) else {
+        return Ok(StepEnd::ended(FinishOutcome::Failed));
+    };
+    let call = ToolCall {
+        tool,
+        next_node: next.unwrap_or(END_NODE).to_owned(),
+        next_iteration: i64::try_from(next_iteration)
+            .map_err(|_| run_error(RunError::IterationMismatch))?,
+        expires_at,
+    };
+    call_tool(step, call).await
+}
+
 /// Run one tool step: evaluate its arguments, record the call as dispatching under the run's
 /// claim and the version's right (the permit), call the host outside any transaction within
 /// the run's allowance and the claim's lease, then record what it came to, once.
-async fn call_tool(
-    store: &Store,
-    token: &ClaimToken,
-    at: &RunPosition,
+///
+/// A usable answer is committed with the run's next position. Without one the run fails at the
+/// step: as `Revoked` when the call was withheld (the version's right, the persona's grant or a
+/// permission rule), `OutsideServiceUnavailable` when the tool could not be reached (both leave
+/// the workflow's failure streak alone), and `Failed` otherwise (an argument, an error answer, an
+/// answer without the declared result), under a code when the answer's text is not one the step
+/// declared. When the outcome is unknown the run is stopped with an incident and the call is
+/// never resent.
+async fn call_tool<'d>(
+    step: &Step<'_, 'd>,
     call: ToolCall<'_>,
-    reading: &Reading,
-    tools: Option<&dyn PersonaTools>,
-    clock: Arc<dyn Clock>,
-) -> Result<ToolStep, EngineError> {
+) -> Result<StepEnd<'d>, EngineError> {
+    let Step {
+        store,
+        token,
+        at,
+        reading,
+        ..
+    } = *step;
+    let clock = step.clock.clone();
+    let tools = step.ports.tools.as_deref();
     let refuse = |outcome: FinishOutcome, reason: &str| {
         tracing::warn!(
             run_id = token.run_id(),
@@ -2660,7 +2599,7 @@ async fn call_tool(
             reason,
             "the tool step fails before any call"
         );
-        Ok(ToolStep::Failed(outcome))
+        Ok(StepEnd::ended(outcome))
     };
     let Some(tools) = tools else {
         return refuse(
@@ -2679,7 +2618,7 @@ async fn call_tool(
         return refuse(FinishOutcome::Failed, "an argument does not evaluate");
     };
     if let Some(reason) = tools.unfit(call.tool) {
-        return Ok(ToolStep::Unfit(reason));
+        return Ok(StepEnd::Ended(Ending::unfit(&reason, step.started)));
     }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
     let budget = at.remaining_ms.min(
@@ -2727,7 +2666,7 @@ async fn call_tool(
         }
         // Said by the transaction that would have recorded the call, after every other refusal.
         Ok(Err(DispatchRefusal::Withdrawn("the workflow's persona is paused"))) => {
-            return Ok(ToolStep::Held);
+            return Ok(StepEnd::Held);
         }
         Ok(Err(DispatchRefusal::Withdrawn(reason))) => {
             return refuse(FinishOutcome::Revoked, reason);
@@ -2738,12 +2677,12 @@ async fn call_tool(
                 "this step's call was already attempted",
             );
         }
-        Err(RunError::StaleClaim) => return Ok(ToolStep::Lost),
+        Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
         Err(error) => return Err(run_error(error)),
     };
     let timeout = std::time::Duration::from_millis(budget);
     let request = ToolRequest {
-        persona: call.persona.to_owned(),
+        persona: step.origin.persona.to_owned(),
         requester: token.run_id().to_owned(),
         server: server.to_owned(),
         name: name.to_owned(),
@@ -2843,52 +2782,28 @@ async fn call_tool(
         .await
     {
         Ok(()) => {}
-        Err(RunError::StaleClaim) => return Ok(ToolStep::Lost),
+        Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
         Err(error) => return Err(run_error(error)),
     }
     if let Some(reason) = unfit {
-        return Ok(ToolStep::Unfit(reason));
+        return Ok(StepEnd::Ended(Ending::unfit(&reason, step.started)));
     }
     Ok(match committed {
-        Some(result) => ToolStep::Committed(result),
-        None if stopped => ToolStep::Stopped,
+        Some(result) => StepEnd::Recorded(result),
+        // The run is stopped with an incident: it has ended for this drain.
+        None if stopped => StepEnd::Left(Driven::Finished),
         None => {
             tracing::warn!(
                 run_id = token.run_id(),
                 step = %at.next_node,
                 "the tool call did not give a usable answer; the run fails at its step"
             );
-            code.map_or(ToolStep::Failed(failed), ToolStep::Code)
+            match code {
+                Some(code) => step.coded(code, json!({"reason": code})),
+                None => StepEnd::ended(failed),
+            }
         }
     })
-}
-
-/// What an agent step needs besides the run: the step's `agent` object, the workflow's persona
-/// and when the claim expires.
-struct AgentTurn<'a> {
-    agent: &'a Value,
-    persona: &'a str,
-    expires_at: &'a mut i64,
-}
-
-/// How an agent step ended.
-enum AgentStep {
-    /// No object of its answers is the declared result; why, in the owner's words.
-    Mismatch(String),
-    /// The persona's finished answer, to commit with the run's next position.
-    Answered(Value),
-    Code(&'static str),
-    /// No answer: the run ends at the step, as `OutsideServiceUnavailable` when the persona
-    /// cannot be reached, `Revoked` when the workflow no longer runs at this version or a
-    /// pause refused a call after one that may have acted, `Cancelled` when the owner cancelled
-    /// the run, `TimedOut` when the step's deadline passed, `Failed` otherwise.
-    Failed(FinishOutcome),
-    /// The claim was lost, or the turn was cut off: the run is left to its next claim, and its
-    /// turn, which did nothing, runs again then.
-    Lost,
-    /// The persona was paused before the turn, or the pause refused a call of a turn that only
-    /// read: the turn runs again at the resume.
-    Held,
 }
 
 /// The most bytes an agent step's projected data may take, serialised.
@@ -2901,27 +2816,41 @@ const MAX_AGENT_ANSWER_BYTES: usize = 16 * 1024;
 /// run still holds its claim at its pinned version, then ask the persona once, within the
 /// step's timeout, the run's allowance and the claim's lease. Nothing is stored here: the
 /// answer is committed by the run's ordinary checkpoint.
-async fn ask_agent(
-    store: &Store,
-    token: &ClaimToken,
-    at: &RunPosition,
-    turn: AgentTurn<'_>,
-    reading: &Reading,
-    agents: Option<&dyn PersonaAgents>,
-    clock: Arc<dyn Clock>,
-) -> Result<AgentStep, EngineError> {
-    let tools: Vec<String> = turn.agent["tools"]
+///
+/// Without an answer the run ends at the step, as `OutsideServiceUnavailable` when the persona
+/// cannot be reached, `Revoked` when the workflow no longer runs at this version or a pause
+/// refused a call after one that may have acted, `Cancelled` when the owner cancelled the run,
+/// `TimedOut` when the step's deadline passed, `Failed` otherwise. A lost claim or a turn cut
+/// off leaves the run to its next claim, where the turn, which did nothing, runs again. A persona
+/// paused before the turn, or a pause refusing a call of a turn that only read, holds the run:
+/// the turn runs again at the resume.
+async fn agent_step<'d>(
+    step: &Step<'_, 'd>,
+    agent: &Value,
+    expires_at: &mut i64,
+) -> Result<StepEnd<'d>, EngineError> {
+    let Step {
+        store,
+        token,
+        at,
+        reading,
+        ..
+    } = *step;
+    let clock = step.clock.clone();
+    let persona = step.origin.persona;
+    let agents = step.ports.agents.as_deref();
+    let tools: Vec<String> = agent["tools"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
-    let max_turns = turn.agent["max_turns"]
+    let max_turns = agent["max_turns"]
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(1);
-    let result = turn.agent.get("result");
+    let result = agent.get("result");
     let bounded = !tools.is_empty() || max_turns > 1 || result.is_some();
     if bounded {
         let unknown = store.agent_calls(
@@ -2931,7 +2860,7 @@ async fn ask_agent(
             true,
         )?;
         if let Some(seq) = unknown {
-            return Ok(AgentStep::Failed(FinishOutcome::AgentEffectUnknown(seq)));
+            return Ok(StepEnd::ended(FinishOutcome::AgentEffectUnknown(seq)));
         }
     }
     let fail = |outcome: FinishOutcome, reason: &str| {
@@ -2941,7 +2870,7 @@ async fn ask_agent(
             reason,
             "the agent step gives no answer"
         );
-        Ok(AgentStep::Failed(outcome))
+        Ok(StepEnd::ended(outcome))
     };
     let Some(agents) = agents else {
         return fail(
@@ -2949,14 +2878,14 @@ async fn ask_agent(
             "the host gave no personas",
         );
     };
-    if !agents.serves(turn.persona) {
+    if !agents.serves(persona) {
         return fail(
             FinishOutcome::OutsideServiceUnavailable,
             "the workflow's persona is not served now",
         );
     }
     let env = reading.env();
-    let arguments = turn.agent["arguments"].as_object().and_then(|arguments| {
+    let arguments = agent["arguments"].as_object().and_then(|arguments| {
         arguments
             .iter()
             .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
@@ -2970,14 +2899,13 @@ async fn ask_agent(
         return fail(FinishOutcome::Failed, "the projected data is too large");
     }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-    let step_ms = turn.agent["timeout_s"]
+    let step_ms = agent["timeout_s"]
         .as_i64()
         .unwrap_or(0)
         .saturating_mul(1_000);
     if bounded
         && step_ms.min(at.remaining_ms)
-            > turn
-                .expires_at
+            > expires_at
                 .saturating_sub(now)
                 .saturating_sub(LEASE_MARGIN_MS)
     {
@@ -2989,13 +2917,13 @@ async fn ask_agent(
             )
             .await
         {
-            Ok(expiry) => *turn.expires_at = expiry,
-            Err(RunError::StaleClaim) => return Ok(AgentStep::Lost),
+            Ok(expiry) => *expires_at = expiry,
+            Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
             Err(error) => return Err(run_error(error)),
         }
     }
     let budget = step_ms.min(at.remaining_ms).min(
-        turn.expires_at
+        expires_at
             .saturating_sub(now)
             .saturating_sub(LEASE_MARGIN_MS),
     );
@@ -3017,7 +2945,7 @@ async fn ask_agent(
         at.iteration,
         now,
     )? {
-        Pinned::Stale => return Ok(AgentStep::Lost),
+        Pinned::Stale => return Ok(StepEnd::Left(Driven::Lost)),
         Pinned::CancelRequested => {
             return fail(FinishOutcome::Cancelled, "the owner cancelled the run");
         }
@@ -3027,7 +2955,7 @@ async fn ask_agent(
                 "the workflow is no longer enabled at this run's version",
             );
         }
-        Pinned::PersonaPaused => return Ok(AgentStep::Held),
+        Pinned::PersonaPaused => return Ok(StepEnd::Held),
         Pinned::Ready => {}
     }
     let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -3035,14 +2963,14 @@ async fn ask_agent(
         return fail(FinishOutcome::TimedOut, "the step's deadline passed");
     }
     let request = AgentRequest {
-        persona: turn.persona.to_owned(),
+        persona: persona.to_owned(),
         goal: format!(
             "{}{}",
-            turn.agent["goal"].as_str().unwrap_or_default(),
+            agent["goal"].as_str().unwrap_or_default(),
             result.map(answer::instruction).unwrap_or_default()
         ),
         data,
-        max_output_tokens: turn.agent["max_output_tokens"].as_u64().unwrap_or(1),
+        max_output_tokens: agent["max_output_tokens"].as_u64().unwrap_or(1),
         max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
         timeout,
     };
@@ -3099,7 +3027,7 @@ async fn ask_agent(
                 )?
                 .is_none()
         {
-            return Ok(AgentStep::Held);
+            return Ok(StepEnd::Held);
         }
         return match reason {
             Pinned::CancelRequested => {
@@ -3108,11 +3036,11 @@ async fn ask_agent(
             Pinned::Withdrawn | Pinned::PersonaPaused => {
                 fail(FinishOutcome::Revoked, "the workflow grant was withdrawn")
             }
-            _ => Ok(AgentStep::Lost),
+            _ => Ok(StepEnd::Left(Driven::Lost)),
         };
     }
     if answer == Err(AgentFailure::Cancelled) {
-        return Ok(AgentStep::Lost);
+        return Ok(StepEnd::Left(Driven::Lost));
     }
     if bounded {
         let unknown = store.agent_calls(
@@ -3122,35 +3050,37 @@ async fn ask_agent(
             false,
         )?;
         if unknown.is_some() {
-            return Ok(AgentStep::Failed(FinishOutcome::Failed));
+            return Ok(StepEnd::ended(FinishOutcome::Failed));
         }
     }
+    let refused = |code| step.coded(code, json!({"reason": code}));
     match (answer, result) {
         (Ok(answer), Some(schema)) => Ok(
             match answer::read(&answer, schema, MAX_AGENT_ANSWER_BYTES) {
-                Ok(result) => AgentStep::Answered(json!({"result":result})),
-                Err(fault) => AgentStep::Mismatch(fault.words()),
+                Ok(result) => step.done(json!({"result":result})),
+                Err(fault) => {
+                    let code = "agent_result_mismatch";
+                    step.coded(code, json!({"reason": code, "fault": fault.words()}))
+                }
             },
         ),
         (Ok(answer), None)
             if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES =>
         {
-            Ok(AgentStep::Answered(json!({"answer":answer})))
+            Ok(step.done(json!({"answer":answer})))
         }
         (Ok(_), None) => fail(FinishOutcome::Failed, "the answer is blank or too long"),
         (Err(AgentFailure::Unavailable), _) => fail(
             FinishOutcome::OutsideServiceUnavailable,
             "the persona cannot be reached",
         ),
-        (Err(AgentFailure::Cancelled), _) => Ok(AgentStep::Lost),
+        (Err(AgentFailure::Cancelled), _) => Ok(StepEnd::Left(Driven::Lost)),
         (Err(AgentFailure::TimedOut), _) => {
             fail(FinishOutcome::TimedOut, "the step's deadline passed")
         }
-        (Err(AgentFailure::TurnLimitReached), _) => Ok(AgentStep::Code("agent_turn_limit")),
-        (Err(AgentFailure::OutputLimit), _) => Ok(AgentStep::Code("agent_output_limit")),
-        (Err(AgentFailure::AnswerOutOfBounds), Some(_)) => {
-            Ok(AgentStep::Code("agent_result_mismatch"))
-        }
+        (Err(AgentFailure::TurnLimitReached), _) => Ok(refused("agent_turn_limit")),
+        (Err(AgentFailure::OutputLimit), _) => Ok(refused("agent_output_limit")),
+        (Err(AgentFailure::AnswerOutOfBounds), Some(_)) => Ok(refused("agent_result_mismatch")),
         (Err(AgentFailure::AnswerOutOfBounds), None) => {
             fail(FinishOutcome::Failed, "the answer is blank or too long")
         }

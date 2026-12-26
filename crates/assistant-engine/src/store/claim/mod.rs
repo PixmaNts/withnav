@@ -35,7 +35,6 @@ pub(crate) enum ReclaimOutcome {
     Stopped,
     Verify {
         hold: RecoveryHold,
-        expires_at: i64,
         request: crate::ports::verification::VerificationRequest,
     },
 }
@@ -179,7 +178,7 @@ impl Store {
                 let next = match u64::try_from(generation).ok().and_then(|n| next_generation(n).ok()) { Some(next) => next, None => return Ok(Err(RunError::GenerationExhausted)) };
                 let token = match ClaimToken::new(run_id.clone(), owner.clone(), next) { Ok(token) => token, Err(error) => return Ok(Err(error)) };
                 if tx.execute("UPDATE run SET claim_owner=?1,claim_generation=?2,claim_expiry=?3 WHERE id=?4 AND state='running' AND claim_generation=?5 AND claim_expiry<=?6", params![owner,token.stored_generation().expect("validated"),expiry,run_id,generation,now])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-                return Ok(Ok(ReclaimOutcome::Verify { hold: RecoveryHold(token), expires_at: expiry, request: crate::ports::verification::VerificationRequest { effect_id: id.clone(), message_id: message_id.clone(), sending_account: account.clone() } }));
+                return Ok(Ok(ReclaimOutcome::Verify { hold: RecoveryHold(token), request: crate::ports::verification::VerificationRequest { effect_id: id.clone(), message_id: message_id.clone(), sending_account: account.clone() } }));
             }
             tx.execute("UPDATE effect SET state='intent' WHERE run_id=?1 AND state='dispatching' AND effect_class IN ('read','idempotent')", [&run_id])?;
             if tx.execute("UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running' AND claim_generation=?2 AND claim_expiry<=?3", params![run_id,generation,now])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }

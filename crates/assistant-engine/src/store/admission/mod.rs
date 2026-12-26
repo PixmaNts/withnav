@@ -28,7 +28,9 @@ impl SourceProof {
 }
 
 /// Implementations execute only store-owned, transaction-local reads; failed
-/// checks must never be interpreted as permission. No production adapter exists yet.
+/// checks must never be interpreted as permission. The production adapters are
+/// `store/clock.rs`, `store/cron.rs`, `store/notes.rs`, `store/hand_start.rs` and
+/// `store/demo.rs`, each one a source's own policy.
 pub(super) trait Policy: Send + Sync {
     fn recheck(
         &self,

@@ -1,4 +1,5 @@
-//! Store-owned effect transitions. Production permit issuance remains unavailable.
+//! Store-owned effect transitions. A permit is issued only by the transaction that records
+//! the call it authorizes: `store/effects/tool.rs` for a tool call.
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, claim::map_store_error};
@@ -126,8 +127,8 @@ impl Store {
             Ok(Ok(()))
         }).await.map_err(map_store_error)?
     }
-    /// Consumes a caller's permit only after checking that it names this exact effect.
-    /// No production issuer exists until the authoritative guard is wired.
+    /// Consumes a caller's permit only after checking that it names this exact effect. Test-only:
+    /// the product records a call through `begin_tool_effect`, which issues the permit itself.
     pub(crate) async fn begin_effect(
         &self,
         request: BeginEffect,

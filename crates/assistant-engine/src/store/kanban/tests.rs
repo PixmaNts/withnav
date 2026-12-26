@@ -523,7 +523,10 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
             Ok(applied)
         })
     };
-    let (a, b) = tokio::join!(close(update.clone(), "receipt-1"), close(update, "receipt-2"));
+    let (a, b) = tokio::join!(
+        close(update.clone(), "receipt-1"),
+        close(update, "receipt-2")
+    );
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
         outcomes

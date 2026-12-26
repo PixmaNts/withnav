@@ -1035,7 +1035,7 @@ impl TelegramChannel {
         self
     }
 
-    /// Shortens how long one file may take to arrive (tests).
+    /// Shortens the pause before another try (tests).
     #[doc(hidden)]
     #[must_use]
     pub fn with_retry_pause(mut self, pause: Duration) -> Self {
@@ -1045,6 +1045,7 @@ impl TelegramChannel {
         self
     }
 
+    /// Shortens how long one file may take to arrive (tests).
     #[doc(hidden)]
     #[must_use]
     pub fn with_download_timeout(mut self, timeout: Duration) -> Self {

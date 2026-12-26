@@ -9,7 +9,8 @@ requests land in `develop`.
 ### Fixed
 
 - Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
-  sent again and again, and a workflow you retired or paused is no longer recalled every six hours.
+  sent again and again, and the failures of a workflow you retired or paused are no longer recalled
+  every six hours.
 
 ## [0.16.0] - 2026-12-25
 

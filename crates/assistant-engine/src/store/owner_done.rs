@@ -17,7 +17,7 @@ use assistant_core::kanban::TaskState;
 use rusqlite::{Transaction, params};
 
 use super::admission::{Boundary, Policy, SourceProof, admit_within};
-use super::demo::{StoredDefinition, pinned_allowance_ms};
+use super::demo::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::owner_done::{KIND, KIND_VERSION, SOURCE};
@@ -38,9 +38,7 @@ struct OwnerDonePolicy {
 
 impl Policy for OwnerDonePolicy {
     fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
-        Ok(proof.source_id == SOURCE
-            && proof.credential_id == SOURCE
-            && proof.credential_version == 1)
+        Ok(proof.is_internal(SOURCE))
     }
 
     fn accepts_new(
@@ -51,10 +49,6 @@ impl Policy for OwnerDonePolicy {
         _: i64,
     ) -> rusqlite::Result<Vec<String>> {
         Ok(Vec::new())
-    }
-
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-        pinned_allowance_ms(tx, workflow)
     }
 
     fn routes(&self, workflow: &str) -> bool {
@@ -104,8 +98,7 @@ fn eligible(
         if super::webhook::pause::paused(tx, &workflow)? {
             continue;
         }
-        if super::webhook::pause::cap_reached(tx, &workflow, now)? {
-            super::webhook::pause::record_cap_hit(tx, &workflow, now)?;
+        if super::limits::stopped_by_cap(tx, &workflow, now)? {
             continue;
         }
         eligible.push(workflow);
@@ -147,12 +140,7 @@ pub(super) fn wake_on_owner_done(
         "INSERT INTO source(id,kind) VALUES (?1,'kanban') ON CONFLICT(id) DO NOTHING",
         [SOURCE],
     )?;
-    let proof = SourceProof {
-        source_id: SOURCE.into(),
-        credential_id: SOURCE.into(),
-        credential_version: 1,
-        signed_at_seconds: None,
-    };
+    let proof = SourceProof::internal(SOURCE);
     let policy = OwnerDonePolicy { workflows };
     match admit_within(tx, &wake.boundary, &proof, &[event], now, &policy)? {
         Ok(outcomes) if matches!(outcomes[..], [Admission::Admitted { .. }]) => Ok(true),

@@ -16,9 +16,9 @@ use assistant_core::n0::{schema, value};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
+use super::admission::pinned_allowance_ms;
 use super::admission::{Boundary, check_boundary, next_admission_sequence};
 use super::definitions::callable;
-use super::demo::pinned_allowance_ms;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
@@ -306,8 +306,7 @@ fn admit_call(
     if let Err(error) = validate_arguments(&contract.input, arguments) {
         return Ok(CallOutcome::Refused(format!("invalid_input: {error}")));
     }
-    if super::webhook::pause::cap_reached(tx, workflow, now)? {
-        super::webhook::pause::record_cap_hit(tx, workflow, now)?;
+    if super::limits::stopped_by_cap(tx, workflow, now)? {
         return Ok(CallOutcome::Refused("runs_per_day_reached".into()));
     }
     let allowance = pinned_allowance_ms(tx, workflow)?;

@@ -18,7 +18,7 @@ use super::admission::{
     Boundary, Outcome as Identity, Policy, SourceProof, check_boundary, persist_new,
     resolve_identity,
 };
-use super::demo::{StoredDefinition, pinned_allowance_ms};
+use super::demo::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
@@ -232,10 +232,6 @@ impl Policy for WebhookPolicy {
         ))
     }
 
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-        pinned_allowance_ms(tx, workflow)
-    }
-
     fn routes(&self, workflow: &str) -> bool {
         workflow == self.workflow
     }
@@ -398,8 +394,7 @@ fn admit_webhook_within(
             )?;
             if retired {
                 Outcome::Unauthorized
-            } else if super::webhook::pause::cap_reached(tx, &policy.workflow, now)? {
-                super::webhook::pause::record_cap_hit(tx, &policy.workflow, now)?;
+            } else if super::limits::stopped_by_cap(tx, &policy.workflow, now)? {
                 Outcome::Unavailable
             } else {
                 match pause_control(tx, &policy.workflow)? {

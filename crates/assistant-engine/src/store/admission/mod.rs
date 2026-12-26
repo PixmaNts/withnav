@@ -9,7 +9,7 @@ use crate::admission::ParsedEvent;
 use crate::{ports::clock::Clock, run::clock_ms};
 use assistant_api::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Verified by the transport; the store must recheck it against current state.
 pub(super) struct SourceProof {
@@ -20,6 +20,21 @@ pub(super) struct SourceProof {
 }
 
 impl SourceProof {
+    /// The proof of a trigger the store raises itself, which holds no secret: the source is its
+    /// own credential, at its first and only version.
+    pub(super) fn internal(source: &str) -> Self {
+        Self {
+            source_id: source.into(),
+            credential_id: source.into(),
+            credential_version: 1,
+            signed_at_seconds: None,
+        }
+    }
+
+    pub(super) fn is_internal(&self, source: &str) -> bool {
+        self.source_id == source && self.credential_id == source && self.credential_version == 1
+    }
+
     fn is_fresh(&self, now_ms: i64) -> bool {
         self.signed_at_seconds.is_none_or(|seconds| {
             (i128::from(now_ms) - i128::from(seconds) * 1_000).abs() <= 300_000
@@ -43,7 +58,10 @@ pub(super) trait Policy: Send + Sync {
         event: &ParsedEvent,
         now_ms: i64,
     ) -> rusqlite::Result<Vec<String>>;
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64>;
+    /// The time a run of `workflow` may take: the one its active version pins.
+    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
+        pinned_allowance_ms(tx, workflow)
+    }
     /// Whether an event of this admission starts a run of `workflow`, one of those subscribed
     /// to its kind: every one of them unless the source addresses one workflow by name.
     fn routes(&self, _workflow: &str) -> bool {
@@ -78,6 +96,19 @@ fn api_outcome(outcome: &Outcome) -> Option<Admission<String>> {
         Outcome::Admitted(id) => Some(Admission::Admitted { admission_id: *id }),
         Outcome::Duplicate(id) => Some(Admission::Duplicate { admission_id: *id }),
         Outcome::Conflict(_) => Some(Admission::Conflict),
+    }
+}
+
+/// The allowance, in milliseconds, of `workflow`'s active version.
+pub(super) fn pinned_allowance_ms(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
+    {
+        tx.query_row(
+            "SELECT json_extract(v.definition,'$.limits.allowance_s') * 1000 FROM workflow w
+             JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
+             WHERE w.id=?1",
+            [workflow],
+            |r| r.get(0),
+        )
     }
 }
 
@@ -296,6 +327,29 @@ impl Store {
         let probe: Arc<dyn DiskProbe> = Arc::new(super::disk::real::FilesystemProbe);
         self.admit_batch_with_probe(proof, events, clock, policy, probe, acknowledge)
             .await
+    }
+
+    /// [`Store::admit_batch`] for a trigger that raises one event: what became of it.
+    pub(super) async fn admit_one(
+        &self,
+        proof: SourceProof,
+        event: ParsedEvent,
+        clock: Arc<dyn Clock>,
+        policy: Arc<dyn Policy>,
+    ) -> Result<Admission<String>, StoreError> {
+        let outcome = Arc::new(Mutex::new(None));
+        let captured = outcome.clone();
+        self.admit_batch(proof, vec![event], clock, policy, move |outcomes| {
+            *captured.lock().expect("not poisoned") = outcomes.first().cloned();
+        })
+        .await
+        .map_err(|error| match error {
+            BatchError::Store(error) => error,
+            BatchError::Clock(_) => StoreError::Input("the clock is out of range"),
+            BatchError::DiskFloor(_) => StoreError::Input("too little disk space to admit"),
+        })?;
+        let outcome = outcome.lock().expect("not poisoned").take();
+        outcome.ok_or(StoreError::Input("admission returned no outcome"))
     }
 
     async fn admit_batch_with_probe<F>(

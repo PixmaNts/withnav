@@ -8,7 +8,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use assistant_core::time::instant;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use assistant_api::input::Admission;
 use assistant_core::time::cron::{Due, Schedule};
@@ -16,8 +16,8 @@ use rusqlite::{Transaction, params};
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use super::admission::{BatchError, Policy, SourceProof};
-use super::demo::{StoredDefinition, pinned_allowance_ms};
+use super::admission::{Policy, SourceProof};
+use super::demo::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::cron::{KIND, KIND_VERSION, SOURCE, event};
@@ -174,10 +174,7 @@ impl Policy for CronPolicy {
         proof: &SourceProof,
         now: i64,
     ) -> rusqlite::Result<bool> {
-        Ok(proof.source_id == SOURCE
-            && proof.credential_id == SOURCE
-            && proof.credential_version == 1
-            && now >= self.due_ms)
+        Ok(proof.is_internal(SOURCE) && now >= self.due_ms)
     }
 
     fn accepts_new(
@@ -205,16 +202,11 @@ impl Policy for CronPolicy {
         if skipped {
             return Ok(vec![format!("{} skips that occurrence", self.workflow)]);
         }
-        if super::webhook::pause::cap_reached(tx, &self.workflow, now)? {
-            super::webhook::pause::record_cap_hit(tx, &self.workflow, now)?;
+        if super::limits::stopped_by_cap(tx, &self.workflow, now)? {
             record_cron_skip(tx, &self.workflow, self.version, self.due_ms)?;
-            return Ok(vec![super::webhook::pause::RUNS_PER_DAY_REACHED.into()]);
+            return Ok(vec![super::limits::RUNS_PER_DAY_REACHED.into()]);
         }
         Ok(Vec::new())
-    }
-
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-        pinned_allowance_ms(tx, workflow)
     }
 
     fn routes(&self, workflow: &str) -> bool {
@@ -280,35 +272,12 @@ impl Store {
         let bytes = event(&workflow, version, occurrence);
         let event = ParsedEvent::parse(&bytes)
             .map_err(|_| StoreError::Input("a cron occurrence did not parse"))?;
-        let outcome = Arc::new(Mutex::new(None));
-        let captured = outcome.clone();
-        let proof = SourceProof {
-            source_id: SOURCE.into(),
-            credential_id: SOURCE.into(),
-            credential_version: 1,
-            signed_at_seconds: None,
-        };
+        let proof = SourceProof::internal(SOURCE);
         let policy = CronPolicy {
             workflow,
             version,
             due_ms,
         };
-        self.admit_batch(
-            proof,
-            vec![event],
-            clock,
-            Arc::new(policy),
-            move |outcomes| {
-                *captured.lock().expect("not poisoned") = outcomes.first().cloned();
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            BatchError::Store(error) => error,
-            BatchError::Clock(_) => StoreError::Input("the clock is out of range"),
-            BatchError::DiskFloor(_) => StoreError::Input("too little disk space to admit"),
-        })?;
-        let outcome = outcome.lock().expect("not poisoned").take();
-        outcome.ok_or(StoreError::Input("admission returned no outcome"))
+        self.admit_one(proof, event, clock, Arc::new(policy)).await
     }
 }

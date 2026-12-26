@@ -5,13 +5,13 @@
 //! `workflow_paused`. The run is that workflow's alone, never another subscriber's.
 #![allow(clippy::disallowed_macros)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use assistant_api::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::admission::{BatchError, Policy, SourceProof};
-use super::demo::{StoredDefinition, pinned_allowance_ms};
+use super::admission::{Policy, SourceProof};
+use super::demo::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::notes::{KIND, KIND_VERSION, SOURCE};
@@ -24,9 +24,7 @@ struct NotePolicy {
 
 impl Policy for NotePolicy {
     fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
-        Ok(proof.source_id == SOURCE
-            && proof.credential_id == SOURCE
-            && proof.credential_version == 1)
+        Ok(proof.is_internal(SOURCE))
     }
 
     fn accepts_new(
@@ -37,15 +35,10 @@ impl Policy for NotePolicy {
         now_ms: i64,
     ) -> rusqlite::Result<Vec<String>> {
         let mut errors: Vec<String> = refusal(tx, &self.workflow)?.into_iter().collect();
-        if errors.is_empty() && super::webhook::pause::cap_reached(tx, &self.workflow, now_ms)? {
-            super::webhook::pause::record_cap_hit(tx, &self.workflow, now_ms)?;
-            errors.push(super::webhook::pause::RUNS_PER_DAY_REACHED.into());
+        if errors.is_empty() && super::limits::stopped_by_cap(tx, &self.workflow, now_ms)? {
+            errors.push(super::limits::RUNS_PER_DAY_REACHED.into());
         }
         Ok(errors)
-    }
-
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-        pinned_allowance_ms(tx, workflow)
     }
 
     fn routes(&self, workflow: &str) -> bool {
@@ -139,30 +132,8 @@ impl Store {
         workflow: String,
         clock: Arc<dyn Clock>,
     ) -> Result<Admission<String>, StoreError> {
-        let outcome = Arc::new(Mutex::new(None));
-        let captured = outcome.clone();
-        let proof = SourceProof {
-            source_id: SOURCE.into(),
-            credential_id: SOURCE.into(),
-            credential_version: 1,
-            signed_at_seconds: None,
-        };
-        self.admit_batch(
-            proof,
-            vec![event],
-            clock,
-            Arc::new(NotePolicy { workflow }),
-            move |outcomes| {
-                *captured.lock().expect("not poisoned") = outcomes.first().cloned();
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            BatchError::Store(error) => error,
-            BatchError::Clock(_) => StoreError::Input("the clock is out of range"),
-            BatchError::DiskFloor(_) => StoreError::Input("too little disk space to admit"),
-        })?;
-        let outcome = outcome.lock().expect("not poisoned").take();
-        outcome.ok_or(StoreError::Input("admission returned no outcome"))
+        let proof = SourceProof::internal(SOURCE);
+        self.admit_one(proof, event, clock, Arc::new(NotePolicy { workflow }))
+            .await
     }
 }

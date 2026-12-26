@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::demo::pinned_allowance_ms;
+use super::admission::pinned_allowance_ms;
 use super::{Store, StoreError};
 use crate::engine::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 

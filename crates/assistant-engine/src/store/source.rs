@@ -16,8 +16,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::admission::{Policy, SourceProof, admit_within};
-use super::demo::pinned_allowance_ms;
-use super::webhook::pause::{cap_reached, record_cap_hit};
+use super::limits::stopped_by_cap;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
@@ -144,18 +143,10 @@ impl Policy for SourcePolicy {
         Ok(Vec::new())
     }
 
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-        pinned_allowance_ms(tx, workflow)
-    }
-
     /// A subscriber at its daily cap misses the event, whose id is admitted all the same: a later
     /// read of it is a duplicate, so nothing is replayed after midnight.
     fn withholds(&self, tx: &Transaction<'_>, workflow: &str, now: i64) -> rusqlite::Result<bool> {
-        let reached = cap_reached(tx, workflow, now)?;
-        if reached {
-            record_cap_hit(tx, workflow, now)?;
-        }
-        Ok(reached)
+        stopped_by_cap(tx, workflow, now)
     }
 }
 

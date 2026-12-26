@@ -10,12 +10,12 @@
 
 use super::{
     Store, StoreError,
-    admission::{BatchError, Policy, SourceProof},
+    admission::{Policy, SourceProof},
 };
 use crate::{admission::ParsedEvent, ports::clock::Clock};
 use assistant_api::input::Admission;
 use rusqlite::{Transaction, params};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The source and credential demonstration events are admitted from. Only runs of its events
 /// are driven by the engine (`workers::drive`).
@@ -60,9 +60,7 @@ struct DemoPolicy;
 
 impl Policy for DemoPolicy {
     fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
-        Ok(proof.source_id == DEMO_SOURCE
-            && proof.credential_id == DEMO_SOURCE
-            && proof.credential_version == 1)
+        Ok(proof.is_internal(DEMO_SOURCE))
     }
     fn accepts_new(
         &self,
@@ -72,22 +70,6 @@ impl Policy for DemoPolicy {
         _: i64,
     ) -> rusqlite::Result<Vec<String>> {
         Ok(vec![])
-    }
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-        pinned_allowance_ms(tx, workflow)
-    }
-}
-
-/// The allowance, in milliseconds, of `workflow`'s active version.
-pub(super) fn pinned_allowance_ms(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-    {
-        tx.query_row(
-            "SELECT json_extract(v.definition,'$.limits.allowance_s') * 1000 FROM workflow w
-             JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
-             WHERE w.id=?1",
-            [workflow],
-            |r| r.get(0),
-        )
     }
 }
 
@@ -143,31 +125,9 @@ impl Store {
         event: ParsedEvent,
         clock: Arc<dyn Clock>,
     ) -> Result<Admission<String>, StoreError> {
-        let outcome = Arc::new(Mutex::new(None));
-        let captured = outcome.clone();
-        let proof = SourceProof {
-            source_id: DEMO_SOURCE.into(),
-            credential_id: DEMO_SOURCE.into(),
-            credential_version: 1,
-            signed_at_seconds: None,
-        };
-        self.admit_batch(
-            proof,
-            vec![event],
-            clock,
-            Arc::new(DemoPolicy),
-            move |outcomes| {
-                *captured.lock().expect("not poisoned") = outcomes.first().cloned();
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            BatchError::Store(error) => error,
-            BatchError::Clock(_) => StoreError::Input("the clock is out of range"),
-            BatchError::DiskFloor(_) => StoreError::Input("too little disk space to admit"),
-        })?;
-        let outcome = outcome.lock().expect("not poisoned").take();
-        outcome.ok_or(StoreError::Input("admission returned no outcome"))
+        let proof = SourceProof::internal(DEMO_SOURCE);
+        self.admit_one(proof, event, clock, Arc::new(DemoPolicy))
+            .await
     }
 }
 

@@ -9,8 +9,7 @@ use assistant_core::definitions::validator;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
-use super::admission::{BatchError, Policy, SourceProof};
-use super::demo::pinned_allowance_ms;
+use super::admission::{Policy, SourceProof};
 use super::webhook::pause;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
@@ -102,9 +101,8 @@ fn held(
         Some(HandStart::Refused("persona_paused"))
     } else if pause::paused(tx, workflow)? {
         Some(HandStart::Refused("paused"))
-    } else if pause::cap_reached(tx, workflow, now)? {
-        pause::record_cap_hit(tx, workflow, now)?;
-        Some(HandStart::Refused(pause::RUNS_PER_DAY_REACHED))
+    } else if super::limits::stopped_by_cap(tx, workflow, now)? {
+        Some(HandStart::Refused(super::limits::RUNS_PER_DAY_REACHED))
     } else {
         None
     })
@@ -120,7 +118,7 @@ struct HandPolicy {
 
 impl Policy for HandPolicy {
     fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
-        Ok(proof.source_id == self.source && proof.credential_id == self.source)
+        Ok(proof.is_internal(self.source))
     }
 
     fn accepts_new(
@@ -144,10 +142,6 @@ impl Policy for HandPolicy {
             .then(|| "not started".to_owned())
             .into_iter()
             .collect())
-    }
-
-    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
-        pinned_allowance_ms(tx, workflow)
     }
 
     fn routes(&self, workflow: &str) -> bool {
@@ -192,42 +186,23 @@ impl Store {
         let event = ParsedEvent::parse(&bytes)
             .map_err(|_| StoreError::Input("a start by hand did not parse"))?;
         let held = Arc::new(Mutex::new(None));
-        let admitted = Arc::new(Mutex::new(None));
-        let captured = admitted.clone();
-        let proof = SourceProof {
-            source_id: source.into(),
-            credential_id: source.into(),
-            credential_version: 1,
-            signed_at_seconds: None,
-        };
+        let proof = SourceProof::internal(source);
         let policy = HandPolicy {
             workflow: workflow.clone(),
             version,
             source,
             held: held.clone(),
         };
-        self.admit_batch(
-            proof,
-            vec![event],
-            clock,
-            Arc::new(policy),
-            move |outcomes: &[Admission<String>]| {
-                *captured.lock().expect("not poisoned") = outcomes.first().cloned();
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            BatchError::Store(error) => error,
-            BatchError::Clock(_) => StoreError::Input("the clock is out of range"),
-            BatchError::DiskFloor(_) => StoreError::Input("too little disk space to admit"),
-        })?;
+        let outcome = self
+            .admit_one(proof, event, clock, Arc::new(policy))
+            .await?;
         if let Some(why) = held.lock().expect("not poisoned").take() {
             return Ok((why, None));
         }
         // The same millisecond makes the same id: the second press is a duplicate.
-        let (admission_id, again) = match admitted.lock().expect("not poisoned").take() {
-            Some(Admission::Admitted { admission_id }) => (admission_id, false),
-            Some(Admission::Duplicate { admission_id }) => (admission_id, true),
+        let (admission_id, again) = match outcome {
+            Admission::Admitted { admission_id } => (admission_id, false),
+            Admission::Duplicate { admission_id } => (admission_id, true),
             _ => return Err(StoreError::Input("a start by hand was not admitted")),
         };
         let run = self.read(move |tx| {

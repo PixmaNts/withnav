@@ -54,9 +54,6 @@ pub enum ProviderError {
     /// A response over the bound this client reads, whatever it holds.
     #[error("{0}")]
     TooLarge(&'static str),
-    /// A configured transport bound was exceeded by an otherwise readable response.
-    #[error("model stream exceeds byte limit")]
-    StreamLimitExceeded,
 }
 
 #[derive(Debug, Error)]

@@ -603,7 +603,6 @@ fn build_client_with(
 pub struct ClientCache {
     clients: std::sync::Mutex<std::collections::HashMap<(String, u64, u64), reqwest::Client>>,
     same_origin: std::sync::Mutex<std::collections::HashMap<(String, u64, u64), reqwest::Client>>,
-    pinned_endpoint: Option<String>,
     reads: Option<Gate>,
 }
 
@@ -649,9 +648,6 @@ impl std::fmt::Debug for Gate {
 }
 
 impl ClientCache {
-    pub(crate) fn is_pinned(&self) -> bool {
-        self.pinned_endpoint.is_some()
-    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -670,28 +666,6 @@ impl ClientCache {
         self.reads.as_ref()
     }
 
-    /// Restrict this cache to one already validated endpoint, with no redirects or proxies.
-    /// The caller must validate the endpoint before constructing the cache.
-    pub fn pinned_endpoint(endpoint: String) -> Self {
-        Self {
-            pinned_endpoint: Some(endpoint),
-            ..Self::default()
-        }
-    }
-
-    fn check_endpoint(&self, provider: &ProviderConfig) -> Result<(), ProviderError> {
-        if self
-            .pinned_endpoint
-            .as_ref()
-            .is_some_and(|url| url != &provider.base_url)
-        {
-            return Err(ProviderError::Auth(
-                "provider endpoint changed after validation".into(),
-            ));
-        }
-        Ok(())
-    }
-
     /// Returns the shared client for the named provider, building it on
     /// first use.
     pub fn get(
@@ -699,7 +673,6 @@ impl ClientCache {
         provider_name: &str,
         provider: &ProviderConfig,
     ) -> Result<reqwest::Client, ProviderError> {
-        self.check_endpoint(provider)?;
         // The lock is only held for a map lookup after the first build, so
         // a Mutex stays cheap and the fast path needs no extra allocation.
         let key = (
@@ -711,11 +684,7 @@ impl ClientCache {
         if let Some(c) = clients.get(&key) {
             return Ok(c.clone());
         }
-        let built = if self.pinned_endpoint.is_some() {
-            build_client_with(provider, reqwest::redirect::Policy::none())?
-        } else {
-            build_client(provider)?
-        };
+        let built = build_client(provider)?;
         clients.insert(key, built.clone());
         Ok(built)
     }
@@ -726,7 +695,6 @@ impl ClientCache {
         &self,
         provider: &ProviderConfig,
     ) -> Result<reqwest::Client, ProviderError> {
-        self.check_endpoint(provider)?;
         build_client_with(provider, reqwest::redirect::Policy::none())
     }
 
@@ -737,7 +705,6 @@ impl ClientCache {
         provider_name: &str,
         provider: &ProviderConfig,
     ) -> Result<reqwest::Client, ProviderError> {
-        self.check_endpoint(provider)?;
         let key = (
             provider_name.to_string(),
             provider.connect_timeout_ms,
@@ -747,11 +714,7 @@ impl ClientCache {
         if let Some(c) = clients.get(&key) {
             return Ok(c.clone());
         }
-        let built = if self.pinned_endpoint.is_some() {
-            build_client_with(provider, reqwest::redirect::Policy::none())?
-        } else {
-            build_same_origin_client(provider)?
-        };
+        let built = build_same_origin_client(provider)?;
         clients.insert(key, built.clone());
         Ok(built)
     }

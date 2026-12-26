@@ -80,7 +80,11 @@ fn a_start_on_a_full_disk_names_it_and_ends() {
     let private = ["--user", "--map-root-user", "--mount"];
     let allowed = Command::new("unshare").args(private).arg("true").output();
     if !allowed.is_ok_and(|output| output.status.success()) {
-        eprintln!("not checked: this machine does not allow a private mount");
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "unshare --user --map-root-user --mount is required to verify a full disk"
+        );
+        eprintln!("ignored: this machine does not allow a private mount");
         return;
     }
     let root = tempfile::tempdir().unwrap();

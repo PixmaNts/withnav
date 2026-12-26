@@ -602,11 +602,8 @@ impl Service {
                 assigned,
                 key,
                 cache: cache.clone(),
-                // The models.dev cache of this service's own data dir: a second product never
-                // reads or writes WithNav's.
-                catalog: crate::provider::catalog::ModelCatalog::new(Some(
-                    self.config.data_dir.clone(),
-                )),
+                // The service's own: what it has already asked the provider is not asked again.
+                catalog: self.model_catalog().clone(),
             }) as Arc<dyn ProgressReviewer>)
         });
         let clock: Arc<dyn Clock> = Arc::new(RealClock);

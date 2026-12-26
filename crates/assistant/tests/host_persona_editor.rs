@@ -404,6 +404,10 @@ mod clock;
 use clock::HandClock;
 use std::sync::Arc;
 
+#[path = "support/eventually.rs"]
+mod eventually;
+#[path = "support/logs.rs"]
+mod log_capture;
 #[path = "support/vault.rs"]
 mod vault_support;
 
@@ -5530,7 +5534,12 @@ async fn a_running_turn_never_leaves_the_channel_deaf() {
         forum_update(12, OWNER_ID, Some(5), "Autre topic"),
     ]);
     assert_eq!(channel.poll_detached(&mut jobs).await.unwrap(), 2);
-    while jobs.join_next().await.is_some() {}
+    eventually::within(
+        Duration::from_secs(10),
+        "the detached telegram polls to finish",
+        async { while jobs.join_next().await.is_some() {} },
+    )
+    .await;
 
     let delivered = bot.deliveries().await;
     let in_topic = |topic: i64| -> Vec<&str> {

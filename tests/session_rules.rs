@@ -10,7 +10,7 @@ use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, collect_until};
+use common::server::{TestServerConfig, collect_until_live};
 use common::sse::{CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk};
 
 struct Env {
@@ -80,7 +80,7 @@ async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
         })
         .await
         .expect("send");
-    let events = collect_until(sub, |e| {
+    let events = collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;

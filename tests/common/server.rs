@@ -17,6 +17,7 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::{AppState, ServerConfig};
 use withnav_provider::openai::ClientCache;
 
+use super::deadline::WAIT;
 use super::sse::spawn_mock_provider;
 
 /// An explicit captain message, rather than a parent-authored child prompt.
@@ -378,12 +379,25 @@ impl TestServerConfig {
     }
 }
 
+/// HTTP client for the loopback test servers: ignores the caller's proxy
+/// settings whatever HTTP_PROXY says, and bounds each request by [`WAIT`].
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()
+        .expect("http client")
+}
+
 /// Polls `/v1/health` on `addr` until it answers; panics after 2 s.
 pub async fn wait_until_healthy(addr: SocketAddr) {
+    let client = http_client();
     for _ in 0..100 {
-        if reqwest::get(format!("http://{addr}/v1/health"))
+        if client
+            .get(format!("http://{addr}/v1/health"))
+            .send()
             .await
-            .is_ok()
+            .is_ok_and(|response| response.status().is_success())
         {
             return;
         }
@@ -466,7 +480,7 @@ impl Drop for TestServer {
 
 /// POSTs `body` to `/v1/sessions` and returns the raw response.
 pub async fn post_create_session(base: &str, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .post(format!("{base}/v1/sessions"))
         .json(body)
         .send()
@@ -511,7 +525,7 @@ pub fn text_message(text: &str) -> Value {
 
 /// POSTs an arbitrary message `body` to the session.
 pub async fn post_message_body(base: &str, id: &str, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .post(format!("{base}/v1/sessions/{id}/messages"))
         .json(body)
         .send()
@@ -594,30 +608,52 @@ pub async fn request_json(
     (status, serde_json::from_slice(&bytes).expect("json body"))
 }
 
-/// Collects replay + live events until a LIVE event matches `pred`, then
-/// settles briefly (same-tick sequenced events land in one batch) and drains
-/// what is ready. Panics, listing the events seen, if nothing matches within
+/// How long an ordinary event wait lasts.
+const EVENT_BUDGET: Duration = Duration::from_secs(20);
+
+/// Collects replay + live events until one matches `pred`, already past or still to come: for a
+/// caller that subscribes after acting. Then settles briefly (same-tick sequenced events land in
+/// one batch) and drains what is ready. Panics, listing the events seen, if nothing matches within
 /// 20 s or the stream closes first.
 pub async fn collect_until(
     sub: withnav::session::Subscription,
     pred: impl Fn(&EventEnvelope) -> bool,
 ) -> Vec<EventEnvelope> {
-    collect_until_within(sub, pred, Duration::from_secs(20)).await
+    collect(sub, pred, EVENT_BUDGET, true).await
 }
 
-/// Explicit budget for high-volume fixtures; ordinary event waits retain 20 seconds.
-pub async fn collect_until_within(
+/// [`collect_until`] ended by a LIVE event only: for a caller that subscribed before acting on a
+/// conversation whose replay may hold the same event of an earlier turn.
+pub async fn collect_until_live(
+    sub: withnav::session::Subscription,
+    pred: impl Fn(&EventEnvelope) -> bool,
+) -> Vec<EventEnvelope> {
+    collect(sub, pred, EVENT_BUDGET, false).await
+}
+
+/// [`collect_until_live`] with an explicit budget, for high-volume fixtures.
+pub async fn collect_until_live_within(
     sub: withnav::session::Subscription,
     pred: impl Fn(&EventEnvelope) -> bool,
     budget: Duration,
+) -> Vec<EventEnvelope> {
+    collect(sub, pred, budget, false).await
+}
+
+async fn collect(
+    sub: withnav::session::Subscription,
+    pred: impl Fn(&EventEnvelope) -> bool,
+    budget: Duration,
+    replay_counts: bool,
 ) -> Vec<EventEnvelope> {
     let deadline = tokio::time::Instant::now() + budget;
     let mut out = Vec::new();
     if let withnav::bus::ResumeOutcome::Replay(replay) = sub.replay {
         out.extend(replay);
     }
+    let mut matched = replay_counts && out.iter().any(&pred);
     if let Some(mut live) = sub.live {
-        loop {
+        while !matched {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             let env = tokio::time::timeout(remaining, live.recv())
                 .await
@@ -625,14 +661,13 @@ pub async fn collect_until_within(
                     panic!("timed out waiting for matching server event after {budget:?}; count={}; last kinds={:?}", out.len(), out.iter().rev().take(20).map(|event| event.kind.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>())
                 });
             let Some(env) = env else { break };
-            let matched = pred(&env);
+            matched = pred(&env);
             out.push(env);
-            if matched {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                while let Ok(env) = live.try_recv() {
-                    out.push(env);
-                }
-                break;
+        }
+        if matched {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            while let Ok(env) = live.try_recv() {
+                out.push(env);
             }
         }
     }

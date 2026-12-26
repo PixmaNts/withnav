@@ -356,8 +356,10 @@ async fn pause_lifecycle(mode: u8) {
         assert!(!request.contains("lost admitted correction"));
         stream.send(text_chunk("healthy recovery")).unwrap();
         drop(stream);
+        // The replay also holds the end of the turn before this one.
+        let earlier = events.last().unwrap().seq;
         collect_until(service.subscribe(id, None).await.unwrap(), |e| {
-            e.kind == "turn.end" && e.payload["outcome"] == "done"
+            e.kind == "turn.end" && e.payload["outcome"] == "done" && e.seq > earlier
         })
         .await;
     }
@@ -422,7 +424,7 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
     let id = service.create_session(&ws, None, false).await.unwrap();
     send_text(&service, id, "keep looking").await;
     let sub = service.subscribe(id, None).await.unwrap();
-    let first = common::server::collect_until_within(
+    let first = common::server::collect_until_live_within(
         sub,
         |e| e.kind == "turn.end",
         Duration::from_secs(120),
@@ -465,7 +467,7 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
     }];
     service.send(command).await.unwrap();
     let sub = service.subscribe(id, None).await.unwrap();
-    let second = common::server::collect_until_within(
+    let second = common::server::collect_until_live_within(
         sub,
         |e| e.kind == "turn.end" && e.seq > first.last().unwrap().seq,
         Duration::from_secs(120),
@@ -501,7 +503,7 @@ async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
     let id = service.create_session(&ws, None, false).await.unwrap();
     let sub = service.subscribe(id, None).await.unwrap();
     send_text(&service, id, "keep looking").await;
-    let events = common::server::collect_until_within(
+    let events = common::server::collect_until_live_within(
         sub,
         |e| e.kind == "turn.end",
         Duration::from_secs(120),

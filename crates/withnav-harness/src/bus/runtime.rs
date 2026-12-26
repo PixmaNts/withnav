@@ -382,8 +382,9 @@ impl RuntimeStatus {
         *self.exit_cause.lock().unwrap_or_else(|e| e.into_inner()) = Some(cause.into());
     }
     fn update_question(&self, actor: &AgentActor) {
+        use crate::agent::question::Question;
         let question = match &actor.pending {
-            Some(crate::agent::actor::PendingInteraction::Ask { tool_call_id }) => {
+            Some(Question::Ask { tool_call_id } | Question::Secret { tool_call_id }) => {
                 actor.transcript.iter().rev().find_map(|message| {
                     if let crate::provider::openai::ChatMessage::Assistant { tool_calls, .. } =
                         message
@@ -3337,9 +3338,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn permission_answer_racing_refused_batch_keeps_slot_and_claim() {
         use crate::agent::{
-            actor::PendingInteraction,
             definitions::Agents,
             permissions::{PermissionRequest, Scope},
+            question::Question,
             selection::AgentSelection,
         };
         let server = spawn_mock(vec![http_sse(&sse_body(&["{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]} "]))]).await;
@@ -3352,7 +3353,7 @@ mod tests {
         )));
         let request_id = Ulid::generate();
         let mut actor = make_actor(server.url, CancellationToken::new());
-        actor.pending = Some(PendingInteraction::Permission {
+        actor.pending = Some(Question::Permission {
             request: Box::new(PermissionRequest {
                 requires_captain: false,
 

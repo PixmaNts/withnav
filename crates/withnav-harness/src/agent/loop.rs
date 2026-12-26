@@ -1,9 +1,10 @@
-use crate::agent::actor::{AgentActor, AgentState, PendingInteraction};
+use crate::agent::actor::{AgentActor, AgentState};
 use crate::agent::authorize::{self, Authorized};
 use crate::agent::context::Breakdown;
 use crate::agent::host::GatePoint;
 use crate::agent::permissions::{PermissionDecision, PermissionError, PermissionRequest, Scope};
 use crate::agent::prompt::{assistant_history_message, build_request_with_contract};
+use crate::agent::question::Question;
 use crate::agent::response::{HumanRequest, StepOutcome};
 use crate::error::{AgentError, ProviderError};
 use crate::permission::decisions::Outcome;
@@ -228,7 +229,7 @@ async fn run_steps_inner(
         });
         match run_skill(actor, &call, observe, None, None).await {
             One::Ask(request, destination) => {
-                actor.pending = Some(PendingInteraction::Permission {
+                actor.pending = Some(Question::Permission {
                     request: request.clone(),
                     call,
                     remaining_calls: vec![],
@@ -636,9 +637,7 @@ async fn run_steps_inner(
                         append_interrupted(actor, id);
                     }
                 }
-                actor.pending = Some(PendingInteraction::Ask {
-                    tool_call_id: request.tool_call_id.clone(),
-                });
+                actor.pending = Some(Question::about(&request));
                 actor.state = AgentState::Yielded;
                 return Ok(RunOutcome::Yielded(request));
             }
@@ -724,7 +723,7 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     if actor.cancel.is_cancelled() {
         return None;
     }
-    let Some(PendingInteraction::Permission { request, call, .. }) = &actor.pending else {
+    let Some(Question::Permission { request, call, .. }) = &actor.pending else {
         return None;
     };
     // On a host that gates every action, a skill validation's Always is settled here, before
@@ -763,7 +762,7 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
             },
         };
         let error = outcome.as_ref().err().cloned();
-        if let Some(PendingInteraction::Permission { request, .. }) = &mut actor.pending {
+        if let Some(Question::Permission { request, .. }) = &mut actor.pending {
             request.always_saved = Some(outcome.map(|()| Vec::new()));
         }
         return error;
@@ -780,12 +779,12 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     let always = request.always.clone();
     let call = call.clone();
     let target = match &actor.pending {
-        Some(PendingInteraction::Permission { destination, .. }) => destination.clone(),
+        Some(Question::Permission { destination, .. }) => destination.clone(),
         _ => None,
     };
     let saved = authorize::save_always(actor, &call, &always, target.as_deref()).await;
     let error = saved.as_ref().err().cloned();
-    if let Some(PendingInteraction::Permission { request, .. }) = &mut actor.pending {
+    if let Some(Question::Permission { request, .. }) = &mut actor.pending {
         request.always_saved = Some(saved);
     }
     error
@@ -796,7 +795,7 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
 pub fn pending_bypass_eligible(actor: &AgentActor) -> bool {
     matches!(
         &actor.pending,
-        Some(PendingInteraction::Permission { request, .. })
+        Some(Question::Permission { request, .. })
             if !request.requires_captain && (request.tool != "skill" || request.skill_rule)
     )
 }
@@ -810,26 +809,26 @@ pub async fn resolve_permission_with_origin(
 ) -> Result<RunOutcome, ResolveError> {
     let decision = decision.current();
     if decision == PermissionDecision::AllowAlways
-        && matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. })
+        && matches!(&actor.pending, Some(Question::Permission { request, .. })
             if request.id == request_id && !request.reusable_approval)
     {
         return Err(PermissionError::Stale.into());
     }
     if origin == super::permissions::PermissionOrigin::Metacognition
         && (decision != PermissionDecision::AllowOnce
-            || !matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. })
+            || !matches!(&actor.pending, Some(Question::Permission { request, .. })
                 if request.id == request_id && request.review.is_some()))
     {
         return Err(PermissionError::Stale.into());
     }
-    if matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. }) if request.id == request_id && request.tool == "skill" && !request.skill_rule)
+    if matches!(&actor.pending, Some(Question::Permission { request, .. }) if request.id == request_id && request.tool == "skill" && !request.skill_rule)
     {
         return resolve_skill(actor, decision, origin, observe).await;
     }
     let bypass = origin == super::permissions::PermissionOrigin::Bypass;
     let reviewed = origin == super::permissions::PermissionOrigin::Metacognition;
     match &actor.pending {
-        Some(PendingInteraction::Permission { request, .. }) if request.id == request_id => {
+        Some(Question::Permission { request, .. }) if request.id == request_id => {
             // The review may only allow once, and only a request it was given.
             if (reviewed && (request.review.is_none() || decision != PermissionDecision::AllowOnce))
                 || (bypass
@@ -842,7 +841,7 @@ pub async fn resolve_permission_with_origin(
         }
         _ => return Err(PermissionError::Stale.into()),
     }
-    let Some(PendingInteraction::Permission {
+    let Some(Question::Permission {
         mut request,
         call,
         remaining_calls,
@@ -948,7 +947,7 @@ pub async fn resolve_permission_with_origin(
     match one {
         One::Settled => {}
         One::Ask(fresh, destination) => {
-            actor.pending = Some(PendingInteraction::Permission {
+            actor.pending = Some(Question::Permission {
                 request: fresh.clone(),
                 call,
                 remaining_calls,
@@ -1009,7 +1008,7 @@ async fn resolve_skill(
     {
         return Err(PermissionError::Stale.into());
     }
-    let Some(PendingInteraction::Permission {
+    let Some(Question::Permission {
         request,
         call,
         remaining_calls,
@@ -1494,7 +1493,7 @@ async fn run_calls(
         match run_decided(actor, &call, observe, repeats, None).await {
             One::Settled => {}
             One::Ask(request, destination) => {
-                actor.pending = Some(PendingInteraction::Permission {
+                actor.pending = Some(Question::Permission {
                     request: request.clone(),
                     call,
                     remaining_calls: calls.into(),
@@ -3376,7 +3375,7 @@ mod tests {
         assert!(tool_result_of(&actor, "g1").unwrap().contains("needle"));
         assert_eq!(tool_result_of(&actor, "w1"), None);
         assert_eq!(tool_result_of(&actor, "r1"), None);
-        let Some(PendingInteraction::Permission {
+        let Some(Question::Permission {
             call,
             remaining_calls,
             ..
@@ -3584,7 +3583,7 @@ mod tests {
         .await;
         assert!(matches!(idle, Err(ResolveError::Rejected(_))));
 
-        actor.pending = Some(PendingInteraction::Ask {
+        actor.pending = Some(Question::Ask {
             tool_call_id: "ask_1".into(),
         });
         let asked = resolve_permission(
@@ -3595,10 +3594,7 @@ mod tests {
         )
         .await;
         assert!(matches!(asked, Err(ResolveError::Rejected(_))));
-        assert!(matches!(
-            actor.pending,
-            Some(PendingInteraction::Ask { .. })
-        ));
+        assert!(matches!(actor.pending, Some(Question::Ask { .. })));
     }
 
     #[tokio::test]

@@ -2448,7 +2448,7 @@ async fn a_turn_begun_after_an_interrupted_one_is_its_own_request() {
     actor.review = crate::settings::ReviewMode::Shadow;
     actor.push_user("deploy the app");
     actor.transcript.push(assistant_calling("q1", "ask"));
-    actor.pending = Some(crate::agent::actor::PendingInteraction::Ask {
+    actor.pending = Some(crate::agent::question::Question::Ask {
         tool_call_id: "q1".into(),
     });
     actor.push_user("staging");
@@ -3064,7 +3064,7 @@ async fn malformed_secret_request_does_not_restore_as_a_pending_question() {
             opaque: None,
         },
     ];
-    assert!(!actor.restore_pending_ask());
+    assert!(!actor.restore_question());
     assert!(
         actor.pending.is_none(),
         "a malformed secret request must not wait as a question"

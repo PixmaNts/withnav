@@ -3265,7 +3265,7 @@ impl Service {
         // its calls are settled as interrupted and never run again.
         let expired = match &resumed {
             Some(_) => {
-                let refused = actor.restore_pending_ask();
+                let refused = actor.restore_question();
                 actor.settle_unanswered_calls();
                 // A question the host refused at this resume is settled for good: stored now,
                 // so a later resume never finds it waiting again.

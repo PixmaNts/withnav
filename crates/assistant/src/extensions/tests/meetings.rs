@@ -495,10 +495,10 @@ async fn a_launch_that_cannot_start_is_told_on_the_page() {
 }
 
 // Given a collection a stop left with its answer not yet published
-// When the owner launches it and the extension is suspended before it starts
-// Then why is kept with its data, and the collection still waits
+// When the owner launches it and the extension is suspended before it starts, then it serves again
+// Then the page says why, and the clock's next run publishes as if nothing had happened
 #[tokio::test]
-async fn a_launch_refused_at_the_start_is_kept_with_the_data() {
+async fn a_launch_refused_at_the_start_is_told_on_the_page_and_leaves_the_data() {
     let rdv = Rdv::new(true).await;
     rdv.home.extensions.die(Dies::BeforeAfter);
     assert!(rdv.run().await.is_err());
@@ -516,9 +516,66 @@ async fn a_launch_refused_at_the_start_is_kept_with_the_data() {
         .await
         .unwrap();
     until(|| !rdv.item().running).await;
+    assert!(rdv.item().trouble.is_some());
     let after = stored();
-    assert!(after.trouble.is_some());
-    assert_eq!((after.stage, after.waiting), (before.stage, before.waiting));
+    assert_eq!(
+        (after.stage, after.waiting, after.trouble),
+        (before.stage, before.waiting, before.trouble)
+    );
+    *rdv.home.extensions.dies.lock().unwrap() = None;
+    rdv.home.extensions.retry("garden").await.unwrap();
+    let said = rdv.home.extensions.fired("garden", "digest").await;
+    assert_eq!(said.as_deref(), Ok("Publié."));
+    assert_eq!(rdv.editions().await, [FIRST]);
+    assert_eq!(rdv.item().trouble, None);
+}
+
+// Given a launched run waiting for its model
+// When the extension is removed, then installed again once the run is over
+// Then the new installation is told nothing of it
+#[tokio::test]
+async fn a_new_installation_is_not_told_of_a_run_launched_before_it() {
+    let rdv = Rdv::new(true).await;
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| rdv.model.calls() == 1).await;
+    remove(&rdv).await;
+    go.notify_one();
+    until(|| {
+        rdv.home
+            .extensions
+            .running_meetings
+            .lock()
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    rdv.home.approve(veille(&rdv.feed.origin, "v1", true)).await;
+    assert_eq!(rdv.item().trouble, None);
+}
+
+// Given a rendez-vous that told why it could not start
+// When the extension is removed and installed again
+// Then the new installation is told nothing of it
+#[tokio::test]
+async fn a_removal_forgets_why_a_launch_did_not_run() {
+    let rdv = Rdv::new(true).await;
+    let data = rdv.home.extensions.data("garden");
+    std::fs::remove_file(&data).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| !rdv.item().running).await;
+    std::fs::remove_dir(&data).unwrap();
+    remove(&rdv).await;
+    rdv.home.approve(veille(&rdv.feed.origin, "v1", true)).await;
+    assert_eq!(rdv.item().trouble, None);
+}
+
+async fn remove(rdv: &Rdv) {
+    let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
+    let card = rdv.home.engine.card(&id).unwrap().unwrap();
+    rdv.home.answer(&card, APPROVE).await;
 }
 
 // Given a run of version 1 waiting for its model

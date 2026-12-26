@@ -152,8 +152,8 @@ pub struct Extensions {
     agents: OnceLock<Arc<dyn PersonaAgents>>,
     /// The rendez-vous under way, by extension and name: two runs of one never overlap.
     running_meetings: Mutex<HashSet<(String, String)>>,
-    /// Why a launched run stopped, when the file of its data could not keep it.
-    unkept_troubles: Mutex<HashMap<(String, String), String>>,
+    /// Why a launched run stopped, for the page: until the next run, a removal or a restart.
+    launch_troubles: Mutex<HashMap<(String, String), String>>,
     #[cfg(test)]
     dies: Mutex<Option<meetings::Dies>>,
     #[cfg(test)]
@@ -205,7 +205,7 @@ impl Extensions {
             folder: OnceLock::new(),
             agents: OnceLock::new(),
             running_meetings: Mutex::default(),
-            unkept_troubles: Mutex::default(),
+            launch_troubles: Mutex::default(),
             #[cfg(test)]
             dies: Mutex::default(),
             #[cfg(test)]

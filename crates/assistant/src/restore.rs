@@ -405,8 +405,9 @@ fn write_files(home: &Path, files: Vec<VerifiedFile>) -> anyhow::Result<()> {
 fn backup_mode(path: &Path) -> anyhow::Result<u32> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = fs::metadata(path).with_context(|| format!("inspect {}", path.display()))?;
-    // A backup carried over a disk that loosens modes must not open a restored file to others.
-    Ok(metadata.permissions().mode() & 0o700)
+    // Whatever a disk or an archive made of the backup's modes, a restored file is its owner's
+    // alone and Bosco can write it.
+    Ok(0o600 | (metadata.permissions().mode() & 0o100))
 }
 
 #[cfg(not(unix))]

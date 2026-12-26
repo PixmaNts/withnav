@@ -1399,6 +1399,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Bosco's instants are milliseconds since 1970: convert them through
   `assistant_core::time::instant`, which says how each conversion rounds. A text shown to the second
   or in the owner's zone is built by its caller.
+- An identifier the engine composes from others and looks for again (run, step task, incident,
+  schedule event) is written in `crates/assistant-engine/src/ids.rs`, with the SQL form a query
+  uses to rebuild it.
 - A helper you need probably exists. Look first in: `withnav-provider`'s `client.rs` (any HTTP call to a
   model) and `config.rs` (`load_models`), `navigator/log.rs` (`excerpt`, `new_ulid_string`),
   `bus/event.rs` (`now_rfc3339`), `navigator/lsp/uri.rs`, `navigator/document.rs` (diffs and

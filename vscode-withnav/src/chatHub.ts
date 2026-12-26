@@ -16,7 +16,13 @@ export interface TabStore { load(): SavedTabs | undefined; save(value: SavedTabs
 export const MAX_TABS = 12;
 const LIST_REFRESH_MS = 800;
 
-interface Tab { id: string; backend: TabBackend; title: string; sessionId?: string; off: () => void }
+interface Tab {
+  id: string; backend: TabBackend; title: string; sessionId?: string; off: () => void;
+  /** The conversation being opened: until the server answers, the backend publishes the tab without an id. */
+  opening?: { sessionId: string };
+}
+/** The conversation of `tab`, also while it is being opened. */
+const conversationOf = (tab: Tab): string | undefined => tab.sessionId ?? tab.opening?.sessionId;
 
 /**
  * One `ChatBackend` per open conversation tab, all talking to the same session server. Every
@@ -31,8 +37,6 @@ export class ChatHub implements ChatTabs {
   private endpoint: ServerInfoParams | undefined;
   private list: ConversationSummary[] = [];
   private disposed = false;
-  /** Tabs whose conversation is being reopened after a server restart; the store waits for them. */
-  private readonly reopening = new Set<Tab>();
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly tabListeners = new Set<() => void>();
   private readonly messageListeners = new Set<(tab: string, message: HostToWebview) => void>();
@@ -67,7 +71,7 @@ export class ChatHub implements ChatTabs {
 
   open(sessionId?: string, restoring = false): string {
     if (sessionId) {
-      const existing = this.order.find(tab => tab.sessionId === sessionId);
+      const existing = this.order.find(tab => conversationOf(tab) === sessionId);
       if (existing) { this.focus(existing.id); return existing.id; }
     }
     if (this.order.length >= MAX_TABS) {
@@ -82,7 +86,7 @@ export class ChatHub implements ChatTabs {
     this.order.push(tab);
     this.activeId = id;
     if (this.endpoint) backend.setServerInfo(this.endpoint);
-    if (sessionId) void backend.openConversation(sessionId).catch(this.notifyError);
+    if (sessionId) this.load(tab, sessionId);
     if (!restoring) {
       this.changed();
       this.bindActive();
@@ -94,7 +98,6 @@ export class ChatHub implements ChatTabs {
     const index = this.order.findIndex(tab => tab.id === id);
     if (index < 0) return;
     const [tab] = this.order.splice(index, 1);
-    this.reopening.delete(tab);
     tab.off();
     tab.backend.dispose();
     // Only the conversation this editor is bound to is unbound: a background tab was never
@@ -123,19 +126,24 @@ export class ChatHub implements ChatTabs {
     this.endpoint = info;
     this.lister.setServerInfo(info);
     for (const tab of this.order) {
-      // Read the conversation before announcing: a restart clears the backend and publishes
-      // "Server restarted" without an id, right away, which would otherwise erase the tab's id.
-      const sessionId = tab.sessionId;
-      if (restarted && sessionId) this.reopening.add(tab);
+      // A restart clears the backend, which at once publishes the tab without an id: keep it first.
+      const sessionId = conversationOf(tab);
+      if (restarted && sessionId) tab.opening = { sessionId };
       tab.backend.setServerInfo(info);
-      if (!restarted || !sessionId) continue;
-      const settled = (): void => {
-        if (!this.reopening.delete(tab)) return;
-        if (!this.disposed) this.changed();
-      };
-      void tab.backend.openConversation(sessionId).then(settled, error => { settled(); this.notifyError(error); });
+      if (restarted && sessionId) this.load(tab, sessionId);
     }
     this.bindActive();
+  }
+
+  /** Opens `sessionId` in `tab`, which keeps the id until the server answers. */
+  private load(tab: Tab, sessionId: string): void {
+    const opening = tab.opening = { sessionId };
+    void tab.backend.openConversation(sessionId).then(() => { if (tab.opening === opening) tab.opening = undefined; }, error => {
+      if (tab.opening !== opening) return; // the server restarted meanwhile: the later opening answers
+      tab.opening = undefined;
+      if (!this.disposed) this.changed();
+      this.notifyError(error);
+    });
   }
 
   private bindActive(): void {
@@ -176,7 +184,6 @@ export class ChatHub implements ChatTabs {
 
   dispose(): void {
     this.disposed = true;
-    this.reopening.clear();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.listerOff();
     if (this.boundSessionId) {
@@ -235,9 +242,7 @@ export class ChatHub implements ChatTabs {
   }
 
   private changed(): void {
-    // A restart publishes each tab empty before reopening it: keep the last saved tabs until
-    // every reopen has answered, or a reload in that window loses the conversations.
-    if (!this.reopening.size) this.store?.save({ sessions: this.order.map(tab => tab.sessionId ?? null), active: Math.max(0, this.order.findIndex(tab => tab.id === this.activeId)) });
+    this.store?.save({ sessions: this.order.map(tab => conversationOf(tab) ?? null), active: Math.max(0, this.order.findIndex(tab => tab.id === this.activeId)) });
     for (const listener of [...this.tabListeners]) listener();
   }
 }

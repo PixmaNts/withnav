@@ -37,6 +37,12 @@ requests land in `develop`.
   the command); a search in a large project no longer waits for a second walk of the tree; a
   conversation opened with an image is named after the next message, and one opened with a server's
   prompt after its command, not the server's text.
+- nav, VS Code: the conversation tabs come back when nav's server restarts, and are no longer
+  forgotten when the window closes before the server answers; a conversation stopped from another
+  client resumes with your next message instead of refusing it; your favorite models and agents show
+  their star again when VS Code reopens, and a click no longer removes one that looked empty; opening
+  a tab no longer makes the answered questions of the others clickable; and a read-only archive opens
+  as one instead of an error.
 - nav: the goal check calls a criterion contradicted only on a quoted command or file change, and
   takes no status for a criterion it did not send; with several folders open, the remark model reads
   a file of any of them; `nav acp` says when a permission answer or a cancel failed; in the terminal,

@@ -728,10 +728,11 @@ export class CognitionBackend implements ChatBackend {
     try {
       await deliver();
     } catch (error) {
-      // The conversation was stopped elsewhere while this view still held its id: the server
-      // refuses the message and the conversation resumes by the path Stop already uses, once.
+      // The conversation was stopped while the message was on its way: it resumes by the path Stop
+      // already uses, once. The server refuses only after it has ended the stream, so the end may
+      // have been handled already and the id be the one to resume.
       if (!(error instanceof HttpError && error.status === 409 && error.reason === "resume_required") ||
-          this.state.readOnly || !session || this.state.session !== session) throw error;
+          this.state.readOnly || !session || this.currentConversationId() !== session) throw error;
       this.state.session = undefined;
       this.state.resumeId = session;
       await deliver();
@@ -1155,7 +1156,8 @@ export class CognitionBackend implements ChatBackend {
     const session = this.currentConversationId();
     const generation = origin.streamGeneration;
     ++origin.contextEpoch;
-    if (!session) return;
+    // The server refuses the context of an archive, and the refusal would show as the tab's error.
+    if (!session || origin.archiveReason) return;
     const active = origin.contextRefresh;
     if (active?.session === session && active.generation === generation) {
       active.pending = true;

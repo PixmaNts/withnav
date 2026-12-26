@@ -146,7 +146,7 @@ test("hub: tabs are restored from the store and reopen their sessions after a se
   assert.deepEqual(backends.map(b => b.endpoint.port), [2, 2, 2]);
 });
 
-test("hub: a server restart reopens each tab's conversation and saves no empty tab list meanwhile", async () => {
+test("hub: a server restart reopens each tab's conversation and no saved list loses it meanwhile", async () => {
   const { hub, backends, saves } = makeHub({ sessions: ["A", "B"], active: 0 });
   saves.length = 0;
   let release;
@@ -162,11 +162,54 @@ test("hub: a server restart reopens each tab's conversation and saves no empty t
   assert.equal(backends[0].session, undefined, "the restart cleared the backend's conversation");
   assert.deepEqual(backends[0].opened, ["A", "A"], "the tab reopens the conversation it had before the restart");
   assert.deepEqual(backends[1].opened, ["B", "B"]);
-  assert.deepEqual(saves, [], "no tab list is saved before the reopen answers");
+  assert.ok(saves.every(save => save.sessions.join() === "A,B"), "a reload before the reopen answers finds both conversations");
   release();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(hub.tabs().map(tab => tab.sessionId), ["A", "B"]);
   assert.deepEqual(saves.at(-1), { sessions: ["A", "B"], active: 0 });
+});
+
+/** Makes a fake backend open like the real one: empty at once, the conversation when `answer` is called. */
+function opensSlowly(backend) {
+  const openings = [];
+  backend.openConversation = id => {
+    backend.opened.push(id);
+    backend.session = undefined;
+    backend.emit({ type: "conversationOpened", title: "Opening conversation" });
+    return new Promise((resolve, reject) => openings.push({
+      answer() { backend.session = id; backend.emit({ type: "conversationOpened", id, title: id }); resolve(); },
+      fail: reject,
+    }));
+  };
+  return openings;
+}
+
+test("hub: a second restart before the reopen answers still brings the conversation back", async () => {
+  const { hub, backends, saves } = makeHub({ sessions: ["A"], active: 0 });
+  hub.setServerInfo({ port: 1, token: "t" });
+  await new Promise(resolve => setImmediate(resolve));
+  const openings = opensSlowly(backends[0]);
+  hub.setServerInfo({ port: 2, token: "t" });
+  hub.setServerInfo({ port: 3, token: "t" });
+  assert.equal(openings.length, 2, "the second restart opens it again");
+  openings[0].fail(new Error("Server endpoint changed"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saves.at(-1).sessions, ["A"], "the abandoned reopen does not empty the saved tab");
+  openings[1].answer();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(hub.tabs().map(tab => tab.sessionId), ["A"]);
+});
+
+test("hub: a restored tab stays saved, and is not opened twice, until the server answers", async () => {
+  const backends = []; const saves = []; let openings;
+  const hub = new ChatHub(() => { const b = fakeBackend(); openings = opensSlowly(b); backends.push(b); return b; }, fakeBackend(),
+    { load: () => ({ sessions: ["A"], active: 0 }), save: value => saves.push(value) });
+  assert.ok(saves.every(save => save.sessions[0] === "A"), "a reload before the server is up finds the conversation");
+  hub.open("A");
+  assert.equal(backends.length, 1);
+  openings[0].fail(new Error("unknown session"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saves.at(-1).sessions, [null], "a conversation the server refuses leaves an empty tab");
 });
 
 test("hub: a conversation's tabs close only once the server delete succeeds; a refused delete keeps tabs and list", async () => {
@@ -477,6 +520,7 @@ test("page: a view mode in one tab neither re-enables answered questions nor loc
   assert.ok(answered.every(button => button.disabled), "settled question stays settled when another tab opens a conversation");
   // Opening a read-only archive in t1 must not disable a permission waiting in t2.
   tab("t1", { type: "viewMode", readOnly: true, archiveReason: "Archived history is read-only" });
+  tab("t1", { type: "history", items: [] });
   assert.equal(allow.disabled, false, "the waiting permission in the other tab stays answerable");
   assert.ok(answered.every(button => button.disabled), "the archived tab's own controls are locked");
   dom.window.close();

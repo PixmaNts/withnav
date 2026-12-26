@@ -20,6 +20,7 @@ use withnav::session::permission_review::{PermissionReviewer, ReviewFailure, Rev
 
 mod common;
 use common::TestEnv as Env;
+use common::deadline::Deadline;
 use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
 use common::sse::{CapturingProvider, http_sse, sse_body, text_response as done, tool_calls_chunk};
 
@@ -410,7 +411,7 @@ async fn a_review_parked_before_its_claim_loses_to_the_captain() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     let (status, body) = answer(
         &s,
         &request_id(&request),
@@ -447,7 +448,7 @@ async fn a_captain_answer_after_the_review_claim_is_told_already_started() {
     let barrier = parked();
     s.state.service().pause_review_after_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     let (status, body) = answer(
         &s,
         &request_id(&request),
@@ -483,7 +484,7 @@ async fn a_hold_before_the_claim_keeps_the_card_open_and_stops_the_review() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     let id = request_id(&request);
     let (status, body) = answer(&s, &id, json!({"decision":"hold"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -536,7 +537,7 @@ async fn a_hold_after_the_claim_never_implies_the_call_was_undone() {
     let barrier = parked();
     s.state.service().pause_review_after_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     let (status, body) = answer(&s, &request_id(&request), json!({"decision":"hold"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["reason"], "permission_already_started");
@@ -646,7 +647,7 @@ async fn a_steer_or_a_stop_invalidates_a_late_review_answer() {
         let barrier = parked();
         s.state.service().pause_review_before_claim(barrier.clone());
         requested(&s).await;
-        barrier.reached.notified().await;
+        barrier.reached.notified().bounded(file!(), line!()).await;
         if stop {
             s.state.close_session(s.id).await.unwrap();
         } else {
@@ -723,7 +724,7 @@ async fn a_deny_rule_written_during_the_review_still_denies() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     requested(&s).await;
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     withnav::permission::store::PermissionStore::open(env.root.join("data"))
         .unwrap()
         .add(
@@ -1051,7 +1052,7 @@ async fn bypass_and_the_review_cannot_both_claim() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     requested(&s).await;
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     let (status, body) = request_json(
         &s.router,
         "POST",
@@ -1515,7 +1516,7 @@ async fn an_ask_rule_written_during_the_review_is_not_skipped() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     requested(&s).await;
-    barrier.reached.notified().await;
+    barrier.reached.notified().bounded(file!(), line!()).await;
     withnav::permission::store::PermissionStore::open(env.root.join("data"))
         .unwrap()
         .add(

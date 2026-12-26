@@ -52,7 +52,7 @@ fn state(
     window_a: u64,
     window_b: u64,
 ) -> AppState {
-    state_at(env, &a.url, &b.url, window_a, window_b, false)
+    state_at(env, &a.url, &b.url, window_a, window_b, false, "high")
 }
 
 /// [`state`] over two base URLs; `discovery_a` makes provider `a` an OmniRoute
@@ -64,6 +64,7 @@ fn state_at(
     window_a: u64,
     window_b: u64,
     discovery_a: bool,
+    default_variant: &str,
 ) -> AppState {
     let config = TestServerConfig::mock(&env.root, a_url)
         .chat_tools(window_a)
@@ -79,7 +80,7 @@ fn state_at(
         "low": {"reasoning_effort": "low"},
         "high": {"reasoning_effort": "high"}
     });
-    other["default_variant"] = json!("high");
+    other["default_variant"] = json!(default_variant);
     let provider = |url: &str| {
         let mut p = json!({"base_url": url, "api_key_env": "WITHNAV_TEST_KEY", "headers": {},
                "connect_timeout_ms": 2000, "request_timeout_ms": 600_000});
@@ -813,6 +814,7 @@ async fn a_variant_read_against_the_old_model_is_not_installed_after_a_switch() 
         128_000,
         128_000,
         true,
+        "low",
     );
     let id = state.create_session(&env.ws, None, false).await.unwrap();
 
@@ -864,12 +866,12 @@ async fn a_variant_read_against_the_old_model_is_not_installed_after_a_switch() 
     assert!(error.contains("working or held"), "{error}");
     let meta = state.history().meta(id).await.unwrap().unwrap();
     assert_eq!(meta.model, "b/model-b");
-    // The new model keeps its own default variant (none), not a choice read
+    // The new model keeps its own default variant (low), not the choice read
     // against the old model's offer.
-    assert_eq!(meta.variant.as_deref(), Some("high"));
+    assert_eq!(meta.variant.as_deref(), Some("low"));
     assert_eq!(
         meta.variant_override.as_deref(),
-        Some(r#"{"reasoning_effort":"high"}"#)
+        Some(r#"{"reasoning_effort":"low"}"#)
     );
     let shown = state.run_command(id, "variant", "").await.unwrap();
     assert_eq!(shown.data.unwrap()["offered"], json!(["high", "low"]));

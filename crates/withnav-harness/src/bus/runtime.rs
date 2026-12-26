@@ -4253,7 +4253,7 @@ mod tests {
         }
 
         async fn take_actor(self) -> AgentActor {
-            // Drop the senders FIRST: the runtime exits its next_batch wait
+            // Drop the senders FIRST: the runtime exits its next_inbound wait
             // only when they are gone (or the session token fires).
             drop(self.inbox_tx);
             drop(self.session_cancel);

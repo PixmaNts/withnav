@@ -9,6 +9,7 @@ mod common;
 use common::deadline::{soon, within};
 use common::secrets::{frames_until_turns, post_secret};
 use common::server::{TestServerConfig, create_session, post_message, spawn_server, stored_events};
+use common::sse::text_response;
 use common::sse::{
     SseEnd, SseFrame, http_sse, read_sse_when_connected, spawn_capturing_provider,
     spawn_streaming_provider, sse_body, text_chunk, tool_call_chunk,
@@ -19,10 +20,6 @@ const VALUE: &str = "sk-live-7f3a9c2e1d0b4a68";
 
 fn tool_turn(id: &str, name: &str, args: Value) -> Vec<u8> {
     http_sse(&sse_body(&[&tool_call_chunk(id, name, &args)]))
-}
-
-fn text_turn(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
 }
 
 async fn secrets(base: &str, id: &str) -> Value {
@@ -126,8 +123,8 @@ async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_response_and_transcript_are_redacted() {
     let provider = within(spawn_capturing_provider(vec![
-        text_turn(VALUE),
-        text_turn("done"),
+        text_response(VALUE),
+        text_response("done"),
     ]))
     .await;
     let tmp = tempfile::tempdir().unwrap();
@@ -261,7 +258,7 @@ async fn fetch_metadata_and_tool_errors_are_redacted() {
             "fetch",
             json!({"url": format!("http://127.0.0.1:{port}/{VALUE}")}),
         ),
-        text_turn("done"),
+        text_response("done"),
     ]))
     .await;
 
@@ -553,10 +550,10 @@ async fn session_scope_secrets_never_touch_disk() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn short_values_flow_through_unredacted() {
     let provider = within(spawn_capturing_provider(vec![
-        text_turn("noted secret"),
-        text_turn("noted short"),
-        text_turn("noted wide secret"),
-        text_turn("noted wide"),
+        text_response("noted secret"),
+        text_response("noted short"),
+        text_response("noted wide secret"),
+        text_response("noted wide"),
     ]))
     .await;
     let tmp = tempfile::tempdir().unwrap();

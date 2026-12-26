@@ -13,6 +13,7 @@ mod common;
 use common::long::{Env, SUMMARY, all_text, body, env, history, seeded, state_at};
 use common::server::stored_events;
 use common::server::{collect_until_live, send_text, wait_for};
+use common::sse::text_response as answer;
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body,
     text_chunk, tool_call_chunk,
@@ -21,10 +22,6 @@ use common::talk::Talk;
 
 /// Words in each seeded answer.
 const WORDS: usize = 1200;
-
-fn answer(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
-}
 
 /// Two providers (`a`, `b`), each scripted: `default` is a/model-a, `twin` the
 /// same model under another alias, `other` is b/model-b with variants and a

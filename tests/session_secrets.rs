@@ -10,17 +10,14 @@ use withnav::server::AppState;
 mod common;
 use common::secrets::{frames_until_turns, post_secret};
 use common::server::{TestServerConfig, clients, create_session, post_message, spawn_server};
-use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk};
+use common::sse::text_response;
+use common::sse::{http_sse, spawn_capturing_provider, sse_body, tool_call_chunk};
 use common::talk::Talk;
 
 const VALUE: &str = "sk-live-7f3a9c2e1d0b4a68";
 
 fn tool_turn(id: &str, name: &str, args: Value) -> Vec<u8> {
     http_sse(&sse_body(&[&tool_call_chunk(id, name, &args)]))
-}
-
-fn text_turn(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
 }
 
 fn request_secret() -> Vec<u8> {
@@ -105,8 +102,8 @@ async fn a_secret_reaches_the_command_and_never_the_model_the_stream_or_the_hist
             "bash",
             json!({"command":"printf 'key=%s' \"$API_KEY\""}),
         ),
-        text_turn("deployed"),
-        text_turn("noted"),
+        text_response("deployed"),
+        text_response("noted"),
     ])
     .await;
     let tmp = tempfile::tempdir().unwrap();
@@ -282,8 +279,8 @@ async fn a_declined_request_tells_the_model_and_a_bad_one_never_pauses() {
             json!({"name":"lower","label":"x","reason":"y"}),
         ),
         request_secret(),
-        text_turn("continuing without it"),
-        text_turn("thanks"),
+        text_response("continuing without it"),
+        text_response("thanks"),
     ])
     .await;
     let tmp = tempfile::tempdir().unwrap();
@@ -362,7 +359,8 @@ fn saved_secret(ws: &std::path::Path) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workspace_secret_that_cannot_be_saved_is_reported_and_not_kept_across_a_restart() {
-    let provider = spawn_capturing_provider(vec![request_secret(), text_turn("without it")]).await;
+    let provider =
+        spawn_capturing_provider(vec![request_secret(), text_response("without it")]).await;
     let tmp = tempfile::tempdir().unwrap();
     let config = TestServerConfig::mock(tmp.path(), &provider.url).allow_everything();
     // A file where the credentials folder goes: the secrets file cannot be written.
@@ -489,8 +487,8 @@ async fn workspace_secret_use_counts_reach_the_file_with_the_next_save() {
     let provider = spawn_capturing_provider(vec![
         request_secret(),
         tool_turn("b1", "bash", json!({"command":"test -n \"$API_KEY\""})),
-        text_turn("deployed"),
-        text_turn("noted"),
+        text_response("deployed"),
+        text_response("noted"),
     ])
     .await;
     let tmp = tempfile::tempdir().unwrap();
@@ -660,13 +658,13 @@ async fn serve_with(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_kept_while_the_conversation_runs_ends_when_it_stops() {
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
-        text_turn("noted"),
+        text_response("noted"),
+        text_response("noted"),
         bash_turn(
             "b1",
             "printf '%s|%s' \"${RUN_LONG_KEY:-unset}\" \"${DAY_LONG_KEY:-unset}\"",
         ),
-        text_turn("checked"),
+        text_response("checked"),
     ])
     .await;
     let fx = serve(&provider.url).await;
@@ -727,11 +725,11 @@ async fn a_secret_kept_while_the_conversation_runs_ends_when_it_stops() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workspace_secret_reaches_its_own_workspace_only() {
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
+        text_response("noted"),
         bash_turn("b1", "printf '%s' \"${LIFECYCLE_KEY:-unset}\""),
-        text_turn("checked"),
+        text_response("checked"),
         bash_turn("b2", "printf '%s' \"${LIFECYCLE_KEY:-unset}\""),
-        text_turn("checked"),
+        text_response("checked"),
     ])
     .await;
     let fx = serve(&provider.url).await;
@@ -768,10 +766,10 @@ async fn a_workspace_secret_reaches_its_own_workspace_only() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_subagent_command_gets_the_conversations_secret_and_its_output_is_redacted() {
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
+        text_response("noted"),
         bash_turn("b1", "printf 'key=%s' \"$LIFECYCLE_KEY\""),
-        text_turn("child done"),
-        text_turn("parent noted the result"),
+        text_response("child done"),
+        text_response("parent noted the result"),
     ])
     .await;
     let fx = serve_with(&provider.url, |config| config.chat_tools(128_000), |_| {}).await;
@@ -812,11 +810,11 @@ async fn a_subagent_command_gets_the_conversations_secret_and_its_output_is_reda
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_mcp_server_never_receives_a_conversations_secret() {
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
+        text_response("noted"),
         tool_turn("c1", "mcp__fake__crash", json!({})),
-        text_turn("it crashed"),
+        text_response("it crashed"),
         tool_turn("m1", "mcp__fake__environ", json!({"text": "LIFECYCLE_KEY"})),
-        text_turn("checked"),
+        text_response("checked"),
     ])
     .await;
     let fx = serve_with(
@@ -890,11 +888,11 @@ async fn an_mcp_server_never_receives_a_conversations_secret() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_expired_secret_is_neither_listed_nor_given_to_commands() {
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
+        text_response("noted"),
         bash_turn("b1", "printf '%s' \"${LIFECYCLE_KEY:-unset}\""),
-        text_turn("checked"),
+        text_response("checked"),
         bash_turn("b2", "printf '%s' \"${LIFECYCLE_KEY:-unset}\""),
-        text_turn("checked"),
+        text_response("checked"),
     ])
     .await;
     let fx = serve(&provider.url).await;
@@ -921,11 +919,11 @@ async fn a_session_secret_hides_the_workspace_one_until_it_is_revoked() {
     // Values are redacted to the same `[secret LIFECYCLE_KEY]`: the command prints the prefix.
     let prefix = "printf '%s' \"${LIFECYCLE_KEY%%-*}\"";
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
+        text_response("noted"),
         bash_turn("b1", prefix),
-        text_turn("checked"),
+        text_response("checked"),
         bash_turn("b2", prefix),
-        text_turn("checked"),
+        text_response("checked"),
     ])
     .await;
     let fx = serve(&provider.url).await;
@@ -972,11 +970,11 @@ async fn a_session_secret_hides_the_workspace_one_until_it_is_revoked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_revoked_secret_no_longer_reaches_new_commands() {
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
+        text_response("noted"),
         bash_turn("b1", "printf '%s' \"${LIFECYCLE_KEY:-unset}\""),
-        text_turn("checked"),
+        text_response("checked"),
         bash_turn("b2", "printf '%s' \"${LIFECYCLE_KEY:-unset}\""),
-        text_turn("checked"),
+        text_response("checked"),
     ])
     .await;
     let fx = serve(&provider.url).await;
@@ -1000,9 +998,9 @@ async fn a_revoked_secret_no_longer_reaches_new_commands() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provide_anyway_announces_a_new_name_and_silently_replaces_a_known_one() {
     let provider = spawn_capturing_provider(vec![
-        text_turn("noted"),
+        text_response("noted"),
         bash_turn("b1", "printf '%s' \"${PROVIDED_KEY%%-*}\""),
-        text_turn("checked"),
+        text_response("checked"),
     ])
     .await;
     let fx = serve(&provider.url).await;

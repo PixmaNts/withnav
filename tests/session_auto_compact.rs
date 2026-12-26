@@ -16,18 +16,15 @@ use common::deadline::within;
 use common::long::{self, Env, SUMMARY, WINDOW, all_text, body, history, seeded, state_at};
 use common::server::stored_events;
 use common::server::{TestServerConfig, collect_until, send_text};
+use common::sse::text_response as answer;
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
-    text_chunk, tool_call_chunk,
+    tool_call_chunk,
 };
 use common::talk::Talk;
 
 /// Words in each seeded answer.
 const WORDS: usize = 1400;
-
-fn answer(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
-}
 
 /// [`long::env`], plus a file whose output the model "reads" over and over: about 6 000 tokens.
 fn env() -> Env {

@@ -18,14 +18,11 @@ use withnav_tui::protocol::{CreateSessionRequest, SubmitRequest};
 
 mod common;
 use common::server::{CuttableProxy, TestServer, TestServerConfig, spawn_server, temp_workspace};
-use common::sse::{http_sse, sse_body, text_chunk, tool_call_chunk};
+use common::sse::text_response as answer;
+use common::sse::{http_sse, sse_body, tool_call_chunk};
 use common::talk::Talk;
 
 const WAIT: Duration = Duration::from_secs(15);
-
-fn answer(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
-}
 
 fn submit(text: &str) -> SubmitRequest {
     SubmitRequest {

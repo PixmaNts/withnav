@@ -15,9 +15,10 @@ use withnav::server::AppState;
 mod common;
 use common::long::{self, body, history};
 use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
+use common::sse::text_response as answer;
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
-    text_chunk, tool_call_chunk,
+    tool_call_chunk,
 };
 use common::talk::Talk;
 
@@ -56,10 +57,6 @@ fn save(models: &Path, edit: impl FnOnce(&mut Value)) {
             .unwrap(),
     );
     std::fs::write(models, file.to_string()).unwrap();
-}
-
-fn answer(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
 }
 
 async fn turn(state: &AppState, id: Ulid, text: &str) -> Vec<EventEnvelope> {

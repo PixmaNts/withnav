@@ -21,7 +21,8 @@ mod common;
 use common::server::{
     TestServerConfig, clients, collect_until, send_text, temp_workspace, text_command,
 };
-use common::sse::{http_sse, spawn_mock_provider, sse_body, text_chunk, tool_call_chunk};
+use common::sse::text_response;
+use common::sse::{http_sse, spawn_mock_provider, sse_body, tool_call_chunk};
 use common::talk::Talk;
 use withnav::agent::actor::AgentActor;
 use withnav::error::ServerError;
@@ -31,10 +32,6 @@ use withnav::session::{SessionHooks, SessionSender, StartedSession, Subscription
 
 fn tool_turn(id: &str, name: &str, args: Value) -> Vec<u8> {
     http_sse(&sse_body(&[&tool_call_chunk(id, name, &args)]))
-}
-
-fn text_turn(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
 }
 
 fn request_secret_turn(req_id: &str, secret_name: &str) -> Vec<u8> {
@@ -278,7 +275,7 @@ async fn first_answer_wins_race() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let provider = spawn_mock_provider(vec![
             request_secret_turn("sec_race", "API_KEY"),
-            text_turn("turn completed successfully"),
+            text_response("turn completed successfully"),
         ])
         .await;
 
@@ -348,7 +345,7 @@ async fn stale_decline_rejected() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let provider = spawn_mock_provider(vec![
             request_secret_turn("sec_stale", "AUTH_TOKEN"),
-            text_turn("token processed"),
+            text_response("token processed"),
         ])
         .await;
 
@@ -419,7 +416,7 @@ async fn late_provision_replaces_and_announces() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let provider = spawn_mock_provider(vec![
             request_secret_turn("sec_late", "DEPLOY_KEY"),
-            text_turn("done deployment"),
+            text_response("done deployment"),
         ])
         .await;
 
@@ -541,7 +538,7 @@ async fn failed_routing_after_storage_preserves_secret() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let provider = spawn_mock_provider(vec![
             request_secret_turn("sec_fail_route", "FAIL_ROUTE_KEY"),
-            text_turn("done"),
+            text_response("done"),
         ])
         .await;
 

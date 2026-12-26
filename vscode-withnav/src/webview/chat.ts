@@ -37,6 +37,10 @@ let order: TabInfo[] = [];
 let active: string | undefined;
 let mode: "tab" | "list" = "tab";
 let conversations: ConversationSummary[] = [];
+// Favorites arrive before the tabs exist (the host announces them right after ready) and are
+// shared by every conversation: keep them so each tab created later starts with them.
+let modelFavorites: string[] = [];
+let agentFavorites: string[] = [];
 let overflowOpen = false;
 let wide = false;
 let workspace = "";
@@ -70,6 +74,8 @@ function makeEntry(info: TabInfo): Entry {
   });
   if (!editor) { view.root.id = `panel-${id}`; view.root.setAttribute("role", "tabpanel"); view.root.setAttribute("aria-labelledby", `tab-${id}`); }
   viewsHost.append(view.root);
+  view.receive({ type: "favorites", items: modelFavorites });
+  view.receive({ type: "favoriteAgents", items: agentFavorites });
   return { view, info };
 }
 
@@ -338,7 +344,14 @@ function route(data: HostToWebview): void {
     case "appearance": if (Number.isFinite(data.fontSize) && data.fontSize >= 11 && data.fontSize <= 22) document.documentElement.style.setProperty("--nav-font-size", `${data.fontSize}px`); return;
     case "showSessions": if (wide && sidebarShown() && order.length) { setSidebar(false); render(); } else showList(); return;
     case "editorContext": for (const entry of entries.values()) entry.view.setEditorContext(data.label); return;
-    case "favorites": case "favoriteAgents": for (const entry of entries.values()) entry.view.receive(data); return;
+    case "favorites":
+      modelFavorites = Array.isArray(data.items) ? data.items : [];
+      for (const entry of entries.values()) entry.view.receive(data);
+      return;
+    case "favoriteAgents":
+      agentFavorites = Array.isArray(data.items) ? data.items : [];
+      for (const entry of entries.values()) entry.view.receive(data);
+      return;
   }
   const target = editor ? entries.get("") : data.tab !== undefined ? entries.get(data.tab) : undefined;
   target?.view.receive(data);

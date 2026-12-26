@@ -15,6 +15,7 @@
 //! its time (`now` in the workflow's expressions) is the occurrence itself, never the time it
 //! was caught up at. Skipped windows have no receipt and are tracked separately by the worker.
 
+use crate::ids::cron_prefix;
 use assistant_core::time::cron::{Cron, Schedule, occurrence_text};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -36,16 +37,11 @@ pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
     StoredDefinition::of(KIND, &value)
 }
 
-/// The id prefix every occurrence of `workflow`'s version `version` shares.
-pub(crate) fn event_prefix(workflow: &str, version: i64) -> String {
-    format!("cron:{workflow}:{version}:")
-}
-
 /// The id of the occurrence of `workflow`'s version `version` at `occurrence`.
 pub(crate) fn event_id(workflow: &str, version: i64, occurrence: OffsetDateTime) -> String {
     format!(
         "{}{}",
-        event_prefix(workflow, version),
+        cron_prefix(workflow, version),
         occurrence_text(occurrence)
     )
 }
@@ -53,7 +49,7 @@ pub(crate) fn event_id(workflow: &str, version: i64, occurrence: OffsetDateTime)
 /// The instant an event id of `workflow`'s version `version` names, if it is one of its
 /// occurrences.
 pub(crate) fn occurrence_of(id: &str, workflow: &str, version: i64) -> Option<OffsetDateTime> {
-    let text = id.strip_prefix(&event_prefix(workflow, version))?;
+    let text = id.strip_prefix(&cron_prefix(workflow, version))?;
     // The same reading the event is admitted by, and the id's own form: a longer or shorter
     // spelling of an instant is not one of ours.
     let instant = assistant_core::input::event_time(text)?;

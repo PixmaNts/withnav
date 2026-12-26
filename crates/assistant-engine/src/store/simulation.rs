@@ -391,7 +391,7 @@ fn recent_inputs(
         validator::owner_done_binding(&candidate.definition).map(|(task, before)| {
             before
                 .checked_add(1)
-                .map(|after| crate::owner_done::event_id(&task, after))
+                .map(|after| crate::ids::owner_done_event(&task, after))
                 .unwrap_or_default()
         });
     let rows = tx

@@ -775,7 +775,7 @@ fn build_task(
     let auto_start = create.get("start").and_then(Value::as_str) == Some("auto");
     let result_request = create.get("send_result").and_then(Value::as_str) == Some("telegram");
     let node = step.get("id")?.as_str()?;
-    let task_id = format!("run:{}:{node}:{iteration}", origin.run_id);
+    let task_id = crate::ids::step_task(origin.run_id, node, iteration);
     let creator = Creator::Workflow {
         linked_persona: origin.persona.to_owned(),
     };
@@ -1595,7 +1595,7 @@ async fn drive(
                         .await;
                     }
                     CallOutcome::Duplicate { .. } | CallOutcome::Admitted { .. } => {
-                        let request = format!("{}:{}", token.run_id(), at.next_node);
+                        let request = crate::ids::call_request(token.run_id(), &at.next_node);
                         let Some(child) = store.workflow_call_state(
                             origin.persona.into(),
                             request,

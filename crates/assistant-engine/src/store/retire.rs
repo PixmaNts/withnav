@@ -5,6 +5,7 @@
 //! catches up. Each change is journalled in `change_log` in the same transaction.
 #![allow(clippy::disallowed_macros)]
 
+use crate::ids::sql_once_event;
 use std::sync::Arc;
 
 use assistant_api::web::{WorkflowRetirement, WorkflowRetirementRequest};
@@ -46,14 +47,18 @@ impl Facts {
 fn facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Facts>> {
     let facts = tx
         .query_row(
-            "SELECT w.state, w.active_version, w.persona_id, w.failure_streak, v.definition,
+            concat!(
+                "SELECT w.state, w.active_version, w.persona_id, w.failure_streak, v.definition,
                 EXISTS(SELECT 1 FROM event e WHERE e.source_id='clock'
-                  AND e.event_id='once:' || w.id || ':' || w.active_version),
+                  AND e.event_id=",
+                sql_once_event!("w.id", "w.active_version"),
+                "),
                 EXISTS(SELECT 1 FROM kv_entry k WHERE k.owner_kind='clock.skip'
                   AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT))
              FROM workflow w LEFT JOIN definition_version v ON v.target_kind='workflow'
                AND v.target_id=w.id AND v.version=w.active_version
-             WHERE w.id=?1",
+             WHERE w.id=?1"
+            ),
             [workflow],
             |r| {
                 Ok(Facts {

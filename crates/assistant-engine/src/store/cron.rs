@@ -7,6 +7,7 @@
 //! the resume by its catch-up policy.
 #![allow(clippy::disallowed_macros)]
 
+use crate::ids::sql_cron_occurrence;
 use assistant_core::time::instant;
 use std::sync::Arc;
 
@@ -29,15 +30,13 @@ pub(crate) fn pending_cron_in(
     workflow: Option<&str>,
 ) -> rusqlite::Result<Vec<PendingCron>> {
     tx.prepare(
-        "SELECT w.id, w.active_version, v.definition,
+        concat!("SELECT w.id, w.active_version, v.definition,
             (SELECT MAX(c.applied_at) FROM card c
                JOIN definition_change ch ON ch.id=c.change_id
               WHERE ch.target_kind='workflow' AND ch.target_id=w.id
                 AND ch.proposed_hash=v.content_hash AND c.state='approved'),
             (SELECT MAX(e.event_id) FROM event e WHERE e.source_id=?3
-               AND e.event_id > 'cron:' || w.id || ':' || w.active_version || ':'
-               AND e.event_id < 'cron:' || w.id || ':' || w.active_version || ';'
-               AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20),
+               AND ", sql_cron_occurrence!("e.event_id", "w.id", "w.active_version"), "),
             CAST(k.value AS INTEGER)
          FROM workflow w
          JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
@@ -45,7 +44,7 @@ pub(crate) fn pending_cron_in(
          LEFT JOIN kv_entry k ON k.owner_kind='cron.skip' AND k.owner_id=w.id
             AND k.key=CAST(w.active_version AS TEXT)
          WHERE (?4 IS NULL OR w.id=?4)
-         ORDER BY w.id",
+         ORDER BY w.id"),
     )?
     .query_map(params![KIND, KIND_VERSION, SOURCE, workflow], |r| {
         Ok(PendingCron {

@@ -84,7 +84,7 @@ pub(super) fn insert_unknown_incident(
     coordinator: &str,
     reason: &str,
 ) -> rusqlite::Result<String> {
-    let incident = format!("effect-recovery:{effect_id}");
+    let incident = crate::ids::effect_recovery(effect_id);
     super::kanban::insert_incident(
         tx,
         &incident,

@@ -10,6 +10,7 @@
 //! The request itself is journalled in `change_log` (`entity_type` `run`).
 #![allow(clippy::disallowed_macros)]
 
+use crate::ids::sql_step_task_of;
 use std::sync::Arc;
 
 use assistant_api::web::{RunCancellation, RunCancelled};
@@ -245,9 +246,11 @@ fn sentences(tx: &Transaction<'_>, run: &str, facts: &Facts) -> rusqlite::Result
             "Elle a été appelée par l’exécution {parent} du workflow {workflow}, dont l’étape d’appel échouera. Cet échec-là compte pour {workflow}."
         ));
     }
-    let tasks = count(
-        "SELECT count(*) FROM task WHERE id >= 'run:' || ?1 || ':' AND id < 'run:' || ?1 || ';'",
-    )?;
+    let tasks = count(concat!(
+        "SELECT count(*) FROM task WHERE ",
+        sql_step_task_of!("id", "?1"),
+        ""
+    ))?;
     if tasks > 0 {
         out.push(format!(
             "Tâches créées par cette exécution : {tasks}. Elles restent telles quelles."

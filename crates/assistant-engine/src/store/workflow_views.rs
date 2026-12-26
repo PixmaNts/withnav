@@ -9,6 +9,10 @@ use super::effects::tool::{NEEDS_RULE, TEXT_TRUNCATED};
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
+use crate::ids::sql_cron_occurrence;
+use crate::ids::sql_hand_marker;
+use crate::ids::sql_once_event;
+use crate::ids::sql_owner_done_event;
 use assistant_api::web::{
     FinishedRun, ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, StalledRun,
     WorkflowOutage,
@@ -137,10 +141,11 @@ macro_rules! owner_done_revision {
 /// greatest id of its prefix with one 20-character instant after it (see `store::cron`).
 macro_rules! cron_last_event {
     () => {
-        "(SELECT MAX(e.event_id) FROM event e WHERE e.source_id='cron'
-           AND e.event_id > 'cron:' || w.id || ':' || w.active_version || ':'
-           AND e.event_id < 'cron:' || w.id || ':' || w.active_version || ';'
-           AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20)"
+        concat!(
+            "(SELECT MAX(e.event_id) FROM event e WHERE e.source_id='cron' AND ",
+            sql_cron_occurrence!("e.event_id", "w.id", "w.active_version"),
+            ")"
+        )
     };
 }
 
@@ -149,15 +154,11 @@ macro_rules! cron_last_event {
 const WORKFLOW_COLUMNS: &str = concat!(
     "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id,
     (SELECT r.id FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version),
+       WHERE e.source_id='clock' AND e.event_id=", sql_once_event!("w.id", "w.active_version"), "),
     (SELECT r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version),
+       WHERE e.source_id='clock' AND e.event_id=", sql_once_event!("w.id", "w.active_version"), "),
     (SELECT r.id || char(31) || r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='kanban' AND e.event_id='owner_done:' || ",
-    owner_done_task!(),
-    " || ':' || (",
-    owner_done_revision!(),
-    " + 1)),
+       WHERE e.source_id='kanban' AND e.event_id=", sql_owner_done_event!(owner_done_task!(), concat!("(", owner_done_revision!(), " + 1)")), "),
     (SELECT t.kind='task' AND t.state='todo' AND t.revision=",
     owner_done_revision!(),
     " FROM task t WHERE t.id=",
@@ -180,7 +181,11 @@ const WORKFLOW_COLUMNS: &str = concat!(
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
-const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN ('held','queued','running','waiting'),COALESCE(e.source_id IN ('clock','cron') AND instr(e.event_id, r.workflow_id || ':' || r.definition_version || ':hand:')>0, 0)";
+const RUN_COLUMNS: &str = concat!(
+    "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN ('held','queued','running','waiting'),COALESCE(e.source_id IN ('clock','cron') AND instr(e.event_id, ",
+    sql_hand_marker!("r.workflow_id", "r.definition_version"),
+    ")>0, 0)"
+);
 const RUN_FROM: &str = "run r LEFT JOIN event e ON e.admission_id=r.event_admission_id";
 
 fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {

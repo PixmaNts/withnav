@@ -73,7 +73,7 @@ fn standing(
          ORDER BY r.admission_sequence DESC LIMIT 1",
         params![
             workflow,
-            format!("{workflow}:{version}:hand:"),
+            crate::ids::hand_marker(workflow, version),
             now - SAME_PRESS_MS
         ],
         |r| r.get(0),
@@ -177,7 +177,7 @@ impl Store {
             )
         };
         let envelope = json!({
-            "id": format!("{prefix}:{workflow}:{version}:hand:{now_ms}"),
+            "id": format!("{prefix}:{}{now_ms}", crate::ids::hand_marker(&workflow, version)),
             "kind": kind,
             "occurred": occurred,
             "payload": {}

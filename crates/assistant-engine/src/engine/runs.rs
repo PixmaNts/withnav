@@ -371,7 +371,7 @@ impl Engine {
 
     /// The run of note admission `admission_id` for `workflow`, with the tasks it created.
     fn note_run(&self, admission_id: i64, workflow: &str) -> Result<NoteRun, EngineError> {
-        let run_id = format!("event:{admission_id}:{workflow}");
+        let run_id = crate::ids::event_run(admission_id, workflow);
         let detail = self.run(&run_id)?;
         let task_ids = detail
             .as_ref()
@@ -379,7 +379,7 @@ impl Engine {
                 detail
                     .path
                     .iter()
-                    .map(|step| format!("run:{run_id}:{}:{}", step.node_id, step.iteration))
+                    .map(|step| crate::ids::step_task(&run_id, &step.node_id, step.iteration))
                     .filter(|id| matches!(self.task(id), Ok(Some(_))))
                     .collect()
             })

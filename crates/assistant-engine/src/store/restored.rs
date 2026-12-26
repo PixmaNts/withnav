@@ -117,7 +117,7 @@ fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite:
     if let Some(node) = node
         && let Some(seq) = super::agent_calls::in_doubt(tx, run, &node, iteration)?
     {
-        let call = format!("agent:{run}:{node}:{seq}");
+        let call = crate::ids::agent_call(run, &node, seq);
         super::effects::insert_unknown_incident(tx, run, &call, coordinator, REASON)?;
     }
     Ok(())

@@ -7,6 +7,9 @@
 //! docs/adr/0035-run-retention.md.
 #![allow(clippy::disallowed_macros)]
 
+use crate::ids::sql_agent_call_recovery;
+use crate::ids::sql_step_task_of;
+use crate::ids::sql_workflow_failure;
 use std::sync::Arc;
 
 use assistant_core::definitions::blocks;
@@ -64,7 +67,8 @@ pub(crate) enum RetentionWrite {
 ///   invalidated its workflow.
 ///
 /// The purge and the count the owner confirms both read this one condition.
-const ELIGIBLE: &str = "COALESCE((SELECT s.seen_at FROM run_end_seen s WHERE s.run_id=r.id),
+const ELIGIBLE: &str = concat!(
+    "COALESCE((SELECT s.seen_at FROM run_end_seen s WHERE s.run_id=r.id),
         r.finished_at) < ?1
     AND r.state IN ('succeeded','failed','timed_out','stopped','cancelled')
     AND NOT EXISTS (SELECT 1 FROM run_erasure x WHERE x.run_id=r.id)
@@ -74,20 +78,30 @@ const ELIGIBLE: &str = "COALESCE((SELECT s.seen_at FROM run_end_seen s WHERE s.r
     AND NOT EXISTS (SELECT 1 FROM agent_call c WHERE c.run_id=r.id AND c.read_only=0
         AND (c.outcome IS NULL OR c.outcome='interrupted')
         AND NOT EXISTS (SELECT 1 FROM task t WHERE t.state IN ('done','cancelled')
-            AND t.id='effect-recovery:agent:' || r.id || ':' || c.step_id || ':' ||
-                (SELECT MIN(d.seq) FROM agent_call d WHERE d.run_id=r.id AND d.step_id=c.step_id
+            AND t.id=",
+    sql_agent_call_recovery!(
+        "r.id",
+        "c.step_id",
+        "(SELECT MIN(d.seq) FROM agent_call d WHERE d.run_id=r.id AND d.step_id=c.step_id
                     AND d.iteration=c.iteration AND d.read_only=0
-                    AND (d.outcome IS NULL OR d.outcome='interrupted'))))
+                    AND (d.outcome IS NULL OR d.outcome='interrupted'))"
+    ),
+    "))
     AND NOT EXISTS (SELECT 1 FROM card c WHERE c.run_id=r.id AND c.state='pending')
     AND NOT EXISTS (SELECT 1 FROM nested_call n JOIN run p ON p.id=n.parent_run_id
         WHERE n.child_run_id=r.id
           AND p.state NOT IN ('succeeded','failed','timed_out','stopped','cancelled'))
     AND NOT EXISTS (SELECT 1 FROM task t
-        WHERE t.id >= 'run:' || r.id || ':' AND t.id < 'run:' || r.id || ';'
+        WHERE ",
+    sql_step_task_of!("t.id", "r.id"),
+    "
           AND t.state NOT IN ('done','failure','cancelled'))
     AND NOT EXISTS (SELECT 1 FROM task t
-        WHERE t.id IN (r.owning_task_id, 'workflow-failure:' || r.workflow_id || ':' || r.id)
-          AND t.state NOT IN ('done','failure','cancelled'))";
+        WHERE t.id IN (r.owning_task_id, ",
+    sql_workflow_failure!("r.workflow_id", "r.id"),
+    ")
+          AND t.state NOT IN ('done','failure','cancelled'))"
+);
 
 fn count(value: i64) -> rusqlite::Result<u64> {
     u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, value))

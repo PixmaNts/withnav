@@ -351,7 +351,7 @@ fn admit_call(
             payload
         ],
     )?;
-    let run_id = format!("event:{sequence}:{workflow}");
+    let run_id = crate::ids::event_run(sequence, workflow);
     tx.execute(
         "INSERT INTO run (id,event_admission_id,workflow_id,definition_version,state,
             admission_sequence,remaining_allowance_ms)
@@ -455,7 +455,7 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<CallOutcome, StoreError> {
         let boundary = self.admission_boundary();
-        let request = format!("{}:{node}", token.run_id());
+        let request = crate::ids::call_request(token.run_id(), &node);
         let result = self
             .write(move |tx| {
                 let generation = token

@@ -10,6 +10,7 @@
 //! data: no title, description, field, result or evidence of the task. It says only that the
 //! transition happened; its time (`now` in the workflow's expressions) is the transition's.
 
+use crate::ids::owner_done_event;
 use serde_json::{Value, json};
 
 use crate::store::demo::StoredDefinition;
@@ -29,16 +30,11 @@ pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
     StoredDefinition::of(KIND, &value)
 }
 
-/// The id of the transition that left `task` at `revision`.
-pub(crate) fn event_id(task: &str, revision: u64) -> String {
-    format!("owner_done:{task}:{revision}")
-}
-
 /// The event the owner's finishing of `task`, leaving it at `revision`, becomes at `occurred`
 /// (RFC 3339), as envelope JSON bytes: identity and time only.
 pub(crate) fn event(task: &str, revision: u64, occurred: &str) -> Vec<u8> {
     let envelope: Value = json!({
-        "id": event_id(task, revision),
+        "id": owner_done_event(task, revision),
         "kind": format!("{KIND}@{KIND_VERSION}"),
         "occurred": occurred,
         "payload": {}

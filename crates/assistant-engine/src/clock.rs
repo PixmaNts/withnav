@@ -9,6 +9,7 @@
 //! its time (`now` in the workflow's expressions) is the instant itself, never the time it was
 //! caught up at.
 
+use crate::ids::once_event;
 use serde_json::{Value, json};
 
 use crate::store::demo::StoredDefinition;
@@ -28,16 +29,11 @@ pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
     StoredDefinition::of(KIND, &value)
 }
 
-/// The id of the one occurrence of `workflow`'s version `version`.
-pub(crate) fn event_id(workflow: &str, version: i64) -> String {
-    format!("once:{workflow}:{version}")
-}
-
 /// The event `workflow`'s version `version` becomes at `at` (RFC 3339, as the version writes
 /// it), as envelope JSON bytes.
 pub(crate) fn event(workflow: &str, version: i64, at: &str) -> Vec<u8> {
     let envelope: Value = json!({
-        "id": event_id(workflow, version),
+        "id": once_event(workflow, version),
         "kind": format!("{KIND}@{KIND_VERSION}"),
         "occurred": at,
         "payload": {}

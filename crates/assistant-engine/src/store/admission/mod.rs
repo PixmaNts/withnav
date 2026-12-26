@@ -164,7 +164,7 @@ pub(super) fn persist_new(
         } else {
             Some(policy.allowance_ms(tx, &workflow)?)
         };
-        let run_id = format!("event:{id}:{workflow}");
+        let run_id = crate::ids::event_run(id, &workflow);
         tx.execute("INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)", params![run_id,id,workflow,if held {None} else {version},if held {"held"} else {"queued"},sequence,allowance])?;
     }
     Ok(id)

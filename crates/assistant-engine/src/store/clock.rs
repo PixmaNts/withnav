@@ -4,6 +4,7 @@
 //! keeps its outstanding instant without taking it, whatever the instant's age, until the resume.
 #![allow(clippy::disallowed_macros)]
 
+use crate::ids::sql_once_event;
 use std::sync::Arc;
 
 use assistant_api::input::Admission;
@@ -31,16 +32,16 @@ pub(crate) fn pending_clock_in(
     workflow: Option<&str>,
 ) -> rusqlite::Result<Vec<Pending>> {
     tx.prepare(
-        "SELECT w.id, w.active_version, json_extract(v.definition,'$.subscribe[0].at')
+        concat!("SELECT w.id, w.active_version, json_extract(v.definition,'$.subscribe[0].at')
          FROM workflow w
          JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
          JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
          WHERE NOT EXISTS (SELECT 1 FROM event e WHERE e.source_id=?3
-           AND e.event_id='once:' || w.id || ':' || w.active_version)
+           AND e.event_id=", sql_once_event!("w.id", "w.active_version"), ")
            AND NOT EXISTS (SELECT 1 FROM kv_entry k WHERE k.owner_kind='clock.skip'
              AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT))
            AND (?4 IS NULL OR w.id=?4)
-         ORDER BY w.id",
+         ORDER BY w.id"),
     )?
     .query_map(params![KIND, KIND_VERSION, SOURCE, workflow], |r| {
         Ok(Pending {

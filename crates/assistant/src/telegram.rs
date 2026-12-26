@@ -2376,11 +2376,16 @@ impl Inner {
     }
 
     fn load(&self) -> Result<State, ChannelError> {
-        let mut state: State = match std::fs::read_to_string(&self.state) {
-            Ok(text) => serde_json::from_str(&text)
-                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(error) => return Err(ChannelError::State(self.state.clone(), error.to_string())),
+        self.decode(self.state_bytes()?)
+    }
+
+    /// The state `bytes` holds; an empty file is the first version's, before anything was saved.
+    fn decode(&self, bytes: Vec<u8>) -> Result<State, ChannelError> {
+        let mut state: State = if bytes.is_empty() {
+            State::default()
+        } else {
+            serde_json::from_slice(&bytes)
+                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?
         };
         if let Some(session) = state.thread.take() {
             state.threads.entry(PRIVATE.to_owned()).or_insert(Thread {
@@ -2398,15 +2403,31 @@ impl Inner {
     }
 
     /// Reads the state, applies `change` and writes it back, as one step no other turn can
-    /// interleave with.
+    /// interleave with. The file is written only when the content changed: the notification and
+    /// ask sweeps run at every turn of the loop, and rewriting an unchanged file synced it to
+    /// the disk twice each time, some seven thousand times a day on an idle Bosco, which kept a
+    /// NAS disk from ever sleeping (measured 2026-12-26).
     fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self.load()?;
+        let before = self.state_bytes()?;
+        let mut state = self.decode(before.clone())?;
         let result = change(&mut state);
         let bytes = serde_json::to_vec(&state).expect("the state serializes");
-        crate::persona_editor::write_atomically(&self.state, &bytes)
-            .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
+        if bytes != before {
+            crate::persona_editor::write_atomically(&self.state, &bytes)
+                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
+        }
         Ok(result)
+    }
+
+    /// The state file as it is on disk; empty when it does not exist, so the first write of a
+    /// fresh channel still happens.
+    fn state_bytes(&self) -> Result<Vec<u8>, ChannelError> {
+        match std::fs::read(&self.state) {
+            Ok(bytes) => Ok(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(ChannelError::State(self.state.clone(), error.to_string())),
+        }
     }
 }
 
@@ -5306,6 +5327,29 @@ mod tests {
             error.contains("640") && !error.contains("FAKE_SENTINEL_930"),
             "{error}"
         );
+    }
+
+    // Given a state file already saved, and two sweeps that change nothing
+    // When the state is updated without a change
+    // Then the file keeps its inode and its bytes: an idle loop writes nothing
+    #[cfg(unix)]
+    #[test]
+    fn a_state_that_did_not_change_is_not_rewritten() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let inner = test_inner(dir.path().join(STATE_FILE));
+        inner.update_state(|state| state.offset = Some(5)).unwrap();
+        let first = std::fs::metadata(&inner.state).unwrap();
+        let bytes = std::fs::read(&inner.state).unwrap();
+        inner.update_state(|_| ()).unwrap();
+        inner.update_state(|state| state.offset).unwrap();
+        let second = std::fs::metadata(&inner.state).unwrap();
+        assert_eq!(first.ino(), second.ino(), "the file was replaced");
+        assert_eq!(std::fs::read(&inner.state).unwrap(), bytes);
+        // A change still reaches the disk.
+        inner.update_state(|state| state.offset = Some(6)).unwrap();
+        assert_ne!(std::fs::read(&inner.state).unwrap(), bytes);
+        assert_eq!(inner.load().unwrap().offset, Some(6));
     }
 
     // Given a workflow invalidated after failures and one the owner retired

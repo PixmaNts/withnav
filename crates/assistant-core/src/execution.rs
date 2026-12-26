@@ -102,6 +102,18 @@ pub enum RunState {
     Cancelled,
 }
 
+impl RunState {
+    /// Whether a run in this state never leaves it.
+    pub fn is_finished(self) -> bool {
+        match self {
+            Self::Succeeded | Self::Failed | Self::TimedOut | Self::Stopped | Self::Cancelled => {
+                true
+            }
+            Self::Held | Self::Queued | Self::Running | Self::Waiting => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunEvent {
     Release,

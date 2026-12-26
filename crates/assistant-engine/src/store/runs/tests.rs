@@ -3,6 +3,7 @@ use crate::{
     store::{open_reader, open_writer},
     test_support::clock::ControlledClock,
 };
+use assistant_core::execution::RunState;
 use std::time::{Duration, UNIX_EPOCH};
 
 #[tokio::test]
@@ -152,11 +153,12 @@ async fn terminal_refusals_leave_the_run_unchanged() {
     );
 }
 
-// Given each way a run can end, and each state a run still leaves
-// When the states are asked against the list the purge, the grants and the call readback use
-// Then every ending's state is in it, `stopped` too, and no other state is
+// Given each way a run can end, and each state of a run
+// When the two SQL lists, the column's CHECK and the stored words are read
+// Then every ending is finished, each list names exactly the states `is_finished` puts there, and
+//   the column admits exactly the stored words
 #[test]
-fn every_ending_is_a_finished_state_and_no_open_one_is() {
+fn the_sql_lists_of_run_states_are_the_ones_the_states_give() {
     for outcome in [
         FinishOutcome::Succeeded,
         FinishOutcome::FailureBranch,
@@ -169,10 +171,34 @@ fn every_ending_is_a_finished_state_and_no_open_one_is() {
         FinishOutcome::OutsideServiceUnavailable,
         FinishOutcome::AgentEffectUnknown(1),
     ] {
-        assert!(crate::store::run_finished(outcome.state()), "{outcome:?}");
+        let state = crate::store::run_state(outcome.state());
+        assert!(state.is_some_and(RunState::is_finished), "{outcome:?}");
     }
-    assert!(crate::store::run_finished("stopped"));
-    for open in ["held", "queued", "running", "waiting", "succeed"] {
-        assert!(!crate::store::run_finished(open), "{open}");
-    }
+    let words = |list: &'static str| {
+        let mut words: Vec<&str> = list
+            .split(',')
+            .map(|word| word.trim().trim_matches('\''))
+            .collect();
+        words.sort_unstable();
+        words
+    };
+    let stored = |finished: bool| {
+        let mut words: Vec<&str> = crate::store::RUN_STATES
+            .iter()
+            .filter(|(_, state)| state.is_finished() == finished)
+            .map(|(word, _)| *word)
+            .collect();
+        words.sort_unstable();
+        words
+    };
+    assert_eq!(words(sql_finished_run_states!()), stored(true));
+    assert_eq!(words(sql_unfinished_run_states!()), stored(false));
+    let column = include_str!("../migrations/event_workflow_run.sql")
+        .split_once("CHECK (state IN (")
+        .and_then(|(_, rest)| rest.split_once("))"))
+        .map(|(list, _)| list)
+        .expect("the run state's CHECK");
+    let mut every = [stored(true), stored(false)].concat();
+    every.sort_unstable();
+    assert_eq!(words(column), every);
 }

@@ -40,7 +40,10 @@ pub(super) fn position(connection: &Connection) -> rusqlite::Result<String> {
     const TABLES: [(&str, &str); 12] = [
         ("event", "max(admission_id)"),
         ("run", "count(*)+sum(claim_generation)"),
-        ("run", "sum(state IN ('held','queued','running','waiting'))"),
+        (
+            "run",
+            concat!("sum(state IN (", sql_unfinished_run_states!(), "))"),
+        ),
         ("effect", "count(*)"),
         ("card", "count(*)+sum(state<>'pending')"),
         ("task", "count(*)+sum(revision)"),
@@ -129,10 +132,12 @@ fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite:
 /// their workflows is left alone.
 fn stop_runs(tx: &Transaction<'_>, coordinator: &str, now: i64) -> rusqlite::Result<Vec<String>> {
     let runs: Vec<(String, String)> = tx
-        .prepare(
-            "SELECT id, workflow_id FROM run WHERE state IN ('held','queued','running','waiting')
-             ORDER BY admission_sequence, id",
-        )?
+        .prepare(concat!(
+            "SELECT id, workflow_id FROM run WHERE state IN (",
+            sql_unfinished_run_states!(),
+            ")
+             ORDER BY admission_sequence, id"
+        ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut stopped = Vec::with_capacity(runs.len());

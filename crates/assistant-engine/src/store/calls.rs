@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use assistant_core::canonical;
+use assistant_core::execution::RunState;
 use assistant_core::n0::{schema, value};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -646,7 +647,7 @@ impl Store {
                 };
                 outputs.insert(name, value);
             }
-            let terminal = super::run_finished(&state);
+            let terminal = super::run_state(&state).is_some_and(RunState::is_finished);
             Ok(Some(CallSnapshot {
                 run_id,
                 state,

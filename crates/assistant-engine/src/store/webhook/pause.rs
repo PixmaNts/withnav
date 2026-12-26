@@ -608,7 +608,7 @@ fn control_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Contr
         }))
 }
 
-const NOT_FINISHED: &str = "('held','queued','running','waiting')";
+const NOT_FINISHED: &str = concat!("(", sql_unfinished_run_states!(), ")");
 
 fn run_counts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<RunCounts> {
     tx.query_row(

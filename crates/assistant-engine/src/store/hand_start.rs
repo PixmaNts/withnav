@@ -67,10 +67,14 @@ fn standing(
     now: i64,
 ) -> rusqlite::Result<Option<String>> {
     tx.query_row(
-        "SELECT r.id FROM run r JOIN event e ON e.admission_id=r.event_admission_id
+        concat!(
+            "SELECT r.id FROM run r JOIN event e ON e.admission_id=r.event_admission_id
          WHERE r.workflow_id=?1 AND instr(e.event_id, ?2)>0
-           AND (r.state IN ('held','queued','running','waiting') OR e.received>?3)
-         ORDER BY r.admission_sequence DESC LIMIT 1",
+           AND (r.state IN (",
+            sql_unfinished_run_states!(),
+            ") OR e.received>?3)
+         ORDER BY r.admission_sequence DESC LIMIT 1"
+        ),
         params![
             workflow,
             crate::ids::hand_marker(workflow, version),

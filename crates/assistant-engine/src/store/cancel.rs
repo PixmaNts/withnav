@@ -133,19 +133,18 @@ enum Plan {
 
 impl Facts {
     fn plan(&self) -> Plan {
-        match self.state.as_str() {
-            "held" | "queued" | "waiting" | "running" => {
-                // A request does not end a run that nobody executes: one asked to stop by an older
-                // release could still park on a question, until its answer.
-                if !(self.claimed || self.in_doubt) {
-                    Plan::End
-                } else if self.requested {
-                    Plan::AlreadyAsked
-                } else {
-                    Plan::Ask
-                }
-            }
-            _ => Plan::Finished,
+        // A word that names no state is left as a finished run is.
+        let open = super::run_state(&self.state).is_some_and(|state| !state.is_finished());
+        if !open {
+            Plan::Finished
+        } else if !(self.claimed || self.in_doubt) {
+            // A request does not end a run that nobody executes: one asked to stop by an older
+            // release could still park on a question, until its answer.
+            Plan::End
+        } else if self.requested {
+            Plan::AlreadyAsked
+        } else {
+            Plan::Ask
         }
     }
 }

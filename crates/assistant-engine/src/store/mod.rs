@@ -11,22 +11,51 @@ use std::{
     time::{Duration, Instant},
 };
 
+use assistant_core::execution::RunState;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
-/// The states a run never leaves, as the SQL list the queries are built with: a new one is added
-/// here alone.
+/// The states of a run, under the words `run.state` stores.
+pub(crate) const RUN_STATES: &[(&str, RunState)] = &[
+    ("held", RunState::Held),
+    ("queued", RunState::Queued),
+    ("running", RunState::Running),
+    ("waiting", RunState::Waiting),
+    ("succeeded", RunState::Succeeded),
+    ("failed", RunState::Failed),
+    ("timed_out", RunState::TimedOut),
+    ("stopped", RunState::Stopped),
+    ("cancelled", RunState::Cancelled),
+];
+
+/// The state a stored word names, if it names one.
+pub(crate) fn run_state(word: &str) -> Option<RunState> {
+    RUN_STATES
+        .iter()
+        .find(|(name, _)| *name == word)
+        .map(|(_, state)| *state)
+}
+
+/// The words of the states a run still leaves.
+pub fn unfinished_run_states() -> impl Iterator<Item = &'static str> {
+    RUN_STATES
+        .iter()
+        .filter(|(_, state)| !state.is_finished())
+        .map(|(name, _)| *name)
+}
+
+/// The two SQL lists the queries are built with: the states a run never leaves, and the others.
+/// `RunState::is_finished` is the answer and a test holds both lists to it. A new state also goes
+/// into `RunState`, [`RUN_STATES`], the column's `CHECK` and the labels of the clients.
 macro_rules! sql_finished_run_states {
     () => {
         "'succeeded','failed','timed_out','stopped','cancelled'"
     };
 }
-
-/// Whether a run in `state` never leaves it.
-pub(crate) fn run_finished(state: &str) -> bool {
-    sql_finished_run_states!()
-        .split(',')
-        .any(|word| word.trim_matches('\'') == state)
+macro_rules! sql_unfinished_run_states {
+    () => {
+        "'held','queued','running','waiting'"
+    };
 }
 
 /// The stored words of the effect classes whose call may be made again, as the SQL list recovery

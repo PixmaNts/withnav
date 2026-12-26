@@ -172,7 +172,9 @@ pub struct FlowStore {
     write: std::sync::Mutex<()>,
     #[cfg(test)]
     reload_gate: std::sync::Mutex<Option<Arc<std::sync::Barrier>>>,
-    reload_marker: Option<ReloadMarker>,
+    /// This workspace's marker, then the one every workspace shares for global flows. Their
+    /// states are only ever locked in that order. Empty for a store that shares nothing.
+    reload_markers: Vec<ReloadMarker>,
     reload_errors: RwLock<Vec<Diagnostic>>,
     migration_errors: Vec<(Location, Diagnostic)>,
 }
@@ -233,7 +235,6 @@ impl ReloadMarker {
             Err(e) => Err(e.into()),
         }
     }
-    #[cfg(test)]
     fn publish(&self) -> Result<(), StoreError> {
         let mut state = self.state.lock().map_err(|_| StoreError::reason("io"))?;
         self.publish_locked(&mut state).map(|_| ())
@@ -318,7 +319,7 @@ impl FlowStore {
         let data = config_dir.join("test-data");
         #[cfg(not(any(test, feature = "test-support")))]
         let data = crate::paths::data_dir().unwrap_or_else(|| config_dir.join("data"));
-        Self::construct(workspace, config_dir, data, None, FlowProfile::withnav())
+        Self::construct(workspace, config_dir, data, vec![], FlowProfile::withnav())
     }
     /// A WithNav store whose reload marker lives under `data`.
     pub fn with_data(workspace: PathBuf, config_dir: PathBuf, data: PathBuf) -> Self {
@@ -332,8 +333,12 @@ impl FlowStore {
         profile: Arc<FlowProfile>,
     ) -> Self {
         let workspace = workspace.canonicalize().unwrap_or(workspace);
-        let marker = ReloadMarker::new(data.clone(), &workspace);
-        Self::construct(workspace, config_dir, data, Some(marker), profile)
+        let global = ReloadMarker {
+            name: "global".into(),
+            ..ReloadMarker::new(data.clone(), &workspace)
+        };
+        let markers = vec![ReloadMarker::new(data.clone(), &workspace), global];
+        Self::construct(workspace, config_dir, data, markers, profile)
     }
     /// The host profile this store validates and loads with.
     pub fn profile(&self) -> &Arc<FlowProfile> {
@@ -343,10 +348,10 @@ impl FlowStore {
         workspace: PathBuf,
         config_dir: PathBuf,
         data_dir: PathBuf,
-        reload_marker: Option<ReloadMarker>,
+        reload_markers: Vec<ReloadMarker>,
         profile: Arc<FlowProfile>,
     ) -> Self {
-        if let Some(marker) = &reload_marker {
+        for marker in &reload_markers {
             let mut state = marker.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(generation) = marker.read(&mut state) {
                 state.observed = generation;
@@ -388,7 +393,7 @@ impl FlowStore {
             write: std::sync::Mutex::new(()),
             #[cfg(test)]
             reload_gate: std::sync::Mutex::new(None),
-            reload_marker,
+            reload_markers,
             reload_errors: RwLock::new(vec![]),
             migration_errors,
         };
@@ -462,6 +467,9 @@ impl FlowStore {
                 &document.revision,
             )
             .map_err(validation_error)?;
+        if location == Location::Global {
+            self.publish_global()?;
+        }
         Ok(validation)
     }
     pub fn validated(&self, document: &Document) -> Result<bool, StoreError> {
@@ -615,16 +623,25 @@ impl FlowStore {
         });
         Ok(documents)
     }
+    /// Tells every store sharing this data directory, this one included, that the global
+    /// flows changed. Must not be called while `write` is held: a refresh takes the marker
+    /// first and `write` second.
+    fn publish_global(&self) -> Result<(), StoreError> {
+        self.reload_markers
+            .get(1)
+            .map_or(Ok(()), ReloadMarker::publish)
+    }
     pub fn reload(&self) -> Result<(), StoreError> {
         let result = (|| {
-            if let Some(marker) = &self.reload_marker {
-                let mut state = marker.state.lock().map_err(|_| StoreError::reason("io"))?;
-                self.reload_local()?;
-                state.observed = marker.publish_locked(&mut state)?;
-                Ok(())
-            } else {
-                self.reload_local()
+            let mut states = Vec::with_capacity(self.reload_markers.len());
+            for marker in &self.reload_markers {
+                states.push(marker.state.lock().map_err(|_| StoreError::reason("io"))?);
             }
+            self.reload_local()?;
+            for (marker, state) in self.reload_markers.iter().zip(&mut states) {
+                state.observed = marker.publish_locked(state)?;
+            }
+            Ok(())
         })();
         if let Err(e) = &result {
             self.publish_builtins();
@@ -670,40 +687,54 @@ impl FlowStore {
     /// it is false, the store is current and an evaluation can use its
     /// snapshot without leaving the runtime thread.
     pub fn refresh_pending(&self) -> bool {
-        let Some(marker) = &self.reload_marker else {
-            return false;
-        };
-        let mut state = match marker.state.try_lock() {
-            Ok(state) => state,
-            // Another thread is refreshing or reloading.
-            Err(_) => return true,
-        };
-        match marker.read(&mut state) {
-            Ok(generation) => generation > state.observed,
-            // `refresh` records the error and falls back to the built-ins.
-            Err(_) => true,
-        }
+        self.reload_markers.iter().any(|marker| {
+            let mut state = match marker.state.try_lock() {
+                Ok(state) => state,
+                // Another thread is refreshing or reloading.
+                Err(_) => return true,
+            };
+            match marker.read(&mut state) {
+                Ok(generation) => generation > state.observed,
+                // `refresh` records the error and falls back to the built-ins.
+                Err(_) => true,
+            }
+        })
     }
     #[cfg(test)]
     pub(crate) fn hold_reload_marker_for_test(&self) -> std::sync::MutexGuard<'_, MarkerState> {
-        self.reload_marker.as_ref().unwrap().state.lock().unwrap()
+        self.reload_markers[0].state.lock().unwrap()
     }
     /// A marker, not flow-file watching: external edits remain inactive until explicit reload.
     pub fn refresh(&self) {
-        let Some(marker) = &self.reload_marker else {
-            return;
-        };
-        let mut state = marker.state.lock().unwrap_or_else(|e| e.into_inner());
-        match marker.read(&mut state) {
-            Ok(generation) if generation > state.observed => {
+        let mut states: Vec<_> = self
+            .reload_markers
+            .iter()
+            .map(|marker| marker.state.lock().unwrap_or_else(|e| e.into_inner()))
+            .collect();
+        let generations: Result<Vec<_>, _> = self
+            .reload_markers
+            .iter()
+            .zip(&mut states)
+            .map(|(marker, state)| marker.read(state))
+            .collect();
+        match generations {
+            Ok(generations) => {
+                if !generations
+                    .iter()
+                    .zip(&states)
+                    .any(|(generation, state)| *generation > state.observed)
+                {
+                    return;
+                }
                 if let Err(e) = self.reload_local() {
                     self.publish_builtins();
                     self.record_reload_error(&e);
                 } else {
-                    state.observed = generation;
+                    for (generation, state) in generations.into_iter().zip(&mut states) {
+                        state.observed = generation;
+                    }
                 }
             }
-            Ok(_) => {}
             Err(e) => {
                 self.publish_builtins();
                 self.record_reload_error(&e);
@@ -913,7 +944,7 @@ impl FlowStore {
         self.get(name, location)
     }
     pub fn delete(&self, name: &str, location: Location, expected: &str) -> Result<(), StoreError> {
-        let _guard = self.write.lock().map_err(|_| StoreError::reason("io"))?;
+        let guard = self.write.lock().map_err(|_| StoreError::reason("io"))?;
         let directory = self.directory(location)?;
         let dir = Directory::open(&directory, false)?;
         let resource = super::fs::resource_lock(&directory.join(".flows.lock"));
@@ -924,6 +955,10 @@ impl FlowStore {
             return Err(StoreError::reason("stale"));
         }
         dir.remove(&format!("{name}.toml"))?;
+        drop(guard);
+        if location == Location::Global {
+            self.publish_global()?;
+        }
         Ok(())
     }
 }
@@ -1052,7 +1087,7 @@ mod tests {
                 .values()
                 .all(|flow| flow.location == Location::Builtin)
         );
-        writer.reload_marker.as_ref().unwrap().publish().unwrap();
+        writer.reload_markers[0].publish().unwrap();
         reader.refresh();
         assert!(!reader.snapshot().contains_key("guard"));
         assert!(!reader.reload_diagnostics().is_empty());

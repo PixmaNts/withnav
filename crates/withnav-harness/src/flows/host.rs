@@ -334,6 +334,80 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn validating_a_global_flow_reaches_other_loaded_workspaces_on_the_next_event() {
+        use super::super::{runtime::FlowVerdict, store::Location};
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let host = Host::new(
+            temp.path().join("config"),
+            temp.path().join("data"),
+            None,
+            Arc::new(crate::provider::openai::ClientCache::new()),
+        );
+        let other_host = Host::new(
+            host.config.clone(),
+            host.data.clone(),
+            None,
+            host.client_cache.clone(),
+        );
+        let store = host.store(first.clone());
+        let runtimes = [
+            host.runtime(&second).unwrap(),
+            other_host.runtime(&second).unwrap(),
+        ];
+        let document = store
+            .save("guard", Location::Global, None, content("deny"))
+            .unwrap();
+        for runtime in &runtimes {
+            assert_eq!(verdict(runtime).await, FlowVerdict::Allow);
+        }
+        store
+            .validate_version("guard", Location::Global, &document.revision)
+            .unwrap();
+        for runtime in &runtimes {
+            assert!(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
+        }
+        // Saving changes nothing that runs, here or elsewhere: the validated version stays.
+        let edited = store
+            .save(
+                "guard",
+                Location::Global,
+                Some(&document.revision),
+                content("allow"),
+            )
+            .unwrap();
+        for runtime in &runtimes {
+            assert!(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
+        }
+        store
+            .delete("guard", Location::Global, &edited.revision)
+            .unwrap();
+        for runtime in &runtimes {
+            assert_eq!(verdict(runtime).await, FlowVerdict::Allow);
+        }
+        let document = store
+            .save("guard", Location::Global, None, content("deny"))
+            .unwrap();
+        store
+            .validate_version("guard", Location::Global, &document.revision)
+            .unwrap();
+        for runtime in &runtimes {
+            assert!(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
+        }
+        let permissions = crate::permission::store::PermissionStore::open(&host.data).unwrap();
+        for approval in permissions.list_validations().unwrap() {
+            permissions.revoke_validation(approval.id).unwrap();
+        }
+        store.reload().unwrap();
+        for runtime in &runtimes {
+            assert_eq!(verdict(runtime).await, FlowVerdict::Allow);
+        }
+    }
+
+    #[tokio::test]
     async fn independent_hosts_revoke_workspace_runs_even_when_reload_is_invalid() {
         use super::super::{
             runtime::FlowVerdict,

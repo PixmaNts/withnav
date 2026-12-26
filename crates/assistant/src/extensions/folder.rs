@@ -22,7 +22,7 @@ pub fn check_folder(dirs: &AssistantDirs, folder: &Path) -> Result<Vec<String>, 
             "--- {} ({})\n{}",
             show.label,
             show.view,
-            check::as_text(&show.display)
+            check::as_text(&show.display, bench.zone)
         )
     });
     let weak = checked.unproven.iter();

@@ -1348,7 +1348,7 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
         ["task:owner"]
     );
 
-    // Existing clients still reopen a failed task to do with PATCH, then start it.
+    // A failed persona task is never reopened to todo with PATCH: it is relaunched directly.
     let legacy = host
         .new_task("Ancien chemin", "Do it", "persona:coordinator")
         .await;
@@ -1373,19 +1373,14 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
             ],
         )
         .await;
-    assert_eq!(reopened.status(), StatusCode::OK);
-    assert_eq!(reopened.headers()[header::ETAG], "\"3\"");
-    let started = host
-        .send("POST", &format!("{legacy_path}/start"), "", &at("\"3\""))
-        .await;
-    assert_eq!(started.status(), StatusCode::ACCEPTED);
-    assert_eq!(started.headers()[header::ETAG], "\"4\"");
-    let done = wait_task(&host, &legacy_path, Duration::from_secs(8), |task| {
-        task["state"] == "done"
-    })
-    .await;
-    assert_eq!(done["revision"], 5, "{done}");
-    assert_eq!(support::model_requests(&host.provider).await.len(), 2);
+    assert_problem(reopened, StatusCode::CONFLICT, "transition_refused").await;
+    let left = host.task_detail(&legacy).await;
+    assert_eq!(left["state"], "failure", "{left}");
+    assert_eq!(left["revision"], 2, "{left}");
+    assert_eq!(
+        support::model_requests(&host.provider).await.len(),
+        calls + 1
+    );
     host.personas.close().await;
 }
 
@@ -7441,6 +7436,92 @@ async fn a_lasting_answer_to_an_unknown_request_is_once_only() {
     host.personas.close().await;
 }
 
+// Given a stored Coordinator conversation whose history holds one permission request for every
+//   tool the server allows once only, and one for a read
+// When the page reads that conversation's event stream
+// Then every once-only card it receives carries no always_label, while the read keeps its own
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_never_receives_an_always_label_for_a_once_only_tool() {
+    use withnav_harness::bus::event::{EventEnvelope, EventKind};
+    let host = Host::new().await;
+    let workspace = host
+        .personas
+        .workspace(Persona::Coordinator)
+        .display()
+        .to_string();
+    let id = ulid::Ulid::generate();
+    let binding = host.service();
+    let history = binding.history();
+    history
+        .record_session(id, &workspace, "mock/mock-model", false)
+        .await
+        .unwrap();
+    let once_only: Vec<&str> = assistant::engine_tools::WRITES
+        .iter()
+        .copied()
+        .chain(assistant::personas::OUTSIDE_TOOLS.iter().copied())
+        .chain(assistant::note_runs::TOOLS.iter().copied())
+        .chain(assistant::extensions::OWNER_ASKED.iter().copied())
+        .collect();
+    let tools: Vec<&str> = once_only.iter().copied().chain(["tasks_read"]).collect();
+    for (seq, tool) in tools.iter().enumerate() {
+        let payload = json!({
+            "request_id": ulid::Ulid::generate().to_string(),
+            "tool_call_id": format!("call-{seq}"),
+            "tool": tool,
+            "arguments": "{}",
+            "reason": "test",
+            "always_label": format!("Always (project): {tool} *"),
+        });
+        history
+            .append_event_acked(
+                id,
+                EventEnvelope::new(id, seq as u64, EventKind::PermissionRequested, payload),
+            )
+            .await
+            .unwrap();
+    }
+    let frames = host.frames(&id.to_string(), None, |_| false).await;
+    let asked = payloads(&frames, "permission.requested");
+    assert_eq!(asked.len(), tools.len(), "{asked:?}");
+    for payload in asked {
+        let tool = payload["tool"].as_str().unwrap();
+        if tool == "tasks_read" {
+            assert!(payload["always_label"].is_string(), "{payload}");
+        } else {
+            assert!(payload["always_label"].is_null(), "{tool}: {payload}");
+        }
+    }
+    host.personas.close().await;
+}
+
+// Given the page already reading the Coordinator's conversation
+// When its model calls task_create
+// Then the card that arrives carries no always_label either
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_once_only_card_that_arrives_live_carries_no_always_label() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let events = host.open_events("coordinator", &id, None).await;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
+            json!({"content": [{"type": "text", "text": create_edf()}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let frames = read_frames(events, |f| f.kind() == Some("permission.requested")).await;
+    let asked = payloads(&frames, "permission.requested")[0];
+    assert_eq!(asked["tool"], "task_create");
+    assert!(asked["always_label"].is_null(), "{asked}");
+    host.personas.close().await;
+}
+
 /// Grants that the test revokes by exact name while a conversation runs.
 #[derive(Debug, Default)]
 struct Revocable(std::sync::Mutex<std::collections::BTreeSet<String>>);
@@ -10752,6 +10833,21 @@ async fn an_agent_that_cannot_go_on_blocks_its_task() {
     let reason = task["block_reason"].as_str().unwrap();
     assert!(
         reason.contains("sans copie") && reason.contains("videz le dossier a"),
+        "{reason}"
+    );
+    host.personas.close().await;
+}
+
+// When the agent is refused a command, then ends its turn without a word
+// Then the task ends blocked with what was refused, never failed for want of an answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_refused_then_silent_blocks_its_task() {
+    let host = shell_host(shell_model(&["rm -rf a"], "").await, true, true).await;
+    let (task, _) = run_shell_task(&host).await;
+    assert_eq!(task["state"], "blocked", "{task}");
+    let reason = task["block_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("rm -rf a") && reason.contains("sans copie"),
         "{reason}"
     );
     host.personas.close().await;

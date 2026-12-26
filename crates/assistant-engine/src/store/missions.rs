@@ -48,7 +48,8 @@ pub(crate) type MeetingRow = (String, bool, Option<i64>);
 
 /// The zone a rendez-vous follows: the owner's, as it is now.
 fn zone_now(tx: &Transaction<'_>) -> rusqlite::Result<String> {
-    Ok(super::webhook::pause::owner_zone_name(tx)?.unwrap_or_else(|| "Europe/Paris".to_owned()))
+    Ok(super::webhook::pause::owner_zone_name(tx)?
+        .unwrap_or_else(|| assistant_core::time::zone::DEFAULT_ZONE.to_owned()))
 }
 
 /// Moves the deadlines of the rendez-vous to the hour they name in `zone`, the owner's new one.

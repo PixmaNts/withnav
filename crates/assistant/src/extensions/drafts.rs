@@ -47,6 +47,21 @@ pub(crate) fn read(at: &Path) -> std::io::Result<Files> {
     Ok(out)
 }
 
+/// Where [`write`] sets the old files aside while the new ones take their name.
+fn aside(at: &Path) -> PathBuf {
+    at.with_extension("old")
+}
+
+/// The folder to read the files of `at` from: the one set aside, when a stop left no other.
+pub(super) fn standing(at: PathBuf) -> PathBuf {
+    let old = aside(&at);
+    if !at.exists() && old.exists() {
+        old
+    } else {
+        at
+    }
+}
+
 /// Replaces the files in the folder `at` by `files`, all or none.
 pub(super) fn write(at: &Path, files: &Files) -> Result<(), String> {
     let words = |error: &dyn std::fmt::Display| format!("the draft was not written: {error}");
@@ -56,8 +71,19 @@ pub(super) fn write(at: &Path, files: &Files) -> Result<(), String> {
     for (name, text) in files {
         fs::write(staged.join(name), text).map_err(|error| words(&error))?;
     }
-    let _ = fs::remove_dir_all(at);
-    fs::rename(&staged, at).map_err(|error| words(&error))
+    put(&staged, at).map_err(|error| words(&error))
+}
+
+/// Gives the folder `staged` the name `at`; what had it stays aside until then.
+fn put(staged: &Path, at: &Path) -> std::io::Result<()> {
+    let old = aside(at);
+    if at.exists() {
+        let _ = fs::remove_dir_all(&old);
+        fs::rename(at, &old)?;
+    }
+    fs::rename(staged, at)?;
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
 }
 
 /// What Bosco knows of the trials of a draft.
@@ -320,4 +346,23 @@ pub(super) fn take_answer(folder: &Path) -> Option<InboxAnswer> {
     let answer = serde_json::from_slice(&bytes).ok()?;
     let _ = fs::remove_dir_all(folder);
     Some(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a draft, and a new one that cannot take its name
+    // When the write fails there
+    // Then the old one is still read, whole
+    #[test]
+    fn the_draft_stays_when_the_new_one_cannot_take_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("files");
+        let program = "def page():\n    return None\n".to_owned();
+        let files = Files::from([("main.py".to_owned(), program)]);
+        write(&at, &files).unwrap();
+        assert!(put(&dir.path().join("missing"), &at).is_err());
+        assert_eq!(read(&standing(at)).unwrap(), files);
+    }
 }

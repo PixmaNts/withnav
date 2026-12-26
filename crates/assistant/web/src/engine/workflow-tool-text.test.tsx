@@ -116,6 +116,12 @@ describe("a tool step that keeps a text", () => {
     expect(status()).toBe("Appel envoyé, résultat enregistré")
   })
 
+  it("names a call and a schedule step on the canvas", () => {
+    expect(kindOf("call").label).not.toBe("Étape")
+    expect(kindOf("call").idle).toContain("workflow")
+    expect(kindOf("schedule").idle).toBe("Attend une date")
+  })
+
   it("names a native tool and its text failures on the canvas and in a run", () => {
     const node = { id: "page", kind: "tool", label: "outil natif read" }
     expect([kindOf("tool", read).label, nodeDescription(node, read)]).toEqual(["Outil natif", "outil natif read"])

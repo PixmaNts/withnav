@@ -355,6 +355,27 @@ async fn a_dropped_file_is_read_by_a_button() {
         .await
         .unwrap_err();
     assert!(refused.contains("aucun outil déclaré"), "{refused}");
+    // Refused before anything ran, the drop is still there: the same words, not « gone ».
+    let again = home
+        .press("import_list", json!({"file": token}), "pdf-again")
+        .await
+        .unwrap_err();
+    assert_eq!(again, refused);
+}
+
+// Given what a stop between the two renames of a write leaves: the old draft set aside, no new one
+// When the draft is read, then written again
+// Then the old one is read, and the new one replaces it whole
+#[tokio::test]
+async fn a_draft_a_stop_set_aside_is_read_again() {
+    let home = Home::new();
+    home.draft(&garden());
+    let at = drafts::dir(&home.dirs, "garden").join("files");
+    fs::rename(&at, at.with_extension("old")).unwrap();
+    assert_eq!(home.extensions.draft_files("garden").unwrap(), garden());
+    home.draft(&second());
+    assert_eq!(home.extensions.draft_files("garden").unwrap(), second());
+    assert!(!at.with_extension("old").exists());
 }
 
 fn second() -> Files {
@@ -720,6 +741,72 @@ async fn a_view_names_what_is_new_in_a_bounded_list_of_keys() {
             "{wrong}"
         );
     }
+}
+
+/// A page that shows the instant of its reading, and a test that names the hour.
+fn dated_garden() -> Files {
+    Files::from([
+        (
+            "extension.toml".to_owned(),
+            "id = \"garden\"\ntitle = \"Relevé\"\napi = 1\n[views.page]\nplace = \"bar\"\n"
+                .to_owned(),
+        ),
+        (
+            PROGRAM.to_owned(),
+            "def page():\n    return {\"title\": \"Relevé\", \"summary\": \"Un relevé.\", \"blocks\": [{\"type\": \"list\", \"items\": [{\"title\": \"Dernier relevé\", \"value\": now()}]}]}\n"
+                .to_owned(),
+        ),
+        (
+            "tests/heure.json".to_owned(),
+            r#"{"title": "L’heure du relevé", "steps": [{"call": "page", "now": "2026-06-08T09:00:00+02:00", "expect": {"shows": ["8 juin 2026 à 09:00"]}}]}"#
+                .to_owned(),
+        ),
+    ])
+}
+
+// Given an extension whose test names an hour, approved by an owner who then moves to Tokyo
+// When Bosco starts for the first time since the approval
+// Then its test is read as it was written and it stays in service
+#[tokio::test]
+async fn a_change_of_zone_does_not_suspend_an_extension_whose_test_names_an_hour() {
+    let home = Home::new();
+    home.approve(dated_garden()).await;
+    home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+    Arc::clone(&home.extensions).start().await;
+    let known = home.engine.known_extensions().unwrap();
+    assert!(!known[0].suspended, "{:?}", known[0].reason);
+}
+
+// Given an owner in Tokyo
+// When the same draft is checked by `bosco ext check` and for its card
+// Then both find the same faults
+#[tokio::test]
+async fn ext_check_and_the_card_read_the_tests_alike() {
+    let home = Home::new();
+    home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+    let files = dated_garden();
+    let worker = crate::n1::test_worker().worker().unwrap();
+    let alone = check::Bench::new(&std::env::temp_dir(), &worker).unwrap();
+    let by_command = check::check(&alone, "garden", &files, None).faults;
+    let by_card = home.extensions.checked("garden", &files).await.unwrap();
+    assert_eq!(by_command, by_card.faults);
+}
+
+// Given a dropped file, and a press that names it with an argument the tool does not know
+// When the press is refused, then made again as it should be
+// Then the file is still there to be read
+#[tokio::test]
+async fn a_press_refused_for_its_arguments_keeps_the_dropped_file() {
+    let home = Home::new();
+    home.approve(garden()).await;
+    let token = home
+        .extensions
+        .drop_file("liste.csv", b"nom;jours\nMenthe;4\n")
+        .unwrap();
+    let with = json!({"file": token, "autre": 1});
+    assert!(home.press("import_list", with, "c").await.is_err());
+    let done = home.press("import_list", json!({"file": token}), "d").await;
+    assert!(done.is_ok(), "{done:?}");
 }
 
 mod aside;

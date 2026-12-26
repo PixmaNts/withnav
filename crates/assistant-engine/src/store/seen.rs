@@ -2,9 +2,9 @@
 //! versions, bounded per set, and checked or added inside a checkpoint transaction.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_core::time::instant;
 use rusqlite::{Transaction, params};
 
-use super::views::instant_text;
 use super::{Store, StoreError};
 
 /// The most keys one workflow set keeps. A workflow that runs on a busy source could otherwise
@@ -81,7 +81,7 @@ fn add_seen_with_limit(
         "INSERT INTO seen_key(workflow_id,set_name,key,added_at,run_id)
          VALUES (?1,?2,?3,?4,?5)
          ON CONFLICT(workflow_id,set_name,key) DO NOTHING",
-        params![workflow_id, set, key, instant_text(now), run_id],
+        params![workflow_id, set, key, instant::text_or_empty(now), run_id],
     )? > 0;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let count: i64 = tx.query_row(

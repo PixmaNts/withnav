@@ -38,6 +38,7 @@ mod total;
 mod veil;
 mod workflows;
 
+use assistant_core::time::instant;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -57,7 +58,6 @@ use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED, ActiveExtension
 use assistant_engine::ports::agents::PersonaAgents;
 use assistant_engine::ports::extensions::{Approval, ExtensionHost, Prepared, PreparedFuture};
 use serde_json::{Map, Value, json};
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
@@ -265,10 +265,9 @@ impl Extensions {
     /// The present instant in the owner's zone, as `now()` gives it.
     fn now(&self) -> String {
         let (_, zone) = self.engine.owner_zone();
-        let now = OffsetDateTime::from(std::time::SystemTime::UNIX_EPOCH)
-            + Duration::from_millis(
-                u64::try_from(self.engine.current_time_ms()).unwrap_or_default(),
-            );
+        let Some(now) = instant::from_ms(self.engine.current_time_ms()) else {
+            return String::new();
+        };
         let now = now.replace_nanosecond(0).unwrap_or(now);
         assistant_core::time::zone::to_local(now, zone)
             .unwrap_or(now)

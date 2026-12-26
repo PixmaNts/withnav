@@ -5,7 +5,8 @@
 //! rules are the timers' ([`super::timers::schedule`]); a mission is never set by a persona and
 //! never derived from a timer, a notice or a task already on the board.
 
-use std::time::{Duration, SystemTime};
+use assistant_core::time::instant;
+use std::time::Duration;
 
 use assistant_api::web::{Diagnostic, MissionItem};
 
@@ -257,10 +258,9 @@ impl Engine {
     pub async fn wait_for_missions(&self) {
         let now = self.clock.now();
         let next = match self.store.next_mission_due() {
-            Ok(Some(ms)) => {
-                SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0).unsigned_abs())
-            }
-            Ok(None) => now + MAX_SLEEP,
+            Ok(ms) => ms
+                .and_then(|ms| instant::to_system_time(ms.max(0)))
+                .unwrap_or(now + MAX_SLEEP),
             Err(error) => {
                 tracing::error!(%error, "reading the next mission failed");
                 now + MAX_SLEEP

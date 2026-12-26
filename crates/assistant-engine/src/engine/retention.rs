@@ -1,6 +1,7 @@
 //! The retention purge as the host runs it: the setting the owner edits, and the worker that
 //! erases the detail of finished runs once they are old enough (docs/adr/0035-run-retention.md).
 
+use assistant_core::time::instant;
 use std::time::Duration;
 
 use assistant_api::admin::{
@@ -11,7 +12,6 @@ use assistant_api::web::Diagnostic;
 use super::{Engine, EngineError};
 use crate::settings::Retention;
 use crate::store::retention::RetentionWrite;
-use crate::store::views::instant_text;
 
 /// How long after a purge the next one starts.
 const PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
@@ -54,16 +54,16 @@ impl Engine {
             enabled: record.stored.retention.enabled,
             days: record.stored.retention.days,
             last_purge: record.last.map(|(at, runs)| AdminRetentionPurge {
-                at: instant_text(at),
+                at: instant::text_or_empty(at),
                 runs,
             }),
             erased_runs: record.erased_runs,
             suspended: record
                 .suspension
                 .map(|suspension| AdminRetentionSuspension {
-                    since: instant_text(suspension.since),
-                    trusted_at: instant_text(suspension.trusted_at),
-                    clock_at: instant_text(self.now_ms()),
+                    since: instant::text_or_empty(suspension.since),
+                    trusted_at: instant::text_or_empty(suspension.trusted_at),
+                    clock_at: instant::text_or_empty(self.now_ms()),
                 }),
         })
     }

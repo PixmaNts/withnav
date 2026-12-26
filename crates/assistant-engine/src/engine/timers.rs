@@ -259,10 +259,9 @@ impl Engine {
             }
             let now = self.clock.now();
             let next = match self.store.next_timer_due() {
-                Ok(Some(ms)) => {
-                    SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0).unsigned_abs())
-                }
-                Ok(None) => now + MAX_SLEEP,
+                Ok(ms) => ms
+                    .and_then(|ms| instant::to_system_time(ms.max(0)))
+                    .unwrap_or(now + MAX_SLEEP),
                 Err(error) => {
                     tracing::error!(%error, "reading the next timer failed");
                     now + MAX_SLEEP

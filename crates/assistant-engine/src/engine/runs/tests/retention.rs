@@ -9,6 +9,7 @@ use crate::ports::models::{Decision, ModelCall, Usage};
 use crate::test_support::ports::ScriptedModels;
 use crate::{ClockConfirmed, RetentionSaved, WorkflowCall};
 use assistant_api::admin::AdminRetentionWrite;
+use assistant_core::time::instant;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -321,10 +322,7 @@ async fn an_upgraded_home_started_with_a_wrong_date_erases_nothing_until_confirm
     let suspended = || engine.retention().unwrap().suspended;
     until("the purge is suspended", || suspended().is_some()).await;
     let shown = suspended().unwrap();
-    assert_eq!(
-        shown.trusted_at,
-        crate::store::views::instant_text(now - day)
-    );
+    assert_eq!(shown.trusted_at, instant::text_or_empty(now - day));
     assert_eq!(shown.since, shown.clock_at);
     clock.set_wall(morning());
     assert_eq!(

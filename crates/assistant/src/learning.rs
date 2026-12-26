@@ -69,10 +69,6 @@ fn millis(time: Duration) -> i64 {
     i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn date(ms: i64) -> String {
-    instant::text(ms).unwrap_or_default()
-}
-
 /// Looks at the conversations for as long as the host lives.
 pub(crate) async fn run(core: Weak<HostCore>) {
     loop {
@@ -537,7 +533,7 @@ impl Look<'_> {
             Err(model::Fault::Stopped) => Ok(Err(Went::Stopped)),
             Err(fault) => {
                 ledger(self.core, move |ledger| {
-                    ledger.failed(date(now), fault.as_str())
+                    ledger.failed(instant::text_or_empty(now), fault.as_str())
                 })
                 .await?;
                 match RETRIES.get(row.attempts as usize) {

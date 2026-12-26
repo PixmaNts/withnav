@@ -33,10 +33,6 @@ pub(crate) fn now_ms() -> i64 {
     instant::to_ms(time::OffsetDateTime::now_utc()).unwrap_or(i64::MAX)
 }
 
-pub(super) fn rfc3339(ms: i64) -> String {
-    instant::text(ms).unwrap_or_default()
-}
-
 pub(super) async fn health() -> Response {
     Json(serde_json::json!({"status": "ok"})).into_response()
 }
@@ -124,7 +120,7 @@ pub(super) async fn session(
             timezone: state.engine.owner_zone().0.to_owned(),
         },
         Caller::Cookie { expires_at } => Session::Cookie {
-            expires_at: rfc3339(expires_at),
+            expires_at: instant::text_or_empty(expires_at),
             timezone: state.engine.owner_zone().0.to_owned(),
         },
     })

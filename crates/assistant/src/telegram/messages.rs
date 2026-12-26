@@ -2,8 +2,11 @@
 //! loop once Bosco has said what it had to, within its hourly budget, outside the quiet hours, and
 //! at most once.
 
+use assistant_core::time::instant;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::SystemTime;
 
 use assistant_core::display;
 use assistant_core::extension::MESSAGES_AN_HOUR;
@@ -202,15 +205,13 @@ impl Inner {
             if self.quiet_now() {
                 break;
             }
-            let clock = (self.now)()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default();
-            if ms(clock).saturating_sub(message.created_ms) > ms(STALE) {
+            let clock = instant::since_epoch_ms((self.now)()).unwrap_or(0);
+            if clock.saturating_sub(message.created_ms) > ms(STALE) {
                 let dropped = engine.message_came_to(message.id, Sending::Dropped);
                 dropped.await.map_err(failed)?;
                 continue;
             }
-            let hour = ms(clock).saturating_sub(ms(Duration::from_secs(NOTIFY_WINDOW)));
+            let hour = clock.saturating_sub(ms(Duration::from_secs(NOTIFY_WINDOW)));
             if engine
                 .messages_sent(&message.extension, hour)
                 .map_err(failed)?
@@ -240,7 +241,7 @@ impl Inner {
             };
             // Written down before it leaves: a stop in between never sends it twice.
             if !engine
-                .claim_message(message.id, ms(clock))
+                .claim_message(message.id, clock)
                 .await
                 .map_err(failed)?
             {

@@ -241,9 +241,9 @@ pub(super) fn invalid(column: usize, message: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, message.into())
 }
 
-/// One stored Unix-millisecond instant as RFC 3339, for a body that shows when something happened.
-pub(crate) fn instant_text(ms: i64) -> String {
-    instant::text(ms).unwrap_or_default()
+/// The `occurred` of an event admitted at `now`.
+pub(super) fn occurred_text(now: i64) -> rusqlite::Result<String> {
+    instant::text(now).ok_or(rusqlite::Error::InvalidQuery)
 }
 
 pub(super) fn instant(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {

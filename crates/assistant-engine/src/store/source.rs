@@ -17,6 +17,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::admission::{Policy, SourceProof, admit_within};
 use super::limits::stopped_by_cap;
+use super::views::occurred_text;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
@@ -236,10 +237,6 @@ fn clear_last_error_at(tx: &Transaction<'_>, source_id: &str) -> rusqlite::Resul
         [source_id],
     )?;
     Ok(())
-}
-
-fn occurred_text(now: i64) -> rusqlite::Result<String> {
-    instant::text(now).ok_or(rusqlite::Error::InvalidQuery)
 }
 
 /// The schedule a source definition names, with the default `once` catch-up policy: missed

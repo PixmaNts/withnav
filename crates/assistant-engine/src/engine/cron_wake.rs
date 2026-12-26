@@ -240,10 +240,10 @@ impl Engine {
             };
             let now = self.clock.now();
             let next = match cutoff.map(|cutoff| self.next_cron(cutoff)) {
-                Some(Ok(Some(ms))) => {
-                    std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())
-                }
-                Some(Ok(None)) | None => now + MAX_SLEEP,
+                Some(Ok(ms)) => ms
+                    .and_then(instant::to_system_time)
+                    .unwrap_or(now + MAX_SLEEP),
+                None => now + MAX_SLEEP,
                 Some(Err(error)) => {
                     tracing::error!(%error, "reading the next recurring occurrence failed");
                     now + MAX_SLEEP

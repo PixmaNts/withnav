@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::Value;
 
 use super::missions::{NewMissionRow, insert_mission, mission_of_display};
-use super::views::{instant, instant_text};
+use super::views::instant;
 use super::{Store, StoreError};
 
 /// A display as it is stored when kept.
@@ -60,7 +60,7 @@ fn kept(tx: &Transaction<'_>, row: &Row<'_>) -> rusqlite::Result<KeptDisplay> {
         created_at: instant(row, 8)?.unwrap_or_default(),
         read_at: instant(row, 9)?.unwrap_or_default(),
         failure: failed.zip(reason).map(|(at, reason)| RefreshFailure {
-            at: instant_text(at),
+            at: assistant_core::time::instant::text_or_empty(at),
             reason,
         }),
         refreshing: false,

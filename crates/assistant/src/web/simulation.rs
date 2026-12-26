@@ -8,6 +8,7 @@ use assistant_api::web::{
     CardPreviewRequest, CardPreviewSeenEffect, CardPreviewSeenMode, CardPreviewTaskAction,
     CardPreviewTaskEffect, Diagnostic, MAX_TEST_CASES, TestCasesRequest,
 };
+use assistant_core::time::instant;
 use assistant_engine::{
     EngineError, ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
     ReplayPartialReason, ReplayReport, ReplayTaskEffectKind, TestCasesOutcome,
@@ -19,7 +20,6 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::handlers::rfc3339;
 use super::{Caller, HostState, problem};
 
 /// Default number of most recent retained events a preview replays.
@@ -112,7 +112,7 @@ fn preview_response(outcome: ReplayOutcome) -> Response {
             base_hash,
             proposed_version,
             proposed_hash,
-            snapshot_at: rfc3339(snapshot_ms),
+            snapshot_at: instant::text_or_empty(snapshot_ms),
             history_truncated: false,
             partial: false,
             truncated: false,
@@ -170,7 +170,7 @@ fn render(report: ReplayReport) -> CardPreview {
         base_hash: report.base_hash,
         proposed_version: report.proposed_version,
         proposed_hash: report.proposed_hash,
-        snapshot_at: rfc3339(report.snapshot_ms),
+        snapshot_at: instant::text_or_empty(report.snapshot_ms),
         history_truncated: report.history_truncated,
         partial: report.partial,
         truncated: report.truncated,

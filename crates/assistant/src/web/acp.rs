@@ -342,17 +342,11 @@ pub(super) async fn remove(
     .await
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 /// Records a failed try for the declarations that start the same thing; its bounded reason.
 fn record_failure(dir: &Path, start: &str, problem: &str, detail: &str) -> String {
     let detail: String = detail.chars().take(DETAIL_CHARS).collect();
     let failure = FailedTry {
-        at: now_ms(),
+        at: crate::health::now_ms(),
         problem: problem.to_owned(),
         detail: detail.clone(),
     };
@@ -431,7 +425,7 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
             .collect(),
         bypass: probed.bypass,
         sign_in_needed: probed.sign_in_needed,
-        at: now_ms(),
+        at: crate::health::now_ms(),
     };
     record_try(dir, &now, None);
     state.acp.keep(now, Some(tried.clone()));

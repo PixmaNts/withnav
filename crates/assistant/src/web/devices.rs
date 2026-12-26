@@ -2,6 +2,7 @@
 //! browser mints and cancels pairing links, lists the browsers, and disconnects one or all the
 //! others. Also what a disconnection needs elsewhere: closing the event streams already open.
 
+use assistant_core::time::instant;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use futures_util::{Stream, StreamExt, stream};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::handlers::{now_ms, rfc3339};
+use super::handlers::now_ms;
 use super::no_authentication::no_session;
 use super::{Caller, HostState, browser, problem};
 use crate::auth;
@@ -125,9 +126,9 @@ pub(super) async fn list(State(state): State<HostState>, headers: HeaderMap) -> 
                 .map(|device| AdminDevice {
                     id: device.id,
                     name: device.name,
-                    paired_at: rfc3339(device.paired_at),
-                    last_used_at: device.last_used_at.map(rfc3339),
-                    expires_at: rfc3339(device.expires_at),
+                    paired_at: instant::text_or_empty(device.paired_at),
+                    last_used_at: device.last_used_at.map(instant::text_or_empty),
+                    expires_at: instant::text_or_empty(device.expires_at),
                     current: device.current,
                     opened_with: device.opened_with.map(|way| way.as_str().to_owned()),
                     opened_from: device.opened_from,

@@ -1,11 +1,12 @@
 //! Bosco stores an instant as whole milliseconds since 1970. These are the conversions from and to
 //! that number. An instant that cannot be represented is `None`: each caller says what it means.
 //!
-//! Two neighbours round differently. A deadline read from text is rounded up
-//! ([`to_ms_up`]), so it is never reached early; an instant merely recorded drops the rest
-//! ([`to_ms`]).
+//! Two neighbours round differently. A workflow's instants (its clock trigger and its `schedule`
+//! step) are rounded up ([`to_ms_up`]), so they are never reached early. The others drop the rest
+//! ([`to_ms`]), timers, missions and task deadlines read from text included: those can be due
+//! less than a millisecond early.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -36,10 +37,19 @@ pub fn since_epoch_ms(at: SystemTime) -> Option<i64> {
     i64::try_from(at.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
+/// [`text`], empty for an instant that cannot be written: for a field a body must hold.
+pub fn text_or_empty(ms: i64) -> String {
+    text(ms).unwrap_or_default()
+}
+
+/// The clock reading `ms` milliseconds after 1970, to wait until; `None` before 1970 too.
+pub fn to_system_time(ms: i64) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_millis(u64::try_from(ms).ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     // Given instants on a millisecond, between two, before 1970 and out of range
     // When they are converted
@@ -59,5 +69,14 @@ mod tests {
             Some(1)
         );
         assert_eq!(since_epoch_ms(UNIX_EPOCH - Duration::from_secs(1)), None);
+        assert_eq!(
+            to_system_time(1_500),
+            Some(UNIX_EPOCH + Duration::from_millis(1_500))
+        );
+        assert_eq!(to_system_time(-1), None);
+        assert_eq!(
+            (text_or_empty(0).len(), text_or_empty(i64::MAX).len()),
+            (20, 0)
+        );
     }
 }

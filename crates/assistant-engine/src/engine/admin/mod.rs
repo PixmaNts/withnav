@@ -10,6 +10,7 @@
 //! it replaces the previous one. There is no merge, because a merge would let a stale screen
 //! resurrect a provider the owner had removed in the meantime.
 
+use assistant_core::time::instant;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -160,7 +161,7 @@ impl Engine {
             );
         let last_change = self.store.last_admin_change()?.map(|change| AdminChange {
             revision: change.revision,
-            at: crate::store::views::instant_text(change.at_ms),
+            at: instant::text_or_empty(change.at_ms),
             actor: change.actor,
         });
         let models = models_of(&catalogue, &used, &models, environment.as_deref());
@@ -564,7 +565,7 @@ impl Engine {
             models,
             new: snapshot.new,
             gone: snapshot.gone,
-            fetched_at: Some(crate::store::views::instant_text(snapshot.fetched_at_ms)),
+            fetched_at: Some(instant::text_or_empty(snapshot.fetched_at_ms)),
         })
     }
 

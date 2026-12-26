@@ -11,7 +11,8 @@
 //! admitted: the same instant of the same version is admitted once that changes, never another
 //! version's.
 
-use std::time::{Duration, SystemTime};
+use assistant_core::time::instant;
+use std::time::Duration;
 
 use assistant_api::input::Admission;
 use assistant_core::input::instant_ms;
@@ -115,10 +116,10 @@ impl Engine {
             };
             let now = self.clock.now();
             let next = match cutoff.map(|cutoff| self.next_clock(cutoff)) {
-                Some(Ok(Some(ms))) => {
-                    SystemTime::UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())
-                }
-                Some(Ok(None)) | None => now + MAX_SLEEP,
+                Some(Ok(ms)) => ms
+                    .and_then(instant::to_system_time)
+                    .unwrap_or(now + MAX_SLEEP),
+                None => now + MAX_SLEEP,
                 Some(Err(error)) => {
                     tracing::error!(%error, "reading the next clock instant failed");
                     now + MAX_SLEEP

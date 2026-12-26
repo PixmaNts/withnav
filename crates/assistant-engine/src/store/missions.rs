@@ -155,7 +155,7 @@ pub(crate) fn next_occurrence(cron: &str, zone: &str, now: i64) -> Option<i64> {
     let zone = assistant_core::time::zone::named_zone(zone)?.1;
     let after = instant::from_ms(now)?;
     let next = cron.next_after(after, zone).ok()??;
-    Some(next.unix_timestamp().saturating_mul(1000))
+    instant::to_ms(next)
 }
 
 /// A claimed firing: the mission as it is now (advanced) and the task running for it.

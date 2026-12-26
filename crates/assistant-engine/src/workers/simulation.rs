@@ -6,9 +6,10 @@
 //! recorded as "would ask" before any card is created. The private workflow is reset between
 //! events so a simulated failure never invalidates it or creates an incident for later events.
 
+use assistant_core::time::instant;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime};
 
 use assistant_core::definitions::blocks;
 use serde_json::Value;
@@ -56,8 +57,7 @@ impl ReplayClock {
     fn at(occurred: &str) -> Result<Self, EngineError> {
         let millis = replay_event_ms(occurred)
             .ok_or_else(|| EngineError::Store("an event time is outside replay".into()))?;
-        let now = UNIX_EPOCH
-            .checked_add(Duration::from_millis(millis.unsigned_abs()))
+        let now = instant::to_system_time(millis)
             .ok_or_else(|| EngineError::Store("an event time is out of range".into()))?;
         Ok(Self { now })
     }

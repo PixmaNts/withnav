@@ -3,6 +3,7 @@
 //! workflows it triggers.
 
 use assistant_api::input::Admission;
+use assistant_core::time::instant;
 
 use super::{Engine, EngineError};
 use crate::admission::ParsedEvent;
@@ -160,10 +161,8 @@ impl Engine {
                 .next_schedule()
                 .ok()
                 .flatten()
-                .and_then(|ms| u64::try_from(ms).ok())
-                .map_or(now + MAX_EVENT_SLEEP, |ms| {
-                    (std::time::UNIX_EPOCH + Duration::from_millis(ms)).min(now + MAX_EVENT_SLEEP)
-                });
+                .and_then(instant::to_system_time)
+                .map_or(now + MAX_EVENT_SLEEP, |due| due.min(now + MAX_EVENT_SLEEP));
             tokio::select! {
                 () = self.clock.wait_until(wake) => {}
                 () = answered => {}

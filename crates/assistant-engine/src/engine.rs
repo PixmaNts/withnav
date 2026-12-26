@@ -980,7 +980,7 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
         .and_then(|id| crate::cron::occurrence_of(id, &row.id, version));
     let since_ms = [
         row.cron_activated_ms,
-        last.map(|last| last.unix_timestamp() * 1_000),
+        last.and_then(instant::to_ms),
         row.cron_skipped_through_ms,
     ]
     .into_iter()

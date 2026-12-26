@@ -1,9 +1,10 @@
 //! Health facts for the owner and the CLI: engine counts, schema, quick check and Telegram
 //! configuration, without starting a server or personas and without exposing titles or ids.
 
+use assistant_core::time::instant;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use assistant_engine::latest_schema_version;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -311,10 +312,7 @@ pub fn report(dirs: &AssistantDirs, detail: &HealthDetail) -> Value {
 
 /// Unix milliseconds for the health read's stalled-run cutoff.
 pub fn now_ms() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
-        Err(_) => 0,
-    }
+    instant::since_epoch_ms(SystemTime::now()).unwrap_or(0)
 }
 
 /// Opens the engine database without writing: `immutable=1` when its WAL sidecars are absent

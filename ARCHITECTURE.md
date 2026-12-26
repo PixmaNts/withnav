@@ -1397,7 +1397,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   one reports, and lists the files that are still replaced elsewhere with weaker guarantees. Use
   this module for a new one.
 - Bosco's instants are milliseconds since 1970: convert them through
-  `assistant_core::time::instant`, which says how each conversion rounds. A text shown to the second
+  `assistant_core::time::instant`, which says how each conversion rounds (only a workflow's own
+  instants are rounded up). A text shown to the second
   or in the owner's zone is built by its caller.
 - An identifier the engine composes from others and looks for again (run, step task, incident,
   schedule event) is written in `crates/assistant-engine/src/ids.rs`, with the SQL form a query

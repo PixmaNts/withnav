@@ -24,7 +24,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// What a step came to. [`drive`] alone commits it, records it or ends the run with it.
+/// What a step came to. [`super::drive`] alone commits it, records it or ends the run with it.
 pub(super) enum StepEnd<'a> {
     /// The step's work, to commit with the run's next position.
     Done {
@@ -43,7 +43,10 @@ pub(super) enum Stop {
     End(Ending),
     /// The workflow's persona is paused: the run goes back to the queue at this step.
     Held,
-    /// The driver leaves the run as it stands: parked, stopped, or another's now.
+    /// A tool call of unknown outcome stopped the run, in the transaction that recorded it:
+    /// nothing is left to write.
+    EndedByCall,
+    /// The driver leaves the run as it stands: parked, another's now, or held by a test.
     Left(Driven),
 }
 

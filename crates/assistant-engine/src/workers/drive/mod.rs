@@ -474,6 +474,7 @@ async fn drive(
             match stop {
                 Stop::End(ending) => break 'run (at, ending),
                 Stop::Held => return hold(store, &token, clock).await,
+                Stop::EndedByCall => return Ok(Driven::Finished),
                 Stop::Left(driven) => return Ok(driven),
             }
         }

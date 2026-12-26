@@ -3,7 +3,7 @@
 use super::super::failure::FailureCode;
 use super::course::loop_back;
 use super::reading::evaluate;
-use super::step::{Step, StepEnd};
+use super::step::{Step, StepEnd, Stop};
 use super::{COORDINATOR, Driven, LEASE_MARGIN_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::actuator::EffectOutcome;
@@ -348,8 +348,7 @@ async fn call_tool<'d>(
     }
     Ok(match committed {
         Some(result) => StepEnd::Recorded(result),
-        // The run is stopped with an incident: it has ended for this drain.
-        None if stopped => StepEnd::left(Driven::Finished),
+        None if stopped => StepEnd::Stop(Stop::EndedByCall),
         None => {
             tracing::warn!(
                 run_id = token.run_id(),

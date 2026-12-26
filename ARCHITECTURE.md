@@ -929,8 +929,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Demo-home data, including the demonstration workflows and the event that runs them, is written
   only by `assistant_engine::demo` (`seed-demo`); it is not the production install path. Runs are
   executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
-  the step's kind, `ending.rs` is the one place a run ends and `workers/failure.rs` names the ways a
-  step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it
+  the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose
+  tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it
   stays in the home), its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 

@@ -1,4 +1,5 @@
-//! The one place a driven run ends.
+//! Where the driver ends a run, this file alone. A run also ends outside it in one case: a tool
+//! call of unknown outcome, which the store stops as it records it (`Stop::EndedByCall`).
 
 use super::super::failure::{Failure, FailureCode};
 use super::{BeforeFinish, COORDINATOR, Driven, run_error};
@@ -10,7 +11,7 @@ use crate::store::runs::FinishOutcome;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// How a run ends. [`drive`] hands each ending to [`end`], which alone ends a run.
+/// How the driver ends a run. [`super::drive`] hands each ending to [`end`], which writes it.
 pub(super) enum Ending {
     /// No step is left.
     Succeeded,

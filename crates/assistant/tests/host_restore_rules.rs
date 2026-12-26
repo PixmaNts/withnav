@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use assistant::AssistantDirs;
 use serde_json::{Value, json};
 use withnav_harness::permission::rules::{
-    Effect, RuleFilter, RuleOrigin, RuleScope, agent_in_workspace,
+    Effect, RuleFilter, RuleOrigin, RuleScope, agent_in_workspace, literal,
 };
 use withnav_harness::permission::store::PermissionStore;
 use withnav_harness::session::store::HistoryStore;
@@ -173,9 +173,12 @@ fn restore_rewrites_project_rules_for_the_new_home() {
     assert_eq!(global.scope, RuleScope::Global);
 }
 
-// Given an "Always" saved for a persona in its folder, as a gated host saves it
+// Given an "Always" on a persona's write, as a gated host saves it: for the persona in its folder,
+//   naming the file by its whole path; and one, as odd as it is, on a folder beside it whose name
+//   starts the same
 // When the home is backed up and restored into a new home
-// Then the rule allows the same call of that persona in its new folder, and is counted
+// Then the first allows the same write of the same file in the new folder, and no longer the old
+//   one; both are counted, and the second still names its file
 #[test]
 fn a_restored_always_still_holds_in_the_new_home() {
     let root = tempfile::tempdir().unwrap();
@@ -185,16 +188,22 @@ fn a_restored_always_still_holds_in_the_new_home() {
     let budget = dirs.persona_roots.join("budget");
     fs::create_dir_all(&budget).unwrap();
     fs::write(budget.join("notes.txt"), "budget").unwrap();
-    PermissionStore::open(&dirs.data_dir)
-        .unwrap()
-        .add(
-            "bash",
-            "echo budget",
-            Effect::Allow,
-            agent_in_workspace("budget", &budget).unwrap(),
-            RuleOrigin::Always,
-        )
-        .unwrap();
+    let budget = fs::canonicalize(&budget).unwrap();
+    let old_file = budget.join("notes *.txt");
+    let beside = budget.with_file_name("budget-2").join("notes.txt");
+    let store = PermissionStore::open(&dirs.data_dir).unwrap();
+    for file in [&old_file, &beside] {
+        store
+            .add(
+                "write",
+                &literal(file.to_str().unwrap()),
+                Effect::Allow,
+                agent_in_workspace("budget", &budget).unwrap(),
+                RuleOrigin::Always,
+            )
+            .unwrap();
+    }
+    drop(store);
 
     let backup_dir = root.path().join("backup");
     assert!(backup(&source_home, &backup_dir).status.success());
@@ -206,15 +215,44 @@ fn a_restored_always_still_holds_in_the_new_home() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("rewrote 1"), "{stdout}");
+    assert!(stdout.contains("rewrote 2"), "{stdout}");
 
-    let new_budget = restored_home.join("personas/budget");
+    let new_budget = fs::canonicalize(restored_home.join("personas/budget")).unwrap();
     let bound = agent_in_workspace("budget", &new_budget).unwrap();
-    PermissionStore::open(restored_home.join("data"))
-        .unwrap()
-        .matching_bound("bash", "echo budget", &new_budget, "budget", Some(&bound))
-        .unwrap()
-        .expect("the rule follows the persona's folder");
+    let store = PermissionStore::open(restored_home.join("data")).unwrap();
+    let write = |file: &Path| {
+        let file = file.to_str().unwrap();
+        store
+            .matching_bound("write", file, &new_budget, "budget", Some(&bound))
+            .unwrap()
+    };
+    let new_file = new_budget.join("notes *.txt");
+    let rule = write(&new_file).expect("the rule follows the persona's folder");
+    // As the store would write it now, its rank among the other rules included.
+    let fresh = store
+        .add(
+            "write",
+            &literal(new_file.to_str().unwrap()),
+            Effect::Allow,
+            bound.clone(),
+            RuleOrigin::Always,
+        )
+        .unwrap();
+    assert_eq!(rule.resource, fresh.resource);
+    let database = rusqlite::Connection::open(restored_home.join("data/withnav.db")).unwrap();
+    let ranked = |id: i64| -> (String, i64) {
+        database
+            .query_row(
+                "SELECT resource_glob, precision FROM permission_rules WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(ranked(rule.id), ranked(fresh.id));
+    assert!(write(&new_budget.join("notes x.txt")).is_none());
+    assert!(write(&old_file).is_none(), "the old home is not opened");
+    assert!(write(&beside).is_some(), "a folder beside did not move");
 }
 
 // Given a persona's database holding a conversation of its folder and one of a folder outside the

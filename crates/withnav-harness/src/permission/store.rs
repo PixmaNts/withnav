@@ -42,7 +42,8 @@ impl PermissionStore {
     }
 
     /// Rewrites the folder of every rule bound to one, in every scope that names a folder, where
-    /// `moved` gives a new one; returns how many were rewritten and how many left as they were.
+    /// `moved` gives a new one, with the file an "Always" names in it; returns how many were
+    /// rewritten and how many left as they were.
     /// For a host that moved those folders while nothing else has the database open.
     pub fn relocate_workspaces(
         data_dir: impl AsRef<Path>,
@@ -75,10 +76,13 @@ impl PermissionStore {
             } else {
                 let (agent, workspace): (String, PathBuf) = serde_json::from_str(&value)?;
                 match moved(&workspace) {
-                    Some(new) => Some(serde_json::to_string(&(
-                        agent,
-                        path_text(&crate::tools::path_key(&new))?,
-                    ))?),
+                    Some(new) => {
+                        super::rules::move_file(&transaction, id, &workspace, &new)?;
+                        Some(serde_json::to_string(&(
+                            agent,
+                            path_text(&crate::tools::path_key(&new))?,
+                        ))?)
+                    }
                     None => None,
                 }
             };

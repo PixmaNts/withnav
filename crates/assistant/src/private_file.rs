@@ -2,9 +2,9 @@
 //! name beside the target, then take the target's name in one step: a reader sees the old file or
 //! the new one, never a part.
 //!
-//! The two ways in differ in one guarantee. Once the new file has the name, its folder is synced so
-//! that the name survives a crash. [`write_atomically`] reports a failure of that sync, although
-//! the file has already changed; [`write_private`] does not.
+//! The ways in differ in one guarantee. Once the new file has the name, its folder is synced so
+//! that the name survives a crash. [`write_atomically`] and [`replace_unchanged`] report a failure
+//! of that sync, although the file has already changed; [`write_private`] does not.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

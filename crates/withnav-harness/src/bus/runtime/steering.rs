@@ -30,14 +30,6 @@ pub(super) struct Operation {
 }
 
 impl Steering {
-    /// The steering instance belongs to one session, so all flows share its cooldown.
-    pub fn admit_flow(&self, text: String, flow: String, run_id: String, wake: bool) -> bool {
-        match self.admit_flow_report(text, flow, run_id, wake, false) {
-            Ok(()) => true,
-            Err(reason) => reason == "wake cooldown",
-        }
-    }
-
     fn admit_flow_report(
         &self,
         text: String,

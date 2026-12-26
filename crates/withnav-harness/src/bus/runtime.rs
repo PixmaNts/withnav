@@ -649,22 +649,6 @@ impl RuntimeStatus {
             interrupt: false,
         })
     }
-    pub fn flow_note(&self, text: String, flow: String, run_id: String) -> bool {
-        self.queue_flow_note(text, flow, run_id, true)
-    }
-    pub fn queue_flow_note(
-        &self,
-        mut text: String,
-        flow: String,
-        run_id: String,
-        wake: bool,
-    ) -> bool {
-        self.redact_in_place(&mut text);
-        if !self.steering.admit_flow(text, flow, run_id, wake) {
-            return false;
-        }
-        !wake || self.controls.tx.send(Control::Steer).is_ok()
-    }
     pub fn continue_budget(&self) -> bool {
         let _gate = self
             .budget_topup_gate

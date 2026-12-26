@@ -1279,7 +1279,10 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     assert_eq!(server_info["method"], "withnav/serverInfo");
 
     drop(buf_reader);
-    let _ = tokio::time::timeout(Duration::from_secs(2), serve_task).await;
+    tokio::time::timeout(Duration::from_secs(2), serve_task)
+        .await
+        .expect("the connection task closes after the client disconnects")
+        .expect("the connection task did not panic");
 }
 
 #[tokio::test]

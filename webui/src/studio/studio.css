@@ -23,13 +23,6 @@
   justify-content: center;
 }
 .sf-back:hover { color: var(--tx); }
-.sf-mock {
-  font-size: 11px;
-  color: var(--or);
-  border: 1px dashed currentColor;
-  border-radius: 10px;
-  padding: 1px 8px;
-}
 .sf-top-instinct { font-size: 12px; display: inline-flex; gap: 5px; align-items: center; }
 
 .sf-grid {

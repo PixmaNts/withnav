@@ -1,35 +1,16 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { fallbacks } from "./dev/fallbacks.ts";
-import { devEnv } from "./dev/legacyConfig.ts";
 
 // The session server the dev build talks to. Defaults to a scratch server:
 //   XDG_DATA_HOME=/tmp/opencode/withnav-webui-data nav serve --bind 127.0.0.1:7311
-const target = devEnv("SERVER") ?? "http://127.0.0.1:7311";
-// Workspaces listed by the dev stand-in for `GET /v1/workspaces`, colon-separated.
-const workspaces = (devEnv("WORKSPACES") ?? "/tmp/opencode/withnav-webui-ws").split(":").filter(Boolean);
+const target = process.env.WITHNAV_SERVER ?? "http://127.0.0.1:7311";
+// The owner token of that server: the page Vite serves has none.
+const token = process.env.WITHNAV_TOKEN;
 
 export default defineConfig({
   base: "/",
-  plugins: [
-    react(),
-    {
-      name: "withnav-dev-fallbacks",
-      apply: "serve",
-      configureServer(server) {
-        // Dev only: a `nav web` server wants its bearer token, which the page served by Vite
-        // does not have. Added here so both the proxy and the stand-ins send it.
-        const token = devEnv("TOKEN");
-        if (token)
-          server.middlewares.use((req, _res, next) => {
-            if (req.url?.startsWith("/v1") && !req.headers.authorization) req.headers.authorization = `Bearer ${token}`;
-            next();
-          });
-        server.middlewares.use(fallbacks(target, workspaces));
-      },
-    },
-  ],
+  plugins: [react()],
   build: {
     outDir: "dist",
     emptyOutDir: true,
@@ -43,7 +24,20 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       // SSE streams through untouched: http-proxy pipes the body as it comes.
-      "/v1": { target, changeOrigin: false, ws: false },
+      // The server answers only its own address and its owner: the proxy presents the dev page as
+      // both. A request from another site keeps its origin and gets no token, so it is refused.
+      "/v1": {
+        target,
+        changeOrigin: true,
+        ws: false,
+        configure: (proxy) =>
+          proxy.on("proxyReq", (request, incoming) => {
+            const { origin, host } = incoming.headers;
+            if (origin && origin !== `http://${host}`) return;
+            request.setHeader("origin", target);
+            if (token) request.setHeader("authorization", `Bearer ${token}`);
+          }),
+      },
     },
   },
   test: {

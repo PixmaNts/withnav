@@ -22,6 +22,10 @@ const COORDINATOR: &str = "coordinator";
 /// What the owner reads when he tries to start again work given to an outside agent.
 pub const ASK_AGAIN: &str =
     "Bosco ne relance jamais un travail confié à un agent : redemandez-le dans la conversation.";
+/// What the owner reads when a failed persona task is put back to todo instead of being
+/// relaunched: it may already have called an outside tool.
+const RELAUNCH_NOT_REOPEN: &str =
+    "une tâche échouée d’un persona se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
 
 use assistant_core::kanban::fits;
 pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE};
@@ -438,6 +442,8 @@ impl Engine {
         if task.revision != expected_revision {
             return Ok(Edit::Changed);
         }
+        let previous_state = task.state;
+        let previous_assignee = task.assignee.clone();
         if task.kind != TaskKind::Task {
             return Ok(Edit::Refused(
                 "only an ordinary task is edited here, not a suggestion or an incident".into(),
@@ -529,7 +535,11 @@ impl Engine {
         {
             errors.push(invalid("after", message));
         }
+        // Giving a failed task to someone else reopens it for that person; it is a new
+        // attempt with a new owner, not a retry of the failed one.
+        let assignee_changed = task.assignee != previous_assignee;
         let target = match edit.state.as_deref() {
+            None if assignee_changed && previous_state == TaskState::Failure => Some(TaskState::Todo),
             None => None,
             Some("todo") => Some(TaskState::Todo),
             Some("waiting") => Some(TaskState::Waiting),
@@ -568,6 +578,13 @@ impl Engine {
                 && self.task(id)?.is_some_and(|task| task.item.agent.is_some())
             {
                 return Ok(Edit::Refused(ASK_AGAIN.to_owned()));
+            }
+            if target == TaskState::Todo
+                && previous_state == TaskState::Failure
+                && matches!(task.assignee, Assignee::Persona(_))
+                && !assignee_changed
+            {
+                return Ok(Edit::Refused(RELAUNCH_NOT_REOPEN.to_owned()));
             }
             if (target == TaskState::Waiting && task.state != TaskState::Todo)
                 || !assistant_core::kanban::may_transition(Actor::Owner, task.state, target)

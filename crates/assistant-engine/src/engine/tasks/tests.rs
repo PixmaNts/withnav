@@ -995,3 +995,64 @@ fn a_transitive_cycle_and_a_missing_predecessor_are_refused_on_edit() {
         "the refused edit left the predecessor list unchanged"
     );
 }
+
+// Given a failed task assigned to a persona and one assigned to the owner
+// When the owner moves each back to todo, then gives the persona's task to another persona
+// Then the persona task is refused untouched while the owner's reopens; changing the assignee
+//   of the failed persona task is allowed and reopens it
+#[test]
+fn a_failed_persona_task_is_relaunched_not_reopened_while_the_owners_reopens() {
+    let (_dir, engine) = engine();
+    engine.set_personas(["coordinator", "budget"]);
+    let rt = runtime();
+    let theirs = rt
+        .block_on(engine.create_owner_task(
+            NewTask {
+                assignee: "persona:budget".into(),
+                ..edf()
+            },
+            morning(),
+        ))
+        .unwrap()
+        .item
+        .id;
+    let mine = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    rt.block_on(engine.store.execute_batch_for_test(format!(
+        "UPDATE task SET state='failure', ever_terminal=1, revision=1 WHERE id IN ('{theirs}','{mine}')"
+    )));
+    let reopen = TaskEdit {
+        state: Some("todo".into()),
+        ..TaskEdit::default()
+    };
+    let refused = rt
+        .block_on(engine.edit_task_as_owner(&theirs, 1, reopen.clone(), morning()))
+        .unwrap();
+    assert!(matches!(refused, Edit::Refused(_)), "{refused:?}");
+    let after = engine.task(&theirs).unwrap().unwrap();
+    assert_eq!((after.item.state.as_str(), after.item.revision), ("failure", 1));
+    let reopened = rt
+        .block_on(engine.edit_task_as_owner(&mine, 1, reopen, morning()))
+        .unwrap();
+    assert!(matches!(reopened, Edit::Edited(_)), "{reopened:?}");
+    assert_eq!(engine.task(&mine).unwrap().unwrap().item.state, "todo");
+    let given = rt
+        .block_on(engine.edit_task_as_owner(
+            &theirs,
+            1,
+            TaskEdit {
+                assignee: Some("persona:coordinator".into()),
+                ..TaskEdit::default()
+            },
+            morning(),
+        ))
+        .unwrap();
+    let Edit::Edited(detail) = given else {
+        panic!("giving the failed task to another persona was refused: {given:?}");
+    };
+    assert_eq!(detail.item.state, "todo");
+    assert_eq!(detail.item.assignee.id.as_deref(), Some("coordinator"));
+}

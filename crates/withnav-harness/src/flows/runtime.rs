@@ -2310,6 +2310,49 @@ mod tests {
         assert_eq!(flows[0]["failures"], 1, "{health}");
         assert_eq!(flows[0]["fallbacks_applied"], 0, "{health}");
     }
+    /// A flow that denies a call acted, by its own decision or by its fallback: the Studio shows
+    /// it as applied and counts the fallback, the main sign of a badly tuned flow.
+    #[tokio::test]
+    async fn a_verdict_a_flow_decided_is_recorded_as_applied() {
+        const DENY: &str = "start=['a']\n[[node]]\nid='a'\ntype='action'\naction='deny'\n[node.params]\nnote='no'\n";
+        const DENY_WITHOUT_INSTINCT: &str = "start=['a']\n[fallback]\non_failure={ action='deny', params={ note='no judge' } }\n[[node]]\nid='a'\ntype='noul'\ninstructions='ok?'\nthreshold=0.5\n[node.inputs]\ntool='event.tool'\n[node.next]\nyes=['b']\nno=['b']\n[[node]]\nid='b'\ntype='action'\naction='allow'\n[node.params]\n";
+        for (body, fallbacks) in [(DENY, 0), (DENY_WITHOUT_INSTINCT, 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = Arc::new(crate::flows::records::Records::new(dir.path(), dir.path()));
+            let store = Arc::new(FlowStore::new(dir.path().into(), dir.path().join("config")));
+            without_builtin(&store);
+            let toml = format!(
+                "[flow]\nversion=1\nname='guard'\non='tool.pre_call'\nblocking=true\nbudget_ms=500\n{body}"
+            );
+            let content = super::super::store::Content::Toml {
+                toml,
+                templates: BTreeMap::new(),
+            };
+            store
+                .save("guard", Location::Global, None, content)
+                .unwrap();
+            store.validate_test_documents();
+            store.reload().unwrap();
+            let client = Arc::new(Unreachable {
+                calls: Arc::default(),
+                delay: Duration::ZERO,
+            });
+            let runtime =
+                FlowRuntime::new(store, client, Arc::new(NoEffects)).with_records(records.clone());
+            let decided = runtime
+                .permission_pre_call(
+                    permission_call(dir.path().into(), false),
+                    RuleResult::Allow,
+                    CancellationToken::new(),
+                )
+                .await;
+            assert!(matches!(decided.verdict, FlowVerdict::Deny { .. }));
+            records.shutdown(Duration::from_secs(2));
+            assert_eq!(records.read().unwrap()[0].application.status, "applied");
+            let health = records.health().unwrap();
+            assert_eq!(health["flows"][0]["fallbacks_applied"], fallbacks);
+        }
+    }
     #[tokio::test]
     async fn a_local_deny_flow_still_decides_during_an_outage() {
         let dir = tempfile::tempdir().unwrap();
@@ -3869,7 +3912,17 @@ impl FlowRuntime {
                         message,
                     });
                 }
-                report.status = aggregate_application_status(&report.actions).into();
+                // The verdict was part of the decision above; `apply_rule` left the rule alone.
+                let decided = actions.iter().any(|action| {
+                    FlowAction::parse(&action.action)
+                        .is_some_and(|verdict| verdict != FlowAction::ApplyRule)
+                });
+                report.status = if report.actions.is_empty() && decided {
+                    "applied"
+                } else {
+                    aggregate_application_status(&report.actions)
+                }
+                .into();
                 outcome.trace.application = report;
             }
             if let Some(records) = &self.records {

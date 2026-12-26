@@ -29,6 +29,14 @@ pub(crate) fn run_finished(state: &str) -> bool {
         .any(|word| word.trim_matches('\'') == state)
 }
 
+/// The stored words of the effect classes whose call may be made again, as the SQL list recovery
+/// is built with. `EffectClass::may_be_made_again` is the answer; a test holds this list to it.
+macro_rules! sql_repeatable_effect_classes {
+    () => {
+        "'read','idempotent'"
+    };
+}
+
 mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;

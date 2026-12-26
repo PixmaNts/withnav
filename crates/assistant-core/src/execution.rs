@@ -18,6 +18,11 @@ pub enum DoubtRecovery {
 }
 
 impl EffectClass {
+    /// Whether a call of this class whose outcome is in doubt may simply be made again.
+    pub fn may_be_made_again(self) -> bool {
+        self.on_doubt() == DoubtRecovery::RetryWithGuard
+    }
+
     pub fn on_doubt(self) -> DoubtRecovery {
         match self {
             Self::Read | Self::Idempotent => DoubtRecovery::RetryWithGuard,
@@ -71,11 +76,7 @@ pub fn effect_transition(
         (S::Dispatching, E::Sent) => Some(S::Sent),
         (S::Dispatching, E::DefiniteFailure) => Some(S::Failed),
         (S::Dispatching, E::Doubt) if class == EffectClass::NonIdempotent => Some(S::Unknown),
-        (S::Dispatching, E::RetryDoubt)
-            if matches!(class, EffectClass::Read | EffectClass::Idempotent) =>
-        {
-            Some(S::Intent)
-        }
+        (S::Dispatching, E::RetryDoubt) if class.may_be_made_again() => Some(S::Intent),
         (S::Dispatching, E::Verified(result)) if class == EffectClass::Verifiable => {
             Some(match result {
                 Verification::ConfirmedSent => S::Sent,

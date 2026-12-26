@@ -710,6 +710,65 @@ impl HistoryStore {
         }).await.map_err(|e| e.to_string())?
     }
 
+    /// Files the conversations and hidden folders of the database at `path` under their new
+    /// folder, where `moved` gives one. For a host that moved them while no store is open on the
+    /// database, which is left otherwise as it is.
+    pub fn relocate_workspaces(
+        path: &Path,
+        moved: impl Fn(&Path) -> Option<PathBuf>,
+    ) -> Result<(), String> {
+        let text = |error: rusqlite::Error| error.to_string();
+        let mut connection = Connection::open(path).map_err(text)?;
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(text)?;
+        for (table, column) in [("sessions", "workspace"), ("hidden_workspaces", "path")] {
+            // A database of an older release may lack one.
+            if !transaction.table_exists(None, table).map_err(text)? {
+                continue;
+            }
+            let recorded: Vec<String> = transaction
+                .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))
+                .map_err(text)?
+                .query_map([], |row| row.get(0))
+                .map_err(text)?
+                .collect::<Result<_, _>>()
+                .map_err(text)?;
+            for old in recorded {
+                let new = moved(Path::new(&old));
+                let Some(new) = new.as_deref().and_then(Path::to_str) else {
+                    continue;
+                };
+                transaction
+                    .execute(
+                        &format!("UPDATE {table} SET {column}=?1 WHERE {column}=?2"),
+                        params![new, old],
+                    )
+                    .map_err(text)?;
+            }
+        }
+        transaction.commit().map_err(text)
+    }
+
+    /// How many conversations of the database at `path` are pinned to `model`; 0 for a database
+    /// that cannot be read.
+    pub fn count_pinned(path: &Path, model: &str) -> u64 {
+        let Ok(connection) =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        else {
+            return 0;
+        };
+        connection
+            .query_row(
+                "SELECT count(*) FROM sessions WHERE model=?1",
+                [model],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok()
+            .and_then(|count| u64::try_from(count).ok())
+            .unwrap_or(0)
+    }
+
     /// Persists visibility for a canonical workspace path.
     pub async fn set_workspace_hidden(&self, path: &Path, hidden: bool) -> Result<(), String> {
         self.acked(Write::WorkspaceVisibility {

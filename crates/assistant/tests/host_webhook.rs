@@ -637,9 +637,9 @@ fn serve(home: &Path) -> (Child, String) {
             .lines()
             .map_while(Result::ok)
         {
-            if sender.send(line).is_err() {
-                break;
-            }
+            // Read on once the address is known and nobody takes the lines: a server whose stderr
+            // is full waits, and one whose stderr is closed fails at its next message.
+            let _ = sender.send(line);
         }
     });
     let address = loop {
@@ -650,7 +650,6 @@ fn serve(home: &Path) -> (Child, String) {
             break address.to_owned();
         }
     };
-    // The reader thread keeps draining stderr so the server never blocks on a full pipe.
     (child, address)
 }
 

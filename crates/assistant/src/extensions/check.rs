@@ -42,7 +42,7 @@ pub(super) struct Checked {
 pub(super) struct Bench {
     dir: PathBuf,
     pub worker: PathBuf,
-    /// The owner's zone, in which a display is read.
+    /// The zone tests are read in: fixed, so that one passes or fails alike for every owner.
     pub zone: &'static dyn Zone,
 }
 

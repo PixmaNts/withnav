@@ -38,7 +38,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use assistant_api::web::CapHit;
 use assistant_core::time::cron::policy_name;
 use assistant_core::time::schedule::CatchUp;
 use hmac::{Hmac, KeyInit, Mac};
@@ -979,24 +978,6 @@ fn apply(tx: &Transaction<'_>, s: &PauseSnapshot) -> rusqlite::Result<i64> {
 }
 
 impl Store {
-    /// The workflows whose daily cap stopped something, by workflow then day.
-    pub(crate) fn cap_hits(&self) -> Result<Vec<CapHit>, StoreError> {
-        self.read(|tx| {
-            tx.prepare(
-                "SELECT owner_id,key,CAST(value AS INTEGER) FROM kv_entry
-                 WHERE owner_kind='cap.hit' ORDER BY owner_id,key",
-            )?
-            .query_map([], |r| {
-                Ok(CapHit {
-                    workflow_id: r.get(0)?,
-                    day: r.get(1)?,
-                    runs_per_day: r.get(2)?,
-                })
-            })?
-            .collect()
-        })
-    }
-
     /// The facts a transition of `workflow` depends on, read in one snapshot, and the token that
     /// confirms them when nothing refuses it. A blocking read.
     pub(crate) fn workflow_pause_preview(

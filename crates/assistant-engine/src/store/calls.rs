@@ -303,7 +303,9 @@ fn admit_call(
         return Ok(CallOutcome::Refused(format!("invalid_input: {error}")));
     }
     if super::limits::stopped_by_cap(tx, workflow, now)? {
-        return Ok(CallOutcome::Refused("runs_per_day_reached".into()));
+        return Ok(CallOutcome::Refused(
+            super::limits::RUNS_PER_DAY_REACHED.into(),
+        ));
     }
     let allowance = pinned_allowance_ms(tx, workflow)?;
     let identity = serde_json::json!({"caller": caller, "request_id": request_id});

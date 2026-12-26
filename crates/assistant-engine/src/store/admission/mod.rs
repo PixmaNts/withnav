@@ -42,8 +42,8 @@ impl SourceProof {
     }
 }
 
-/// Implementations execute only store-owned, transaction-local reads; failed
-/// checks must never be interpreted as permission. No production adapter exists yet.
+/// What a trigger decides about its own admission. Implementations read through the admission's
+/// transaction and may record there why they refused; a failed check is never a permission.
 pub(super) trait Policy: Send + Sync {
     fn recheck(
         &self,

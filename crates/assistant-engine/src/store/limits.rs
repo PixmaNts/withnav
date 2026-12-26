@@ -2,6 +2,7 @@
 //! here, inside its own transaction.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_api::web::CapHit;
 use assistant_core::time::instant;
 use assistant_core::time::zone::{self, DEFAULT_ZONE, Resolved, Zone};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -69,6 +70,26 @@ impl Store {
             Ok(())
         })
         .await
+    }
+}
+
+impl Store {
+    /// The workflows whose daily cap stopped something, by workflow then day.
+    pub(crate) fn cap_hits(&self) -> Result<Vec<CapHit>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT owner_id,key,CAST(value AS INTEGER) FROM kv_entry
+                 WHERE owner_kind='cap.hit' ORDER BY owner_id,key",
+            )?
+            .query_map([], |r| {
+                Ok(CapHit {
+                    workflow_id: r.get(0)?,
+                    day: r.get(1)?,
+                    runs_per_day: r.get(2)?,
+                })
+            })?
+            .collect()
+        })
     }
 }
 

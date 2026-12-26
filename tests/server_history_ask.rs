@@ -208,3 +208,20 @@ async fn resumed_ask_is_answered_as_a_tool_result() {
     assert_eq!(users.len(), 1, "no stray user message: {users:?}");
     assert_eq!(users[0]["content"], "remove an auth scope");
 }
+
+#[tokio::test]
+async fn collect_until_matches_an_event_already_in_the_replay() {
+    use withnav::bus::ResumeOutcome;
+    use withnav::bus::event::EventKind;
+
+    let session = ulid::Ulid::generate();
+    let event = EventEnvelope::new(session, 1, EventKind::TurnEnd, json!({}));
+    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let sub = withnav::session::Subscription {
+        replay: ResumeOutcome::Replay(vec![event]),
+        live: Some(rx),
+    };
+    let events = common::server::collect_until_within(sub, |e| e.kind == "turn.end", Duration::from_millis(200)).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "turn.end");
+}

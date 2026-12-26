@@ -617,8 +617,9 @@ pub async fn collect_until_within(
     if let withnav::bus::ResumeOutcome::Replay(replay) = sub.replay {
         out.extend(replay);
     }
+    let mut matched = out.iter().any(&pred);
     if let Some(mut live) = sub.live {
-        loop {
+        while !matched {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             let env = tokio::time::timeout(remaining, live.recv())
                 .await
@@ -626,14 +627,14 @@ pub async fn collect_until_within(
                     panic!("timed out waiting for matching server event after {budget:?}; count={}; last kinds={:?}", out.len(), out.iter().rev().take(20).map(|event| event.kind.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>())
                 });
             let Some(env) = env else { break };
-            let matched = pred(&env);
+            let latest = pred(&env);
             out.push(env);
-            if matched {
+            if latest {
+                matched = true;
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 while let Ok(env) = live.try_recv() {
                     out.push(env);
                 }
-                break;
             }
         }
     }

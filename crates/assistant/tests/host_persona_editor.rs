@@ -6682,6 +6682,26 @@ async fn a_message_that_never_left_is_sent_later() {
     host.personas.close().await;
 }
 
+// Given a card waiting on the owner
+// When Telegram refuses it for good
+// Then it is not sent again at each sweep
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_ask_card_is_not_sent_again() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    host.activate(&ask_workflow("choix", false)).await;
+    let (run_id, state) = host.note_state("choix", "R-1", "que faire ?").await;
+    assert_eq!(state, "waiting", "{run_id}");
+    bot.refuses_send("que faire").await;
+    let channel = host.notifying_channel(&bot);
+    channel.poll_once().await.unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "it was tried");
+    channel.poll_once().await.unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1);
+    host.personas.close().await;
+}
+
 // Given notify on with one message an hour, the hour's slot already spent, and three failing
 //   workflows whose first one fails again while the budget is full
 // When the channel polls twice while the budget is full, then after the hour is free

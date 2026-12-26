@@ -2049,10 +2049,13 @@ impl Inner {
             let body = ask_body(&card, &message, &target, silent);
             if let Err(error) = self.send_ask(&body).await {
                 tracing::warn!(%error, "an ask card was not sent to Telegram");
-                // A failed send must be retried on the next sweep, not remembered as sent.
-                self.update_state(|state| {
-                    state.asks_sent.remove(&card.id);
-                })?;
+                // A failed send must be retried on the next sweep, not remembered as sent; a
+                // refusal would repeat at every sweep, and the card waits on the page.
+                if !matches!(error, ChannelError::Api(_)) {
+                    self.update_state(|state| {
+                        state.asks_sent.remove(&card.id);
+                    })?;
+                }
             }
         }
         Ok(())

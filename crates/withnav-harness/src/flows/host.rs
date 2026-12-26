@@ -334,7 +334,7 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn validating_a_global_flow_reaches_other_loaded_workspaces_on_the_next_event() {
+    async fn reloading_a_global_flow_reaches_other_loaded_workspaces_on_the_next_event() {
         use super::super::{runtime::FlowVerdict, store::Location};
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("first");
@@ -358,53 +358,69 @@ mod tests {
             host.runtime(&second).unwrap(),
             other_host.runtime(&second).unwrap(),
         ];
-        let document = store
-            .save("guard", Location::Global, None, content("deny"))
-            .unwrap();
-        for runtime in &runtimes {
-            assert_eq!(verdict(runtime).await, FlowVerdict::Allow);
-        }
-        store
-            .validate_version("guard", Location::Global, &document.revision)
-            .unwrap();
-        for runtime in &runtimes {
-            assert!(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
-        }
-        // Saving changes nothing that runs, here or elsewhere: the validated version stays.
-        let edited = store
-            .save(
-                "guard",
-                Location::Global,
-                Some(&document.revision),
-                content("allow"),
-            )
-            .unwrap();
-        for runtime in &runtimes {
-            assert!(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
-        }
-        store
-            .delete("guard", Location::Global, &edited.revision)
-            .unwrap();
-        for runtime in &runtimes {
-            assert_eq!(verdict(runtime).await, FlowVerdict::Allow);
-        }
-        let document = store
-            .save("guard", Location::Global, None, content("deny"))
-            .unwrap();
-        store
-            .validate_version("guard", Location::Global, &document.revision)
-            .unwrap();
-        for runtime in &runtimes {
-            assert!(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
-        }
+        let denies = async || {
+            let mut denies = vec![];
+            for runtime in &runtimes {
+                denies.push(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
+            }
+            denies
+        };
+        let save = |name: &str, revision: Option<&str>, action: &str, note: &str| {
+            let super::super::store::Content::Toml { toml, templates } = content(action) else {
+                unreachable!()
+            };
+            let toml = toml
+                .replace("name='guard'", &format!("name='{name}'"))
+                .replace("note='guard'", &format!("note='{note}'"));
+            store
+                .save(
+                    name,
+                    Location::Global,
+                    revision,
+                    super::super::store::Content::Toml { toml, templates },
+                )
+                .unwrap()
+                .revision
+        };
+        let validate = |name: &str, revision: &str| {
+            store
+                .validate_version(name, Location::Global, revision)
+                .unwrap()
+        };
+
+        let guard = save("guard", None, "deny", "guard");
+        validate("guard", &guard);
+        assert_eq!(denies().await, [false, false], "validated, not reloaded");
+        store.reload().unwrap();
+        assert_eq!(denies().await, [true, true]);
+
+        // The deny flow is reworded and saved, not validated yet: its validated version keeps
+        // deciding whatever happens to another flow, until a reload.
+        let reworded = save("guard", Some(&guard), "deny", "reworded");
+        let other = save("other", None, "no_objection", "");
+        validate("other", &other);
+        assert_eq!(denies().await, [true, true], "another flow was validated");
+        store.delete("other", Location::Global, &other).unwrap();
+        assert_eq!(denies().await, [true, true], "another flow was deleted");
+        validate("guard", &reworded);
+        store.reload().unwrap();
+        assert_eq!(denies().await, [true, true]);
+
+        store.delete("guard", Location::Global, &reworded).unwrap();
+        assert_eq!(denies().await, [true, true], "deleted, not reloaded");
+        store.reload().unwrap();
+        assert_eq!(denies().await, [false, false]);
+
+        let guard = save("guard", None, "deny", "guard");
+        validate("guard", &guard);
+        store.reload().unwrap();
+        assert_eq!(denies().await, [true, true]);
         let permissions = crate::permission::store::PermissionStore::open(&host.data).unwrap();
         for approval in permissions.list_validations().unwrap() {
             permissions.revoke_validation(approval.id).unwrap();
         }
         store.reload().unwrap();
-        for runtime in &runtimes {
-            assert_eq!(verdict(runtime).await, FlowVerdict::Allow);
-        }
+        assert_eq!(denies().await, [false, false], "revoked and reloaded");
     }
 
     #[tokio::test]

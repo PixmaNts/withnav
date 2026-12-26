@@ -475,9 +475,10 @@ disabled and shadowed files, are validated. Any invalid file prevents replacing
 the whole running set; the previous set stays. Startup failure uses validated
 built-ins only. In-flight runs keep their old immutable definition/templates.
 
-A successful reload changes this process immediately and signals other WithNav
-processes to reload **on their next event**. It is not simultaneous application
-across processes: inspect the propagation message and diagnostics in each process.
+A successful reload changes this project immediately. Every other open project, in
+this process or another, reloads **on its next event**: a global flow edited but not
+yet validated is unloaded there too. Inspect the propagation message and the
+diagnostics of each project.
 An unsaved draft is not part of reload.
 
 Format essentials: one UTF-8 file per flow, version `1`; name must match filename
@@ -701,8 +702,8 @@ machine-readable report. `--flows` is accepted for compatibility and changes not
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Validation error "a decision needs at least one input" | The decision sends no evidence; instructions alone are not state. | Select meaningful inputs on that decision (State section), inspect the rendered state, Save and Reload. |
-| `provider rejected the request (HTTP 4xx)` | The instinct endpoint refused the request (model id, malformed state). HTTP 408 and 429 are outages instead. Not an outage: no outage window, no "instinct unavailable" notice; the Captain gets one "instinct rejected" notice with the status and the provider's reason. | Check the instinct layer's model in Settings, then the rendered state of the failing decision. The next call tries Instinct again. |
-| `provider unreachable` / `provider error (HTTP 5xx)` | Instinct endpoint down or failing. The Captain is told once per outage. | Check the gateway; blocking flows apply their fallback meanwhile. |
+| `provider rejected the request (HTTP 4xx)` | The instinct endpoint refused the request (model id, malformed state). Not an outage: no outage window, no "instinct unavailable" notice; the Captain gets one "instinct rejected" notice with the status and the provider's reason. | Check the instinct layer's model in Settings, then the rendered state of the failing decision. The next call tries Instinct again. |
+| `provider unreachable` / `provider error (HTTP 408, 429 or 5xx)` | Instinct endpoint down, failing, too slow or over its quota. Instinct is not asked for 30 seconds; the Captain is told once per outage. | Check the gateway; blocking flows apply their fallback meanwhile. |
 | `skipped: when is false` | Payload does not satisfy exact comparison. | Inspect text, case and whitespace; edit sample JSON or correct the condition. |
 | Unknown name in `when` | Alias not declared in `[flow.inputs]`, or dotted reference used as expression name. | Select the input chip first; bind `text = "event.text"`, then use `text`. Node inputs do not declare flow inputs. |
 | `in [...]` / single-quoted expression string fails | Unsupported expression syntax. | Use double-quoted string literals and `||`: `text == "test" || text == "hello"`. |

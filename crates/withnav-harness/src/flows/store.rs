@@ -235,6 +235,7 @@ impl ReloadMarker {
             Err(e) => Err(e.into()),
         }
     }
+    #[cfg(test)]
     fn publish(&self) -> Result<(), StoreError> {
         let mut state = self.state.lock().map_err(|_| StoreError::reason("io"))?;
         self.publish_locked(&mut state).map(|_| ())
@@ -467,9 +468,6 @@ impl FlowStore {
                 &document.revision,
             )
             .map_err(validation_error)?;
-        if location == Location::Global {
-            self.publish_global()?;
-        }
         Ok(validation)
     }
     pub fn validated(&self, document: &Document) -> Result<bool, StoreError> {
@@ -623,14 +621,9 @@ impl FlowStore {
         });
         Ok(documents)
     }
-    /// Tells every store sharing this data directory, this one included, that the global
-    /// flows changed. Must not be called while `write` is held: a refresh takes the marker
-    /// first and `write` second.
-    fn publish_global(&self) -> Result<(), StoreError> {
-        self.reload_markers
-            .get(1)
-            .map_or(Ok(()), ReloadMarker::publish)
-    }
+    /// Applies the files as they are now, here and, on their next event, in every store sharing
+    /// this data directory. The only way a change starts to run: saving, validating and deleting
+    /// advance no marker, so none of them unloads a validated flow whose file was edited since.
     pub fn reload(&self) -> Result<(), StoreError> {
         let result = (|| {
             let mut states = Vec::with_capacity(self.reload_markers.len());
@@ -944,7 +937,7 @@ impl FlowStore {
         self.get(name, location)
     }
     pub fn delete(&self, name: &str, location: Location, expected: &str) -> Result<(), StoreError> {
-        let guard = self.write.lock().map_err(|_| StoreError::reason("io"))?;
+        let _guard = self.write.lock().map_err(|_| StoreError::reason("io"))?;
         let directory = self.directory(location)?;
         let dir = Directory::open(&directory, false)?;
         let resource = super::fs::resource_lock(&directory.join(".flows.lock"));
@@ -955,10 +948,6 @@ impl FlowStore {
             return Err(StoreError::reason("stale"));
         }
         dir.remove(&format!("{name}.toml"))?;
-        drop(guard);
-        if location == Location::Global {
-            self.publish_global()?;
-        }
         Ok(())
     }
 }

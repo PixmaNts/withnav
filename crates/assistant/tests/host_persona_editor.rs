@@ -4645,6 +4645,51 @@ impl FakeBot {
         self.mute.store(count, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// The first `sendMessage` holding `said` is received, then the connection drops unanswered.
+    async fn cuts_send(&self, said: &str) {
+        self.breaks_send(said)
+            .respond_with_err(|_: &wiremock::Request| {
+                std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+            })
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.server)
+            .await;
+    }
+
+    /// The first `sendMessage` holding `said` is refused for good.
+    async fn refuses_send(&self, said: &str) {
+        self.breaks_send(said)
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "ok": false, "error_code": 400, "description": "Bad Request: refused"
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&self.server)
+            .await;
+    }
+
+    fn breaks_send(&self, said: &str) -> wiremock::MockBuilder {
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex("/sendMessage$"))
+            .and(wiremock::matchers::body_string_contains(said))
+    }
+
+    /// Every call is cut unanswered until the returned flag says false.
+    async fn offline(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        let off = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cut = Arc::clone(&off);
+        Mock::given(method("POST"))
+            .and(move |_: &wiremock::Request| cut.load(std::sync::atomic::Ordering::SeqCst))
+            .respond_with_err(|_: &wiremock::Request| {
+                std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+            })
+            .with_priority(1)
+            .mount(&self.server)
+            .await;
+        off
+    }
+
     /// Forum topic `topic` is deleted: what is sent there is refused.
     fn deletes_topic(&self, topic: i64) {
         self.gone.store(topic, std::sync::atomic::Ordering::SeqCst);
@@ -4658,6 +4703,15 @@ impl FakeBot {
     /// The next `sendMessage` calls answer 429 with these `retry_after` seconds, one each.
     fn throttle(&self, waits: &[u64]) {
         *self.throttled.lock().unwrap() = waits.iter().copied().collect();
+    }
+
+    /// How many `getUpdates` it received.
+    async fn reads(&self) -> usize {
+        let received = self.server.received_requests().await.unwrap();
+        let reads = received.iter();
+        reads
+            .filter(|r| r.url.path().ends_with("/getUpdates"))
+            .count()
     }
 
     /// Every `sendMessage` body, in order, the throttled ones too.
@@ -6480,6 +6534,275 @@ async fn a_reminder_comes_after_six_hours_with_the_new_count() {
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.sent().await.len(), 2, "the reminder is not repeated");
     host.personas.close().await;
+}
+
+// Given an announced failure, six hours ago
+// When the owner retires the workflow, pauses it, or pauses its persona
+// Then no reminder follows and the next summary does not name it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_the_owner_stopped_is_not_recalled() {
+    for way in ["retired", "paused", "persona paused"] {
+        let bot = FakeBot::start().await;
+        let host = Host::with_provider(outage_model().await, None).await;
+        let mut config = json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                                "notify": {"enabled": true, "max_per_hour": 5}});
+        host.telegram_file(&config);
+        host.activate(&agent_note_workflow("classify")).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let (_, state) = host.note_state("classify", "A", "DOWN").await;
+        assert_eq!(state, "failed");
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        assert_eq!(bot.sent().await.len(), 1);
+
+        match way {
+            "retired" => {
+                let body = json!({"state": "enabled", "active_version": 1});
+                let path = "/api/v1/workflows/classify/retire";
+                let answered = host.owner("POST", path, &body).await;
+                assert_eq!(answered.status(), StatusCode::OK);
+            }
+            "paused" => {
+                let action = assistant_engine::WorkflowPauseAction::Pause;
+                let preview = host.engine.preview_workflow_pause("classify", action);
+                let token = preview.unwrap().unwrap().preview_token.unwrap();
+                let done = host
+                    .engine
+                    .apply_workflow_pause("classify", action, &token.0);
+                assert!(matches!(
+                    done.await.unwrap(),
+                    assistant_engine::WorkflowPauseOutcome::Applied(_)
+                ));
+            }
+            _ => host.engine.pause_persona("budget").await.unwrap(),
+        }
+
+        let mut state = host.state();
+        state["episodes"][0]["announced_at"] = json!(0);
+        state["last_digest_day"] = json!("2020-01-01");
+        std::fs::write(
+            host.dirs.data_dir.join("telegram-state.json"),
+            state.to_string(),
+        )
+        .unwrap();
+        config["digest_at"] = json!("00:00");
+        host.telegram_file(&config);
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let sent = bot.sent().await;
+        assert_eq!(sent.len(), 2, "{way}: the summary alone: {sent:?}");
+        assert!(!sent[1].contains("classify"), "{way}: {}", sent[1]);
+        host.personas.close().await;
+    }
+}
+
+// Given a serving channel that no longer reaches Telegram
+// When a task whose result was asked for ends meanwhile, then Telegram answers again
+// Then the result arrives
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_ready_while_telegram_is_unreachable_arrives_later() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let offline = bot.offline().await;
+    let channel = host.notifying_channel(&bot);
+    let channel = channel.with_retry_pause(Duration::from_millis(50));
+    let reads = bot.reads().await;
+    let running = tokio::spawn(channel.run());
+    let id = host.budget_todo_marked("Compte", true).await;
+    host.finish_manual_task_with(&id, 0, "TOUT-EST-LA").await;
+    // A second read is made: what follows a failed one is over.
+    for _ in 0..400 {
+        if bot.reads().await >= reads + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(bot.reads().await >= reads + 2, "no second read");
+    let before = bot.send_bodies().await.len();
+    offline.store(false, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..400 {
+        if bot.send_bodies().await.len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let sent = bot.send_bodies().await;
+    assert!(sent.len() > before, "the result never left: {sent:?}");
+    assert!(sent[before].to_string().contains("TOUT-EST-LA"), "{sent:?}");
+    running.abort();
+    host.personas.close().await;
+}
+
+// Given three task results ready at once
+// When the connection drops under the first
+// Then the two others still leave
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_lost_message_does_not_hold_back_the_others() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    for n in 1..=3 {
+        let id = host.budget_todo_marked(&format!("Compte {n}"), true).await;
+        host.finish_manual_task_with(&id, 0, &format!("REPONSE-{n}"))
+            .await;
+    }
+    bot.cuts_send("REPONSE-1").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent[1].contains("REPONSE-2"), "{sent:?}");
+    assert!(sent[2].contains("REPONSE-3"), "{sent:?}");
+    host.personas.close().await;
+}
+
+// Given a failure, a task result and a summary due, and a Bot API that takes none of them yet
+// When the channel polls again once it does
+// Then each arrives, once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_never_left_is_sent_later() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(outage_model().await, None).await;
+    let mut config = json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                            "notify": {"enabled": true, "max_per_hour": 2}});
+    host.telegram_file(&config);
+    host.activate(&agent_note_workflow("classify")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (_, state) = host.note_state("classify", "A", "DOWN").await;
+    assert_eq!(state, "failed");
+    let id = host.budget_todo_marked("Compte", true).await;
+    host.finish_manual_task_with(&id, 0, "TOUT-EST-LA").await;
+    let mut state = host.state();
+    state["last_digest_day"] = json!("2020-01-01");
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        state.to_string(),
+    )
+    .unwrap();
+    config["digest_at"] = json!("00:00");
+    host.telegram_file(&config);
+
+    // Longer than a sender waits: it gives up at once.
+    bot.throttle(&[3600; 3]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 3, "each was tried");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 6, "{sent:?}");
+    let mut first = sent[..3].to_vec();
+    let mut again = sent[3..].to_vec();
+    first.sort();
+    again.sort();
+    assert_eq!(first, again);
+    host.personas.close().await;
+}
+
+// Given a card waiting on the owner
+// When Telegram refuses it for good
+// Then it is not sent again at each sweep
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_ask_card_is_not_sent_again() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    host.activate(&ask_workflow("choix", false)).await;
+    let (run_id, state) = host.note_state("choix", "R-1", "que faire ?").await;
+    assert_eq!(state, "waiting", "{run_id}");
+    bot.refuses_send("que faire").await;
+    let channel = host.notifying_channel(&bot);
+    channel.poll_once().await.unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "it was tried");
+    channel.poll_once().await.unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1);
+    host.personas.close().await;
+}
+
+/// Pauses or resumes the failing workflow, or its persona.
+async fn hold_classify(host: &Host, persona: bool, pause: bool) {
+    use assistant_engine::WorkflowPauseAction::{Pause, Resume};
+    match (persona, pause) {
+        (false, true) => transition_pause(&host.engine, "classify", Pause).await,
+        (false, false) => transition_pause(&host.engine, "classify", Resume).await,
+        (true, true) => host.engine.pause_persona("budget").await.unwrap(),
+        (true, false) => {
+            host.engine.resume_persona("budget").await.unwrap();
+        }
+    }
+}
+
+// Given an announced failure, then a pause of the workflow or of its persona
+// When it is resumed and a run succeeds
+// Then he is told the workflow works again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_that_works_again_after_a_pause_is_told() {
+    for persona in [false, true] {
+        let bot = FakeBot::start().await;
+        let host = Host::with_provider(outage_model().await, None).await;
+        host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                                   "notify": {"enabled": true, "max_per_hour": 5}}));
+        host.activate(&agent_note_workflow("classify")).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        assert_eq!(host.note_state("classify", "A", "DOWN").await.1, "failed");
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        hold_classify(&host, persona, true).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        hold_classify(&host, persona, false).await;
+        assert_eq!(
+            host.note_state("classify", "B", "note").await.1,
+            "succeeded"
+        );
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let sent = bot.sent().await;
+        assert_eq!(sent.len(), 2, "persona {persona}: {sent:?}");
+        assert!(sent[1].contains("fonctionne de nouveau"), "{sent:?}");
+        host.personas.close().await;
+    }
+}
+
+// Given a run under way
+// When the workflow or its persona is paused and the run then fails
+// Then the failure is told
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_fails_after_a_pause_is_told() {
+    for persona in [false, true] {
+        let bot = FakeBot::start().await;
+        let model = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_secs(2)))
+            .mount(&model)
+            .await;
+        let host = Host::with_provider(model, None).await;
+        host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                                   "notify": {"enabled": true, "max_per_hour": 5}}));
+        host.activate(&agent_note_workflow("classify")).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let engine = host.engine.clone();
+        let run = tokio::spawn(async move {
+            engine
+                .run_owner_note("classify", "A", "DOWN", None)
+                .await
+                .unwrap()
+        });
+        for _ in 0..400 {
+            let received = host.provider.received_requests().await.unwrap();
+            if !received.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        hold_classify(&host, persona, true).await;
+        let assistant_engine::NoteSubmitted::Started(run) = run.await.unwrap() else {
+            panic!("not started");
+        };
+        assert_eq!(run.state.as_deref(), Some("failed"));
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let sent = bot.sent().await;
+        assert_eq!(sent.len(), 1, "persona {persona}: {sent:?}");
+        host.personas.close().await;
+    }
 }
 
 // Given notify on with one message an hour, the hour's slot already spent, and three failing

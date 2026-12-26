@@ -1856,17 +1856,11 @@ async fn failed_metadata_read_keeps_the_child_watchdog_running() {
         .await
         .unwrap();
     let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
-    let data = tmp.path().to_path_buf();
-    let names = ["history.db", "history.db-wal", "history.db-shm"];
-    let moved: Vec<_> = names
-        .iter()
-        .map(|name| (data.join(name), data.join(format!("{name}.hidden"))))
-        .collect();
-    for (from, to) in &moved {
-        if from.exists() {
-            std::fs::rename(from, to).unwrap();
-        }
-    }
+    // The read fails while its table is away. Moving the open database file would do it on Unix
+    // only: Windows refuses to rename a file SQLite holds open.
+    let side = rusqlite::Connection::open(tmp.path().join("history.db")).unwrap();
+    side.execute_batch("ALTER TABLE child_links RENAME TO child_links_away")
+        .unwrap();
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
     // The next tick is requested only once the failed read has been passed over.
@@ -1875,11 +1869,8 @@ async fn failed_metadata_read_keeps_the_child_watchdog_running() {
         .await
         .expect("watchdog stopped after a failed metadata read")
         .unwrap();
-    for (from, to) in &moved {
-        if to.exists() {
-            std::fs::rename(to, from).unwrap();
-        }
-    }
+    side.execute_batch("ALTER TABLE child_links_away RENAME TO child_links")
+        .unwrap();
     *clock.now.lock().unwrap() += Duration::from_secs(900);
     waiter.send(()).unwrap();
     let evidence = tokio::time::timeout(Duration::from_secs(2), checked.recv())

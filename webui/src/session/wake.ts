@@ -2,57 +2,37 @@
 // into the parts the transcript shows. Same rules as the VS Code chat
 // (`vscode-withnav/src/webview/wake.ts`), which is the reference.
 //
-// Structured shape (legacy server text, still accepted):
+// Structured shape:
 //   Navigator noticed: <reason> (<score>) in <path>:<line>
 //   ```diff ... ```
 //   Intent on record:
 //   <intent>
-// Legacy shape, still in stored histories:
-//   Navigator wake: <sentence>
-//   File: <uri>
-//   What changed:
-//   <unfenced diff>
-//   Intent on record:
-//   <intent>
-//   Recent conversation:
-//   <digest, dropped: the Captain already sees it>
 
 export interface WakeNote {
   reason: string;
   score?: string;
   path?: string;
   line?: number;
-  lead?: string;
   diff?: string;
   intent?: string;
   rest: string;
 }
 
-const LEGACY_REASON = "an edit at odds with the intent or the conversation";
 const SECTIONS = ["rest", "diff", "intent", "drop"] as const;
 type Section = (typeof SECTIONS)[number];
 
 export function parseWake(source: string): WakeNote {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const note: WakeNote = { reason: "", rest: "" };
-  let shape: "current" | "legacy" | "other" = "other";
   let i = 0;
   const header = /^\s*Navigator noticed:\s*(.*?)(?:\s+in\s+(\S+?)(?::(\d+))?)?\s*$/.exec(lines[0] ?? "");
   if (header) {
-    shape = "current";
     note.reason = header[1] ?? "";
     if (header[2] && (header[3] || /[./\\]/.test(header[2]))) {
       note.path = toPath(header[2]);
       if (header[3]) note.line = Number(header[3]);
     } else if (header[2]) note.reason = `${header[1]} in ${header[2]}`;
     i = 1;
-  } else if (/^\s*Navigator wake:/.test(lines[0] ?? "")) {
-    shape = "legacy";
-    note.reason = LEGACY_REASON;
-    const lead: string[] = [];
-    while (i < lines.length && lines[i]!.trim()) lead.push(lines[i++]!);
-    const sentence = lead.join(" ").replace(/^\s*Navigator wake:\s*/, "").trim();
-    note.lead = sentence.charAt(0).toUpperCase() + sentence.slice(1);
   } else {
     while (i < lines.length && !lines[i]!.trim()) i++;
     note.reason = (lines[i++] ?? "").trim();
@@ -76,13 +56,6 @@ export function parseWake(source: string): WakeNote {
       for (i++; i < lines.length && !close.test(lines[i]!); i++) code.push(lines[i]!);
       note.diff = code.join("\n");
       continue;
-    }
-    if (shape === "legacy" && section === "rest" && note.path === undefined) {
-      const file = /^File:\s*(\S.*)$/.exec(line);
-      if (file) {
-        note.path = toPath(file[1]!.trim());
-        continue;
-      }
     }
     if (/^What changed:\s*$/.test(line) && enter("diff")) continue;
     if (/^Intent on record:\s*$/.test(line) && enter("intent")) continue;

@@ -314,13 +314,14 @@ async fn claim(
 
 /// How driving one run ended.
 enum Driven {
+    /// The run ended: the driver ended it, or a call of unknown outcome stopped it.
     Finished,
     /// The claim was superseded or expired under the driver: the run is another's now.
     Lost,
-    /// The run released its worker: into `waiting` until its ask card is answered or expires, or
-    /// back into the queue until its paused persona is resumed.
+    /// The run released its worker: into `waiting` for an answer, an instant or a called
+    /// workflow, or back into the queue until its paused persona is resumed.
     Waited,
-    /// [`BeforeFinish`] stopped the drain.
+    /// A test hook or a replay stopped the driver, leaving the run claimed.
     Stopped,
 }
 

@@ -2,9 +2,7 @@
 //! turning it off, and what a home that never turned it on answers. Through the router, as a
 //! browser or a script reaches it. Clocks are paused, so that waits are measured and not slept.
 
-use std::io::Write;
 use std::net::SocketAddr;
-use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use assistant::pairing::{PairingStore, SESSION_TTL};
@@ -20,6 +18,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 use tower::ServiceExt;
+
+#[path = "support/logs.rs"]
+mod logs;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
@@ -1048,38 +1049,12 @@ async fn health_says_only_whether_the_password_is_on() {
     }
 }
 
-static LOGGED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-struct Log;
-
-impl Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        LOGGED.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Everything this test binary logs from here on, whatever the level.
-fn capture_logs() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        tracing_subscriber::fmt()
-            .with_env_filter("trace")
-            .with_writer(|| Log)
-            .init();
-    });
-}
-
 // Given every route of the feature, used well and badly, with all logs kept
 // When their answers, the logs and the stored file are searched
 // Then the password is nowhere, and neither the e-mail nor the hash is answered or logged
 #[tokio::test(start_paused = true)]
 async fn the_account_is_never_answered_or_logged() {
-    capture_logs();
+    let logs = logs::Capture::start();
     let (home, owner) = Home::with_password().await;
     let phone = cookie_of(&home.sign_in(EMAIL, PASSWORD).await);
     let mut answered = String::new();
@@ -1111,7 +1086,7 @@ async fn the_account_is_never_answered_or_logged() {
         answered.push_str(&format!("{:?}", answer.headers()));
         answered.push_str(&text(answer).await);
     }
-    let logged = String::from_utf8_lossy(&LOGGED.lock().unwrap()).into_owned();
+    let logged = logs.text();
     for (what, said) in [("answers", &answered), ("logs", &logged)] {
         let said = said.to_lowercase();
         for hidden in ["marker", "argon2id"] {

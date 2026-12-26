@@ -757,11 +757,13 @@ async fn the_database_is_left_alone_while_the_unit_still_runs_after_stop() {
     );
 }
 
-// Given a new release that migrated engine.db, whose write-ahead log cannot be moved aside
+// Given a new release that migrated engine.db, whose shared memory cannot be moved aside once its
+//   write-ahead log is
 // When the update is rolled back
-// Then the home still has an engine.db: the service never starts on a new, empty one
+// Then the home still has its engine.db, under that name alone and with its log: the service never
+//   starts on a new, empty one
 #[tokio::test]
-async fn a_restore_cut_halfway_leaves_an_engine_database() {
+async fn a_failed_restore_leaves_the_migrated_database_with_its_log() {
     let home = Home::new();
     let key = signing_key();
     let bytes = archive("0.2.0");
@@ -775,10 +777,11 @@ async fn a_restore_cut_halfway_leaves_an_engine_database() {
         .unwrap();
         fs::write(&db, "schema 32").unwrap();
         fs::write(db.with_file_name("engine.db-wal"), "wal").unwrap();
-        // Every name the log could be moved to during this test is a folder.
+        fs::write(db.with_file_name("engine.db-shm"), "shm").unwrap();
+        // Every name the shared memory could be moved to during this test is a folder.
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         for stamp in now..now + 60 {
-            let taken = format!("engine.db-wal.failed-update-0.2.0-{stamp}");
+            let taken = format!("engine.db-shm.failed-update-0.2.0-{stamp}");
             fs::create_dir(db.with_file_name(taken)).unwrap();
         }
     }));
@@ -793,10 +796,16 @@ async fn a_restore_cut_halfway_leaves_an_engine_database() {
     .await;
 
     assert_eq!(status.restored.as_ref().map(|r| r.database), Some(false));
-    assert_eq!(
-        fs::read_to_string(&home.layout.engine_db).unwrap(),
-        "schema 32"
-    );
+    let db = &home.layout.engine_db;
+    assert_eq!(fs::read_to_string(db).unwrap(), "schema 32");
+    let log = fs::read_to_string(db.with_file_name("engine.db-wal"));
+    assert_eq!(log.unwrap(), "wal");
+    let names = fs::read_dir(db.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("engine.db.failed-update-"))
+        .count();
+    assert_eq!(names, 0, "the database in use has one name");
 }
 
 // Given a new release killed after it migrated engine.db, what it last wrote in the log alone

@@ -556,6 +556,9 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
                 tracing::error!(%error, file = %file.display(), "putting a database file back failed");
             }
         }
+        // It keeps one name: SQLite looks for another log under the second one, and a backup the
+        // running host takes then fails on it.
+        let _ = fs::remove_file(failed(engine_db));
         return Err(error);
     }
     let marker = migration_marker(engine_db);

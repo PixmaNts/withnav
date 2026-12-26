@@ -3453,6 +3453,85 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     host.personas.close().await;
 }
 
+/// A model that, for the Coordinator, calls persona_delegate with the JSON argument the owner's
+/// message carries, and ends the delegated persona's turn with no text at all.
+async fn model_with_an_empty_delegated_answer() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let last_user = messages.iter().rposition(|m| m["role"] == "user");
+            if last_user.is_some_and(|i| messages[i..].iter().any(|m| m["role"] == "tool")) {
+                return support::text("done");
+            }
+            let said = last_user
+                .map(|i| {
+                    let content = &messages[i]["content"];
+                    content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                        content
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|p| p["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                })
+                .unwrap_or_default();
+            if let Some(argument) = said.strip_prefix("call persona_delegate ")
+                && let Ok(arguments) = serde_json::from_str::<Value>(argument.trim())
+            {
+                return support::call_tool("persona_delegate", &arguments);
+            }
+            if said.contains("empty-answer") {
+                return support::text("");
+            }
+            support::text("done")
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A persona with no extra tool, so its turn is only the model's answer.
+const PLAIN_SHOPPER: &str = "---\ndescription: Compares shopping choices\ntools:\n  read: true\n---\nHelp compare shopping choices. PLAIN-SHOPPER-CONTRACT\n";
+
+// Given the Coordinator granted persona_delegate and a persona whose turn ends without any text
+// When the Coordinator delegates a goal to that persona
+// Then the task is failed with the empty-answer reason and the Coordinator receives
+//   delegation_failed, not done with an empty answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegated_turn_that_ends_without_text_fails_its_task() {
+    let model = model_with_an_empty_delegated_answer().await;
+    let host = Host::build(model, None, &[("shopper.md", PLAIN_SHOPPER)], false).await;
+    host.grant_delegation().await;
+    let id = host.create("coordinator").await;
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &Host::delegating("shopper", "empty-answer"),
+        )
+        .await;
+    let text = tool_result(requests.last().unwrap());
+    assert!(text.contains("delegation_failed"), "{text}");
+    let outer = tool_json(requests.last().unwrap());
+    let body: Value = serde_json::from_str(outer["output"].as_str().unwrap_or_default())
+        .unwrap_or_else(|_| panic!("the tool's body is not JSON: {}", outer["output"]));
+    assert_eq!(body["state"], "failure", "{body}");
+    let task_id = body["task_id"].as_str().expect("a task id");
+    let task = host.task_detail(task_id).await;
+    assert_eq!(task["state"], "failure", "{task}");
+    assert!(
+        task["result"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("without an answer")),
+        "{task}"
+    );
+    host.personas.close().await;
+}
+
 // Given the Coordinator, and no Instinct layer, so every call asks the owner
 // When it calls persona_delegate before the grant; then granted, the owner rejects its card;
 //   names a missing persona; itself; Budget for a goal whose granted search needs the owner's

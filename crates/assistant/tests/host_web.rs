@@ -2748,7 +2748,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
         task_row(&host, "relaunch-failed"),
         Some(("failure".into(), 2))
     );
-    // The previous reopen-then-start path stays available for existing clients.
+    // A failed persona task is relaunched, never reopened to todo with PATCH.
     let reopened = host
         .send(
             "PATCH",
@@ -2757,9 +2757,11 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
             &at("\"2\""),
         )
         .await;
-    assert_eq!(reopened.status(), StatusCode::OK);
-    assert_eq!(reopened.headers()[header::ETAG], "\"3\"");
-    assert_eq!(task_row(&host, "relaunch-failed"), Some(("todo".into(), 3)));
+    assert_problem(reopened, StatusCode::CONFLICT, "transition_refused").await;
+    assert_eq!(
+        task_row(&host, "relaunch-failed"),
+        Some(("failure".into(), 2))
+    );
     assert_problem(
         host.send("POST", "/api/v1/tasks/missing/relaunch", "", &at("\"0\""))
             .await,

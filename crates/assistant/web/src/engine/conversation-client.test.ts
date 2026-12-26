@@ -214,13 +214,13 @@ describe("the event stream", () => {
     })
   }
 
-  it("removes Always from the card of an engine write and leaves every other frame as it was", async () => {
+  it("shows a card's Always as the server sent it and leaves every other frame as it was", async () => {
     const frames = [
       `id: 3\ndata: ${JSON.stringify({ seq: 3, kind: "turn.start", payload: { turn_id: "t" } })}\n\n`,
       `id: 4\ndata: ${JSON.stringify(card("task_create"))}\n\n`,
       `id: 5\ndata: ${JSON.stringify({ ...card("tasks_read"), seq: 5 })}\n\n`,
     ].join("")
-    // Cut inside the frames' lines, the write's data line among them.
+    // Cut inside the frames' lines, the card's data line among them.
     serve(() => new Response(chunked(frames, [40, 90, 133]), { status: 200, headers: { "content-type": "text/event-stream" } }))
     const response = await client.events("c1", 2, new AbortController().signal)
     expect(last().path).toBe("/api/v1/personas/coordinator/conversations/c1/events")
@@ -228,25 +228,26 @@ describe("the event stream", () => {
     const text = await response.text()
     const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
     expect(data.map((e) => e.kind)).toEqual(["turn.start", "permission.requested", "permission.requested"])
-    expect(data[1].payload).toEqual({ request_id: "r-task_create", tool: "task_create" })
+    expect(data[1].payload).toEqual({ request_id: "r-task_create", tool: "task_create", always_label: "Toujours autoriser" })
     expect(data[2].payload.always_label).toBe("Toujours autoriser")
     expect(text).not.toContain("Always")
   })
 
-  it("removes Always from a workflow proposal's card too", async () => {
-    const frames = `id: 4\ndata: ${JSON.stringify(card("workflow_propose"))}\n\n`
+  it("shows a card without Always when the server sent none", async () => {
+    const bare = { seq: 4, kind: "permission.requested", payload: { request_id: "r-workflow_propose", tool: "workflow_propose" } }
+    const frames = `id: 4\ndata: ${JSON.stringify(bare)}\n\n`
     serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
     const text = await (await client.events("c1", null, new AbortController().signal)).text()
     const data = JSON.parse(text.split("\n").find((l) => l.startsWith("data: "))!.slice(6))
     expect(data.payload).toEqual({ request_id: "r-workflow_propose", tool: "workflow_propose" })
   })
 
-  it.each(["timer_create", "timer_cancel", "bash", "fetch", "workflow_run_note"])("removes Always from the card of %s, a once-only tool, and keeps it on timers_read", async (tool) => {
+  it.each(["timer_create", "timer_cancel", "bash", "fetch", "workflow_run_note"])("keeps the Always the server sent on %s, as on timers_read", async (tool) => {
     const frames = [card(tool), { ...card("timers_read"), seq: 5 }].map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join("")
     serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
     const text = await (await client.events("c1", null, new AbortController().signal)).text()
     const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
-    expect(data[0].payload).toEqual({ request_id: `r-${tool}`, tool })
+    expect(data[0].payload).toEqual({ request_id: `r-${tool}`, tool, always_label: "Toujours autoriser" })
     expect(data[1].payload.always_label).toBe("Toujours autoriser")
   })
 

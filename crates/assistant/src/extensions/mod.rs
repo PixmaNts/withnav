@@ -79,7 +79,8 @@ pub use meetings::Outcome;
 pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::{Agree, Pressed};
 use real::{Grants, Real, Tools};
-pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
+pub use tools::OWNER_ASKED;
+pub(crate) use tools::{TOOLS, install};
 pub(crate) use workflows::Refused;
 
 /// The largest file an owner gives: five years of a bank's statements as CSV.

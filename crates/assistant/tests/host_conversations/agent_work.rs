@@ -416,6 +416,43 @@ async fn the_persona_draft_can_name_an_agent() {
     host.personas.close().await;
 }
 
+/// Turns the agent `helper` on or off in Administration.
+async fn switch_agent(host: &Host, on: bool) {
+    let listed = json_body(host.read("/api/v1/admin/acp-agents").await).await;
+    let body = json!({"revision": listed["revision"], "enabled": on});
+    let switched = host
+        .owner("PATCH", "/api/v1/admin/acp-agents/helper", body)
+        .await;
+    assert_eq!(switched.status(), StatusCode::OK);
+}
+
+/// Whether the Coordinator's model is offered `agent_delegate` in a new conversation.
+async fn agent_offered(host: &Host) -> bool {
+    let id = host.create_for("coordinator").await;
+    host.turn("coordinator", &id, "Bonjour").await;
+    let requests = support::model_requests(&host.provider).await;
+    support::offered(requests.last().unwrap()).contains(&"agent_delegate".to_owned())
+}
+
+// Given the Coordinator holding an outside agent that is on
+// When the owner turns the agent off, restarts Bosco, then turns the agent on again
+// Then the model is offered agent_delegate only while the agent is on, each change at once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disabled_agent_is_no_longer_offered_to_its_persona() {
+    let (host, _folder) = agent_host("bypass").await;
+    assert!(agent_offered(&host).await);
+    switch_agent(&host, false).await;
+    assert!(!agent_offered(&host).await);
+    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
+    assert!(!agent_offered(&host).await);
+    switch_agent(&host, true).await;
+    assert!(
+        agent_offered(&host).await,
+        "turned on again after a start with the agent off"
+    );
+    host.personas.close().await;
+}
+
 // Given a task of the Coordinator's own, started by the owner: a turn nobody attends
 // When its model calls agent_delegate
 // Then nothing is entrusted

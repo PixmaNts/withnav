@@ -17,7 +17,8 @@ use std::sync::Arc;
 use assistant_core::confinement;
 use assistant_engine::{AttemptCallOutcome, DelegationEnd, Engine};
 use withnav_harness::agent::host::{
-    Finding, GatePoint, GateQuery, GateVerdict, Refusal, RefusedBy, SuppliedRequest, ToolGate,
+    Finding, GatePoint, GateQuery, GateVerdict, Refusal, RefusedBy, SuppliedRequest, ToolCeiling,
+    ToolGate,
 };
 use withnav_harness::error::ToolError;
 use withnav_harness::permission::floor::{self, FloorContext};
@@ -813,10 +814,27 @@ impl ToolGate for GrantGate {
     }
 
     fn offers(&self, query: &GateQuery<'_>) -> bool {
-        let Some(PersonaPolicy { files, .. }) = &self.persona else {
+        let Some(PersonaPolicy {
+            persona,
+            grants,
+            files,
+        }) = &self.persona
+        else {
             return false;
         };
-        session_refusal(files.as_deref(), query).is_none()
+        if session_refusal(files.as_deref(), query).is_some() {
+            return false;
+        }
+        if crate::workflow_tools::is_workflow_tool(query.tool) {
+            return true;
+        }
+        // The same grants reader the call-time gate uses: an outside agent the owner switched
+        // off stops being offered the moment the setting is saved.
+        let (Ok(names), Ok(mcp_servers)) = (grants.granted(persona), grants.whole_servers(persona))
+        else {
+            return false;
+        };
+        ToolCeiling::OnlyWithServers { names, mcp_servers }.permits(query.tool)
     }
 }
 

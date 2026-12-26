@@ -540,17 +540,19 @@ impl Runtime {
             .clone()
     }
 
-    /// The workspace folders other than the primary one, for tools that must
-    /// accept a path in any of them.
-    pub(crate) async fn extra_roots(&self) -> Vec<PathBuf> {
-        let workspace = self.workspace.lock().await.clone();
-        self.folders
-            .lock()
-            .await
-            .iter()
-            .filter(|f| Some(*f) != workspace.as_ref())
-            .cloned()
-            .collect()
+    /// The workspace folders other than `root` that a remark on a document of `root` may read.
+    /// A folder with another models catalogue is left out: this connection's layers never serve
+    /// its documents (see [`Self::layers_available_for_root`]), so its files do not reach their
+    /// models through a tool either.
+    pub(crate) async fn extra_roots(&self, root: &Path) -> Vec<PathBuf> {
+        let folders = self.folders.lock().await.clone();
+        let mut roots = Vec::new();
+        for folder in folders {
+            if folder != root && self.layers_available_for_root(&folder).await {
+                roots.push(folder);
+            }
+        }
+        roots
     }
 
     /// Surfaces the startup notes about disabled layers as one status error.
@@ -1574,6 +1576,40 @@ mod tests {
                 .unwrap()
                 .contains(&different_catalogue_root.display().to_string())
         );
+    }
+
+    // Given three folders, one with a models catalogue of its own
+    // When a remark is written on a document of either of the two others
+    // Then it may read the other of the two, and never the third
+    #[tokio::test]
+    async fn a_remark_reads_the_other_folders_of_its_catalogue_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [first, second, foreign, config] =
+            ["first", "second", "foreign", "config"].map(|name| tmp.path().join(name));
+        for dir in [&first, &second, &foreign, &config] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let models = config.join("models.json");
+        std::fs::write(&models, "{}").unwrap();
+        std::fs::write(foreign.join("models.json"), "{\"different\":true}").unwrap();
+        let deps = NavigatorDeps::new(Arc::new(SilentMetacognition), tmp.path().join("log"))
+            .with_dirs(Some(first.clone()), None)
+            .with_models_catalogue(Some(models), Some(config));
+        let (service, _socket) = crate::navigator::build_service(deps);
+        let runtime = service.inner().runtime();
+        runtime
+            .set_workspace(
+                Some(first.clone()),
+                vec![first.clone(), second.clone(), foreign],
+            )
+            .await;
+        for (root, other) in [(&first, &second), (&second, &first)] {
+            assert_eq!(
+                runtime.extra_roots(root).await,
+                std::slice::from_ref(other),
+                "a document of {root:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -977,8 +977,8 @@ async fn usage_of_completed_rounds_survives_a_timeout_or_a_failing_round() {
     }
 }
 
-/// A metacognition that reads one file of the second workspace folder with the
-/// roots its context gives, and reports what the read returned.
+/// A metacognition that reads one file with the roots its context gives, and
+/// reports what the read returned.
 struct FolderReadingCommenter {
     target: PathBuf,
 }
@@ -1020,41 +1020,52 @@ impl Metacognition for FolderReadingCommenter {
 }
 
 /// Given two workspace folders at initialize
-/// When a remark's model reads a file of the second folder
+/// When the model of a remark on a document of one folder reads a file of the other,
+///      whichever of the two is the first folder
 /// Then the file content comes back in the remark
 #[tokio::test]
 async fn a_remark_can_read_a_file_in_another_workspace_folder() {
-    let primary = tempfile::tempdir().unwrap();
-    let second = tempfile::tempdir().unwrap();
-    let target = second.path().join("lib.rs");
-    std::fs::write(&target, "pub fn in_second() {}\n").unwrap();
-    let log = primary.path().join("nav.jsonl");
-    let deps = NavigatorDeps::new(Arc::new(FolderReadingCommenter { target }), log)
-        .with_decision(Arc::new(ScriptedDecision::routing_to_metacognition()));
-    let mut client = spawn_server_as_is(deps);
-    let init = json!({
-        "processId": null,
-        "capabilities": {},
-        "rootUri": common::uri::file_uri(primary.path()),
-        "workspaceFolders": [
-            {"uri": common::uri::file_uri(primary.path()), "name": "primary"},
-            {"uri": common::uri::file_uri(second.path()), "name": "second"},
-        ]
-    });
-    client
-        .send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init}))
-        .await;
-    let response = client.recv().await;
-    assert!(response.get("result").is_some(), "{response}");
-    client
-        .send(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
-        .await;
-    let uri = common::uri::file_uri(&primary.path().join("src/main.rs"));
-    client.did_open(&uri, &base_text(), 1).await;
-    client.did_change(&uri, &big_edit(), 2).await;
-    client.did_save(&uri).await;
-    let mut seen = Vec::new();
-    let remark = client.expect("withnav/remark", &mut seen).await;
-    let text = remark["params"]["text"].as_str().unwrap_or_default();
-    assert!(text.contains("in_second"), "{remark}");
+    for document_in_first in [true, false] {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let (document, other) = if document_in_first {
+            (&first, &second)
+        } else {
+            (&second, &first)
+        };
+        let target = other.path().join("lib.rs");
+        std::fs::write(&target, "pub fn in_the_other_folder() {}\n").unwrap();
+        let log = first.path().join("nav.jsonl");
+        let deps = NavigatorDeps::new(Arc::new(FolderReadingCommenter { target }), log)
+            .with_decision(Arc::new(ScriptedDecision::routing_to_metacognition()));
+        let mut client = spawn_server_as_is(deps);
+        let init = json!({
+            "processId": null,
+            "capabilities": {},
+            "rootUri": common::uri::file_uri(first.path()),
+            "workspaceFolders": [
+                {"uri": common::uri::file_uri(first.path()), "name": "first"},
+                {"uri": common::uri::file_uri(second.path()), "name": "second"},
+            ]
+        });
+        client
+            .send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init}))
+            .await;
+        let response = client.recv().await;
+        assert!(response.get("result").is_some(), "{response}");
+        client
+            .send(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
+            .await;
+        let uri = common::uri::file_uri(&document.path().join("src/main.rs"));
+        client.did_open(&uri, &base_text(), 1).await;
+        client.did_change(&uri, &big_edit(), 2).await;
+        client.did_save(&uri).await;
+        let mut seen = Vec::new();
+        let remark = client.expect("withnav/remark", &mut seen).await;
+        let text = remark["params"]["text"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("in_the_other_folder"),
+            "document in the first folder: {document_in_first}: {remark}"
+        );
+    }
 }

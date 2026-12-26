@@ -189,12 +189,6 @@ impl ActorInbox {
         self.held = None;
     }
 
-    /// The command_id of the FIRST buffered command — the task_id source for
-    /// the runtime (`active_task_id.or(first command_id)`).
-    pub fn peek_first_buffered_command_id(&self) -> Option<Ulid> {
-        self.commands.first().map(|cmd| cmd.command_id)
-    }
-
     /// Drain everything currently in the transport into the in-actor buffer
     /// (FIFO). Returns how many commands were drained. The runtime drive loop
     /// calls this ONLY at a turn boundary — while the actor runs this stays

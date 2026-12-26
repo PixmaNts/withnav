@@ -223,7 +223,7 @@ async fn call_tool<'d>(
             return refuse(FinishOutcome::Cancelled, "the owner cancelled the run");
         }
         // Said by the transaction that would have recorded the call, after every other refusal.
-        Ok(Err(DispatchRefusal::Withdrawn("the workflow's persona is paused"))) => {
+        Ok(Err(DispatchRefusal::PersonaPaused)) => {
             return Ok(StepEnd::held());
         }
         Ok(Err(DispatchRefusal::Withdrawn(reason))) => {

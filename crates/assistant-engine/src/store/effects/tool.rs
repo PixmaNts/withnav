@@ -124,9 +124,12 @@ pub(crate) struct ToolDispatch {
 pub(crate) enum DispatchRefusal {
     /// The owner asked for the run to be cancelled.
     Cancelled,
-    /// The workflow may no longer make it: disabled, another active version, its persona
-    /// paused, or no unrevoked right for this tool at the run's version.
+    /// The workflow may no longer make it: disabled, another active version, or no unrevoked
+    /// right for this tool at the run's version. Why, in words.
     Withdrawn(&'static str),
+    /// The workflow's persona is paused: the call is not refused for good, the run waits for
+    /// the resume.
+    PersonaPaused,
     /// This step's call was already attempted: it is never sent twice.
     Attempted,
 }
@@ -235,9 +238,7 @@ impl Store {
                 ))));
             }
             if paused {
-                return Ok(Ok(Err(DispatchRefusal::Withdrawn(
-                    "the workflow's persona is paused",
-                ))));
+                return Ok(Ok(Err(DispatchRefusal::PersonaPaused)));
             }
             // A call that may be made again, whose run died before its answer was recorded: recovery
             // made it an intent. A read changes nothing; an extension's write is kept once under

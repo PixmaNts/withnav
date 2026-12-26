@@ -18,8 +18,7 @@ impl Drop for Group {
 
 impl Group {
     pub fn of(child: &Child) -> Option<Self> {
-        let pid = child.id().and_then(|id| i32::try_from(id).ok())?;
-        (pid > 0).then(|| Self(Pid::from_raw(pid)))
+        positive_pgid(child.id()?).map(Self)
     }
 
     /// Leaves the group running: its command ended by itself.
@@ -43,5 +42,27 @@ impl Group {
         }
         drop(self);
         let _ = child.wait().await;
+    }
+}
+
+/// Zero and what overflows would name the caller's own group or a single process.
+fn positive_pgid(pid: u32) -> Option<Pid> {
+    i32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .map(Pid::from_raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_group_id_rejects_zero_and_overflow() {
+        assert!(positive_pgid(0).is_none());
+        assert!(positive_pgid(i32::MAX as u32 + 1).is_none());
+        assert!(positive_pgid(u32::MAX).is_none());
+        assert_eq!(positive_pgid(1).unwrap().as_raw(), 1);
+        assert_eq!(positive_pgid(i32::MAX as u32).unwrap().as_raw(), i32::MAX);
     }
 }

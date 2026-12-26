@@ -5,10 +5,6 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-#[cfg(unix)]
-use nix::sys::signal::{Signal, killpg};
-#[cfg(unix)]
-use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::process::Command;
@@ -168,16 +164,6 @@ async fn run_bash_in(
     #[cfg(windows)]
     let (mut child, job) = super::process_job::Job::spawn(&mut launcher, None)?;
 
-    #[cfg(unix)]
-    let pid = child.id().ok_or_else(|| ToolError::Denied {
-        code: "spawn_failed".into(),
-        message: "child process exited before a pid was available".into(),
-    })?;
-    #[cfg(unix)]
-    let pgid = positive_pgid(pid).ok_or_else(|| ToolError::Denied {
-        code: "spawn_failed".into(),
-        message: "child process id is not a positive process group id".into(),
-    })?;
     // Kills the group if this call is dropped before the command has ended.
     #[cfg(unix)]
     let group = Group::of(&child).ok_or_else(|| ToolError::Denied {
@@ -220,15 +206,16 @@ async fn run_bash_in(
         }
         Ending::Canceled | Ending::TimedOut => {
             #[cfg(unix)]
-            terminate_group(pgid, grace_ms).await;
+            group
+                .stop(&mut child, Duration::from_millis(grace_ms))
+                .await;
             #[cfg(windows)]
             {
                 let _ = grace_ms;
                 job.terminate();
             }
+            #[cfg(windows)]
             let _ = child.wait().await;
-            #[cfg(unix)]
-            group.release();
             None
         }
     };
@@ -353,29 +340,11 @@ async fn join_reader(reader: &mut Reader) -> String {
     reader.snapshot()
 }
 
-#[cfg(unix)]
-fn positive_pgid(pid: u32) -> Option<Pid> {
-    i32::try_from(pid)
-        .ok()
-        .filter(|pid| *pid > 0)
-        .map(Pid::from_raw)
-}
-
-#[cfg(unix)]
-async fn terminate_group(pgid: Pid, grace_ms: u64) {
-    if pgid.as_raw() <= 0 {
-        return;
-    }
-    if matches!(killpg(pgid, Signal::SIGTERM), Err(nix::errno::Errno::ESRCH)) {
-        return;
-    }
-    tokio::time::sleep(Duration::from_millis(grace_ms)).await;
-    let _ = killpg(pgid, Signal::SIGKILL);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use nix::{sys::signal::Signal, unistd::Pid};
     use std::path::Path;
 
     fn ctx(root: &Path) -> ToolContext {
@@ -478,16 +447,6 @@ mod tests {
             String::from_utf8_lossy(&output.stdout)
         );
         assert!(!marker.exists());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn process_group_id_rejects_zero_and_overflow() {
-        assert!(positive_pgid(0).is_none());
-        assert!(positive_pgid(i32::MAX as u32 + 1).is_none());
-        assert!(positive_pgid(u32::MAX).is_none());
-        assert_eq!(positive_pgid(1).unwrap().as_raw(), 1);
-        assert_eq!(positive_pgid(i32::MAX as u32).unwrap().as_raw(), i32::MAX);
     }
 
     #[tokio::test]
@@ -713,6 +672,25 @@ mod tests {
             !alive(),
             "descendant {descendant_pid} should be dead (ESRCH)"
         );
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_command_that_stops_at_once_does_not_wait_out_the_grace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let start = std::time::Instant::now();
+        let res = run_bash(
+            "sleep 60",
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            1000,
+            crate::tools::DEFAULT_BASH_GRACE_MS,
+        )
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
 
     #[tokio::test]

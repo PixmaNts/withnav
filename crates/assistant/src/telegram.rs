@@ -3479,10 +3479,6 @@ fn of_extension(card: &CardItem) -> bool {
         .is_some_and(|change| change.target_kind == assistant_engine::extensions::KIND)
 }
 
-/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
-/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
-/// one of these does not fit whole, the message names none of them and offers no approval: a right
-/// cut in half would be approved unread (review of 2026-12-23).
 /// The text of an extension's card as Telegram sends it.
 #[cfg(test)]
 pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
@@ -3492,6 +3488,10 @@ pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
         .unwrap_or_default()
 }
 
+/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
+/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
+/// one of these does not fit whole, the message names none of them and offers no approval: a right
+/// cut in half would be approved unread (review of 2026-12-23).
 fn format_extension(
     engine: &Engine,
     card: &CardItem,
@@ -5308,9 +5308,9 @@ mod tests {
         );
     }
 
-    // Given sixty problem lines longer than a screenful
+    // Given a workflow invalidated after failures and one the owner retired
     // When the digest is rendered
-    // Then it fits in one Telegram message
+    // Then the first is reported as a problem and the second is not
     #[test]
     fn a_digest_reports_an_invalidated_workflow_and_not_a_retired_one() {
         let dir = tempfile::tempdir().unwrap();

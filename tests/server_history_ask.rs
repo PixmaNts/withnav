@@ -12,7 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use withnav::bus::event::EventEnvelope;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, post_create_session, post_message_ok, spawn_server};
+use common::server::{
+    TestServerConfig, collect_until, post_create_session, post_message_ok, spawn_server,
+};
 use common::sse::{http_sse, sse_body};
 
 type Requests = Arc<Mutex<Vec<String>>>;

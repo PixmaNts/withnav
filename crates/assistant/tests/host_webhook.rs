@@ -21,10 +21,10 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-#[path = "support/webhook.rs"]
-mod webhook_support;
 #[path = "support/eventually.rs"]
 mod eventually;
+#[path = "support/webhook.rs"]
+mod webhook_support;
 use webhook_support::*;
 
 #[cfg(unix)]
@@ -633,7 +633,10 @@ fn serve(home: &Path) -> (Child, String) {
     let stderr = child.stderr.take().unwrap();
     let (sender, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
             if sender.send(line).is_err() {
                 break;
             }

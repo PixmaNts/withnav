@@ -25,7 +25,11 @@ where
 }
 
 /// Awaits `future`, panicking after `limit` instead of hanging on a regression.
-pub async fn within<T>(limit: Duration, what: &str, future: impl std::future::Future<Output = T>) -> T {
+pub async fn within<T>(
+    limit: Duration,
+    what: &str,
+    future: impl std::future::Future<Output = T>,
+) -> T {
     tokio::time::timeout(limit, future)
         .await
         .unwrap_or_else(|_| panic!("timed out after {limit:?} waiting for: {what}"))

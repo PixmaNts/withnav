@@ -14,7 +14,8 @@ use withnav::session::VariantChoice;
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until_live, request_json, send_text, temp_workspace as tmp_ws, wait_for,
+    TestServerConfig, collect_until_live, request_json, send_text, temp_workspace as tmp_ws,
+    wait_for,
 };
 use common::sse::{http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body};
 

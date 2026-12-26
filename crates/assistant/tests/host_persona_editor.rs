@@ -404,12 +404,12 @@ mod clock;
 use clock::HandClock;
 use std::sync::Arc;
 
-#[path = "support/vault.rs"]
-mod vault_support;
-#[path = "support/logs.rs"]
-mod log_capture;
 #[path = "support/eventually.rs"]
 mod eventually;
+#[path = "support/logs.rs"]
+mod log_capture;
+#[path = "support/vault.rs"]
+mod vault_support;
 
 #[path = "host_persona_editor/acp_agents.rs"]
 mod acp_agents;

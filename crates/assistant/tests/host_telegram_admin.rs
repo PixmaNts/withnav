@@ -19,10 +19,10 @@ use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[path = "support/vault.rs"]
-mod vault_support;
 #[path = "support/logs.rs"]
 mod logs;
+#[path = "support/vault.rs"]
+mod vault_support;
 
 const BEARER: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";

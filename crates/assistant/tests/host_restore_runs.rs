@@ -872,7 +872,10 @@ async fn the_server_settles_a_restored_home_before_its_workers() {
     let stderr = server.stderr.take().unwrap();
     let (sender, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
             if sender.send(line).is_err() {
                 break;
             }

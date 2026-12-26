@@ -23,12 +23,12 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "support/logs.rs"]
+mod logs;
 #[path = "support/provider.rs"]
 mod provider;
 #[path = "support/vault.rs"]
 mod vault_support;
-#[path = "support/logs.rs"]
-mod logs;
 
 use provider::{CLIENT, Discovery, Provider, SECRET, Token, query};
 

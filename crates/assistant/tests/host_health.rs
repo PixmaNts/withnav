@@ -4,8 +4,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use assistant::vault;
 use assistant::AssistantDirs;
+use assistant::vault;
 use assistant::web::{HostConfig, HostState, router};
 use assistant_engine::Engine;
 use axum::body::Body;

@@ -56,11 +56,9 @@ pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
     let health_now = engine.current_time_ms();
     // What this host does, whatever the file says since it started.
     let authentication = crate::health::authentication(state.open_as.is_some());
-    match tokio::task::spawn_blocking(move || {
-        crate::health::HealthDetail {
-            authentication,
-            ..crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
-        }
+    match tokio::task::spawn_blocking(move || crate::health::HealthDetail {
+        authentication,
+        ..crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
     })
     .await
     {

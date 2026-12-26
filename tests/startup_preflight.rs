@@ -507,7 +507,13 @@ async fn startup_preflight_caches_the_catalog_in_its_data_dir() {
     let cached = std::fs::read_dir(&catalog)
         .map(|entries| entries.count())
         .unwrap_or(0);
-    assert_eq!(cached, 1, "the catalog cache belongs in {}: {:?}", catalog.display(), std::fs::read_dir(&catalog).map(|e| e.map(|x| x.unwrap().path()).collect::<Vec<_>>()));
+    assert_eq!(
+        cached,
+        1,
+        "the catalog cache belongs in {}: {:?}",
+        catalog.display(),
+        std::fs::read_dir(&catalog).map(|e| e.map(|x| x.unwrap().path()).collect::<Vec<_>>())
+    );
 }
 
 #[tokio::test]

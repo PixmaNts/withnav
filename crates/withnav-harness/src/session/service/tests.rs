@@ -733,7 +733,9 @@ async fn a_folder_moved_while_a_session_starts_takes_it_along() {
     .await
     .expect("the start reaches its registration");
     let move_barrier = ChildPreparationBarrier::default();
-    service.test_points.pause_workspace_move(move_barrier.clone());
+    service
+        .test_points
+        .pause_workspace_move(move_barrier.clone());
     let moving = tokio::spawn({
         let (service, from, to) = (service.clone(), from.clone(), to.clone());
         async move { service.move_workspace(&from, &to).await }

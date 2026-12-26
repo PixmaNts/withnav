@@ -291,7 +291,8 @@ async fn the_wait_is_no_working_time_and_the_deadline_refuses() {
     assert_eq!(task["state"], "done", "{task}");
     assert_eq!(said(&task), "q1=a");
 
-    host.personas.set_agent_ask_limit(Duration::from_millis(500));
+    host.personas
+        .set_agent_ask_limit(Duration::from_millis(500));
     let id = task_of(&entrust(&host).await);
     let expired = waiting(&host, 1).await.remove(0);
     let task = ended(&host, &id).await;

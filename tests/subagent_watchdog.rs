@@ -1811,3 +1811,82 @@ async fn instinct_wire_uses_a_separate_choice_question_and_rejects_invalid_answe
         Err(JudgeError::Invalid)
     );
 }
+
+// Given a child whose supervisor is watching it
+// When one metadata read fails (the history database cannot be read), then a
+//   later read succeeds
+// Then the watchdog keeps watching and judges the next tick
+#[tokio::test]
+async fn failed_metadata_read_keeps_the_child_watchdog_running() {
+    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir(&ws).unwrap();
+    let service = TestServerConfig::mock(tmp.path(), &provider.url)
+        .chat_tools(128000)
+        .allow_everything()
+        .state();
+    let (tx, mut sleeps) = mpsc::unbounded_channel();
+    let clock = Arc::new(FakeClock {
+        now: Mutex::new(Instant::now()),
+        sleeps: tx,
+    });
+    let (checked_tx, mut checked) = mpsc::unbounded_channel();
+    service.install_watchdog_test(
+        clock.clone(),
+        Arc::new(ScriptedJudge {
+            answers: Mutex::new(vec![Ok(Verdict::Active)].into()),
+            checked: checked_tx,
+        }),
+    );
+    let parent = service
+        .create_session(&ws, None, false)
+        .bounded(file!(), line!())
+        .await
+        .unwrap();
+    let _child = service
+        .create_child_session(parent, "vigie", "inspect parser")
+        .bounded(file!(), line!())
+        .await
+        .unwrap();
+    let (_initial_request, _stream) = provider
+        .requests
+        .recv()
+        .bounded(file!(), line!())
+        .await
+        .unwrap();
+    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let data = tmp.path().to_path_buf();
+    let names = ["history.db", "history.db-wal", "history.db-shm"];
+    let moved: Vec<_> = names
+        .iter()
+        .map(|name| (data.join(name), data.join(format!("{name}.hidden"))))
+        .collect();
+    for (from, to) in &moved {
+        if from.exists() {
+            std::fs::rename(from, to).unwrap();
+        }
+    }
+    *clock.now.lock().unwrap() += Duration::from_secs(300);
+    tick.send(()).unwrap();
+    // The next tick is requested only once the failed read has been passed over.
+    let waiter = tokio::time::timeout(Duration::from_secs(2), sleeps.recv())
+        .bounded(file!(), line!())
+        .await
+        .expect("watchdog stopped after a failed metadata read")
+        .unwrap();
+    for (from, to) in &moved {
+        if to.exists() {
+            std::fs::rename(to, from).unwrap();
+        }
+    }
+    *clock.now.lock().unwrap() += Duration::from_secs(900);
+    waiter.send(()).unwrap();
+    let evidence = tokio::time::timeout(Duration::from_secs(2), checked.recv())
+        .bounded(file!(), line!())
+        .await
+        .expect("the verdict was never judged")
+        .unwrap();
+    assert_eq!(evidence.goal, "inspect parser");
+    service.close_all().bounded(file!(), line!()).await;
+}

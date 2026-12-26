@@ -256,9 +256,7 @@ async fn server_tools_keep_their_names_and_deny_globs_apply() {
             .ui_tool("fixture", "read_resource", &Default::default())
             .is_err()
     );
-    assert!(
-        other.ui_tool("fixture", READ, &Default::default()).is_err()
-    );
+    assert!(other.ui_tool("fixture", READ, &Default::default()).is_err());
     other.shutdown().await;
     manager.shutdown().await;
 }

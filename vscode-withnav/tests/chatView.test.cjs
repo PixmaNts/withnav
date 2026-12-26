@@ -411,6 +411,70 @@ test('round2 archive terminal flag resets on saved open and restart, rollback re
   await b.openConversation('saved');assert.equal(b.terminalChild,false);await new Promise(resolve=>setTimeout(resolve,650));assert(streams>=2);b.abortStream();
   b.terminalChild=true;b.setServerInfo({port:5678,token:'restart'});assert.equal(b.terminalChild,false);b.dispose();await tick();
 });
+test('an end received live stops reconnecting the stream', async t => {
+  const { b, tick, event } = fullChat(t);
+  delete b.connect;
+  b.fetchContext = async () => {};
+  b.refreshCommands = async () => {};
+  b.state.session = 'P';
+  let streams = 0;
+  let controller;
+  const encoder = new TextEncoder();
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/events')) {
+      streams++;
+      return new Response(new ReadableStream({ start(c) { controller = c; } }));
+    }
+    return new Response(JSON.stringify({ current_seq: 1, actor_state: 'idle' }));
+  });
+  const streaming = b.connect();
+  await tick();
+  controller.enqueue(encoder.encode(`id: 7\ndata: ${JSON.stringify({ seq: 7, kind: 'session.end', payload: {} })}\n\n`));
+  await tick();
+  controller.close();
+  await streaming;
+  await new Promise(resolve => setTimeout(resolve, 650));
+  assert.equal(streams, 1, 'no new stream request after the conversation ended elsewhere');
+  assert.equal(b.state.resumeId, 'P');
+  b.dispose();
+});
+test('the message after session.end resumes the conversation before sending', async t => {
+  const { b, send, tick, event } = fullChat(t);
+  b.state.session = 'P';
+  b.refreshCommands = async () => {};
+  event('session.end', {});
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (url.endsWith('/v1/sessions')) { calls.push(['resume', JSON.parse(init.body)]); return new Response(JSON.stringify({ session_id: 'P' })); }
+    if (url.endsWith('/messages')) { calls.push(['message']); return new Response(JSON.stringify({ accepted: true })); }
+    return new Response(JSON.stringify({ current_seq: 1, actor_state: 'idle' }));
+  });
+  send('next');
+  for (let i = 0; i < 8; i++) await tick();
+  assert.deepEqual(calls.map(call => call[0]), ['resume', 'message']);
+  assert.deepEqual(calls[0][1], { workspace: process.cwd(), resume: 'P' });
+});
+test('a message refused with resume_required resumes the conversation and sends once more', async t => {
+  const { b, send, tick } = fullChat(t);
+  b.state.session = 'P';
+  b.refreshCommands = async () => {};
+  let resumed = false;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (url.endsWith('/v1/sessions')) { resumed = true; calls.push(['resume', JSON.parse(init.body)]); return new Response(JSON.stringify({ session_id: 'P' })); }
+    if (url.endsWith('/messages')) {
+      calls.push(['message', resumed]);
+      if (!resumed) return new Response(JSON.stringify({ error: 'conversation is stopped; resume it first', reason: 'resume_required' }), { status: 409 });
+      return new Response(JSON.stringify({ accepted: true }));
+    }
+    return new Response(JSON.stringify({ current_seq: 1, actor_state: 'idle' }));
+  });
+  send('after stop');
+  for (let i = 0; i < 12; i++) await tick();
+  assert.deepEqual(calls.map(call => call[0]), ['message', 'resume', 'message']);
+  assert.deepEqual(calls[1][1], { workspace: process.cwd(), resume: 'P' });
+  assert.equal(calls[2][1], true, 'the message is sent only after the resume');
+});
 for(const choice of ['high','off'])test(`round2 initial ${choice} variant preview survives async assignment refresh`,async t=>{
   const {b,dom,send,tick}=fullChat(t);b.state.session=undefined;b.models=[{name:'gw/A',gateway:'gw',provider_group:'gw',upstream_id:'A',api:'chat',variants:['high'],defaultVariant:'high'}];b.state.selectedModel='gw/A';b.commands.push({name:'variant',description:'Variant',args_hint:''});
   send('/variant '+choice);await tick();

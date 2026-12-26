@@ -657,15 +657,6 @@ impl Runtime {
         (String::new(), false)
     }
 
-    /// The workspace intent record, falling back to the session intent set
-    /// via `withnav/intent`. Returns the summary text and whether any
-    /// intent exists.
-    #[allow(dead_code)]
-    pub(crate) async fn current_intent(&self) -> (String, bool) {
-        let primary = self.workspace.lock().await.clone();
-        self.intent_for_workspace(primary.as_deref()).await
-    }
-
     /// Hands the document's in-flight slot from the instinct evaluation to a
     /// remark request: the instinct handle is released (a new trigger may
     /// evaluate while the remark is written), a remark still running for the

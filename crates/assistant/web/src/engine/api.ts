@@ -1166,17 +1166,6 @@ const DECISION_BRANCH = /^[a-z][a-z0-9_]*$/
 /** All decision nodes, including nested branches; null means the approval cannot explain them safely. */
 export function decisions(definition: Definition | null): DecisionSpec[] | null {
   if (!definition || !Array.isArray(definition.root.steps)) return null
-  const fillDefaults = (block: unknown) => {
-    if (!Array.isArray(block)) return
-    for (const raw of block) {
-      if (!isObject(raw)) continue
-      const decide = objectValue(raw.decide)
-      const arms = [raw.then, raw.else, ...Object.values(decide?.answers ?? {}), ...Object.values(objectValue(raw.ask)?.on_answer ?? {}), objectValue(raw.ask)?.on_refused,
-        objectValue(raw.loop)?.do, objectValue(raw.find_tasks)?.none, objectValue(raw.find_tasks)?.one, objectValue(raw.find_tasks)?.several]
-      for (const arm of arms) fillDefaults(arm)
-    }
-  }
-  fillDefaults(definition.root.steps)
   const found: DecisionSpec[] = []
   for (const raw of definition.steps) {
     if (!isObject(raw)) return null

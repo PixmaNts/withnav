@@ -599,7 +599,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                   {ranIn?.kind === "conversation" && <>{" "}<a href={`#conversation/${encodeURIComponent(ranIn.persona)}/${encodeURIComponent(ranIn.conversation)}`} data-action="mission-conversation" className="text-info no-underline hover:underline">Ouvrir sa conversation</a></>}
                 </dd></>
               )}
-               {task.block_reason && task.state !== "cancelled" && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
+               {task.block_reason && (task.state === "blocked" || task.state === "failure") && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
               {interruption && (
                 <><dt className="text-muted-foreground">Interruption</dt><dd data-section="task-interruption" className="m-0 flex flex-col gap-1 [overflow-wrap:anywhere]">
                   <span className={cn("font-medium", interruption.unknown && "text-warn")}>{interruption.reason}</span>

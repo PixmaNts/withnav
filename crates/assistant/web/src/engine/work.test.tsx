@@ -760,6 +760,15 @@ describe("Automatic task reporting", () => {
     expect(within(line).getByRole("link", { name: "désactivé pour ce persona" }).getAttribute("href")).toBe("#personas/budget")
   })
 
+  it("does not show a block reason on a finished task that still stores one", async () => {
+    const tasks = host()
+    tasks.push(t("t-done-reason", { title: "Ancienne tâche bloquée", state: "done", block_reason: "Ancien motif" }))
+    await open("taches/t-done-reason")
+    expect(await screen.findByRole("heading", { level: 1, name: "Ancienne tâche bloquée" })).toBeTruthy()
+    expect(screen.queryByText("Ancien motif")).toBeNull()
+    expect(screen.queryByText("Bloquée parce que")).toBeNull()
+  })
+
   it("shows the requested Telegram result on a task's detail only when asked", async () => {
     const tasks = host()
     const marked = t("t-asked", { title: "Tâche avec résultat demandé", result_request: true })

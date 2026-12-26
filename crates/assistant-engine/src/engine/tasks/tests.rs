@@ -1056,3 +1056,51 @@ fn a_failed_persona_task_is_relaunched_not_reopened_while_the_owners_reopens() {
     assert_eq!(detail.item.state, "todo");
     assert_eq!(detail.item.assignee.id.as_deref(), Some("coordinator"));
 }
+
+// Given two blocked tasks with a recorded reason, a result and evidence
+// When the owner finishes one and moves the other back to todo
+// Then neither detail keeps the block reason, while its result and evidence stay
+#[test]
+fn leaving_blocked_or_failed_clears_the_recorded_reason() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let finished = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    let reopened = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    rt.block_on(engine.store.execute_batch_for_test(format!(
+        "UPDATE task SET state='blocked', block_reason='attend une pièce', revision=1, \
+         result='{{\"note\":\"gardé\"}}', evidence='[\"mail:abc\"]' \
+         WHERE id IN ('{finished}','{reopened}')"
+    )));
+    let outcome = rt
+        .block_on(engine.finish_task_as_owner(&finished, 1))
+        .unwrap();
+    assert!(matches!(outcome, Finish::Done(_)), "{outcome:?}");
+    let done = engine.task(&finished).unwrap().unwrap();
+    assert_eq!(done.block_reason, None);
+    assert!(done.result.is_some());
+    assert_eq!(done.evidence, ["mail:abc"]);
+    let edited = rt
+        .block_on(engine.edit_task_as_owner(
+            &reopened,
+            1,
+            TaskEdit {
+                state: Some("todo".into()),
+                ..TaskEdit::default()
+            },
+            morning(),
+        ))
+        .unwrap();
+    assert!(matches!(edited, Edit::Edited(_)), "{edited:?}");
+    let todo = engine.task(&reopened).unwrap().unwrap();
+    assert_eq!(todo.block_reason, None);
+    assert!(todo.result.is_some());
+    assert_eq!(todo.evidence, ["mail:abc"]);
+}

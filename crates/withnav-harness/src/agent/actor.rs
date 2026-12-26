@@ -572,7 +572,14 @@ impl AgentActor {
         destination: &Producer,
         images: Option<bool>,
     ) -> Vec<ChatMessage> {
-        self.request_history_for(self.project_transcript(floor, destination), images)
+        let history = self.project_transcript(floor, destination);
+        // Past the request limit, which images are sent depends on what a compaction keeps:
+        // removing a recent one lets an older one back in. Every image a model can see counts
+        // here, so the compacted request never outgrows its plan.
+        if images == Some(true) && self.attachment_loader.is_some() {
+            return history;
+        }
+        self.request_history_for(history, images)
     }
 
     /// The estimated size of the request this actor would send now, by

@@ -42,6 +42,11 @@ or specification).
   The risk worth designing for is untrusted input, such as a mail or a web page, that steers an agent
   holding tools. A finding that needs an attacker already on the owner's machine is a note, not a
   blocker. One review round.
+- **Defend against what happens, not what could.** A protection answers a case of ordinary use: power lost
+  in the middle of work, a network or model that is down, two clients open, outside text that gives orders,
+  a wrong entry. For the rest (full disk, files edited by hand, two Boscos on one folder), a clear error is
+  enough: no recovery, no repair, no test per combination. A review names the ordinary use that triggers
+  each finding, or does not raise it, and reports needless defence as a defect.
 - **The assistant and nav are one platform**; nav is its specialization for code. Reuse the harness.
   When both need something, move it to a shared crate.
 - **Ask the owner first.** Publishing a release, merging into `main` and installing on his servers need

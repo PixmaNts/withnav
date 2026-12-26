@@ -43,7 +43,7 @@ pub async fn execute_tool<A: Actuator + ?Sized>(
 mod tests {
     use super::*;
     use crate::guard::Dispatching;
-    use crate::ports::actuator::{ActuatorFuture, EffectClass};
+    use crate::ports::actuator::ActuatorFuture;
     use std::sync::Mutex;
 
     struct FakeActuator(Mutex<Vec<(String, String)>>);
@@ -52,10 +52,6 @@ mod tests {
         type Request = String;
         type Response = String;
         type Error = ();
-
-        fn effect_class(&self, _: &String) -> EffectClass {
-            EffectClass::NonIdempotent
-        }
 
         fn perform(&self, permit: Permit, request: String) -> ActuatorFuture<'_, String, ()> {
             Box::pin(async move {

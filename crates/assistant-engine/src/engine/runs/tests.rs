@@ -592,7 +592,7 @@ async fn an_owner_note_runs_the_named_workflow_once() {
         else {
             panic!("{workflow} took a note");
         };
-        assert!(reason.contains(expected), "{reason}");
+        assert!(reason.to_string().contains(expected), "{reason}");
     }
     assert!(matches!(
         engine.run_owner_note("notes-a", "R-2", "", None).await,
@@ -851,7 +851,7 @@ async fn a_note_workflow_limits_its_runs_per_paris_day() {
             .run_owner_note("notes", "R-3", "Rappeler le plombier", None)
             .await
             .unwrap(),
-        NoteSubmitted::Refused("runs_per_day_reached".into())
+        NoteSubmitted::Refused(crate::Refusal::RunsPerDayReached)
     );
     let runs = engine
         .runs(&RunQuery {
@@ -924,7 +924,7 @@ async fn the_daily_cap_follows_the_paris_day_across_the_dst_change() {
             .run_owner_note("notes", "R-3", "Rappeler", None)
             .await
             .unwrap(),
-        NoteSubmitted::Refused("runs_per_day_reached".into())
+        NoteSubmitted::Refused(crate::Refusal::RunsPerDayReached)
     );
     // 00:00:01 Paris on the 26th: the next Paris day after the 25-hour day.
     clock.advance(Duration::from_secs(5401));
@@ -962,7 +962,7 @@ async fn a_daily_cap_admits_only_one_of_two_concurrent_notes() {
             .count(),
         1
     );
-    assert!(outcomes.contains(&NoteSubmitted::Refused("runs_per_day_reached".into())));
+    assert!(outcomes.contains(&NoteSubmitted::Refused(crate::Refusal::RunsPerDayReached)));
 }
 
 // Given an owner who chose Asia/Tokyo and a note workflow capped at one run per day
@@ -988,7 +988,7 @@ async fn the_daily_cap_follows_the_owners_day_and_the_zone_outlives_a_restart() 
     ));
     assert_eq!(
         run("R-2").await.unwrap(),
-        NoteSubmitted::Refused("runs_per_day_reached".into())
+        NoteSubmitted::Refused(crate::Refusal::RunsPerDayReached)
     );
     clock.advance(Duration::from_secs(7 * 3600));
     assert!(matches!(

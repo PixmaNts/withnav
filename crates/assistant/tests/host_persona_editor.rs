@@ -7273,7 +7273,7 @@ async fn a_daily_cap_stopping_runs_is_announced_once_per_workflow_and_paris_day(
         .unwrap();
     assert_eq!(
         refused,
-        assistant_engine::NoteSubmitted::Refused("runs_per_day_reached".into())
+        assistant_engine::NoteSubmitted::Refused(assistant_engine::Refusal::RunsPerDayReached)
     );
     host.notifying_channel(&bot).poll_once().await.unwrap();
     let line = "capped : plafond de 1 exécutions par jour atteint ; les suivantes sont ignorées jusqu'à minuit";
@@ -7289,7 +7289,7 @@ async fn a_daily_cap_stopping_runs_is_announced_once_per_workflow_and_paris_day(
         .unwrap();
     assert_eq!(
         refused,
-        assistant_engine::NoteSubmitted::Refused("runs_per_day_reached".into())
+        assistant_engine::NoteSubmitted::Refused(assistant_engine::Refusal::RunsPerDayReached)
     );
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.sent().await, [line, line]);

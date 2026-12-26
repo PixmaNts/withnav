@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use super::branch::{fresh, reopen, route, started};
 use super::*;
 use crate::Permit;
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::tools::{
     PersonaTools, TextAnswer, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
 };
@@ -21,10 +21,6 @@ impl Actuator for Pages {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     /// The structured reading of `both` and of a text-only answer.
     fn perform(
@@ -605,10 +601,6 @@ impl crate::ports::actuator::Actuator for Replaced {
     type Response = ToolAnswer;
     type Error = ToolFailure;
 
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::Idempotent
-    }
-
     fn perform(&self, _: Permit, _: ToolRequest) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async {
@@ -659,4 +651,90 @@ async fn a_step_is_not_called_once_its_extension_no_longer_fits() {
         (workflow.item.state.as_str(), workflow.item.failure_streak),
         ("enabled", 0)
     );
+}
+
+/// A host whose extension opens `add`: the first call never answers, a later one does.
+#[derive(Default)]
+struct Interrupted {
+    called: tokio::sync::Notify,
+    effects: Mutex<Vec<String>>,
+}
+
+impl crate::ports::actuator::Actuator for Interrupted {
+    type Request = ToolRequest;
+    type Response = ToolAnswer;
+    type Error = ToolFailure;
+
+    fn perform(
+        &self,
+        permit: Permit,
+        _: ToolRequest,
+    ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
+        let first = {
+            let mut effects = self.effects.lock().unwrap();
+            effects.push(permit.effect_key().to_owned());
+            effects.len() == 1
+        };
+        Box::pin(async move {
+            if first {
+                self.called.notify_one();
+                std::future::pending::<()>().await;
+            }
+            EffectOutcome::Succeeded(ToolAnswer {
+                structured: Some(json!({"count": 1})),
+                is_error: false,
+            })
+        })
+    }
+}
+
+impl PersonaTools for Interrupted {
+    fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
+        Some(ToolDescription {
+            input_schema: Some(json!({"type": "object", "workflow": "write", "properties": {}})),
+        })
+    }
+}
+
+// Given a process that stops while an extension write is being made, recorded as dispatching
+// When the claim expires and the engine drains again
+// Then the write is sent again under the same effect name, which the extension keeps once, and the
+//   run succeeds with one recorded call
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_crash_an_extension_write_is_sent_again_under_the_same_effect_name() {
+    let (dir, clock, engine) = fresh();
+    let tools = Arc::new(Interrupted::default());
+    engine.set_tools(tools.clone());
+    engine.install_owner_note().await.unwrap();
+    let step = json!({"id": "page", "tool": {"server": "extension:veille", "name": "add",
+        "access": "write", "arguments": {}, "result": {"count": {"type": "integer"}}}});
+    let mut definition = page_workflow("w", step);
+    definition["steps"][1] = json!({"id": "say", "output": {"body": "'ok'", "cut": "False"}});
+    propose(&engine, &definition, true).await;
+    let event = crate::notes::event("w", "r1", "notes.md", None, "2026-12-09T09:00:00Z").unwrap();
+    engine
+        .store
+        .admit_owner_note(
+            ParsedEvent::parse(&event).unwrap(),
+            "w".to_owned(),
+            Arc::new(clock.clone()),
+        )
+        .await
+        .unwrap();
+    tokio::select! {
+        drained = engine.drain_runs() => panic!("the drain ended: {drained:?}"),
+        () = tools.called.notified() => {}
+    }
+    assert_eq!(text(&engine, EFFECTS), "dispatching/idempotent:");
+    engine.close();
+    clock.advance(Duration::from_secs(90));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.set_tools(tools.clone());
+    engine.drain_runs().await.unwrap();
+    let [item] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    assert_eq!(item.state, "succeeded");
+    assert_eq!(text(&engine, EFFECTS), "sent/idempotent:answered");
+    let effects = tools.effects.lock().unwrap();
+    assert_eq!(effects.len(), 2);
+    assert_eq!(effects[0], effects[1]);
 }

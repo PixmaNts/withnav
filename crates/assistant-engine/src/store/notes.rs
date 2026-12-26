@@ -5,7 +5,7 @@
 //! `workflow_paused`. The run is that workflow's alone, never another subscriber's.
 #![allow(clippy::disallowed_macros)]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use assistant_api::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -16,10 +16,22 @@ use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::notes::{KIND, KIND_VERSION, SOURCE};
 use crate::ports::clock::Clock;
+use crate::refusal::{NoteReason, Refusal};
+
+/// What admitting a note did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum NoteAdmission {
+    /// The admission's own answer.
+    Answered(Admission<String>),
+    /// The workflow takes no note: nothing is written.
+    Refused(Refusal),
+}
 
 /// Admits the owner's note for `workflow` alone.
 struct NotePolicy {
     workflow: String,
+    /// Why the note was refused: the admission itself carries words alone.
+    refused: Arc<OnceLock<Refusal>>,
 }
 
 impl Policy for NotePolicy {
@@ -34,11 +46,15 @@ impl Policy for NotePolicy {
         _: &ParsedEvent,
         now_ms: i64,
     ) -> rusqlite::Result<Vec<String>> {
-        let mut errors: Vec<String> = refusal(tx, &self.workflow)?.into_iter().collect();
-        if errors.is_empty() && super::limits::stopped_by_cap(tx, &self.workflow, now_ms)? {
-            errors.push(super::limits::RUNS_PER_DAY_REACHED.into());
+        let mut refused = refusal(tx, &self.workflow)?;
+        if refused.is_none() && super::limits::stopped_by_cap(tx, &self.workflow, now_ms)? {
+            refused = Some(Refusal::RunsPerDayReached);
         }
-        Ok(errors)
+        let words = refused.iter().map(Refusal::to_string).collect();
+        if let Some(refused) = refused {
+            let _ = self.refused.set(refused);
+        }
+        Ok(words)
     }
 
     fn routes(&self, workflow: &str) -> bool {
@@ -47,9 +63,9 @@ impl Policy for NotePolicy {
 }
 
 /// Why `workflow` takes no note now, if it does not.
-fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<String>> {
+fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Refusal>> {
     if super::webhook::pause::paused(tx, workflow)? {
-        return Ok(Some("workflow_paused".into()));
+        return Ok(Some(Refusal::WorkflowPaused));
     }
     let row: Option<(String, Option<i64>, Option<String>, bool)> = tx
         .query_row(
@@ -60,25 +76,19 @@ fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Stri
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    Ok(match row {
-        None => Some(format!(
-            "no approved workflow {workflow}: it is unknown, or its card waits for the owner"
-        )),
-        Some((_, None, _, _)) => Some(format!("{workflow} has no active version")),
-        Some((state, _, _, _)) if state == "disabled" => {
-            Some(format!("{workflow} is retired by its owner"))
-        }
-        Some((state, _, _, _)) if state != "enabled" => {
-            Some(format!("{workflow} is {state}, not enabled"))
-        }
-        Some((_, _, Some(persona), _)) if persona == "paused" => {
-            Some(format!("the persona of {workflow} is paused"))
-        }
-        Some((_, _, _, false)) => Some(format!(
-            "{workflow} does not subscribe to {KIND}@{KIND_VERSION}"
-        )),
+    let why = match row {
+        None => Some(NoteReason::NotApproved),
+        Some((_, None, _, _)) => Some(NoteReason::NoActiveVersion),
+        Some((state, _, _, _)) if state == "disabled" => Some(NoteReason::Retired),
+        Some((state, _, _, _)) if state != "enabled" => Some(NoteReason::NotEnabled { state }),
+        Some((_, _, Some(persona), _)) if persona == "paused" => Some(NoteReason::PersonaPaused),
+        Some((_, _, _, false)) => Some(NoteReason::NotSubscribed),
         Some(_) => None,
-    })
+    };
+    Ok(why.map(|why| Refusal::NoteNotTaken {
+        workflow: workflow.to_owned(),
+        why,
+    }))
 }
 
 impl Store {
@@ -119,21 +129,31 @@ impl Store {
     }
 
     /// Why `workflow` takes no note now, if it does not.
-    pub(crate) fn note_refusal(&self, workflow: String) -> Result<Option<String>, StoreError> {
+    pub(crate) fn note_refusal(&self, workflow: String) -> Result<Option<Refusal>, StoreError> {
         self.read(move |tx| refusal(tx, &workflow))
     }
 
     /// Admits `event`, a note for `workflow`, through the real admission transaction: one
     /// version-pinned run of that workflow, or the first admission's id when it is already
-    /// there.
+    /// there, or why the workflow takes no note.
     pub(crate) async fn admit_owner_note(
         &self,
         event: ParsedEvent,
         workflow: String,
         clock: Arc<dyn Clock>,
-    ) -> Result<Admission<String>, StoreError> {
+    ) -> Result<NoteAdmission, StoreError> {
         let proof = SourceProof::internal(SOURCE);
-        self.admit_one(proof, event, clock, Arc::new(NotePolicy { workflow }))
-            .await
+        let refused = Arc::new(OnceLock::new());
+        let policy = NotePolicy {
+            workflow,
+            refused: refused.clone(),
+        };
+        let admitted = self
+            .admit_one(proof, event, clock, Arc::new(policy))
+            .await?;
+        Ok(match refused.get() {
+            Some(refusal) => NoteAdmission::Refused(refusal.clone()),
+            None => NoteAdmission::Answered(admitted),
+        })
     }
 }

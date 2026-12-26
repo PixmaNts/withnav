@@ -900,7 +900,7 @@ async fn runs_read_quotes_outputs_from_outside_events() {
 //   sent effect omits the field without claiming that unknown means no external action happened
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runs_read_links_unknown_effects_to_incidents_by_id() {
-    use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+    use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
     use assistant_engine::ports::tools::{
         PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
     };
@@ -911,10 +911,6 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
         type Request = ToolRequest;
         type Response = ToolAnswer;
         type Error = ToolFailure;
-
-        fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-            EffectClass::NonIdempotent
-        }
 
         fn perform(
             &self,

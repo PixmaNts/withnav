@@ -144,6 +144,28 @@ fn invalid(reason: String) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(reason.into())
 }
 
+/// What a waiting run waits for, as `run.wait_reason` stores it. The queries that wake runs match
+/// these words.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::store) enum WaitReason {
+    /// The owner's answer to a card, or its expiry.
+    Ask,
+    /// The end of the workflow it called.
+    Call,
+    /// The instant of its `schedule` step.
+    Schedule,
+}
+
+impl WaitReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Call => "call",
+            Self::Schedule => "schedule",
+        }
+    }
+}
+
 /// Release a claimed run into `waiting`, keeping its position and allowance. False when the claim
 /// no longer holds (another owner, generation or an expiry): the run is not this driver's anymore.
 pub(in crate::store) fn park_run(
@@ -152,12 +174,12 @@ pub(in crate::store) fn park_run(
     owner: &str,
     generation: i64,
     now: i64,
-    reason: &str,
+    reason: WaitReason,
 ) -> rusqlite::Result<bool> {
     Ok(tx.execute(
         "UPDATE run SET state='waiting', claim_owner=NULL, claim_expiry=NULL, wait_reason=?5
          WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",
-        params![run_id, owner, generation, now, reason],
+        params![run_id, owner, generation, now, reason.as_str()],
     )? == 1)
 }
 
@@ -225,14 +247,14 @@ impl Store {
                             )));
                         }
                     }
-                    if !park_run(tx, &run_id, &owner, generation, now, "ask")? {
+                    if !park_run(tx, &run_id, &owner, generation, now, WaitReason::Ask)? {
                         return Ok(Err(RunError::StaleClaim));
                     }
                     Ok(Ok(AskResolved::Wait))
                 }
                 Some((state, answer, request)) => match state.as_str() {
                     "pending" => {
-                        if !park_run(tx, &run_id, &owner, generation, now, "ask")? {
+                        if !park_run(tx, &run_id, &owner, generation, now, WaitReason::Ask)? {
                             return Ok(Err(RunError::StaleClaim));
                         }
                         Ok(Ok(AskResolved::Wait))

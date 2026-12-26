@@ -1,3 +1,4 @@
+use super::WaitReason;
 use crate::cards::{
     self, Answer, AnswerOutcome, Answering, CardRules, CardState, CreateOutcome, Subject, Surface,
 };
@@ -218,4 +219,18 @@ async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
         cards::create(&store, &clock, &rules(), bad).await.unwrap(),
         CreateOutcome::Invalid(_)
     ));
+}
+
+// Given the three things a run can wait for
+// When each is written to `run.wait_reason`
+// Then the stored word is the one the wake queries match, and the one older homes hold
+#[test]
+fn a_wait_reason_is_stored_under_the_word_the_wake_queries_match() {
+    for (reason, word) in [
+        (WaitReason::Ask, "ask"),
+        (WaitReason::Call, "call"),
+        (WaitReason::Schedule, "schedule"),
+    ] {
+        assert_eq!(reason.as_str(), word);
+    }
 }

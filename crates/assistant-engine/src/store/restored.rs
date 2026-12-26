@@ -13,8 +13,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use assistant_core::execution::EffectClass;
 use rusqlite::{Connection, OpenFlags, Transaction, params};
 
+use super::effects::class_named;
 use super::{Store, StoreError};
 use crate::engine::{RestoreSettled, RestoredHome};
 use crate::ports::clock::Clock;
@@ -38,7 +40,10 @@ pub(super) fn position(connection: &Connection) -> rusqlite::Result<String> {
     const TABLES: [(&str, &str); 12] = [
         ("event", "max(admission_id)"),
         ("run", "count(*)+sum(claim_generation)"),
-        ("run", "sum(state IN ('held','queued','running','waiting'))"),
+        (
+            "run",
+            concat!("sum(state IN (", sql_unfinished_run_states!(), "))"),
+        ),
         ("effect", "count(*)"),
         ("card", "count(*)+sum(state<>'pending')"),
         ("task", "count(*)+sum(revision)"),
@@ -100,7 +105,7 @@ fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite:
         .query_map([run], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (effect, class) in effects {
-        if class == "read" {
+        if class_named(&class) == Some(EffectClass::Read) {
             tx.execute(
                 "UPDATE effect SET state='failed', outcome=?2 WHERE id=?1",
                 params![effect, REASON],
@@ -127,10 +132,12 @@ fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite:
 /// their workflows is left alone.
 fn stop_runs(tx: &Transaction<'_>, coordinator: &str, now: i64) -> rusqlite::Result<Vec<String>> {
     let runs: Vec<(String, String)> = tx
-        .prepare(
-            "SELECT id, workflow_id FROM run WHERE state IN ('held','queued','running','waiting')
-             ORDER BY admission_sequence, id",
-        )?
+        .prepare(concat!(
+            "SELECT id, workflow_id FROM run WHERE state IN (",
+            sql_unfinished_run_states!(),
+            ")
+             ORDER BY admission_sequence, id"
+        ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut stopped = Vec::with_capacity(runs.len());

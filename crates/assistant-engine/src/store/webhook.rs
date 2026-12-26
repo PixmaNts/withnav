@@ -304,7 +304,11 @@ fn admit_paused(
     watermark: i64,
 ) -> rusqlite::Result<Outcome> {
     let backlog: i64 = tx.query_row(
-        "SELECT count(*) FROM run WHERE workflow_id=?1 AND state IN ('held','queued','running','waiting')",
+        concat!(
+            "SELECT count(*) FROM run WHERE workflow_id=?1 AND state IN (",
+            sql_unfinished_run_states!(),
+            ")"
+        ),
         [&policy.workflow],
         |r| r.get(0),
     )?;

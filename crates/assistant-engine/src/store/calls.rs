@@ -11,17 +11,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use assistant_core::canonical;
+use assistant_core::execution::RunState;
 use assistant_core::n0::{schema, value};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::admission::pinned_allowance_ms;
 use super::admission::{Boundary, check_boundary, next_admission_sequence};
+use super::cards::WaitReason;
 use super::definitions::callable;
 use super::views::occurred_text;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
+use crate::refusal::Refusal;
 
 /// The source every call event is admitted from.
 pub(crate) const SOURCE: &str = "workflow_call";
@@ -44,7 +47,7 @@ pub(crate) enum CallOutcome {
     Admitted { run_id: String },
     Duplicate { run_id: String },
     Conflict,
-    Refused(String),
+    Refused(Refusal),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,10 +151,10 @@ fn admit_call(
     parent: Option<(&crate::run::ClaimToken, i64, &str)>,
 ) -> rusqlite::Result<CallOutcome> {
     if !valid_identity(caller) || !valid_identity(request_id) || !valid_identity(workflow) {
-        return Ok(CallOutcome::Refused("invalid_request".into()));
+        return Ok(CallOutcome::Refused(Refusal::InvalidRequest));
     }
     if check_boundary(tx, boundary).is_err() {
-        return Ok(CallOutcome::Refused("unavailable".into()));
+        return Ok(CallOutcome::Refused(Refusal::Unavailable));
     }
     let now = crate::run::clock_ms(clock).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let ancestry = if let Some((token, generation, node)) = parent {
@@ -165,7 +168,7 @@ fn admit_call(
             )
             .optional()?;
         match cancelled {
-            None => return Ok(CallOutcome::Refused("stale_parent_claim".into())),
+            None => return Ok(CallOutcome::Refused(Refusal::StaleParentClaim)),
             Some(true) => return Ok(CallOutcome::CancelRequested),
             Some(false) => {}
         }
@@ -180,10 +183,10 @@ fn admit_call(
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             if ancestor_workflow == workflow {
-                return Ok(CallOutcome::Refused("workflow_call_cycle".into()));
+                return Ok(CallOutcome::Refused(Refusal::WorkflowCallCycle));
             }
             if depth == 6 {
-                return Ok(CallOutcome::Refused("workflow_call_depth_exceeded".into()));
+                return Ok(CallOutcome::Refused(Refusal::WorkflowCallDepthExceeded));
             }
             ancestor = next;
             child_depth = depth;
@@ -194,12 +197,16 @@ fn admit_call(
     };
     let canonical = match canonical::encode(arguments) {
         Ok(canonical) => canonical,
-        Err(_) => return Ok(CallOutcome::Refused("invalid_input: arguments".into())),
+        Err(_) => {
+            return Ok(CallOutcome::Refused(Refusal::InvalidInput(
+                "arguments".into(),
+            )));
+        }
     };
     if canonical.bytes.len() > MAX_ARGUMENTS_BYTES {
-        return Ok(CallOutcome::Refused(
-            "invalid_input: arguments too large".into(),
-        ));
+        return Ok(CallOutcome::Refused(Refusal::InvalidInput(
+            "arguments too large".into(),
+        )));
     }
     let arguments_hash = hex::encode(canonical.sha256);
     let existing: Option<(String, String, String)> = tx
@@ -257,35 +264,35 @@ fn admit_call(
         )
         .optional()?;
     let Some((state, active_version, definition, persona, persona_state)) = row else {
-        return Ok(CallOutcome::Refused("unknown_workflow".into()));
+        return Ok(CallOutcome::Refused(Refusal::UnknownWorkflow));
     };
     let Some(active_version) = active_version else {
-        return Ok(CallOutcome::Refused("no_active_version".into()));
+        return Ok(CallOutcome::Refused(Refusal::NoActiveVersion));
     };
     let Some(definition) = definition else {
-        return Ok(CallOutcome::Refused("no_active_version".into()));
+        return Ok(CallOutcome::Refused(Refusal::NoActiveVersion));
     };
     if state != "enabled" {
-        return Ok(CallOutcome::Refused("workflow_not_enabled".into()));
+        return Ok(CallOutcome::Refused(Refusal::WorkflowNotEnabled));
     }
     if super::webhook::pause::paused(tx, workflow)? {
-        return Ok(CallOutcome::Refused("workflow_paused".into()));
+        return Ok(CallOutcome::Refused(Refusal::WorkflowPaused));
     }
     if persona.is_some() {
         match persona_state.as_deref() {
-            Some("paused") => return Ok(CallOutcome::Refused("persona_paused".into())),
+            Some("paused") => return Ok(CallOutcome::Refused(Refusal::PersonaPaused)),
             Some("enabled") => {}
-            _ => return Ok(CallOutcome::Refused("persona_unavailable".into())),
+            _ => return Ok(CallOutcome::Refused(Refusal::PersonaUnavailable)),
         }
     }
     let Ok(document) = serde_json::from_str::<Value>(&definition) else {
-        return Ok(CallOutcome::Refused("not_callable".into()));
+        return Ok(CallOutcome::Refused(Refusal::NotCallable));
     };
     let Some(contract) = callable::contract(&document) else {
-        return Ok(CallOutcome::Refused("not_callable".into()));
+        return Ok(CallOutcome::Refused(Refusal::NotCallable));
     };
     if !contract.allow.iter().any(|allowed| allowed == caller) {
-        return Ok(CallOutcome::Refused("unauthorized".into()));
+        return Ok(CallOutcome::Refused(Refusal::Unauthorized));
     }
     let granted: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM grant_right
@@ -297,15 +304,13 @@ fn admit_call(
         |row| row.get(0),
     )?;
     if !granted {
-        return Ok(CallOutcome::Refused("unauthorized".into()));
+        return Ok(CallOutcome::Refused(Refusal::Unauthorized));
     }
     if let Err(error) = validate_arguments(&contract.input, arguments) {
-        return Ok(CallOutcome::Refused(format!("invalid_input: {error}")));
+        return Ok(CallOutcome::Refused(Refusal::InvalidInput(error)));
     }
     if super::limits::stopped_by_cap(tx, workflow, now)? {
-        return Ok(CallOutcome::Refused(
-            super::limits::RUNS_PER_DAY_REACHED.into(),
-        ));
+        return Ok(CallOutcome::Refused(Refusal::RunsPerDayReached));
     }
     let allowance = pinned_allowance_ms(tx, workflow)?;
     let identity = serde_json::json!({"caller": caller, "request_id": request_id});
@@ -324,7 +329,11 @@ fn admit_call(
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     let event = match ParsedEvent::parse(&bytes) {
         Ok(event) => event,
-        Err(_) => return Ok(CallOutcome::Refused("invalid_input: arguments".into())),
+        Err(_) => {
+            return Ok(CallOutcome::Refused(Refusal::InvalidInput(
+                "arguments".into(),
+            )));
+        }
     };
     let payload = serde_json::to_string(&event.envelope().payload)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
@@ -395,13 +404,15 @@ impl Store {
                 cancel_linked_child(tx, parent, step)?;
             }
             let woken = tx.execute(
-                "UPDATE run SET state='queued', wait_reason=NULL
+                concat!("UPDATE run SET state='queued', wait_reason=NULL
                   WHERE state='waiting' AND wait_reason IS NOT 'schedule' AND ((cancel_requested<>0 AND (wait_reason='call' OR
                    EXISTS(SELECT 1 FROM nested_call n WHERE n.child_run_id=run.id))) OR
                   (wait_reason='call' AND EXISTS
                  (SELECT 1 FROM nested_call n JOIN run child ON child.id=n.child_run_id
                   WHERE n.parent_run_id=run.id AND n.step_id=run.next_node
-                  AND (n.created_at<=?1 OR child.state IN ('succeeded','failed','timed_out','stopped','cancelled')))))",
+                  AND (n.created_at<=?1 OR child.state IN (",
+                    sql_finished_run_states!(),
+                    ")))))"),
                 [deadline],
             )?;
             Ok(!cancel.is_empty() || woken > 0)
@@ -496,7 +507,7 @@ impl Store {
                             token.owner(),
                             generation,
                             now,
-                            "call",
+                            WaitReason::Call,
                         )? {
                             // Roll back admission if the claim expired before we could park it.
                             return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -514,7 +525,7 @@ impl Store {
                 Ok(outcome)
             }
             Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => {
-                Ok(CallOutcome::Refused("stale_parent_claim".into()))
+                Ok(CallOutcome::Refused(Refusal::StaleParentClaim))
             }
             result => result,
         }
@@ -636,10 +647,7 @@ impl Store {
                 };
                 outputs.insert(name, value);
             }
-            let terminal = matches!(
-                state.as_str(),
-                "succeeded" | "failed" | "timed_out" | "stopped" | "cancelled"
-            );
+            let terminal = super::run_state(&state).is_some_and(RunState::is_finished);
             Ok(Some(CallSnapshot {
                 run_id,
                 state,

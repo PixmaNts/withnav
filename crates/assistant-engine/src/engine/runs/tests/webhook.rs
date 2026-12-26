@@ -8,7 +8,7 @@ use super::branch::{fresh, reopen};
 use super::*;
 use crate::Permit;
 use crate::engine::{WebhookEvent, WebhookProvisioned, WebhookStop};
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 
 mod pause;
@@ -682,10 +682,6 @@ impl Actuator for Stock {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     fn perform(&self, _: Permit, _: ToolRequest) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {

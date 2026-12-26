@@ -179,7 +179,9 @@ const WORKFLOW_COLUMNS: &str = concat!(
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
 const RUN_COLUMNS: &str = concat!(
-    "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN ('held','queued','running','waiting'),COALESCE(e.source_id IN ('clock','cron') AND instr(e.event_id, ",
+    "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN (",
+    sql_unfinished_run_states!(),
+    "),COALESCE(e.source_id IN ('clock','cron') AND instr(e.event_id, ",
     sql_hand_marker!("r.workflow_id", "r.definition_version"),
     ")>0, 0)"
 );

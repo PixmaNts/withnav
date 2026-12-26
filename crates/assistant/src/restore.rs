@@ -13,6 +13,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
+use assistant_engine::unfinished_run_states;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use withnav_harness::permission::store::PermissionStore;
@@ -107,8 +108,9 @@ fn unfinished_runs(home: &Path) -> u64 {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .and_then(|connection| {
+        let states = unfinished_run_states().collect::<Vec<_>>().join("','");
         connection.query_row(
-            "SELECT count(*) FROM run WHERE state IN ('held','queued','running','waiting')",
+            &format!("SELECT count(*) FROM run WHERE state IN ('{states}')"),
             [],
             |row| row.get::<_, i64>(0),
         )
@@ -413,4 +415,34 @@ fn backup_mode(path: &Path) -> anyhow::Result<u32> {
 #[cfg(not(unix))]
 fn backup_mode(_path: &Path) -> anyhow::Result<u32> {
     Ok(0)
+}
+
+#[cfg(test)]
+mod page_states {
+    use super::unfinished_run_states;
+
+    // Given the lists of unfinished run states the page writes, which no code can share with
+    //   the engine's
+    // When each is compared with the engine's
+    // Then they name the same states
+    #[test]
+    fn the_pages_unfinished_runs_are_the_engines() {
+        let mut engine: Vec<&str> = unfinished_run_states().collect();
+        engine.sort_unstable();
+        for page in [
+            include_str!("../web/src/engine/workflows.tsx"),
+            include_str!("../web/src/engine/run-cancel.tsx"),
+        ] {
+            let (_, list) = page
+                .split_once("const UNFINISHED = [")
+                .expect("the page's list");
+            let (list, _) = list.split_once(']').expect("the end of the list");
+            let mut listed: Vec<&str> = list
+                .split(',')
+                .map(|word| word.trim().trim_matches('"'))
+                .collect();
+            listed.sort_unstable();
+            assert_eq!(listed, engine);
+        }
+    }
 }

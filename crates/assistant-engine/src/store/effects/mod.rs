@@ -30,13 +30,26 @@ pub(crate) struct BeginEffect {
     pub(crate) checkpoint: EffectCheckpoint,
 }
 
-fn class_name(class: EffectClass) -> &'static str {
+/// A call's class as `effect.effect_class` stores it: recovery decides by it whether the call may
+/// be made again. The column's check admits these four words alone.
+pub(super) fn class_name(class: EffectClass) -> &'static str {
     match class {
         EffectClass::Read => "read",
         EffectClass::Idempotent => "idempotent",
         EffectClass::Verifiable => "verifiable",
         EffectClass::NonIdempotent => "non_idempotent",
     }
+}
+
+/// The class a stored word names, if it names one.
+pub(super) fn class_named(word: &str) -> Option<EffectClass> {
+    Some(match word {
+        "read" => EffectClass::Read,
+        "idempotent" => EffectClass::Idempotent,
+        "verifiable" => EffectClass::Verifiable,
+        "non_idempotent" => EffectClass::NonIdempotent,
+        _ => return None,
+    })
 }
 
 type ExistingEffect = (

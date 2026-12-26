@@ -533,9 +533,9 @@ impl Caller {
                     "this call was already made with other arguments or for another workflow",
                 ));
             }
-            Ok(WorkflowCall::Refused(reason)) => {
-                let code = reason.split(':').next().unwrap_or("refused").to_owned();
-                return Ok(ToolResult::error(code, format!("not called: {reason}")));
+            Ok(WorkflowCall::Refused(refusal)) => {
+                let message = format!("not called: {refusal}");
+                return Ok(ToolResult::error(refusal.code(), message));
             }
             Err(error) => return Ok(unavailable(&error)),
         }

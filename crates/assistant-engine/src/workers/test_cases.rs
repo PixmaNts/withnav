@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::Permit;
 use crate::cards::CardRules;
 use crate::engine::EngineError;
-use crate::ports::actuator::{ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{ActuatorFuture, EffectOutcome};
 use crate::ports::agents::{
     AgentFailure, AgentFuture, AgentRequest, BoundedAgentRequest, PersonaAgents,
 };
@@ -80,10 +80,6 @@ impl crate::ports::actuator::Actuator for Canned {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     fn perform(
         &self,

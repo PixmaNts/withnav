@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{Engine, EngineError};
+use crate::refusal::Refusal;
 use crate::store::calls::{CallOutcome, CallSnapshot};
 
 /// What admitting one workflow call did.
@@ -24,11 +25,8 @@ pub enum WorkflowCall {
     Duplicate { run_id: String },
     /// This caller already used the request id for another workflow or other arguments.
     Conflict,
-    /// Refused before writing: `invalid_request`, `invalid_input`, `unknown_workflow`,
-    /// `no_active_version`, `workflow_not_enabled`, `workflow_paused`, `persona_paused`,
-    /// `persona_unavailable`, `not_callable`, `unauthorized`, `runs_per_day_reached` or
-    /// `unavailable`.
-    Refused(String),
+    /// Refused before writing.
+    Refused(Refusal),
 }
 
 /// One caller's call as it stands: pending or terminal run state and its declared outputs.
@@ -81,7 +79,7 @@ impl Engine {
         arguments: Value,
     ) -> Result<WorkflowCall, EngineError> {
         if let Some(reason) = self.refused_reader(caller_persona, workflow_id)? {
-            return Ok(WorkflowCall::Refused(format!("other_model: {reason}")));
+            return Ok(WorkflowCall::Refused(Refusal::OtherModel(reason)));
         }
         let outcome = self
             .store

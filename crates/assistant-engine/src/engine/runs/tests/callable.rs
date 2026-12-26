@@ -600,13 +600,16 @@ async fn callable_admits_two_personas_with_typed_arguments_and_returns_declared_
         .call_workflow("ops", "req-2", "classeur", json!({"reference": "O-1"}))
         .await
         .unwrap();
-    assert_eq!(refused, WorkflowCall::Refused("unauthorized".into()));
+    assert_eq!(refused, WorkflowCall::Refused(crate::Refusal::Unauthorized));
     let invalid = engine
         .call_workflow("budget", "req-3", "classeur", json!({}))
         .await
         .unwrap();
     assert!(
-        matches!(&invalid, WorkflowCall::Refused(message) if message.starts_with("invalid_input")),
+        matches!(
+            &invalid,
+            WorkflowCall::Refused(crate::Refusal::InvalidInput(_))
+        ),
         "{invalid:?}"
     );
     let extra = engine
@@ -619,7 +622,10 @@ async fn callable_admits_two_personas_with_typed_arguments_and_returns_declared_
         .await
         .unwrap();
     assert!(
-        matches!(&extra, WorkflowCall::Refused(message) if message.starts_with("invalid_input")),
+        matches!(
+            &extra,
+            WorkflowCall::Refused(crate::Refusal::InvalidInput(_))
+        ),
         "{extra:?}"
     );
     assert_eq!(
@@ -898,7 +904,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
     };
     assert_eq!(
         call("ops", "r1", "classeur").await,
-        WorkflowCall::Refused("unauthorized".into())
+        WorkflowCall::Refused(crate::Refusal::Unauthorized)
     );
     engine
         .store
@@ -911,7 +917,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         .await;
     assert_eq!(
         call("budget", "r2", "classeur").await,
-        WorkflowCall::Refused("unauthorized".into())
+        WorkflowCall::Refused(crate::Refusal::Unauthorized)
     );
     engine
         .store
@@ -921,7 +927,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         .await;
     assert_eq!(
         call("coordinator", "r3", "classeur").await,
-        WorkflowCall::Refused("workflow_paused".into())
+        WorkflowCall::Refused(crate::Refusal::WorkflowPaused)
     );
     engine
         .store
@@ -933,7 +939,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         .await;
     assert_eq!(
         call("coordinator", "r4", "classeur").await,
-        WorkflowCall::Refused("persona_paused".into())
+        WorkflowCall::Refused(crate::Refusal::PersonaPaused)
     );
     engine
         .store
@@ -945,7 +951,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         .await;
     assert_eq!(
         call("coordinator", "r5", "classeur").await,
-        WorkflowCall::Refused("workflow_not_enabled".into())
+        WorkflowCall::Refused(crate::Refusal::WorkflowNotEnabled)
     );
     engine
         .store
@@ -953,11 +959,11 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         .await;
     assert_eq!(
         call("coordinator", "r6", "matin").await,
-        WorkflowCall::Refused("not_callable".into())
+        WorkflowCall::Refused(crate::Refusal::NotCallable)
     );
     assert_eq!(
         call("coordinator", "r7", "ghost").await,
-        WorkflowCall::Refused("unknown_workflow".into())
+        WorkflowCall::Refused(crate::Refusal::UnknownWorkflow)
     );
     for sql in [
         "SELECT CAST(COUNT(*) AS TEXT) FROM event",
@@ -1016,7 +1022,7 @@ async fn callable_daily_cap_counts_new_calls_once_and_refuses_more() {
             )
             .await
             .unwrap(),
-        WorkflowCall::Refused("runs_per_day_reached".into())
+        WorkflowCall::Refused(crate::Refusal::RunsPerDayReached)
     );
     for sql in [
         "SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='workflow_call'",
@@ -1241,7 +1247,10 @@ async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_o
         .await
         .unwrap();
     assert!(
-        matches!(&nested, WorkflowCall::Refused(message) if message.starts_with("invalid_input")),
+        matches!(
+            &nested,
+            WorkflowCall::Refused(crate::Refusal::InvalidInput(_))
+        ),
         "{nested:?}"
     );
     engine
@@ -1257,7 +1266,7 @@ async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_o
             .call_workflow("coordinator", "second", "classeur", arguments.clone())
             .await
             .unwrap(),
-        WorkflowCall::Refused("unauthorized".into())
+        WorkflowCall::Refused(crate::Refusal::Unauthorized)
     );
     assert_eq!(
         engine

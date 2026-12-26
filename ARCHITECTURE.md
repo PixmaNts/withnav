@@ -933,11 +933,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   exact numbered version the card binds in the transaction that records the answer.
   Demo-home data, including the demonstration workflows and the event that runs them, is written
   only by `assistant_engine::demo` (`seed-demo`); it is not the production install path. Runs are
-  executed by `workers/drive.rs` (claim, steps, checkpoint with the step's task, finish), only
-  for events admitted from the demonstration source and only when asked: `Engine::drain_runs`
-  at `serve` start and after `Engine::submit_demo_invoice` (`engine/runs.rs`, the synthetic
-  `demo.invoice@1` kind of `demo/invoices.rs`). A new step executor goes in the driver's
-  `execute`, its static checks in `assistant-core`'s validator, and its admission in
+  executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
+  the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose
+  tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it
+  stays in the home), its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 
 - What the owner sends on Telegram that is not text is `telegram/media.rs`: images go to the
@@ -1012,7 +1011,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A start by hand (`store/hand_start.rs`) is an event of the workflow's own clock under an id no occurrence
   has, so the schedule neither counts it nor moves; its limits are checked in the admission's transaction.
 - A persona step's `result` is read by `workers/answer.rs`; the turn asks again through the call observer.
-- A drain drives up to four runs at once (`workers/drive.rs`); a workflow keeps one at a time, in order.
+- A drain drives up to four runs at once (`workers/drive/`); a workflow keeps one at a time, in order.
   At start, the claims the database held when it was opened are taken back at once: it is locked to one
   process.
 - A workflow on an extension: a `tool` step whose server is `extension:<id>` (`assistant-core`

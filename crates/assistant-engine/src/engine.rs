@@ -4,6 +4,7 @@
 //! out a permit.
 
 use crate::store::definitions::{hands, other_reader, other_reader_words};
+use crate::store::{RUN_STATES, run_state};
 use assistant_core::time::instant;
 use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
@@ -19,7 +20,6 @@ use assistant_api::web::{
     SeenSet, SourceOutage, StalledRun, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition,
     WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
-use assistant_core::execution::RunState;
 use assistant_core::time::{
     quiet::{DEFAULT, QuietHours},
     zone::{OwnerZone, Zone},
@@ -111,17 +111,6 @@ const TASK_STATES: &[&str] = &[
     "cancelled",
 ];
 const CARD_STATES: &[&str] = &["pending", "approved", "refused", "expired", "withdrawn"];
-const RUN_STATES: &[(&str, RunState)] = &[
-    ("held", RunState::Held),
-    ("queued", RunState::Queued),
-    ("running", RunState::Running),
-    ("waiting", RunState::Waiting),
-    ("succeeded", RunState::Succeeded),
-    ("failed", RunState::Failed),
-    ("timed_out", RunState::TimedOut),
-    ("stopped", RunState::Stopped),
-    ("cancelled", RunState::Cancelled),
-];
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -849,10 +838,7 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let state = RUN_STATES
-            .iter()
-            .find(|(name, _)| *name == record.item.state)
-            .map(|(_, state)| *state)
+        let state = run_state(&record.item.state)
             .ok_or_else(|| EngineError::Store("a run has an unknown state".into()))?;
         let history = projection::project(state, record.nodes, PATH_LIMIT);
         let right_withdrawn = self.store.run_withdrawn_right(id.to_owned())?;

@@ -7,7 +7,7 @@ use time::format_description::well_known::Rfc3339;
 use super::branch::{fresh, reopen};
 use super::*;
 use crate::Permit;
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 
 /// 2026-12-09 at `hour`:`minute` in Paris, as RFC 3339 with Paris's offset; `morning()` is 10:00.
@@ -392,10 +392,6 @@ impl Actuator for Stock {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     fn perform(
         &self,

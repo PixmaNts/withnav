@@ -8,6 +8,8 @@ use assistant_core::time::instant;
 use super::{Engine, EngineError};
 use crate::admission::ParsedEvent;
 use crate::demo::{self, invoices::DemoInvoice};
+use crate::refusal::Refusal;
+use crate::store::notes::NoteAdmission;
 use crate::workers::drive;
 use std::time::Duration;
 
@@ -36,8 +38,8 @@ pub enum InvoiceSubmitted {
 
 impl Engine {
     /// Requeue the expired claims of the runs the engine drives, then run every queued one to its
-    /// end; returns how many runs finished. Called at `bosco serve` start and after each
-    /// sample invoice: there is no background scheduler.
+    /// end; returns how many runs finished. Called at `bosco serve` start; the workers that wake
+    /// runs later drain those of their own source.
     pub async fn drain_runs(&self) -> Result<u64, EngineError> {
         let finished = drive::drain(
             &self.store,
@@ -295,9 +297,9 @@ pub enum NoteSubmitted {
     /// The reference was already used for this workflow with another text: refused, recorded
     /// as a conflict.
     Conflict,
-    /// The workflow takes no note now: unknown, not enabled, without an active version, not
-    /// subscribed to `owner.note@1`, or its persona paused. Nothing was written.
-    Refused(String),
+    /// The workflow takes no note now, for the reason the [`Refusal`] gives. Nothing was
+    /// written.
+    Refused(Refusal),
 }
 
 /// Notes are admitted one at a time: a retry reads the first admission's time before it builds
@@ -348,21 +350,21 @@ impl Engine {
             .admit_owner_note(event, workflow.to_owned(), self.clock.clone())
             .await?;
         match admitted {
-            Admission::Admitted { admission_id } => {
+            NoteAdmission::Refused(refusal) => Ok(NoteSubmitted::Refused(refusal)),
+            NoteAdmission::Answered(Admission::Admitted { admission_id }) => {
                 self.drain_logged().await;
                 Ok(NoteSubmitted::Started(
                     self.note_run(admission_id, workflow)?,
                 ))
             }
-            Admission::Duplicate { admission_id } => {
+            NoteAdmission::Answered(Admission::Duplicate { admission_id }) => {
                 self.drain_logged().await;
                 Ok(NoteSubmitted::Duplicate(
                     self.note_run(admission_id, workflow)?,
                 ))
             }
-            Admission::Conflict => Ok(NoteSubmitted::Conflict),
-            Admission::Invalid { errors } => Ok(NoteSubmitted::Refused(errors.join("; "))),
-            other => Err(EngineError::Store(format!(
+            NoteAdmission::Answered(Admission::Conflict) => Ok(NoteSubmitted::Conflict),
+            NoteAdmission::Answered(other) => Err(EngineError::Store(format!(
                 "a note was not admitted: {other:?}"
             ))),
         }

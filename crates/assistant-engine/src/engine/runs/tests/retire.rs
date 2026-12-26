@@ -92,7 +92,10 @@ async fn a_retired_workflow_takes_no_note_and_takes_one_again_once_back() {
         .unwrap();
     assert_eq!(
         refused,
-        NoteSubmitted::Refused("tri is retired by its owner".into())
+        NoteSubmitted::Refused(crate::Refusal::NoteNotTaken {
+            workflow: "tri".into(),
+            why: crate::NoteReason::Retired
+        })
     );
     assert!(states(&engine, "tri").is_empty());
     restore(&engine, "tri").await;
@@ -278,7 +281,7 @@ async fn a_retired_workflow_is_neither_offered_to_a_persona_nor_callable_nor_cal
             .call_workflow("coordinator", "r1", "child", json!({"reference": "R"}))
             .await
             .unwrap(),
-        WorkflowCall::Refused("workflow_not_enabled".into())
+        WorkflowCall::Refused(crate::Refusal::WorkflowNotEnabled)
     );
     let WorkflowCall::Admitted { run_id } = engine
         .call_workflow("coordinator", "r2", "parent", json!({"reference": "R"}))

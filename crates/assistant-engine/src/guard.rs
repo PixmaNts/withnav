@@ -104,10 +104,6 @@ mod tests {
                 ActuatorMode::Failure,
             ],
         );
-        assert_eq!(
-            actuator.effect_class(&"verified-account".into()),
-            EffectClass::Verifiable
-        );
         let mut cx = Context::from_waker(Waker::noop());
         for (request, expected) in [
             ("reset", EffectOutcome::InDoubt),

@@ -1853,7 +1853,7 @@ impl Service {
         if handle.parent_session_id.is_some() {
             return Err(ServerError::ChildReadOnly);
         }
-        // Claimed at admission: a second answer for the same request is
+        // A request of a child session is answered through the parent.
         let (owned, foreign) = {
             let sessions = self.lock_sessions();
             let mut owned = None;
@@ -1914,7 +1914,8 @@ impl Service {
             }
             CaptainAnswer::Decide(decision) => decision,
         };
-        // refused at once, not after the resumed turn.
+        // Claimed at admission: a second answer for the same request is refused at once,
+        // not after the resumed turn.
         if !handle.status.claim_permission(request_id) {
             return match handle.status.permission_claimed_by(request_id) {
                 Some(crate::agent::permissions::PermissionOrigin::Metacognition) => {

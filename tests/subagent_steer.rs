@@ -752,6 +752,7 @@ async fn interrupt_provider_request_keeps_child_session_and_starts_a_fresh_turn(
         .bounded(file!(), line!())
         .await
         .unwrap();
+    let _ = old.send(text_chunk("late stale provider chunk"));
     let (request, stream) = provider
         .requests
         .recv()
@@ -759,7 +760,6 @@ async fn interrupt_provider_request_keeps_child_session_and_starts_a_fresh_turn(
         .await
         .unwrap();
     assert!(request.contains("replace task"));
-    let _ = old.send(text_chunk("late stale provider chunk"));
     assert!(!request.contains("late stale provider chunk"));
     assert_eq!(
         state

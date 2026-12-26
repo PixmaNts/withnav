@@ -875,7 +875,10 @@ mod tests {
         send(&tx, text_command(DeliveryMode::NextTurn, "one"));
         send(&tx, text_command(DeliveryMode::NextTurn, "two"));
 
-        assert!(matches!(inbox.next_inbound().await, Some(Inbound::Batch(2))));
+        assert!(matches!(
+            inbox.next_inbound().await,
+            Some(Inbound::Batch(2))
+        ));
         assert!(inbox.has_buffered(), "the batch stays buffered for apply");
 
         let mut actor = test_actor();

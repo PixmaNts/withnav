@@ -1348,7 +1348,7 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
         ["task:owner"]
     );
 
-    // Existing clients still reopen a failed task to do with PATCH, then start it.
+    // A failed persona task is never reopened to todo with PATCH: it is relaunched directly.
     let legacy = host
         .new_task("Ancien chemin", "Do it", "persona:coordinator")
         .await;
@@ -1373,19 +1373,14 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
             ],
         )
         .await;
-    assert_eq!(reopened.status(), StatusCode::OK);
-    assert_eq!(reopened.headers()[header::ETAG], "\"3\"");
-    let started = host
-        .send("POST", &format!("{legacy_path}/start"), "", &at("\"3\""))
-        .await;
-    assert_eq!(started.status(), StatusCode::ACCEPTED);
-    assert_eq!(started.headers()[header::ETAG], "\"4\"");
-    let done = wait_task(&host, &legacy_path, Duration::from_secs(8), |task| {
-        task["state"] == "done"
-    })
-    .await;
-    assert_eq!(done["revision"], 5, "{done}");
-    assert_eq!(support::model_requests(&host.provider).await.len(), 2);
+    assert_problem(reopened, StatusCode::CONFLICT, "transition_refused").await;
+    let left = host.task_detail(&legacy).await;
+    assert_eq!(left["state"], "failure", "{left}");
+    assert_eq!(left["revision"], 2, "{left}");
+    assert_eq!(
+        support::model_requests(&host.provider).await.len(),
+        calls + 1
+    );
     host.personas.close().await;
 }
 

@@ -120,6 +120,10 @@ pub struct AgentAskAnswer {
     pub allow: bool,
 }
 
+/// The terminal tasks a Telegram notification may tell the owner about, and every attempt key the
+/// scan covered (said or not): the channel keeps a key while its task is still in the page.
+pub type NoticeTasks = (Vec<(TaskItem, u64)>, Vec<String>);
+
 /// A task as every list and the change stream show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskItem {

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::{TaskDetail, TaskItem};
+use assistant_api::web::{NoticeTasks, TaskDetail};
 use assistant_core::kanban::{Actor, Creator, TaskState};
 use serde_json::json;
 
@@ -392,12 +392,13 @@ impl Engine {
     /// created first, each with the lock generation of its last attempt: the tasks whose last
     /// attempt the board started (with `board_start` carrying that generation) and the tasks
     /// whose creation asked for their result on Telegram. `announced` holds the attempt keys the
-    /// channel already said, dropped before the limit so they never hide an older task.
+    /// channel already said, dropped before the limit so they never hide an older task; the
+    /// returned keys are every attempt in the page, said or not, so the channel can keep them.
     pub fn terminal_notice_tasks(
         &self,
         limit: u32,
         announced: &[String],
-    ) -> Result<Vec<(TaskItem, u64)>, EngineError> {
+    ) -> Result<NoticeTasks, EngineError> {
         Ok(self.store.terminal_notice_tasks(limit, announced)?)
     }
 

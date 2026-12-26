@@ -756,6 +756,9 @@ struct Alerts {
     lines: Vec<Alert>,
     results: Vec<Alert>,
     unknown: Vec<UnknownScan>,
+    /// Every task attempt the scan's page covers, said or not: the trim keeps their keys so an
+    /// announced ending still in the page is never announced a second time.
+    covered: Vec<String>,
 }
 
 /// The other key a task attempt can be announced under: its finished line (`task-end:…`) or
@@ -1890,6 +1893,7 @@ impl Inner {
                         visible.insert(sibling);
                     }
                 }
+                visible.extend(found.covered.iter().cloned());
                 let mut excess = seen.len() - NOTIFIED_KEPT;
                 seen.retain(|key| {
                     if excess > 0 && !visible.contains(key.as_str()) {
@@ -2709,9 +2713,10 @@ fn alerts(
             ),
         });
     }
-    let tasks = engine
+    let (tasks, covered) = engine
         .terminal_notice_tasks(ALERT_SCAN, announced)
         .map_err(failed)?;
+    found.covered = covered;
     for (task, generation) in tasks.into_iter().rev() {
         let persona = task
             .assignee
@@ -5553,6 +5558,10 @@ mod tests {
             .await
             .unwrap();
         let found = alerts(&engine, None, &[]).unwrap();
+        assert!(
+            !found.covered.is_empty(),
+            "the scan names the page it covered"
+        );
         let lines: Vec<&str> = found.lines.iter().map(|a| a.line.as_str()).collect();
         assert!(lines.iter().any(|l| l.contains("Shelf")), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("secret answer")));

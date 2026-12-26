@@ -612,14 +612,14 @@ fn install_service_refuses_a_wrong_public_address_or_proxy() {
 }
 
 /// What systemd says of `unit`, whose program must not exist.
-fn systemd_says(unit: &Path) -> Option<String> {
+fn systemd_says(unit: &Path) -> String {
     let output = Command::new("systemd-analyze")
         .args(["--user", "verify"])
         .arg(unit)
         .env("LC_ALL", "C")
         .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&output.stderr).into_owned())
+        .expect("systemd-analyze --user verify runs");
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 // Given units whose `ExecStart` is written in the forms systemd accepts
@@ -628,6 +628,15 @@ fn systemd_says(unit: &Path) -> Option<String> {
 //   given on the command line replacing its own
 #[test]
 fn reinstall_reads_the_unit_as_systemd_does() {
+    let systemd = Command::new("systemd-analyze").arg("--version").output();
+    if !systemd.is_ok_and(|output| output.status.success()) {
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "systemd-analyze is required to verify a unit file"
+        );
+        eprintln!("ignored: systemd-analyze is not installed");
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let config = xdg_root(&root, "xdg");
     let home = home_with_provider(root.path(), "assistant-home");
@@ -655,17 +664,16 @@ fn reinstall_reads_the_unit_as_systemd_does() {
         ),
     ] {
         write_file(&unit, format!("[Service]\n{line}\n").as_bytes(), 0o644);
-        if let Some(said) = systemd_says(&unit) {
-            // It names the program it does not find, and has nothing else to say of the line.
-            assert!(
-                said.contains("Command /x/bosco is not executable") || line.contains("=-"),
-                "{said}"
-            );
-            assert!(
-                !said.contains("escape") && !said.contains("quoting"),
-                "{said}"
-            );
-        }
+        let said = systemd_says(&unit);
+        // It names the program it does not find, and has nothing else to say of the line.
+        assert!(
+            said.contains("Command /x/bosco is not executable") || line.contains("=-"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("escape") && !said.contains("quoting"),
+            "{said}"
+        );
         let output = install(&home, &config, &["--force"]);
         assert!(output.status.success(), "{line}\n{output:?}");
         assert_eq!(serve_line(&config), kept, "{line}");

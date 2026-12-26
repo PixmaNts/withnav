@@ -13,6 +13,7 @@ use withnav::server::{AppState, app};
 
 mod common;
 use common::server::TestServerConfig;
+#[cfg(unix)]
 use common::talk::Talk;
 
 const OWNER_TOKEN: &str = "owner-secret-token";

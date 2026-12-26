@@ -339,7 +339,7 @@ mod tests {
             .record(&decision("open", Outcome::Pending, dir.path()))
             .unwrap();
 
-        assert_eq!(store.prune_decisions(2).unwrap(), 3);
+        assert_eq!(prune_settled(&store.db(), 2).unwrap(), 3);
         let kept = sessions_and_ids(&store, 10)
             .into_iter()
             .map(|(_, id)| id)
@@ -801,14 +801,6 @@ impl PermissionStore {
             "DELETE FROM permission_decisions WHERE session_id = ?1",
             params![session_id],
         )?)
-    }
-
-    /// Prunes the decision history down to the newest `max` settled rows, the
-    /// pass a retention bound needs. Returns how many rows were removed.
-    /// Nothing is removed while fewer settled rows exist, and a ceiling of 0
-    /// prunes nothing.
-    pub fn prune_decisions(&self, max: usize) -> Result<usize, Error> {
-        prune_settled(&self.db(), max)
     }
 
     pub fn update_outcome(

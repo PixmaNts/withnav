@@ -22,7 +22,7 @@ export const STATE_HINT: Record<string, string> = {
   running: "Une conversation d’un persona la tient.",
   waiting: "Mise en attente par vous, ou en attente d’un événement.",
   blocked: "La raison dit ce qui manque et qui doit agir.",
-  failure: "N’a pas abouti : vous pouvez la relancer ou la fermer.",
+  failure: "N’a pas abouti : elle attend votre décision.",
   done: "Terminée.",
   cancelled: "Annulée.",
 }

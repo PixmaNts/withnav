@@ -889,6 +889,16 @@ describe("Explicit task launch", () => {
     expect(writes()).toEqual([])
   })
 
+  it("never offers to relaunch work given to an outside agent", async () => {
+    host().push(t("t-agent", { title: "Ranger l’étagère", category: "agent", state: "failure", assignee: { kind: "persona", id: "coordinator" }, agent: { id: "helper", name: "Helper" } }))
+    await open("taches")
+    openMoves("t-agent")
+    expect(within(card("t-agent")).queryByRole("button", { name: "Relancer" })).toBeNull()
+    await go("taches/t-agent")
+    expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
+    expect(screen.queryByText(/vous pouvez la relancer/)).toBeNull()
+  })
+
   it("relaunches a failed persona task only after the owner confirms the start", async () => {
     const task = host().find((x) => x.id === "t-mine")!
     Object.assign(task, { assignee: assigned, state: "failure", revision: 5, result: { error: "Modèle inaccessible." } })

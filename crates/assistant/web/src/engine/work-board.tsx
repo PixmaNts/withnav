@@ -260,8 +260,8 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
                          onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} onEditWait={() => { setNotice(null); setWait(t) }}
                          onStart={("required_rights" in t ? canLaunch(t, personas) : startCandidate(t, personas))
                            ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined}
-                         relaunchWhy={t.state === "failure" && personaTask(t) ? relaunchRefusal(t, personas) : null}
-                         onRelaunch={t.state === "failure" && personaTask(t) && !relaunchRefusal(t, personas)
+                         relaunchWhy={t.state === "failure" && !t.agent && personaTask(t) ? relaunchRefusal(t, personas) : null}
+                         onRelaunch={t.state === "failure" && !t.agent && personaTask(t) && !relaunchRefusal(t, personas)
                            ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined} />
                     </li>
                   ))}

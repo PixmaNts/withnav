@@ -11,6 +11,7 @@ use withnav::server::{AppState, app};
 mod common;
 use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_calls_chunk};
+use common::talk::Talk;
 
 use common::TestEnv as Env;
 
@@ -34,7 +35,7 @@ fn plain_agents() -> Value {
 }
 
 async fn yolo_of(state: &AppState, id: ulid::Ulid) -> bool {
-    state.session_summary(id).await.unwrap().yolo
+    state.summary(id).await.yolo
 }
 
 // Given a parent started with yolo on or off
@@ -47,31 +48,27 @@ async fn children_keep_the_parents_yolo_and_a_fresh_root_reads_the_new_setting()
         let env = Env::new();
         let state = state(&env);
         settings(&env, Some(parent_yolo), plain_agents());
-        let parent = state.create_session(&env.ws, None, false).await.unwrap();
+        let parent = state.open(&env.ws).await;
         assert_eq!(yolo_of(&state, parent).await, parent_yolo);
 
         settings(&env, Some(!parent_yolo), plain_agents());
-        let inheriting = state
-            .create_child_session(parent, "vigie", "inspect")
-            .await
-            .unwrap();
+        let inheriting = state.child(parent, "vigie", "inspect").await;
         assert_eq!(yolo_of(&state, inheriting).await, parent_yolo);
 
         let mut assigned = plain_agents();
         assigned["vigie"] = json!({"model": "mock/plan-model"});
         settings(&env, Some(!parent_yolo), assigned);
         let own_model = state
-            .create_child_session(parent, "vigie", "inspect with its own model")
-            .await
-            .unwrap();
+            .child(parent, "vigie", "inspect with its own model")
+            .await;
         assert_eq!(
-            state.session_summary(own_model).await.unwrap().model,
+            state.summary(own_model).await.model,
             "mock/plan-model",
             "the child really uses the assigned model"
         );
         assert_eq!(yolo_of(&state, own_model).await, parent_yolo);
 
-        let fresh = state.create_session(&env.ws, None, false).await.unwrap();
+        let fresh = state.open(&env.ws).await;
         assert_eq!(yolo_of(&state, fresh).await, !parent_yolo);
         assert_eq!(yolo_of(&state, parent).await, parent_yolo, "no hot reload");
     }
@@ -86,7 +83,7 @@ async fn model_and_agent_switches_keep_the_started_value() {
         let env = Env::new();
         let state = state(&env);
         settings(&env, Some(started), plain_agents());
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         settings(&env, Some(!started), plain_agents());
         let out = state
             .run_command(id, "model", "mock/plan-model")
@@ -109,9 +106,9 @@ async fn a_resume_reads_the_current_setting() {
         let env = Env::new();
         let state = state(&env);
         settings(&env, Some(before), plain_agents());
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         assert_eq!(yolo_of(&state, id).await, before);
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
         settings(&env, Some(!before), plain_agents());
         let (resumed, was_resumed) = state
             .create_or_resume_session(&env.ws, None, false, Some(id))
@@ -140,7 +137,7 @@ async fn a_resume_in_yolo_does_not_revive_a_pending_permission() {
     let config = || TestServerConfig::mock(&env.root, &provider.url).rules_home(&env.home);
 
     let first = config().state();
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
+    let id = first.open(&env.ws).await;
     assert!(!yolo_of(&first, id).await);
     first
         .send(captain_command(id, "write it".to_string()))
@@ -227,8 +224,8 @@ async fn an_unavailable_permission_database_starts_with_a_warning_and_yolo_is_un
     settings(&env, None, plain_agents());
     // A directory where the database file should be: it cannot be opened.
     std::fs::create_dir_all(env.root.join("data/withnav.db")).unwrap();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let summary = state.session_summary(id).await.unwrap();
+    let id = state.open(&env.ws).await;
+    let summary = state.summary(id).await;
     assert!(
         summary
             .permissions_unavailable
@@ -236,9 +233,9 @@ async fn an_unavailable_permission_database_starts_with_a_warning_and_yolo_is_un
             .unwrap()
             .contains("withnav.db")
     );
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     settings(&env, Some(true), plain_agents());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     assert!(yolo_of(&state, id).await);
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }

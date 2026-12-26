@@ -8,9 +8,10 @@ use withnav::session::subagents::root_watchdog::{
 };
 use withnav::session::subagents::watchdog::Verdict;
 mod common;
-use common::deadline::Deadline;
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::deadline::{soon, within};
+use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
 use common::sse::{spawn_streaming_provider, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 use common::watchdog::{ConstantJudge, FakeClock};
 use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
@@ -66,9 +67,7 @@ async fn skill_captain_message_supersedes_watchdog_pause_but_refused_skill_does_
 }
 
 async fn pause_lifecycle(mode: u8) {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     if mode == 3 {
         let skill = ws.join(".agents/skills/review");
         std::fs::create_dir_all(&skill).unwrap();
@@ -107,18 +106,13 @@ async fn pause_lifecycle(mode: u8) {
         Arc::new(ConstantJudge(Verdict::Doubt)),
         None,
     );
-    let id = service.create_session(&ws, None, false).await.unwrap();
+    let id = service.open(&ws).await;
     send_text(&service, id, "find files").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let (_, stream) = provider.next().await;
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
-    let _next_tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let _next_tick = soon(sleeps.recv()).await;
     stream
         .send(tool_call_chunk(
             "glob",
@@ -127,7 +121,7 @@ async fn pause_lifecycle(mode: u8) {
         ))
         .unwrap();
     drop(stream);
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     let events = collect_until(sub, |event| event.kind == "turn.end").await;
     let pause = events
         .iter()
@@ -141,23 +135,12 @@ async fn pause_lifecycle(mode: u8) {
     assert!(loaded.transcript.iter().any(|m| matches!(m, withnav::provider::openai::ChatMessage::Tool { tool_call_id, .. } if tool_call_id == "glob")));
     assert!(provider.requests.try_recv().is_err());
     if mode == 2 {
-        let child = service
-            .create_child_session(id, "vigie", "finish child now")
-            .await
-            .unwrap();
-        let (_, child_stream) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let child = service.child(id, "vigie", "finish child now").await;
+        let (_, child_stream) = provider.next().await;
         child_stream.send(text_chunk("child finished")).unwrap();
         drop(child_stream);
-        collect_until(service.subscribe(child, None).await.unwrap(), |e| {
-            e.kind == "turn.end"
-        })
-        .await;
-        service.close_session(id).await.unwrap();
+        collect_until(service.follow(child).await, |e| e.kind == "turn.end").await;
+        service.close(id).await;
         // Simulate a crash after the settled checkpoint but before a resolution was stored.
         let db = rusqlite::Connection::open(tmp.path().join("history.db")).unwrap();
         db.execute("DELETE FROM events WHERE session_id=?1 AND kind='command.result' AND json_extract(envelope,'$.payload.data.resolution')='expired'", [id.to_string()]).unwrap();
@@ -176,7 +159,7 @@ async fn pause_lifecycle(mode: u8) {
                 "source":"user:http","target":"agent:main","command_id":ulid::Ulid::generate(),"mode":"next_turn","content":"lost admitted correction"
             }),
         );
-        service.close_session(id).await.unwrap();
+        service.close(id).await;
         // Install the admission last, as if the process died before its command was consumed.
         let saved = service.history().load(id).await.unwrap().unwrap();
         let mut admitted = admitted;
@@ -267,12 +250,7 @@ async fn pause_lifecycle(mode: u8) {
                 .is_err()
         );
     }
-    let (request, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (request, stream) = provider.next().await;
     assert!(request.contains("\"role\":\"tool\""));
     if mode > 0 {
         assert!(request.contains("replacement instruction"));
@@ -286,7 +264,7 @@ async fn pause_lifecycle(mode: u8) {
     }
     stream.send(text_chunk("finished")).unwrap();
     drop(stream);
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     let events = collect_until(sub, |event| {
         event.kind == "turn.end" && event.payload["outcome"] == "done"
     })
@@ -333,7 +311,7 @@ async fn pause_lifecycle(mode: u8) {
                 .iter()
                 .any(|event| event.payload["data"]["captain_committed"] == true)
         );
-        service.close_session(id).await.unwrap();
+        service.close(id).await;
         service
             .create_or_resume_session(&ws, None, false, Some(id))
             .await
@@ -346,19 +324,14 @@ async fn pause_lifecycle(mode: u8) {
             ))
             .await
             .unwrap();
-        let (request, stream) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let (request, stream) = provider.next().await;
         assert!(request.contains("replacement instruction"));
         assert!(!request.contains("lost admitted correction"));
         stream.send(text_chunk("healthy recovery")).unwrap();
         drop(stream);
         // The replay also holds the end of the turn before this one.
         let earlier = events.last().unwrap().seq;
-        collect_until(service.subscribe(id, None).await.unwrap(), |e| {
+        collect_until(service.follow(id).await, |e| {
             e.kind == "turn.end" && e.payload["outcome"] == "done" && e.seq > earlier
         })
         .await;
@@ -388,9 +361,7 @@ fn input_command(
 
 #[tokio::test]
 async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let provider = common::sse::spawn_responding_provider(1001, |_, request| {
         if request.contains("finish child now") {
             common::sse::http_sse(&common::sse::sse_body(&[&text_chunk("child finished")]))
@@ -421,9 +392,9 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
         Arc::new(ConstantJudge(Verdict::Active)),
         None,
     );
-    let id = service.create_session(&ws, None, false).await.unwrap();
+    let id = service.open(&ws).await;
     send_text(&service, id, "keep looking").await;
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     let first = common::server::collect_until_live_within(
         sub,
         |e| e.kind == "turn.end",
@@ -435,11 +406,8 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
         500
     );
     assert!(sleeps.try_recv().is_err());
-    let child = service
-        .create_child_session(id, "vigie", "finish child now")
-        .await
-        .unwrap();
-    let sub = service.subscribe(child, None).await.unwrap();
+    let child = service.child(id, "vigie", "finish child now").await;
+    let sub = service.follow(child).await;
     collect_until(sub, |e| e.kind == "turn.end").await;
     let mut command = withnav::bus::command::Command {
         command_id: ulid::Ulid::generate(),
@@ -466,7 +434,7 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
         text: "fresh captain window".into(),
     }];
     service.send(command).await.unwrap();
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     let second = common::server::collect_until_live_within(
         sub,
         |e| e.kind == "turn.end" && e.seq > first.last().unwrap().seq,
@@ -485,9 +453,7 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
 // budget park says so when it is reached, with no watchdog notice before it.
 #[tokio::test]
 async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let provider = common::sse::spawn_responding_provider(501, |_, _| {
         common::sse::http_sse(&common::sse::sse_body(&[&tool_call_chunk(
             "glob",
@@ -500,8 +466,8 @@ async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
         .chat_tools(1_000_000)
         .allow_everything()
         .state();
-    let id = service.create_session(&ws, None, false).await.unwrap();
-    let sub = service.subscribe(id, None).await.unwrap();
+    let id = service.open(&ws).await;
+    let sub = service.follow(id).await;
     send_text(&service, id, "keep looking").await;
     let events = common::server::collect_until_live_within(
         sub,
@@ -531,9 +497,7 @@ async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
 
 #[tokio::test]
 async fn stuck_root_settles_tool_results_without_requesting_another_step() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let mut provider = spawn_streaming_provider().await;
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
@@ -545,16 +509,11 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
         sleeps: tx,
     });
     service.install_root_watchdog_test(clock.clone(), Arc::new(LoopJudge), None);
-    let id = service.create_session(&ws, None, false).await.unwrap();
+    let id = service.open(&ws).await;
     send_text(&service, id, "find files").await;
     // The same command fails twice with the same error, so the counts show a loop; the third
     // request is the turn the watchdog stops.
-    let (_, mut stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, mut stream) = provider.next().await;
     for call in ["c0", "c1"] {
         stream
             .send(tool_call_chunk(
@@ -564,14 +523,9 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
             ))
             .unwrap();
         drop(stream);
-        (_, stream) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        (_, stream) = provider.next().await;
     }
-    async {
+    within(async {
         loop {
             let settled = service
                 .history()
@@ -586,13 +540,12 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     collect_until(sub, |e| e.payload["name"] == "watchdog").await;
     stream
         .send(tool_call_chunk(
@@ -602,7 +555,7 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
         ))
         .unwrap();
     drop(stream);
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;
     let post = events
         .iter()
@@ -621,9 +574,7 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
 
 #[tokio::test]
 async fn a_watchdog_judgement_is_recorded_with_its_latency() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let mut provider = spawn_streaming_provider().await;
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
@@ -638,15 +589,10 @@ async fn a_watchdog_judgement_is_recorded_with_its_latency() {
         Arc::new(ConstantJudge(Verdict::Active)),
         None,
     );
-    let id = service.create_session(&ws, None, false).await.unwrap();
+    let id = service.open(&ws).await;
     send_text(&service, id, "find the parser files").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let (_, stream) = provider.next().await;
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
 
@@ -703,9 +649,7 @@ async fn one_review(
     goal: Option<(&str, &str)>,
     outcome: ReviewOutcome,
 ) -> (ReviewRequest, Vec<withnav::bus::event::EventEnvelope>) {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let mut provider = spawn_streaming_provider().await;
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
@@ -722,7 +666,7 @@ async fn one_review(
         Arc::new(ConstantJudge(Verdict::Doubt)),
         Some(Arc::new(CapturingReviewer { seen, outcome })),
     );
-    let id = service.create_session(&ws, None, false).await.unwrap();
+    let id = service.open(&ws).await;
     if let Some((objective, criterion)) = goal {
         for arguments in [objective.to_owned(), format!("criterion {criterion}")] {
             assert!(
@@ -734,14 +678,9 @@ async fn one_review(
             );
         }
     }
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     send_text(&service, id, "find files").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, stream) = provider.next().await;
     // The reviewer folds the stored events, which the store writes after they are streamed:
     // wait until the turn's start is stored so the ledger it reads is fixed, not a race.
     common::deadline::eventually("the stored turn.start", || async {
@@ -749,10 +688,10 @@ async fn one_review(
         events.iter().any(|e| e.kind == "turn.start").then_some(())
     })
     .await;
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
-    let request = requests.recv().bounded(file!(), line!()).await.unwrap();
+    let request = soon(requests.recv()).await;
     let events = if stops {
         collect_until(sub, |e| e.payload["name"] == "watchdog").await
     } else {

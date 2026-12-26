@@ -268,6 +268,16 @@ pub struct StreamingProvider {
     pub requests: tokio::sync::mpsc::Receiver<(String, tokio::sync::mpsc::UnboundedSender<String>)>,
 }
 
+impl StreamingProvider {
+    /// The next complete request, and the sender of its answer.
+    #[track_caller]
+    pub fn next(
+        &mut self,
+    ) -> impl Future<Output = (String, tokio::sync::mpsc::UnboundedSender<String>)> + '_ {
+        super::deadline::soon(self.requests.recv())
+    }
+}
+
 pub async fn spawn_streaming_provider() -> StreamingProvider {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

@@ -10,15 +10,20 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use withnav::bus::event::EventEnvelope;
-use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::long::{self, body, history};
+use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
+use common::sse::text_response as answer;
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
-    text_chunk, tool_call_chunk,
+    tool_call_chunk,
 };
+use common::talk::Talk;
+
+/// Words in each seeded answer.
+const WORDS: usize = 1400;
 
 struct Env {
     _tmp: tempfile::TempDir,
@@ -29,9 +34,7 @@ struct Env {
 
 /// A service on `mock/mock-model` at `provider`, with a window of `window`.
 fn env(provider: &CapturingProvider, window: u64) -> Env {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("ws");
+    let (tmp, ws) = temp_workspace();
     std::fs::write(ws.join("note.txt"), "a note").expect("note");
     let config = TestServerConfig::mock(tmp.path(), &provider.url).chat_tools(window);
     Env {
@@ -56,16 +59,8 @@ fn save(models: &Path, edit: impl FnOnce(&mut Value)) {
     std::fs::write(models, file.to_string()).unwrap();
 }
 
-fn answer(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
-}
-
-fn body(provider: &CapturingProvider, index: usize) -> Value {
-    serde_json::from_str(&provider.bodies()[index]).expect("request body")
-}
-
 async fn turn(state: &AppState, id: Ulid, text: &str) -> Vec<EventEnvelope> {
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     let after = sub_seq(state, id).await;
     send_text(state, id, text).await;
     collect_until(sub, |e| e.kind == "turn.end" && e.seq > after).await
@@ -80,7 +75,7 @@ fn end(events: &[EventEnvelope]) -> &Value {
 }
 
 async fn sub_seq(state: &AppState, id: Ulid) -> u64 {
-    state.session_summary(id).await.unwrap().current_seq
+    state.summary(id).await.current_seq
 }
 
 async fn window(state: &AppState, id: Ulid) -> u64 {
@@ -89,39 +84,7 @@ async fn window(state: &AppState, id: Ulid) -> u64 {
 
 /// A live conversation resumed from `turns` long exchanges.
 async fn seeded(env: &Env, turns: usize) -> Ulid {
-    let transcript = (0..turns)
-        .flat_map(|n| {
-            [
-                ChatMessage::User {
-                    provenance: Default::default(),
-                    content: format!("request {n}"),
-                    images: Vec::new(),
-                },
-                ChatMessage::Assistant {
-                    content: Some(format!("answer {n} {}", "word ".repeat(1400))),
-                    reasoning_content: None,
-                    tool_calls: vec![],
-                    opaque: None,
-                },
-            ]
-        })
-        .collect();
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
-    env.state.close_session(id).await.unwrap();
-    env.state
-        .history()
-        .save_transcript(id, transcript)
-        .await
-        .unwrap();
-    env.state
-        .create_or_resume_session(&env.ws, None, false, Some(id))
-        .await
-        .unwrap();
-    id
+    long::seeded(&env.state, &env.ws, history(turns, WORDS, false)).await
 }
 
 // Given a turn that is reading a file when the model's limits are saved
@@ -153,11 +116,7 @@ async fn a_change_waits_for_the_next_turn() {
         model["max_output_tokens"] = json!(1_000)
     });
     models.set(env.models.clone()).unwrap();
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
 
     turn(&env.state, id, "read it").await;
     assert_eq!(body(&provider, 1)["max_tokens"], 1_000);
@@ -216,11 +175,7 @@ async fn a_smaller_window_compacts_the_conversation_first() {
 async fn an_impossible_window_refuses_the_turn_and_sends_nothing() {
     let provider = spawn_capturing_provider(vec![answer("done")]).await;
     let env = env(&provider, 128_000);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     save(&env.models, |model| {
         model["context_window"] = json!(4_096);
         model["max_output_tokens"] = json!(4_096);
@@ -249,11 +204,7 @@ async fn an_impossible_window_refuses_the_turn_and_sends_nothing() {
 async fn another_model_or_an_unreadable_file_changes_nothing() {
     let provider = spawn_capturing_provider(["one", "two", "three"].map(answer).to_vec()).await;
     let env = env(&provider, 128_000);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     save(&env.models, |model| model["context_window"] = json!(64_000));
     turn(&env.state, id, "hello").await;
     assert_eq!(window(&env.state, id).await, 64_000);
@@ -288,12 +239,8 @@ async fn a_held_turn_keeps_its_settings_when_it_goes_on() {
     save(&env.models, |model| {
         model["max_output_tokens"] = json!(1_000)
     });
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
-    let sub = env.state.subscribe(id, None).await.unwrap();
+    let id = env.state.open(&env.ws).await;
+    let sub = env.state.follow(id).await;
     send_text(&env.state, id, "write it").await;
     let events = collect_until(sub, |e| e.kind == "permission.requested").await;
     let asked = events
@@ -308,7 +255,7 @@ async fn a_held_turn_keeps_its_settings_when_it_goes_on() {
         .unwrap()
         .parse()
         .unwrap();
-    let sub = env.state.subscribe(id, None).await.unwrap();
+    let sub = env.state.follow(id).await;
     env.state
         .answer_permission(
             id,
@@ -354,14 +301,10 @@ async fn a_resume_takes_the_limits_changed_while_it_was_stopped() {
     ] {
         let provider = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
         let env = env(&provider, 128_000);
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         limits(&env.models, open);
         turn(&env.state, id, "hello").await;
-        env.state.close_session(id).await.unwrap();
+        env.state.close(id).await;
         limits(&env.models, stopped);
 
         resume(&env, id).await;
@@ -390,12 +333,8 @@ async fn a_resume_takes_the_limits_changed_while_it_was_stopped() {
 async fn impossible_limits_never_keep_a_conversation_closed() {
     let provider = spawn_capturing_provider(vec![answer("done")]).await;
     let env = env(&provider, 128_000);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
-    env.state.close_session(id).await.unwrap();
+    let id = env.state.open(&env.ws).await;
+    env.state.close(id).await;
     limits(&env.models, (20_000, 24_000, 0));
 
     resume(&env, id).await;
@@ -415,14 +354,10 @@ async fn impossible_limits_never_keep_a_conversation_closed() {
 async fn impossible_limits_do_not_close_a_conversation_on_a_small_window() {
     let provider = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
     let env = env(&provider, 128_000);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     limits(&env.models, (20_000, 1_000, 0));
     turn(&env.state, id, "hello").await;
-    env.state.close_session(id).await.unwrap();
+    env.state.close(id).await;
     limits(&env.models, (128_000, 24_000, 5_000));
 
     resume(&env, id).await;
@@ -442,14 +377,10 @@ async fn impossible_limits_do_not_close_a_conversation_on_a_small_window() {
 async fn a_conversation_opened_on_impossible_limits_never_sends_without_a_limit() {
     let provider = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
     let env = env(&provider, 128_000);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     limits(&env.models, (20_000, 1_000, 0));
     turn(&env.state, id, "hello").await;
-    env.state.close_session(id).await.unwrap();
+    env.state.close(id).await;
     limits(&env.models, (128_000, 24_000, 5_000));
 
     resume(&env, id).await;
@@ -467,11 +398,7 @@ async fn a_conversation_opened_on_impossible_limits_never_sends_without_a_limit(
 async fn a_removed_window_does_not_hold_back_the_other_settings() {
     let provider = spawn_capturing_provider(vec![answer("done")]).await;
     let env = env(&provider, 64_000);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     save(&env.models, |model| {
         model.as_object_mut().unwrap().remove("context_window");
         model["max_output_tokens"] = json!(2_000);

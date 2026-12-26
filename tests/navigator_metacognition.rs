@@ -21,7 +21,6 @@ use withnav::navigator::{NavigatorDeps, Remark};
 use withnav::provider::config::{
     ApiKind, ModelConfig, ProviderConfig, ReasoningHistory, ResolvedModel,
 };
-use withnav::provider::openai::ClientCache;
 use withnav::tools::native::ReadTool;
 use withnav::tools::{Tool, ToolContext};
 
@@ -30,6 +29,7 @@ use common::navigator::{
     EditorFlowsExt, ScriptedDecision, base_text, big_edit, delta_text, delta_tool_call,
     spawn_server_as_is, sse_data, sse_stream,
 };
+use common::server::clients;
 use common::sse::{http_sse, spawn_capturing_provider};
 
 fn resolved(base_url: String) -> ResolvedModel {
@@ -74,7 +74,7 @@ fn commenter_with_limit(
 ) -> LlmCommenter {
     let mut model = resolved(base_url);
     model.model.max_output_tokens = max_output_tokens;
-    let mut c = LlmCommenter::new(model, "test-key".into(), Arc::new(ClientCache::new()));
+    let mut c = LlmCommenter::new(model, "test-key".into(), clients());
     if let Some(p) = log_path {
         c = c.with_log(NavLog::new(p));
     }
@@ -141,7 +141,7 @@ async fn streamed_usage_is_recorded_in_the_round_log() {
                 ("X-Z-Last".into(), "last".into()),
             ]);
             let log_path = tmp.path().join(format!("nav-{reflex}-{}.jsonl", variant.is_some()));
-            let c = LlmCommenter::new(model, "test-key".into(), Arc::new(ClientCache::new()))
+            let c = LlmCommenter::new(model, "test-key".into(), clients())
                 .with_variant(variant.clone())
                 .with_log(NavLog::new(&log_path));
             let (system, user, max_tokens) = if reflex {

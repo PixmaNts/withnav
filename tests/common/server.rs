@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -47,6 +48,11 @@ pub fn temp_workspace() -> (tempfile::TempDir, PathBuf) {
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).expect("workspace dir");
     (tmp, ws)
+}
+
+/// The HTTP clients of a test server: none yet.
+pub fn clients() -> Arc<ClientCache> {
+    Arc::new(ClientCache::new())
 }
 
 /// Writes `auth.json` under `config_dir` with `api_key` for `provider`,
@@ -816,4 +822,55 @@ pub fn move_saved_endpoint(db: &Path, id: &str, endpoint: &str) {
         rusqlite::params![id, saved.to_string()],
     )
     .expect("move the saved endpoint");
+}
+
+/// The router, with `test-token` already on every request.
+pub fn authenticated_router(state: AppState) -> axum::Router {
+    withnav::server::app(state).layer(axum::middleware::from_fn(
+        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+            request
+                .headers_mut()
+                .insert("authorization", "Bearer test-token".parse().unwrap());
+            next.run(request).await
+        },
+    ))
+}
+
+/// Asks the live proxy for one token of `model`: what a live test does before it starts.
+pub async fn preflight(base_url: &str, model: &str, key: &str) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{base_url}/chat/completions"))
+        .bearer_auth(key)
+        .json(&json!({
+            "model": model,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {e}"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("preflight status {}", resp.status()))
+    }
+}
+
+/// A real 1×1 RGBA PNG: `AttachmentStore::insert` parses the header, and raster
+/// decoding is on the roadmap for the store, so a header-only fake would break.
+/// The IDAT decompresses to a full scanline (filter byte + RGBA), verified
+/// with Python's zlib on 2026-11-09 — an earlier fixture truncated it.
+pub fn one_pixel_png() -> Vec<u8> {
+    [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10,
+        0x54, 0x32, 0xfe, 0x0f, 0x00, 0x02, 0x14, 0x01, 0x66, 0x04, 0xe0, 0xde, 0x7f, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]
+    .to_vec()
 }

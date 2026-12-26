@@ -11,12 +11,13 @@ use tokio_util::sync::CancellationToken;
 use withnav::navigator;
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::soon;
 use common::navigator::{
     LspClient, Nav, RemarkAnswer as Answer, ScriptedCommenter as MockCommenter, ScriptedFim,
     ScriptedReflexContext, URI, base_text, big_edit, captain_message, feed_with_session,
     with_min_changed_lines,
 };
+use common::server::clients;
 
 // ---------- tests ----------
 
@@ -26,12 +27,8 @@ async fn failed_legacy_conversion_is_warned_once_after_initialized() {
         let source = ws.join(".withnav");
         std::fs::create_dir_all(&source).unwrap();
         std::fs::write(source.join("pipeline.toml"), "unsupported = true").unwrap();
-        let host = withnav::flows::host::Host::new(
-            ws.join("config"),
-            ws.join("data"),
-            None,
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        );
+        let host =
+            withnav::flows::host::Host::new(ws.join("config"), ws.join("data"), None, clients());
         let store = host.store(ws.into());
         let errors = store.migration_diagnostics();
         assert_eq!(errors.len(), 1);
@@ -1149,7 +1146,7 @@ async fn an_ordinary_trigger_still_supersedes_a_help_remark_and_tool_rounds_diff
 
 #[tokio::test]
 async fn shared_shutdown_cancels_and_joins_connection_tasks() {
-    let clients = Arc::new(withnav_provider::openai::ClientCache::new());
+    let clients = clients();
     let shared = withnav::navigator::bootstrap::Shared::new(clients);
 
     let (_tx_a, rx_a) = tokio::sync::oneshot::channel::<()>();
@@ -1200,7 +1197,7 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     )
     .unwrap();
 
-    let clients = Arc::new(withnav_provider::openai::ClientCache::new());
+    let clients = clients();
     let preflight = withnav::session::preflight::Preflight::capture(
         &cfg,
         &data,
@@ -1279,10 +1276,7 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     assert_eq!(server_info["method"], "withnav/serverInfo");
 
     drop(buf_reader);
-    serve_task
-        .bounded(file!(), line!())
-        .await
-        .expect("the connection task did not panic");
+    soon(serve_task).await;
 }
 
 #[tokio::test]
@@ -1503,7 +1497,7 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     )
     .unwrap();
 
-    let clients = Arc::new(withnav_provider::openai::ClientCache::new());
+    let clients = clients();
     let preflight_a = withnav::session::preflight::Preflight::capture(
         &cfg,
         &data,

@@ -14,15 +14,17 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use withnav::bus::event::{EventEnvelope, EventKind};
-use withnav::server::{AppState, app};
+use withnav::server::AppState;
 use withnav::session::ChildPreparationBarrier;
 use withnav::session::permission_review::{PermissionReviewer, ReviewFailure, ReviewReply};
 
 mod common;
 use common::TestEnv as Env;
-use common::deadline::Deadline;
+use common::deadline::within;
+use common::server::authenticated_router;
 use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
 use common::sse::{CapturingProvider, http_sse, sse_body, text_response as done, tool_calls_chunk};
+use common::talk::Talk;
 
 #[test]
 fn permission_review_is_a_durable_wire_event() {
@@ -200,8 +202,8 @@ async fn session_with(
     state
         .service()
         .install_permission_reviewer(reviewer, deadline);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let router = authenticated(state.clone());
+    let id = state.open(&env.ws).await;
+    let router = authenticated_router(state.clone());
     Session {
         provider,
         state,
@@ -209,17 +211,6 @@ async fn session_with(
         router,
         target,
     }
-}
-
-fn authenticated(state: AppState) -> axum::Router {
-    app(state).layer(axum::middleware::from_fn(
-        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-            request
-                .headers_mut()
-                .insert("authorization", "Bearer test-token".parse().unwrap());
-            next.run(request).await
-        },
-    ))
 }
 
 async fn say(state: &AppState, id: ulid::Ulid, text: &str) {
@@ -411,7 +402,7 @@ async fn a_review_parked_before_its_claim_loses_to_the_captain() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     let (status, body) = answer(
         &s,
         &request_id(&request),
@@ -448,7 +439,7 @@ async fn a_captain_answer_after_the_review_claim_is_told_already_started() {
     let barrier = parked();
     s.state.service().pause_review_after_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     let (status, body) = answer(
         &s,
         &request_id(&request),
@@ -484,7 +475,7 @@ async fn a_hold_before_the_claim_keeps_the_card_open_and_stops_the_review() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     let id = request_id(&request);
     let (status, body) = answer(&s, &id, json!({"decision":"hold"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -537,7 +528,7 @@ async fn a_hold_after_the_claim_never_implies_the_call_was_undone() {
     let barrier = parked();
     s.state.service().pause_review_after_claim(barrier.clone());
     let request = requested(&s).await;
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     let (status, body) = answer(&s, &request_id(&request), json!({"decision":"hold"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["reason"], "permission_already_started");
@@ -647,9 +638,9 @@ async fn a_steer_or_a_stop_invalidates_a_late_review_answer() {
         let barrier = parked();
         s.state.service().pause_review_before_claim(barrier.clone());
         requested(&s).await;
-        barrier.reached.notified().bounded(file!(), line!()).await;
+        within(barrier.reached.notified()).await;
         if stop {
-            s.state.close_session(s.id).await.unwrap();
+            s.state.close(s.id).await;
         } else {
             say(&s.state, s.id, "actually, leave the notes alone").await;
         }
@@ -724,7 +715,7 @@ async fn a_deny_rule_written_during_the_review_still_denies() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     requested(&s).await;
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     withnav::permission::store::PermissionStore::open(env.root.join("data"))
         .unwrap()
         .add(
@@ -932,7 +923,7 @@ async fn the_review_input_holds_no_memory_output_or_earlier_request() {
     state
         .service()
         .install_permission_reviewer(reviewer.clone(), Duration::from_secs(20));
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "EARLIER_REQUEST read the seed").await;
     wait_events(&state, id, "turn.end", 1).await;
     say(&state, id, "CURRENT_REQUEST yes, write the notes").await;
@@ -976,13 +967,10 @@ async fn a_child_request_is_not_reviewed() {
     state
         .service()
         .install_permission_reviewer(reviewer.clone(), Duration::from_secs(20));
-    let parent = state.create_session(&env.ws, None, false).await.unwrap();
+    let parent = state.open(&env.ws).await;
     say(&state, parent, "hello").await;
     wait_events(&state, parent, "turn.end", 1).await;
-    let child = state
-        .create_child_session(parent, "writer", "write the notes")
-        .await
-        .unwrap();
+    let child = state.child(parent, "writer", "write the notes").await;
     wait_events(&state, child, "turn.end", 1).await;
     assert_eq!(reviewer.calls(), 0);
     assert!(!target.exists());
@@ -1046,7 +1034,7 @@ async fn bypass_and_the_review_cannot_both_claim() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     requested(&s).await;
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     let (status, body) = request_json(
         &s.router,
         "POST",
@@ -1510,7 +1498,7 @@ async fn an_ask_rule_written_during_the_review_is_not_skipped() {
     let barrier = parked();
     s.state.service().pause_review_before_claim(barrier.clone());
     requested(&s).await;
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     withnav::permission::store::PermissionStore::open(env.root.join("data"))
         .unwrap()
         .add(

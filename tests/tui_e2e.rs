@@ -21,7 +21,7 @@ use withnav_tui::runtime::Runtime;
 use withnav_tui::state::{Activity, Block, BlockKind, ConnectionStatus};
 
 mod common;
-use common::server::{TestServerConfig, spawn_server};
+use common::server::{TestServerConfig, clients, spawn_server};
 use common::sse::{
     StreamingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider,
     spawn_streaming_provider, sse_body, tool_call_chunk,
@@ -1115,11 +1115,7 @@ async fn two_provider_env(root: tempfile::TempDir, a_url: &str, b_url: &str) -> 
     )
     .expect("auth.json");
     write_test_config(&config.config_dir.join("config.json"), "build", "a/model-a");
-    let state = withnav::server::session::AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("state");
+    let state = withnav::server::session::AppState::new(config, clients()).expect("state");
     let (addr, task) = spawn_server(state).await;
     let ws = workspace_of(&root);
     std::fs::create_dir_all(&ws).expect("workspace dir");

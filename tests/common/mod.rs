@@ -8,17 +8,27 @@ mod python;
 #[allow(unused_imports)]
 pub use python::python;
 
+pub mod cli;
+
 pub mod deadline;
 
+pub mod goal;
+
+pub mod long;
+
 pub mod lsp;
+
+pub mod mcp;
 
 pub mod uri;
 
 pub mod owner;
 
 pub mod navigator;
+pub mod secrets;
 pub mod server;
 pub mod sse;
+pub mod talk;
 pub mod watchdog;
 
 /// Explicit roots keep subprocesses away from real Known Folders on Windows.

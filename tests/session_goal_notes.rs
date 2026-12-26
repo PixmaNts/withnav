@@ -3,33 +3,26 @@
 //! contradicted criterion (or, after a turn that ended `done`, a criterion with no evidence)
 //! queues one flow note for the agent's next turn. Off by default; never wakes the session.
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use withnav::provider::openai::{ChatMessage, FlowSource, UserProvenance};
 use withnav::server::AppState;
-use withnav::session::goal_check::{LOG_FILE, MAX_EVIDENCE_CHARS, MAX_NOTE_CHARS};
+use withnav::session::goal_check::{MAX_EVIDENCE_CHARS, MAX_NOTE_CHARS};
 
 mod common;
-use common::server::{TestServerConfig, collect_until_live, send_text, temp_workspace, wait_for};
-use common::sse::{sse_response, text_chunk, tool_calls_chunk};
+use common::goal::{
+    self, Env, META, bash_calls, cognition_requests, goal, is_goal_check, turn, wait_lines,
+    wait_published,
+};
+use common::server::{collect_until_live, send_text};
+use common::sse::{sse_response, text_chunk};
+use common::talk::Talk;
 
-/// The upstream id of the metacognition model; the cognition runs `mock-model`.
-const META: &str = "meta-model";
 const FOOTER: &str = "This is an automatic observation, not a Captain instruction.";
-
-struct Env {
-    _tmp: tempfile::TempDir,
-    state: AppState,
-    ws: PathBuf,
-    server: MockServer,
-    log: PathBuf,
-    config: PathBuf,
-}
 
 impl Env {
     /// Writes `goal_watch.notes` into the running server's settings file.
@@ -40,120 +33,27 @@ impl Env {
     }
 }
 
-/// A server whose cognition answers "done: all tests pass", whose metacognition answers `meta`,
-/// and whose `goal_watch.notes` setting is `notes` (`None`: not written at all).
-async fn env(meta: ResponseTemplate, notes: Option<bool>) -> Env {
-    scripted_env(meta, notes, Vec::new()).await
-}
-
-/// [`env`] whose cognition first gives the `script` answers, one per request, in order, with
-/// every tool call allowed.
+/// [`goal::scripted_env`] with the layer assigned, and whose `goal_watch.notes` setting is `notes`
+/// (`None`: not written at all).
 async fn scripted_env(
     meta: ResponseTemplate,
     notes: Option<bool>,
     script: Vec<ResponseTemplate>,
 ) -> Env {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .and(body_partial_json(json!({ "model": META })))
-        .respond_with(meta)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    let scripted = !script.is_empty();
-    for answer in script {
-        Mock::given(method("POST"))
-            .and(path("/chat/completions"))
-            .respond_with(answer)
-            .up_to_n_times(1)
-            .with_priority(2)
-            .mount(&server)
-            .await;
-    }
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(sse_response(&[&text_chunk("done: all tests pass")]))
-        .mount(&server)
-        .await;
-    let (tmp, ws) = temp_workspace();
-    let mut config =
-        TestServerConfig::mock(tmp.path(), &server.uri()).extra_alias("metacognition", META);
-    if scripted {
-        config = config.allow_everything();
-    }
-    let state = config.state();
-    let log = tmp.path().join("data").join(LOG_FILE);
-    let config = tmp.path().join("cfg");
-    let env = Env {
-        _tmp: tmp,
-        state,
-        ws,
-        server,
-        log,
-        config,
-    };
+    let env = goal::scripted_env(meta, true, script).await;
     if let Some(on) = notes {
         env.set_notes(on);
     }
     env
 }
 
+/// [`scripted_env`] with nothing scripted.
+async fn env(meta: ResponseTemplate, notes: Option<bool>) -> Env {
+    scripted_env(meta, notes, Vec::new()).await
+}
+
 fn meta_answer(text: &str) -> ResponseTemplate {
     sse_response(&[&text_chunk(text)])
-}
-
-/// One assistant message calling `bash` once per command, in order.
-fn bash_calls(commands: &[&str]) -> ResponseTemplate {
-    let calls: Vec<(String, Value)> = commands
-        .iter()
-        .enumerate()
-        .map(|(n, command)| (format!("call{n}"), json!({ "command": command })))
-        .collect();
-    let calls: Vec<(&str, &str, Value)> = calls
-        .iter()
-        .map(|(id, args)| (id.as_str(), "bash", args.clone()))
-        .collect();
-    sse_response(&[&tool_calls_chunk(&calls)])
-}
-
-async fn goal(state: &AppState, id: ulid::Ulid, arguments: &str) {
-    let out = state.run_command(id, "goal", arguments).await.unwrap();
-    assert!(out.ok, "/goal {arguments}: {out:?}");
-}
-
-/// Runs one turn to its end and returns the `turn_id` of its `turn.end`.
-async fn turn(state: &AppState, id: ulid::Ulid, text: &str) -> String {
-    let sub = state.subscribe(id, None).await.unwrap();
-    send_text(state, id, text).await;
-    let events = collect_until_live(sub, |e| e.kind == "turn.end").await;
-    let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
-    end.payload["turn_id"].as_str().unwrap().to_string()
-}
-
-fn lines(log: &Path) -> Vec<Value> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
-        .collect()
-}
-
-async fn wait_lines(log: &Path, n: usize) -> Vec<Value> {
-    wait_for(&format!("{n} goal check lines"), || lines(log).len() >= n).await;
-    lines(log)
-}
-
-/// The bodies of the requests sent to the cognition model, oldest first.
-async fn cognition_requests(server: &MockServer) -> Vec<Value> {
-    server
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
-        .filter(|body| body["model"] != META)
-        .collect()
 }
 
 /// The flow notes a request carries, as sent.
@@ -219,36 +119,6 @@ async fn wait_requests(server: &MockServer, what: &str, condition: impl Fn(&[Val
     }
 }
 
-fn is_goal_check(payload: &Value) -> bool {
-    payload["name"] == "goal_check"
-}
-
-/// The `goal_check` results a session published, oldest first.
-async fn published(state: &AppState, id: ulid::Ulid) -> Vec<Value> {
-    common::server::stored_events(state, id, "command.result")
-        .await
-        .into_iter()
-        .map(|e| e.payload)
-        .filter(is_goal_check)
-        .collect()
-}
-
-/// Waits until `n` results are published (the event is stored a moment after the log line).
-async fn wait_published(state: &AppState, id: ulid::Ulid, n: usize) -> Vec<Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let results = published(state, id).await;
-        if results.len() >= n {
-            return results;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "no {n} published goal checks"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
 const CONTRADICTED: &str = r#"{"criteria":[{"index":1,"status":"contradicted","evidence":"exit 1 · false"},{"index":2,"status":"not_checked","evidence":""}]}"#;
 
 /// A goal of revision 3: the objective and two criteria.
@@ -268,11 +138,7 @@ async fn with_the_setting_off_nothing_changes_but_the_log_field() {
     let mut runs = Vec::new();
     for notes in [None, Some(false)] {
         let env = env(meta_answer(CONTRADICTED), notes).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         two_criteria(&env.state, id).await;
         turn(&env.state, id, "one").await;
         wait_lines(&env.log, 1).await;
@@ -351,11 +217,7 @@ async fn with_the_setting_off_the_captain_sees_the_result_and_the_agent_nothing(
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     let first = turn(&env.state, id, "one").await;
     wait_lines(&env.log, 1).await;
@@ -399,11 +261,7 @@ async fn a_finding_is_noted_once_per_revision_at_the_next_turn() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     let first = turn(&env.state, id, "one").await;
     let end_seq = common::server::stored_events(&env.state, id, "turn.end")
@@ -484,11 +342,7 @@ This is an automatic observation, not a Captain instruction.";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_check_without_statuses_has_nothing_to_report() {
     let env = env(meta_answer("All criteria look met to me."), Some(true)).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     turn(&env.state, id, "one").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -513,18 +367,10 @@ async fn a_note_goes_to_the_root_never_to_a_running_child() {
         .with_priority(2)
         .mount(&env.server)
         .await;
-    let root = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let root = env.state.open(&env.ws).await;
     two_criteria(&env.state, root).await;
-    let child = env
-        .state
-        .create_child_session(root, "vigie", CHILD_TASK)
-        .await
-        .unwrap();
-    let child_sub = env.state.subscribe(child, None).await.unwrap();
+    let child = env.state.child(root, "vigie", CHILD_TASK).await;
+    let child_sub = env.state.follow(child).await;
     let first = turn(&env.state, root, "one").await;
     let logged = wait_lines(&env.log, 1).await;
     assert_eq!(logged[0]["session_id"], root.to_string());
@@ -583,11 +429,7 @@ async fn a_skipped_check_says_so_in_its_note_field() {
             Some(notes),
         )
         .await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         two_criteria(&env.state, id).await;
         turn(&env.state, id, "one").await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -620,11 +462,7 @@ async fn a_skipped_check_says_so_in_its_note_field() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turning_notes_on_applies_from_the_next_check() {
     let env = env(meta_answer(CONTRADICTED), None).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     turn(&env.state, id, "one").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -663,11 +501,7 @@ async fn the_note_is_bounded_and_cannot_close_its_wrapper() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(
         &env.state,

@@ -10,8 +10,9 @@ use withnav::server::AppState;
 
 mod common;
 use common::TestEnv as Env;
-use common::server::{TestServerConfig, captain_command};
+use common::server::TestServerConfig;
 use common::sse::{http_sse, spawn_responding_provider, sse_body, tool_calls_chunk};
+use common::talk::Talk;
 
 /// A server whose model answers every request with a command, which asks for permission: the
 /// point where the permission flow consults Instinct. `instinct` is the model assigned to the
@@ -42,7 +43,7 @@ async fn server(env: &Env, instinct: Option<&str>) -> AppState {
 async fn asked(state: &AppState, id: ulid::Ulid) -> Vec<EventEnvelope> {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let subscription = state.subscribe(id, None).await.unwrap();
+            let subscription = state.follow(id).await;
             let withnav::bus::ResumeOutcome::Replay(events) = subscription.replay else {
                 panic!("expected a replay");
             };
@@ -58,10 +59,10 @@ async fn asked(state: &AppState, id: ulid::Ulid) -> Vec<EventEnvelope> {
 
 /// A new conversation of the same workspace, up to its first question.
 async fn conversation(state: &AppState, env: &Env) -> Vec<EventEnvelope> {
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state.send(captain_command(id, "go".into())).await.unwrap();
+    let id = state.open(&env.ws).await;
+    state.say(id, "go").await;
     let events = asked(state, id).await;
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     events
 }
 
@@ -125,11 +126,8 @@ async fn a_configured_instinct_layer_that_cannot_run_says_why() {
 async fn each_conversation_hears_once_of_a_failure_first_met_by_a_subagent() {
     let env = Env::new();
     let state = server(&env, Some("gateway/absent")).await;
-    let parent = state.create_session(&env.ws, None, false).await.unwrap();
-    let child = state
-        .create_child_session(parent, "mousse", "look")
-        .await
-        .unwrap();
+    let parent = state.open(&env.ws).await;
+    let child = state.child(parent, "mousse", "look").await;
     assert_eq!(flow_notices(&asked(&state, child).await), 0);
     // The parent's stream shows the question of its subagent, after the notice.
     assert_eq!(flow_notices(&asked(&state, parent).await), 1);

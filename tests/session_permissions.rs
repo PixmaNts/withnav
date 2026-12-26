@@ -14,12 +14,16 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::{AppState, app};
 
 mod common;
-use common::deadline::Deadline;
-use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
+use common::cli::{BUILD, run_withnav};
+use common::server::authenticated_router;
+use common::server::{
+    TestServerConfig, captain_command, clients, request_json, stored_events as events,
+};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_streaming_provider, sse_body,
     text_chunk, text_response as done, tool_call_chunk, tool_calls_chunk,
 };
+use common::talk::Talk;
 
 use common::TestEnv as Env;
 
@@ -81,7 +85,7 @@ async fn wait_events(
     count: usize,
 ) -> Vec<EventEnvelope> {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let sub = state.subscribe(id, None).await.expect("subscribe");
+        let sub = state.follow(id).await;
         let mut found = match sub.replay {
             withnav::bus::ResumeOutcome::Replay(all) => all
                 .into_iter()
@@ -168,11 +172,7 @@ async fn mcp_resource_read_is_decided_like_any_tool() {
     let mut settings = withnav::settings::load(&cfg.config_dir).unwrap();
     settings.set_dotted("mcp", json!({"fake":{"command":[common::python(),concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixtures/mcp_server.py")],"env":{"RESOURCES":"1"}}}));
     withnav::settings::save(&cfg.config_dir, &settings).unwrap();
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     common::server::wait_for("MCP discovery", || {
         state
             .service()
@@ -182,7 +182,7 @@ async fn mcp_resource_read_is_decided_like_any_tool() {
     })
     .await;
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     for (turn, decision) in [(1, "reject"), (2, "allow_once")] {
         say(&state, id, "read it").await;
         let requested = wait_events(&state, id, "permission.requested", turn).await;
@@ -222,11 +222,7 @@ async fn mcp_unknown_tool_asks_always_saves_global_rule_and_yolo_runs_directly()
         withnav::settings::save(&cfg.config_dir, &settings).unwrap();
         // The mock has no instinct assignment: the built-in permission flow applies the
         // rule on unavailable judgement, asking with no rule and allowing the saved rule.
-        let state = AppState::new(
-            cfg,
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .unwrap();
+        let state = AppState::new(cfg, clients()).unwrap();
         common::server::wait_for("MCP discovery", || {
             state
                 .service()
@@ -236,7 +232,7 @@ async fn mcp_unknown_tool_asks_always_saves_global_rule_and_yolo_runs_directly()
         })
         .await;
         let router = app(state.clone());
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         say(&state, id, "echo first").await;
         if !yolo {
             let requested = wait_events(&state, id, "permission.requested", 1).await;
@@ -302,7 +298,7 @@ async fn oversized_reject_does_not_claim_the_pending_request() {
         let provider = provider(vec![one_write("w1", &target), done("finished")]).await;
         let state = config(&env, &provider).state();
         let router = app(state.clone());
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         say(&state, id, "write rejected.txt").await;
         let requested = wait_events(&state, id, "permission.requested", 1).await;
         let request = request_id(&requested[0]);
@@ -339,7 +335,7 @@ async fn oversized_reject_does_not_claim_the_pending_request() {
         assert_eq!(status, StatusCode::OK, "{body}");
         wait_events(&state, id, "task.done", 1).await;
         assert!(!target.exists());
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
     }
 }
 
@@ -367,7 +363,7 @@ async fn always_fetch_saves_the_origin_and_releases_the_second_call() {
     .await;
     let state = config(&env, &provider).state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "fetch the page twice").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
     assert_eq!(
@@ -397,7 +393,7 @@ async fn always_fetch_saves_the_origin_and_releases_the_second_call() {
         .unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].resource, format!("{origin}/*"));
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     server.abort();
     let _ = server.await;
 }
@@ -418,7 +414,7 @@ async fn a_config_write_asks_the_captain_and_each_answer_runs_once() {
         let state = config(&env, &provider).state();
         let original = std::fs::read_to_string(&target).unwrap();
         let router = app(state.clone());
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         say(&state, id, "write the configuration").await;
         let requested = wait_events(&state, id, "permission.requested", 1).await;
         // No instinct answers the protected check here: only the Captain can.
@@ -455,7 +451,7 @@ async fn a_config_write_asks_the_captain_and_each_answer_runs_once() {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         wait_events(&state, id, "task.done", 1).await;
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
     }
 }
 
@@ -473,7 +469,7 @@ async fn http_answers_and_legacy_answers_apply_to_the_held_call() {
         let provider = provider(vec![one_write("w1", &target), done("finished")]).await;
         let state = config(&env, &provider).state();
         let router = app(state.clone());
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         say(&state, id, "write answer.txt").await;
         let requested = wait_events(&state, id, "permission.requested", 1).await;
         assert_eq!(
@@ -517,7 +513,7 @@ async fn http_answers_and_legacy_answers_apply_to_the_held_call() {
                 decision
             }
         );
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
     }
 }
 
@@ -531,7 +527,7 @@ async fn allow_once_runs_the_call_and_the_model_sees_its_result() {
     let provider = provider(vec![one_write("w1", &target), done("written")]).await;
     let state = config(&env, &provider).state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write a.txt").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
@@ -574,7 +570,7 @@ async fn allow_once_runs_the_call_and_the_model_sees_its_result() {
     assert_eq!(resolved[0].payload["request_id"], request.as_str());
     assert_eq!(resolved[0].payload["resolution"], "allow_once");
     // Stored: a stopped conversation replays both events.
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     assert_eq!(events(&state, id, "permission.requested").await.len(), 1);
     assert_eq!(events(&state, id, "permission.resolved").await.len(), 1);
 
@@ -585,7 +581,7 @@ async fn allow_once_runs_the_call_and_the_model_sees_its_result() {
     let live = {
         let provider = self::provider(vec![one_write("w9", &target), done("x")]).await;
         let state = config(&env, &provider).state();
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         say(&state, id, "again").await;
         let requested = wait_events(&state, id, "permission.requested", 1).await;
         (app(state), id, request_id(&requested[0]))
@@ -616,17 +612,6 @@ async fn allow_once_runs_the_call_and_the_model_sees_its_result() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "not a decision");
 }
 
-fn authenticated_router(state: withnav::server::AppState) -> axum::Router {
-    app(state).layer(axum::middleware::from_fn(
-        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-            request
-                .headers_mut()
-                .insert("authorization", "Bearer test-token".parse().unwrap());
-            next.run(request).await
-        },
-    ))
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bypass_resolves_pending_permission_once_with_bypass_provenance() {
     let env = Env::new();
@@ -634,7 +619,7 @@ async fn bypass_resolves_pending_permission_once_with_bypass_provenance() {
     let provider = provider(vec![one_write("bypass-write", &target), done("written")]).await;
     let state = config(&env, &provider).bearer_token("test-token").state();
     let router = authenticated_router(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "write the file").await;
     wait_events(&state, id, "permission.requested", 1).await;
     for _ in 0..2 {
@@ -662,7 +647,7 @@ async fn bypass_resolves_pending_permission_once_with_bypass_provenance() {
             .unwrap()
             .contains("bypass")
     );
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -676,8 +661,8 @@ async fn yolo_runs_a_protected_write_without_a_request_and_says_so() {
         serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     document["yolo"] = json!(true);
     std::fs::write(&settings, document.to_string()).unwrap();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    assert!(state.session_summary(id).await.unwrap().yolo);
+    let id = state.open(&env.ws).await;
+    assert!(state.summary(id).await.yolo);
     say(&state, id, "write credentials").await;
     wait_events(&state, id, "task.done", 1).await;
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "from yolo-write");
@@ -685,7 +670,7 @@ async fn yolo_runs_a_protected_write_without_a_request_and_says_so() {
     let posts = events(&state, id, "tool.post_call").await;
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].payload["metadata"]["approved_by"], "yolo");
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -695,7 +680,7 @@ async fn bypass_leaves_pending_sensitive_request_open() {
     let provider = provider(vec![one_write("protected-write", &target)]).await;
     let state = config(&env, &provider).bearer_token("test-token").state();
     let router = authenticated_router(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "write credentials").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
     assert_eq!(requested[0].payload["requires_captain"], true);
@@ -709,7 +694,7 @@ async fn bypass_leaves_pending_sensitive_request_open() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(events(&state, id, "permission.resolved").await.is_empty());
     assert!(!target.exists());
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     assert!(!target.exists());
 }
 
@@ -720,7 +705,7 @@ async fn admitted_captain_answer_keeps_captain_provenance_after_bypass() {
     let provider = provider(vec![one_write("captain-write", &target), done("written")]).await;
     let state = config(&env, &provider).bearer_token("test-token").state();
     let router = authenticated_router(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "write the file").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
     let (status, body) = answer(
@@ -747,7 +732,7 @@ async fn admitted_captain_answer_keeps_captain_provenance_after_bypass() {
         std::fs::read_to_string(target).unwrap(),
         "from captain-write"
     );
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 // Given a conversation that reads files inside the project and lets a rule
@@ -776,7 +761,7 @@ async fn a_free_read_records_nothing_and_a_decided_call_records_itself() {
     let state = config(&env, &provider)
         .rule("bash", "echo *", withnav::permission::rules::Effect::Allow)
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "look around").await;
     let events = wait_events(&state, id, "tool.post_call", 3).await;
     let approved: Vec<_> = events
@@ -807,7 +792,7 @@ async fn a_free_read_records_nothing_and_a_decided_call_records_itself() {
         rows[0].outcome,
         withnav::permission::decisions::Outcome::Allowed
     );
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 // Given allow-folder on one folder
@@ -831,7 +816,7 @@ async fn allow_folder_covers_descendants_and_deny_reaches_the_model() {
     .await;
     let state = config(&env, &provider).state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write three files").await;
     let first_request = wait_events(&state, id, "permission.requested", 1).await;
@@ -898,7 +883,7 @@ async fn a_reject_settles_every_held_sibling_with_the_captains_message() {
     .await;
     let state = config(&env, &provider).state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "go").await;
     let first = wait_events(&state, id, "permission.requested", 1).await;
@@ -931,7 +916,7 @@ async fn chat_text_never_approves() {
     let target = env.ws.join("a.txt");
     let provider = provider(vec![one_write("w1", &target), done("fine")]).await;
     let state = config(&env, &provider).state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write it").await;
     wait_events(&state, id, "permission.requested", 1).await;
@@ -954,12 +939,12 @@ async fn stop_while_a_request_is_pending_cancels_it() {
     let provider = provider(vec![one_write("w1", &target)]).await;
     let state = config(&env, &provider).state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write it").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
     wait_events(&state, id, "turn.end", 1).await;
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 
     assert!(!target.exists());
     let resolved = events(&state, id, "permission.resolved").await;
@@ -993,7 +978,7 @@ async fn a_restart_expires_the_pending_request_without_replaying_it() {
     let target = env.ws.join("a.txt");
     let provider = provider(vec![one_write("w1", &target), done("after restart")]).await;
     let first = config(&env, &provider).state();
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
+    let id = first.open(&env.ws).await;
     say(&first, id, "write it").await;
     let requested = wait_events(&first, id, "permission.requested", 1).await;
     wait_events(&first, id, "turn.end", 1).await;
@@ -1051,29 +1036,6 @@ async fn a_restart_expires_the_pending_request_without_replaying_it() {
     assert!(next.contains("carry on"));
 }
 
-fn run_withnav(root: &Path, ws: &Path, models: &Path, extra: &[&str]) -> std::process::Output {
-    std::fs::create_dir_all(root.join("config/withnav")).unwrap();
-    std::fs::write(
-        root.join("config/withnav/config.json"),
-        r#"{"agents":{"build":{"model":"mock/mock-model"}}}"#,
-    )
-    .unwrap();
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nav"));
-    common::isolate(&mut command, root);
-    command
-        .args(["run", "--workspace"])
-        .arg(ws)
-        .arg("--models")
-        .arg(models)
-        .args(extra)
-        .env("WITHNAV_TEST_KEY", "test-key")
-        .env("HOME", root.join("home"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .output()
-        .expect("run the binary")
-}
-
 // Given `nav run` reaching a gated call
 // Then it stops with `permission_required` and exit 3, never hanging or
 //      approving; with --yes the session's bypass lets ordinary work finish
@@ -1090,12 +1052,17 @@ async fn withnav_run_stops_on_a_permission_request_unless_yes() {
     let cfg = config(&env, &provider);
     cfg.config();
     let models = cfg.models_path();
-    let _owner_guard = common::owner::OwnerGuard::new(&env.root.join("data/withnav"));
 
     let (root_env, models_a) = (env.root.clone(), models.clone());
     let ws = env.ws.clone();
     let stopped = tokio::task::spawn_blocking(move || {
-        run_withnav(&root_env, &ws, &models_a, &["--prompt", "write a.txt"])
+        run_withnav(
+            &root_env,
+            &ws,
+            &models_a,
+            BUILD,
+            &["--prompt", "write a.txt"],
+        )
     })
     .await
     .unwrap();
@@ -1116,6 +1083,7 @@ async fn withnav_run_stops_on_a_permission_request_unless_yes() {
             &root_env,
             &ws,
             &models,
+            BUILD,
             &["--yes", "--prompt", "write a.txt"],
         )
     })
@@ -1142,6 +1110,7 @@ async fn withnav_run_yes_stops_at_the_hard_floor_without_side_effects() {
             &root_env,
             &ws,
             &models,
+            BUILD,
             &["--yes", "--prompt", "write auth.json"],
         )
     })
@@ -1222,7 +1191,13 @@ async fn withnav_run_yes_stops_when_a_child_reaches_the_hard_floor() {
     let started = std::time::Instant::now();
     let (root_env, ws) = (env.root.clone(), env.ws.clone());
     let output = tokio::task::spawn_blocking(move || {
-        run_withnav(&root_env, &ws, &models, &["--yes", "--prompt", "delegate"])
+        run_withnav(
+            &root_env,
+            &ws,
+            &models,
+            BUILD,
+            &["--yes", "--prompt", "delegate"],
+        )
     })
     .await
     .unwrap();
@@ -1244,15 +1219,10 @@ async fn a_second_answer_is_refused_at_once_while_the_resumed_turn_runs() {
         .rules_home(&env.root.join("home"))
         .state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write it").await;
-    let (_, first) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .expect("first request");
+    let (_, first) = provider.next().await;
     first
         .send(tool_call_chunk(
             "w1",
@@ -1267,12 +1237,7 @@ async fn a_second_answer_is_refused_at_once_while_the_resumed_turn_runs() {
     let (status, body) = answer(&router, id, &request, json!({"decision": "allow_once"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     // The continuation asks the model and stalls there.
-    let (_, stalled) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .expect("continuation");
+    let (_, stalled) = provider.next().await;
 
     let second = tokio::time::timeout(
         Duration::from_secs(2),
@@ -1299,7 +1264,7 @@ async fn the_stop_command_is_accepted_while_a_request_is_pending() {
     let provider = provider(vec![one_write("w1", &target)]).await;
     let state = config(&env, &provider).state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write it").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
@@ -1334,7 +1299,7 @@ async fn compact_while_a_permission_request_is_open_is_refused() {
     let target = env.ws.join("a.txt");
     let provider = provider(vec![one_write("w1", &target), done("written")]).await;
     let state = config(&env, &provider).chat_tools(20_000).state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write a.txt").await;
     wait_events(&state, id, "permission.requested", 1).await;
@@ -1366,7 +1331,7 @@ async fn a_deferred_compact_is_refused_when_the_turn_ends_on_a_permission_reques
     )
     .await;
     let state = config(&env, &provider).chat_tools(20_000).state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write a.txt").await;
     common::server::wait_for("the turn's request", || provider.bodies().len() == 1).await;
@@ -1446,7 +1411,7 @@ async fn a_wake_held_behind_a_request_does_not_cancel_the_next_request() {
     ])
     .await;
     let state = config(&env, &provider).state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "write both").await;
     let first = nth_request(&state, id, 1).await;
@@ -1509,7 +1474,7 @@ async fn a_destination_replaced_by_a_link_while_a_wake_is_held_is_written_once()
     ])
     .await;
     let state = config(&env, &provider).state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     say(&state, id, "update the notes").await;
     let first = nth_suspended_request(&state, id, 1).await;
@@ -1543,7 +1508,7 @@ async fn an_always_that_cannot_be_saved_says_so_and_runs_once() {
     let provider = provider(vec![one_write("w1", &target), done("finished")]).await;
     let state = config(&env, &provider).state();
     let router = app(state.clone());
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "write once.txt").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
     rusqlite::Connection::open(env.root.join("data/withnav.db"))
@@ -1569,7 +1534,7 @@ async fn an_always_that_cannot_be_saved_says_so_and_runs_once() {
     assert_eq!(payload["always_saved"], false, "{payload}");
     let error = payload["always_error"].as_str().unwrap();
     assert_eq!(error, "rule write rejected");
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 /// One settled decision row for `session`, written through the store's own
@@ -1629,7 +1594,7 @@ async fn deleting_a_conversation_forgets_its_permission_decisions() {
     let target = env.ws.join("decided.txt");
     let provider = provider(vec![one_write("w1", &target), done("written")]).await;
     let state = config(&env, &provider).state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "write decided.txt").await;
     let requested = wait_events(&state, id, "permission.requested", 1).await;
     allow(&state, id, request_id(&requested[0]).parse().unwrap()).await;
@@ -1640,7 +1605,7 @@ async fn deleting_a_conversation_forgets_its_permission_decisions() {
         "the answered call left one decision row"
     );
 
-    let other = state.create_session(&env.ws, None, false).await.unwrap();
+    let other = state.open(&env.ws).await;
     let child = tokio::time::timeout(
         Duration::from_secs(5),
         state.create_child_session(id, "vigie", "inspect"),

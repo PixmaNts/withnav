@@ -16,6 +16,7 @@ use common::server::{
     TestServerConfig, collect_until, post_create_session, post_message_ok, spawn_server,
 };
 use common::sse::{http_sse, sse_body};
+use common::talk::Talk;
 
 type Requests = Arc<Mutex<Vec<String>>>;
 
@@ -76,10 +77,7 @@ async fn resumed_ask_is_answered_as_a_tool_result() {
         .await
         .expect("json");
     let id = created["session_id"].as_str().expect("id").to_string();
-    let sub = state1
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .expect("sub");
+    let sub = state1.follow(id.parse().unwrap()).await;
     post_message_ok(&base1, &id, "remove an auth scope").await;
     let events = collect_until(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
@@ -115,7 +113,7 @@ async fn resumed_ask_is_answered_as_a_tool_result() {
     assert!(resumed);
     let (addr2, _task2) = spawn_server(state2.clone()).await;
     let base2 = format!("http://{addr2}");
-    let sub2 = state2.subscribe(resumed_id, None).await.expect("sub2");
+    let sub2 = state2.follow(resumed_id).await;
     let answer = json!({"question_call_id":"ask_1", "selected":[0]});
     assert_eq!(
         common::server::post_message_body(

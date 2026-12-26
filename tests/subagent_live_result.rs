@@ -5,62 +5,30 @@ use withnav::bus::event::{EventEnvelope, EventKind};
 use withnav::provider::openai::{ChatMessage, UserProvenance};
 use withnav::session::store::HistoryStore;
 mod common;
-use common::deadline::Deadline;
-use common::server::TestServerConfig;
+use common::deadline::{soon, within};
+use common::server::{TestServerConfig, temp_workspace};
 use common::sse::{spawn_streaming_provider, text_chunk};
+use common::talk::Talk;
 
 #[tokio::test]
 async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_restore() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let mut provider = within(spawn_streaming_provider()).await;
+    let (tmp, ws) = temp_workspace();
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = service
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    service
-        .send(common::server::text_command(parent, "work"))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, parent_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let a = service
-        .create_child_with_delivery(parent, "vigie", "A", "steer")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream_a) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let b = service
-        .create_child_with_delivery(parent, "vigie", "B", "steer")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream_b) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = service.open(&ws).await;
+    soon(service.send(common::server::text_command(parent, "work"))).await;
+    let (_, parent_stream) = provider.next().await;
+    let a = soon(service.create_child_with_delivery(parent, "vigie", "A", "steer")).await;
+    let (_, stream_a) = provider.next().await;
+    let b = soon(service.create_child_with_delivery(parent, "vigie", "B", "steer")).await;
+    let (_, stream_b) = provider.next().await;
     stream_a
         .send(text_chunk("first committed finding"))
         .unwrap();
     drop(stream_a);
-    async {
+    within(async {
         while service
             .history()
             .unconsumed_completions(parent)
@@ -71,12 +39,11 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
         {
             tokio::task::yield_now().await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
     stream_b.send(text_chunk("second pending finding")).unwrap();
     drop(stream_b);
-    async {
+    within(async {
         while service
             .history()
             .unconsumed_completions(parent)
@@ -87,8 +54,7 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
         {
             tokio::task::yield_now().await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
     service.fail_delivery_commit(2);
     parent_stream
@@ -99,7 +65,7 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
         ))
         .unwrap();
     drop(parent_stream);
-    async {
+    within(async {
         loop {
             let events = service
                 .history()
@@ -114,52 +80,22 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
             }
             tokio::task::yield_now().await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
-    service
-        .close_session(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let loaded = service
-        .history()
-        .load(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    service.close(parent).await;
+    let loaded = soon(service.history().load(parent)).await.unwrap();
     let transcript = serde_json::to_string(&loaded.transcript).unwrap();
     assert!(transcript.contains("first committed finding"));
     assert!(!transcript.contains("second pending finding"));
-    let pending = service
-        .history()
-        .unconsumed_completions(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let pending = soon(service.history().unconsumed_completions(parent)).await;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].0, b);
     service.fail_delivery_commit(0);
-    service
-        .create_or_resume_session(&ws, None, false, Some(parent))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (request, resumed) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(service.create_or_resume_session(&ws, None, false, Some(parent))).await;
+    let (request, resumed) = provider.next().await;
     assert!(request.contains("first committed finding"));
     assert!(request.contains("second pending finding"));
-    let events = service
-        .history()
-        .replay(parent, None, u64::MAX)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let events = soon(service.history().replay(parent, None, u64::MAX)).await;
     for child in [a, b] {
         assert_eq!(
             events
@@ -172,53 +108,27 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
         );
     }
     drop(resumed);
-    service.close_all().bounded(file!(), line!()).await;
+    within(service.close_all()).await;
 }
 
 #[tokio::test]
 async fn delivered_result_is_live_and_replayed_once_before_the_woken_turn() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let mut provider = within(spawn_streaming_provider()).await;
+    let (tmp, ws) = temp_workspace();
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = service
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let mut subscription = service
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = service
-        .create_child_session(parent, "vigie", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = service.open(&ws).await;
+    let mut subscription = service.follow(parent).await;
+    let child = service.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(text_chunk(&"parser finding ".repeat(3000)))
         .unwrap();
     drop(stream);
     let mut result = None;
     loop {
-        let event = subscription
-            .live
-            .as_mut()
-            .unwrap()
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let event = soon(subscription.live.as_mut().unwrap().recv()).await;
         if event.kind == "message.received" && event.payload["source"] == "subagent" {
             assert!(result.is_none());
             assert_eq!(event.payload["child_session_id"], child.to_string());
@@ -233,18 +143,8 @@ async fn delivered_result_is_live_and_replayed_once_before_the_woken_turn() {
             break;
         }
     }
-    let (_, parent_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let replay = service
-        .history()
-        .replay(parent, None, u64::MAX)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, parent_stream) = provider.next().await;
+    let replay = soon(service.history().replay(parent, None, u64::MAX)).await;
     let messages = replay
         .iter()
         .filter(|e| e.kind == "message.received" && e.payload["source"] == "subagent")
@@ -252,7 +152,7 @@ async fn delivered_result_is_live_and_replayed_once_before_the_woken_turn() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0], &result.unwrap());
     drop(parent_stream);
-    service.close_all().bounded(file!(), line!()).await;
+    within(service.close_all()).await;
 }
 
 #[tokio::test]
@@ -263,29 +163,18 @@ async fn committed_transcript_message_replays_after_crash_before_live_publicatio
     let child = Ulid::generate();
     let store = HistoryStore::open(&path).unwrap();
     for id in [parent, child] {
-        store
-            .record_session(id, "/ws", "default", false)
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        soon(store.record_session(id, "/ws", "default", false)).await;
     }
-    store
-        .create_child_link(
-            child,
-            "vigie".into(),
-            "inspect".into(),
-            "{}".into(),
-            4,
-            EventEnvelope::new(parent, 0, EventKind::SubagentSpawned, json!({})),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    store
-        .finish_child_link(child, "done".into(), None, "answer".into())
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(store.create_child_link(
+        child,
+        "vigie".into(),
+        "inspect".into(),
+        "{}".into(),
+        4,
+        EventEnvelope::new(parent, 0, EventKind::SubagentSpawned, json!({})),
+    ))
+    .await;
+    soon(store.finish_child_link(child, "done".into(), None, "answer".into())).await;
     let text = "bounded delivered answer";
     let transcript = vec![ChatMessage::User {
         content: text.into(),
@@ -302,51 +191,35 @@ async fn committed_transcript_message_replays_after_crash_before_live_publicatio
         }),
     );
     // Execute the sequencer's durable callback, then lose the process before its emitter runs.
-    store
-        .consume_completions_committed(
-            parent,
-            vec![child],
-            transcript.clone(),
-            Some(message.clone()),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(store.consume_completions_committed(
+        parent,
+        vec![child],
+        transcript.clone(),
+        Some(message.clone()),
+    ))
+    .await;
     drop(store);
     let recovered = HistoryStore::open(&path).unwrap();
     assert!(
-        recovered
-            .unconsumed_completions(parent)
-            .bounded(file!(), line!())
+        soon(recovered.unconsumed_completions(parent))
             .await
-            .unwrap()
             .is_empty()
     );
     assert_eq!(
-        serde_json::to_value(
-            recovered
-                .load(parent)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .unwrap()
-                .transcript
-        )
-        .unwrap(),
+        serde_json::to_value(soon(recovered.load(parent)).await.unwrap().transcript).unwrap(),
         serde_json::to_value(&transcript).unwrap()
     );
     assert!(
-        recovered
-            .consume_completions_committed(parent, vec![child], transcript, Some(message.clone()))
-            .bounded(file!(), line!())
-            .await
-            .is_err()
-    );
-    let replay = recovered
-        .replay(parent, None, u64::MAX)
-        .bounded(file!(), line!())
+        within(recovered.consume_completions_committed(
+            parent,
+            vec![child],
+            transcript,
+            Some(message.clone())
+        ))
         .await
-        .unwrap();
+        .is_err()
+    );
+    let replay = soon(recovered.replay(parent, None, u64::MAX)).await;
     assert_eq!(
         replay
             .iter()
@@ -364,39 +237,20 @@ async fn committed_transcript_message_replays_after_crash_before_live_publicatio
 //      delivers the result that was never consumed
 #[tokio::test]
 async fn a_runtime_that_ends_on_its_own_is_closed_and_can_be_resumed() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let mut provider = within(spawn_streaming_provider()).await;
+    let (tmp, ws) = temp_workspace();
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = service
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let mut subscription = service
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = service.open(&ws).await;
+    let mut subscription = service.follow(parent).await;
     service.fail_delivery_commit(1);
-    let child = service
-        .create_child_session(parent, "vigie", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let child = service.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     stream.send(text_chunk("late finding")).unwrap();
     drop(stream);
 
-    let end = async {
+    let end = within(async {
         loop {
             let event = subscription
                 .live
@@ -409,8 +263,7 @@ async fn a_runtime_that_ends_on_its_own_is_closed_and_can_be_resumed() {
                 break event;
             }
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
     let reason = end.payload["reason"].as_str().unwrap();
     assert!(
@@ -418,40 +271,27 @@ async fn a_runtime_that_ends_on_its_own_is_closed_and_can_be_resumed() {
             && reason.contains("injected delivery commit failure"),
         "{reason}"
     );
-    async {
+    within(async {
         while service.session_count() != 0 {
             tokio::task::yield_now().await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
 
-    let refused = service
-        .send(common::server::text_command(parent, "anyone there?"))
-        .bounded(file!(), line!())
-        .await;
+    let refused = within(service.send(common::server::text_command(parent, "anyone there?"))).await;
     assert!(
         matches!(refused, Err(withnav::error::ServerError::ResumeRequired)),
         "{refused:?}"
     );
-    let summary = service.session_summary(parent).await.unwrap();
+    let summary = service.summary(parent).await;
     assert_eq!(summary.actor_state, "stopped");
 
     // Once it fired, the injected failure stays armed: disarm it for the resume.
     service.fail_delivery_commit(0);
-    service
-        .create_or_resume_session(&ws, None, false, Some(parent))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (request, resumed) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(service.create_or_resume_session(&ws, None, false, Some(parent))).await;
+    let (request, resumed) = provider.next().await;
     assert!(request.contains("late finding"), "{request}");
     let _ = child;
     drop(resumed);
-    service.close_all().bounded(file!(), line!()).await;
+    within(service.close_all()).await;
 }

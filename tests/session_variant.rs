@@ -14,10 +14,11 @@ use withnav::session::VariantChoice;
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until_live, request_json, send_text, temp_workspace as tmp_ws,
+    TestServerConfig, clients, collect_until_live, request_json, send_text, temp_workspace,
     wait_for,
 };
 use common::sse::{http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body};
+use common::talk::Talk;
 
 fn offer() -> Value {
     json!({
@@ -41,7 +42,7 @@ fn done_body() -> Vec<u8> {
 
 #[tokio::test]
 async fn child_inherits_parent_variant_and_saved_resolution() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
     let parent = state
         .create_session_with_variant(
@@ -58,10 +59,7 @@ async fn child_inherits_parent_variant_and_saved_resolution() {
     models["models"]["mock/mock-model"]["context_window"] = json!(256_000);
     models["models"]["mock/mock-model"]["variants"]["low"] = json!({"reasoning_effort":"high"});
     std::fs::write(path, models.to_string()).unwrap();
-    let child = state
-        .create_child_session(parent, "vigie", "inspect")
-        .await
-        .unwrap();
+    let child = state.child(parent, "vigie", "inspect").await;
     let after = state.history().meta(child).await.unwrap().unwrap();
     assert_eq!(after.model, before.model);
     assert_eq!(after.variant.as_deref(), Some("low"));
@@ -75,15 +73,12 @@ async fn child_inherits_parent_variant_and_saved_resolution() {
 // Then the default, the named one, none and an error are the outcomes, each saved
 #[tokio::test]
 async fn creation_picks_default_named_none_or_fails() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
 
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     assert_eq!(saved(&state, id).await.as_deref(), Some("high"));
-    assert_eq!(
-        state.session_summary(id).await.unwrap().variant.as_deref(),
-        Some("high")
-    );
+    assert_eq!(state.summary(id).await.variant.as_deref(), Some("high"));
 
     let id = state
         .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
@@ -96,7 +91,7 @@ async fn creation_picks_default_named_none_or_fails() {
         .await
         .unwrap();
     assert_eq!(saved(&state, id).await, None);
-    assert_eq!(state.session_summary(id).await.unwrap().variant, None);
+    assert_eq!(state.summary(id).await.variant, None);
 
     let before = state.session_count();
     let err = state
@@ -125,9 +120,9 @@ async fn creation_picks_default_named_none_or_fails() {
 // Then it has no variant
 #[tokio::test]
 async fn an_alias_without_default_starts_unvaried() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", None).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     assert_eq!(saved(&state, id).await, None);
 }
 
@@ -136,24 +131,21 @@ async fn an_alias_without_default_starts_unvaried() {
 // Then it comes back with the variant, or the resume is an explicit error
 #[tokio::test]
 async fn resume_keeps_the_variant_and_a_missing_one_is_an_error() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = config(tmp.path(), "http://127.0.0.1:1/v1", None);
     let state = cfg.state();
     let id = state
         .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
         .await
         .unwrap();
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 
     state
         .create_or_resume_session(&ws, None, false, Some(id))
         .await
         .expect("resumes");
-    assert_eq!(
-        state.session_summary(id).await.unwrap().variant.as_deref(),
-        Some("low")
-    );
-    state.close_session(id).await.unwrap();
+    assert_eq!(state.summary(id).await.variant.as_deref(), Some("low"));
+    state.close(id).await;
 
     // The alias stops offering "low".
     TestServerConfig::mock(tmp.path(), "http://127.0.0.1:1/v1")
@@ -179,9 +171,9 @@ async fn resume_keeps_the_variant_and_a_missing_one_is_an_error() {
 // Then it lists, switches (saved before it answers), clears, and refuses
 #[tokio::test]
 async fn variant_command_lists_sets_clears_and_refuses() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     let out = state.run_command(id, "variant", "").await.unwrap();
     assert!(out.ok, "{out:?}");
@@ -194,10 +186,7 @@ async fn variant_command_lists_sets_clears_and_refuses() {
     assert_eq!(out.data.as_ref().unwrap()["variant"], "low");
     assert_eq!(out.data.as_ref().unwrap()["applies"], "now");
     assert_eq!(saved(&state, id).await.as_deref(), Some("low"));
-    assert_eq!(
-        state.session_summary(id).await.unwrap().variant.as_deref(),
-        Some("low")
-    );
+    assert_eq!(state.summary(id).await.variant.as_deref(), Some("low"));
 
     let out = state.run_command(id, "variant", "off").await.unwrap();
     assert!(out.ok);
@@ -248,9 +237,9 @@ async fn variant_command_lists_sets_clears_and_refuses() {
 // Then the gauge shows the selected variant, and context.updated carried it
 #[tokio::test]
 async fn context_shows_the_selected_variant() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("low")).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     let context = |state: AppState| async move {
         state
             .run_command(id, "context", "")
@@ -261,7 +250,7 @@ async fn context_shows_the_selected_variant() {
     };
     assert_eq!(context(state.clone()).await["variant"], "low");
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     let out = state.run_command(id, "variant", "high").await.unwrap();
     assert!(out.ok, "{out:?}");
     assert_eq!(context(state.clone()).await["variant"], "high");
@@ -284,7 +273,7 @@ async fn context_shows_the_selected_variant() {
 //      (`none` included) is a 422; a resume with one is a 400
 #[tokio::test]
 async fn http_create_and_get_carry_the_variant() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
     let router = app(state.clone());
     let ws_str = ws.display().to_string();
@@ -363,10 +352,10 @@ async fn http_create_and_get_carry_the_variant() {
 async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_gated_provider(vec![done_body(), done_body()], Arc::clone(&release)).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), &provider.url, Some("high")).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let id = state.open(&ws).await;
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "first").await;
     wait_for("the first request", || provider.requests().len() == 1).await;
@@ -374,10 +363,7 @@ async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
     let out = state.run_command(id, "variant", "low").await.unwrap();
     assert!(!out.ok, "{out:?}");
     assert_eq!(saved(&state, id).await.as_deref(), Some("high"));
-    assert_eq!(
-        state.session_summary(id).await.unwrap().variant.as_deref(),
-        Some("high")
-    );
+    assert_eq!(state.summary(id).await.variant.as_deref(), Some("high"));
 
     release.notify_one();
     collect_until_live(sub, |e| {
@@ -386,7 +372,7 @@ async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
     .await;
 
     assert!(state.run_command(id, "variant", "low").await.unwrap().ok);
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "second").await;
     collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
@@ -415,11 +401,11 @@ async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cleared_variant_sends_no_override() {
     let provider = spawn_capturing_provider(vec![done_body()]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), &provider.url, Some("high")).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     assert!(state.run_command(id, "variant", "off").await.unwrap().ok);
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "go").await;
     collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
@@ -434,7 +420,7 @@ async fn a_cleared_variant_sends_no_override() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withnav_run_variant_reaches_the_wire() {
     let provider = spawn_capturing_provider(vec![done_body(), done_body()]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = config(tmp.path(), &provider.url, None);
     cfg.config();
     std::fs::create_dir_all(tmp.path().join("config/withnav")).unwrap();
@@ -535,7 +521,7 @@ async fn stopped_generated(
         .create_session_with_variant(ws, None, false, VariantChoice::from_word(Some("high")))
         .await
         .expect("create");
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     (state, id)
 }
 
@@ -546,7 +532,7 @@ async fn stopped_generated(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_with_a_cold_cache_and_the_provider_down_keeps_the_variant() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     std::fs::remove_dir_all(tmp.path().join("data/model-catalog")).expect("cold cache");
     serve_down(&server).await;
@@ -555,10 +541,7 @@ async fn resume_with_a_cold_cache_and_the_provider_down_keeps_the_variant() {
         .create_or_resume_session(&ws, None, false, Some(id))
         .await
         .expect("resumes offline");
-    assert_eq!(
-        state.session_summary(id).await.unwrap().variant.as_deref(),
-        Some("high")
-    );
+    assert_eq!(state.summary(id).await.variant.as_deref(), Some("high"));
     assert_eq!(saved(&state, id).await.as_deref(), Some("high"));
 }
 
@@ -568,7 +551,7 @@ async fn resume_with_a_cold_cache_and_the_provider_down_keeps_the_variant() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_with_a_stale_list_and_the_provider_down_keeps_the_variant() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     age_cache(tmp.path(), 3);
     serve_down(&server).await;
@@ -576,7 +559,7 @@ async fn resume_with_a_stale_list_and_the_provider_down_keeps_the_variant() {
         .create_or_resume_session(&ws, None, false, Some(id))
         .await
         .expect("stale list names it");
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 
     // An old list that does not name it proves nothing either.
     std::fs::remove_dir_all(tmp.path().join("data/model-catalog")).unwrap();
@@ -589,17 +572,14 @@ async fn resume_with_a_stale_list_and_the_provider_down_keeps_the_variant() {
         .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
         .await
         .unwrap();
-    seeded.close_session(other).await.unwrap();
+    seeded.close(other).await;
     age_cache(tmp.path(), 3);
     serve_down(&server).await;
     state
         .create_or_resume_session(&ws, None, false, Some(id))
         .await
         .expect("an old list without it does not remove it");
-    assert_eq!(
-        state.session_summary(id).await.unwrap().variant.as_deref(),
-        Some("high")
-    );
+    assert_eq!(state.summary(id).await.variant.as_deref(), Some("high"));
 }
 
 // Given the provider now reports tiers without the saved one
@@ -608,7 +588,7 @@ async fn resume_with_a_stale_list_and_the_provider_down_keeps_the_variant() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_after_the_provider_removed_the_tier_is_an_error() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     age_cache(tmp.path(), 3);
     serve_tiers(&server, &["low"]).await;
@@ -631,7 +611,7 @@ async fn resume_after_the_provider_removed_the_tier_is_an_error() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn choosing_a_variant_while_the_offer_is_unknown_is_retryable() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     serve_down(&server).await;
     let state = TestServerConfig::mock(tmp.path(), &format!("{}/v1", server.uri()))
         .omniroute()
@@ -670,18 +650,18 @@ fn with_none_tier() -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_none_tier_is_selected_by_name_and_off_clears() {
     let provider = spawn_capturing_provider(vec![done_body(), done_body()]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .variants(with_none_tier(), Some("high"))
         .state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     let out = state.run_command(id, "variant", "none").await.unwrap();
     assert!(out.ok, "{out:?}");
     assert_eq!(out.data.as_ref().unwrap()["variant"], "none");
     assert_eq!(out.render_text(), "variant: none; on offer: high, none");
     assert_eq!(saved(&state, id).await.as_deref(), Some("none"));
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "one").await;
     collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
@@ -691,7 +671,7 @@ async fn a_real_none_tier_is_selected_by_name_and_off_clears() {
     let out = state.run_command(id, "variant", "off").await.unwrap();
     assert!(out.ok, "{out:?}");
     assert_eq!(saved(&state, id).await, None);
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "two").await;
     collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done" && e.seq > 12
@@ -714,7 +694,7 @@ async fn a_real_none_tier_is_selected_by_name_and_off_clears() {
 //      become "no variant"
 #[tokio::test]
 async fn new_starts_from_assignment_without_inheriting_variant_override() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::unreachable(tmp.path()).variants(with_none_tier(), None);
     let state = cfg.state();
     let id = state
@@ -749,21 +729,17 @@ async fn new_starts_from_assignment_without_inheriting_variant_override() {
 // Then the error names that workspace file, not the global one
 #[tokio::test]
 async fn variant_errors_name_the_models_file_that_was_loaded() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::unreachable(tmp.path()).variants(offer(), None);
     let mut session = cfg.config().split().0;
     std::fs::copy(cfg.models_path(), ws.join("models.json")).unwrap();
     session.models_path = None;
-    let service = withnav::session::Service::new(
-        session,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("service");
+    let service = withnav::session::Service::new(session, clients()).expect("service");
     let id = service
         .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
         .await
         .unwrap();
-    service.close_session(id).await.unwrap();
+    service.close(id).await;
 
     std::fs::write(
         ws.join("models.json"),
@@ -808,7 +784,7 @@ fn chat_bodies(requests: Vec<wiremock::Request>) -> Vec<Value> {
 async fn an_unknown_offer_resumes_with_the_saved_override() {
     let server = wiremock::MockServer::start().await;
     serve_chat(&server).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let url = format!("{}/v1", server.uri());
     let explicit =
         json!({"deep": {"reasoning_effort": "high", "thinking": {"budget_tokens": 8000}}});
@@ -820,7 +796,7 @@ async fn an_unknown_offer_resumes_with_the_saved_override() {
         .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("deep")))
         .await
         .unwrap();
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 
     // The explicit map is gone; the provider reports nothing.
     TestServerConfig::mock(tmp.path(), &url)
@@ -834,11 +810,8 @@ async fn an_unknown_offer_resumes_with_the_saved_override() {
         .create_or_resume_session(&ws, None, false, Some(id))
         .await
         .expect("resumes with the saved override");
-    assert_eq!(
-        state.session_summary(id).await.unwrap().variant.as_deref(),
-        Some("deep")
-    );
-    let sub = state.subscribe(id, None).await.unwrap();
+    assert_eq!(state.summary(id).await.variant.as_deref(), Some("deep"));
+    let sub = state.follow(id).await;
     send_text(&state, id, "go").await;
     collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
@@ -857,7 +830,7 @@ async fn an_unknown_offer_resumes_with_the_saved_override() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_row_without_an_override_waits_for_the_offer() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     rusqlite::Connection::open(tmp.path().join("history.db"))
         .unwrap()
@@ -885,7 +858,7 @@ async fn a_legacy_row_without_an_override_waits_for_the_offer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_known_offer_refreshes_the_saved_override() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     rusqlite::Connection::open(tmp.path().join("history.db"))
         .unwrap()
@@ -911,12 +884,12 @@ async fn a_known_offer_refreshes_the_saved_override() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn variant_works_after_the_provider_recovers() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     serve_down(&server).await;
     let state = TestServerConfig::mock(tmp.path(), &format!("{}/v1", server.uri()))
         .omniroute()
         .state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
     let out = state.run_command(id, "variant", "high").await.unwrap();
@@ -955,11 +928,11 @@ async fn variant_works_after_the_provider_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reread_offer_of_a_retargeted_alias_is_refused() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     serve_down(&server).await;
     let cfg = TestServerConfig::mock(tmp.path(), &format!("{}/v1", server.uri())).omniroute();
     let state = cfg.state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     let path = cfg.models_path();
     let mut models: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

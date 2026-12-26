@@ -346,6 +346,132 @@ async fn an_oversized_source_cuts_the_biggest_outputs_of_the_part_to_summarize()
 }
 
 #[tokio::test]
+async fn an_oversized_exchange_elides_only_its_biggest_result_to_fit_a_chunk() {
+    let mut transcript = five_turns(1);
+    let ChatMessage::Assistant { tool_calls, .. } = &mut transcript[1] else {
+        panic!("tool calls expected");
+    };
+    for n in 1..5 {
+        let mut tool_call = tool_calls[0].clone();
+        tool_call.id = format!("extra-{n}");
+        tool_calls.push(tool_call);
+    }
+    transcript.splice(
+        2..3,
+        std::iter::once(result("c0", 61_000))
+            .chain((1..5).map(|n| result(&format!("extra-{n}"), 60_000))),
+    );
+    let (url, seen) = serve(vec![text_answer("kept the exchange")]).await;
+    let provider = provider(url);
+    let mut i = input(&provider, &transcript, None);
+    i.aim = Aim::Shrink;
+    i.source_budget = 128_000;
+    let prepared = prepare(i, &CancellationToken::new()).await.unwrap();
+    assert_eq!(prepared.passes, 1);
+    assert_eq!(prepared.compaction.checkpoint.summary, "kept the exchange");
+    assert!(prepared.compaction.pruned_message_indices.is_empty());
+    let seen = seen.lock().await;
+    let body: serde_json::Value =
+        serde_json::from_str(seen[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let content = body["messages"][1]["content"].as_str().unwrap();
+    let transcript: serde_json::Value =
+        serde_json::from_str(&content[content.find('{').unwrap()..]).unwrap();
+    let results: Vec<_> = transcript["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool_result")
+        .take(5)
+        .collect();
+    assert_eq!(results.len(), 5);
+    assert_eq!(results[0]["id"], "c0");
+    assert_eq!(
+        results[0]["text"],
+        "[output elided to save context: 61000 bytes]"
+    );
+    for (n, result) in results[1..].iter().enumerate() {
+        assert_eq!(result["id"], format!("extra-{}", n + 1));
+        assert_eq!(result["text"].as_str().unwrap().len(), 60_000);
+    }
+}
+
+#[tokio::test]
+async fn a_limit_learned_on_one_pass_still_elides_a_later_oversized_exchange() {
+    let mut transcript = five_turns(1);
+    transcript[6] = result("c1", 80_000);
+    let body = r#"{"error":{"message":"Input exceeds context window: limit 12000"}}"#;
+    let overflow = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+    let mut responses = vec![overflow];
+    responses.extend((0..6).map(|_| text_answer("valid memory")));
+    let (url, seen) = serve(responses).await;
+    let provider = provider(url);
+    let mut i = input(&provider, &transcript, None);
+    i.aim = Aim::Shrink;
+    let prepared = prepare(i, &CancellationToken::new()).await.unwrap();
+    assert_eq!(prepared.compaction.checkpoint.summary, "valid memory");
+    assert!(
+        seen.lock()
+            .await
+            .iter()
+            .any(|request| request.contains("[output elided to save context: 80000 bytes]"))
+    );
+}
+
+#[tokio::test]
+async fn compaction_estimates_the_same_historical_skill_and_image_as_the_gauge() {
+    use crate::agent::actor::AgentActor;
+    use crate::provider::openai::{ImageRef, UserProvenance};
+    use crate::tools::{Registry, ToolContext};
+
+    let (url, _) = serve(vec![text_answer("kept the request")]).await;
+    let provider = provider(url);
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().to_path_buf();
+    let mut actor = AgentActor::new(
+        Registry::new(),
+        ToolContext {
+            secrets: None,
+            binding: None,
+            workspace: path.clone(),
+            writable_roots: vec![path],
+            readable_roots: Vec::new(),
+        },
+        provider.clone(),
+        "k".into(),
+        "m".into(),
+        Default::default(),
+        None,
+        CancellationToken::new(),
+        Arc::new(ClientCache::new()),
+    );
+    actor.images = Some(false);
+    actor.transcript = five_turns(1);
+    actor.transcript.insert(1, ChatMessage::User {
+        provenance: UserProvenance::Navigator,
+        content: format!(
+            "<driver_selected_skill encoding=\"json\">{{\"name\":\"review\",\"content\":\"{}\"}}</driver_selected_skill>",
+            "s".repeat(32_000),
+        ),
+        images: vec![ImageRef {
+            attachment_id: "old".into(),
+            media_type: "image/png".into(),
+            name: "old.png".into(),
+            size: 4,
+            width: 1,
+            height: 1,
+        }],
+    });
+    let transcript = actor.planning_transcript(actor.reasoning_floor, &actor.producer());
+    let mut i = input(&provider, &transcript, None);
+    i.aim = Aim::Shrink;
+    i.components = actor.components(None, None, &[]);
+    let prepared = prepare(i, &CancellationToken::new()).await.unwrap();
+    assert_eq!(prepared.estimated_before, actor.context_breakdown().total());
+    assert_eq!(transcript.len(), actor.transcript.len());
+    assert_eq!(prepared.compaction.checkpoint.through_message, 12);
+}
+
+#[tokio::test]
 async fn a_second_summary_carries_the_first_and_counts_generations() {
     let (url, seen) = serve(vec![text_answer("second")]).await;
     let provider = provider(url);

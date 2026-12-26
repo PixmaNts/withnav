@@ -83,6 +83,10 @@ pub enum CompactionError {
         "the part to summarize needs about {needed} tokens, more than the input budget of {budget}"
     )]
     SummaryInputTooLarge { needed: u64, budget: u64 },
+    #[error(
+        "one exchange needs about {needed} tokens to summarize, more than the summary chunk limit of {budget}"
+    )]
+    SummaryChunkTooLarge { needed: u64, budget: u64 },
     #[error("the summary was refused: {0}")]
     InvalidSummary(String),
     #[error("the summary request failed: {0}")]

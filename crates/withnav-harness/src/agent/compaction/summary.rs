@@ -198,7 +198,7 @@ fn chunk_end(
         let needed = message_tokens(&message);
         if needed > cap {
             if accepted == first {
-                return Err(CompactionError::SummaryInputTooLarge {
+                return Err(CompactionError::SummaryChunkTooLarge {
                     needed,
                     budget: cap,
                 });
@@ -208,6 +208,32 @@ fn chunk_end(
         accepted = next;
     }
     Ok(accepted)
+}
+
+fn fit_chunk(
+    transcript: &[ChatMessage],
+    first: usize,
+    end: usize,
+    cap: u64,
+    elided: &mut HashSet<usize>,
+    elidable: &[usize],
+) -> Result<usize, CompactionError> {
+    let exchange_end = (first + 1..end)
+        .find(|&next| !matches!(transcript[next], ChatMessage::Tool { .. }))
+        .unwrap_or(end);
+    let mut candidates = elidable
+        .iter()
+        .copied()
+        .filter(|&i| (first..exchange_end).contains(&i));
+    loop {
+        match chunk_end(transcript, first, end, cap, elided) {
+            Ok(next) => return Ok(next),
+            Err(error) => match candidates.find(|i| elided.insert(*i)) {
+                Some(_) => continue,
+                None => return Err(error),
+            },
+        }
+    }
 }
 
 /// The largest part of a chunk a rolling request may use: the writer's own
@@ -297,14 +323,28 @@ async fn rolling_summary(
     let mut count_first = first;
     let mut total = 0;
     while count_first < end {
-        count_first = chunk_end(input.transcript, count_first, end, cap, &elided)?;
+        count_first = fit_chunk(
+            input.transcript,
+            count_first,
+            end,
+            cap,
+            &mut elided,
+            &planned.prefix_elidable,
+        )?;
         total += 1;
     }
     while first < end {
         if cancel.is_cancelled() {
             return Err(CompactionError::Cancelled);
         }
-        let mut next = chunk_end(input.transcript, first, end, cap, &elided)?;
+        let mut next = fit_chunk(
+            input.transcript,
+            first,
+            end,
+            cap,
+            &mut elided,
+            &planned.prefix_elidable,
+        )?;
         if total > 1
             && let Some(progress) = input.progress
         {
@@ -384,7 +424,14 @@ async fn rolling_summary(
                             .await;
                     }
                     cap = reduced;
-                    next = chunk_end(input.transcript, first, next, cap, &elided)?;
+                    next = fit_chunk(
+                        input.transcript,
+                        first,
+                        next,
+                        cap,
+                        &mut elided,
+                        &planned.prefix_elidable,
+                    )?;
                     total = total.max(passes + 2);
                 }
                 Err(error) if previous_error.is_some() => {

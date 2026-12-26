@@ -20,7 +20,7 @@ use withnav_harness::permission::decisions;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::session::SessionId;
 
-use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target, deadline_text, units};
+use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target, deadline_text};
 use crate::agent_asks::{Asks, Untold, part};
 use crate::host::{HostError, PermissionAsk};
 use crate::persona_host::PersonaHost;
@@ -820,6 +820,10 @@ impl Written {
         self.push(text, strict);
         self.blocks.push((from, units(&self.text) - from));
     }
+}
+
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
 }
 
 /// The harness's reason as the page's card says it (`permissionReasonFr` in `chat-words.ts`).

@@ -1605,8 +1605,8 @@ async fn run_decided(
     let (one, dispatched) = decide_and_run(actor, call, observe, repeats, previous).await;
     if let Some(id) = previous {
         // A question answered by bypass must not stay pending when the call's
-        // own path never settled it: freed by a rule meanwhile, refused before
-        // admission, or yolo enabled since.
+        // own path never settled it: the call is now a free read inside the
+        // roots, or it was refused or interrupted before running.
         authorize::settle_bypass_answer(actor, id, dispatched);
     }
     one

@@ -802,23 +802,28 @@ fn has_sqlite_header(path: &Path) -> anyhow::Result<bool> {
     }
 }
 
+/// The copy is private, and keeps only the owner's right to run it: a restore gives a file the
+/// mode of its copy, and a persona's scripts must still run.
 fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
     ensure_parent(destination)?;
     let mut input = File::open(source).with_context(|| format!("open {}", source.display()))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
+    let mode = {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         options.mode(0o600);
-    }
+        0o600 | (input.metadata()?.permissions().mode() & 0o100)
+    };
+    #[cfg(not(unix))]
+    let mode = 0o600;
     let mut output = options
         .open(destination)
         .with_context(|| format!("create {}", destination.display()))?;
     io::copy(&mut input, &mut output)
         .with_context(|| format!("copy {} to {}", source.display(), destination.display()))?;
     output.sync_all()?;
-    set_file_mode(destination, 0o600)?;
+    set_file_mode(destination, mode)?;
     Ok(())
 }
 

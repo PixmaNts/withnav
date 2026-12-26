@@ -4,8 +4,8 @@
 //! recorded size and SHA-256, and an engine schema newer than this binary can migrate is
 //! refused. `bosco.json`'s `personas_dir` and `persona_roots` overrides are dropped from
 //! the restored file because the backup already holds those trees at the new home's default
-//! `config/personas` and `personas` locations. Directories are created 0700 and secret files
-//! and databases 0600. No browser stays signed in.
+//! `config/personas` and `personas` locations. Directories are created 0700, and files 0600, or 0700
+//! for those their owner may run. No browser stays signed in.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -367,11 +367,7 @@ fn verify_files(backup_dir: &Path, manifest: &Manifest) -> anyhow::Result<Vec<Ve
         } else {
             None
         };
-        let mode = if is_private(&entry.path) {
-            0o600
-        } else {
-            backup_mode(&backup_path)?
-        };
+        let mode = backup_mode(&backup_path)?;
         // Another home's mark, left there by a release that copied it.
         if entry.path == crate::restored::MARK_IN_BACKUP {
             continue;
@@ -425,17 +421,6 @@ fn settings_without_overrides(backup_path: &Path) -> anyhow::Result<Option<Vec<u
     Ok(Some(rewritten))
 }
 
-fn is_private(relative: &str) -> bool {
-    matches!(
-        relative,
-        "config/auth.json"
-            | "config/secrets.json"
-            | "config/secrets.vault"
-            | "config/telegram.json"
-            | "data/credentials/secrets.json"
-    ) || (relative.starts_with("data/") && relative.ends_with(".db"))
-}
-
 fn write_files(home: &Path, files: Vec<VerifiedFile>) -> anyhow::Result<()> {
     for file in files {
         let destination = home.join(&file.relative_path);
@@ -475,7 +460,8 @@ fn write_files(home: &Path, files: Vec<VerifiedFile>) -> anyhow::Result<()> {
 fn backup_mode(path: &Path) -> anyhow::Result<u32> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = fs::metadata(path).with_context(|| format!("inspect {}", path.display()))?;
-    Ok(metadata.permissions().mode() & 0o777)
+    // A backup carried over a disk that loosens modes must not open a restored file to others.
+    Ok(metadata.permissions().mode() & 0o700)
 }
 
 #[cfg(not(unix))]

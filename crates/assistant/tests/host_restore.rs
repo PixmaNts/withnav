@@ -274,6 +274,35 @@ fn restore_refuses_a_manifest_newer_than_this_binary() {
     assert!(!home.exists());
 }
 
+// Given a persona's folder holding a script its owner may run
+// When the home is backed up and restored
+// Then the script can still be run, by its owner only
+#[cfg(unix)]
+#[test]
+fn a_restored_script_can_still_be_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    write_file(&source.join("personas/ops/check.sh"), b"#!/bin/sh\n", 0o755);
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source, &backup_dir).status.success());
+    let home = root.path().join("restored");
+    let output = restore(&backup_dir, &home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    for script in [
+        backup_dir.join("personas/ops/check.sh"),
+        home.join("personas/ops/check.sh"),
+    ] {
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", script.display());
+    }
+}
+
 #[test]
 fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
     let root = tempfile::tempdir().unwrap();

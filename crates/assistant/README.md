@@ -104,7 +104,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   has a vault. `vault status` prints the vault state and where its key is looked for, never a
   value.
 - `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
-  exists; every directory 0700 and every file 0600, whatever the source's mode): every SQLite
+  exists; every directory 0700 and every file 0600, or 0700 when its owner may run it): every SQLite
   database, wherever it lives in the home (recognised by its header, persona folders included),
   with `VACUUM INTO` and never its `-wal`/`-shm` files, the
   config (secrets and `auth.json` included), the Telegram state, the workspace and the persona

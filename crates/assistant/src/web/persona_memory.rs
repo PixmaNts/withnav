@@ -11,7 +11,10 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 
 use super::conversations::{Params, owner_only, params, served_memory};
-use super::{Caller, HostState, problem};
+use super::{
+    Caller, HostState,
+    problem::{self, Refusal},
+};
 use crate::persona_memory::MemoryError;
 
 #[derive(Deserialize)]
@@ -65,15 +68,6 @@ pub(super) fn memory_problem(error: MemoryError) -> Response {
     }
 }
 
-macro_rules! refuse {
-    ($value:expr) => {
-        match $value {
-            Ok(value) => value,
-            Err(refused) => return *refused,
-        }
-    };
-}
-
 /// `GET /api/v1/personas/{persona}/memory[?q=<text>]`: `{"persona", "enabled", "facts":
 /// [{"id", "text", "created_at"}]}`, the active facts newest first, those containing `q` when
 /// given.
@@ -82,14 +76,14 @@ pub(super) async fn list(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     query: Result<Query<Search>, QueryRejection>,
-) -> Response {
-    refuse!(owner_only(caller));
-    let (persona, memory) = refuse!(params(raw).and_then(|p| served_memory(&state, &p)));
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, memory) = params(raw).and_then(|p| served_memory(&state, &p))?;
     let Ok(Query(search)) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let text = search.q.filter(|q| !q.trim().is_empty());
-    match memory.list(&persona, text).await {
+    Ok(match memory.list(&persona, text).await {
         Ok(facts) => Json(serde_json::json!({
             "persona": persona.id(),
             "enabled": memory.enabled(&persona),
@@ -97,7 +91,7 @@ pub(super) async fn list(
         }))
         .into_response(),
         Err(error) => memory_problem(error),
-    }
+    })
 }
 
 /// `POST /api/v1/personas/{persona}/memory` `{"text"}`: remembers one fact. `201` with it.
@@ -106,19 +100,19 @@ pub(super) async fn add(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    refuse!(owner_only(caller));
-    let (persona, memory) = refuse!(params(raw).and_then(|p| served_memory(&state, &p)));
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, memory) = params(raw).and_then(|p| served_memory(&state, &p))?;
     let Some(fact) = body
         .ok()
         .and_then(|body| serde_json::from_slice::<NewFact>(&body).ok())
     else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
-    match memory.add(&persona, fact.text).await {
+    Ok(match memory.add(&persona, fact.text).await {
         Ok(fact) => (StatusCode::CREATED, Json(fact)).into_response(),
         Err(error) => memory_problem(error),
-    }
+    })
 }
 
 /// `DELETE /api/v1/personas/{persona}/memory/{id}`: erases one of the persona's facts, every
@@ -129,12 +123,12 @@ pub(super) async fn remove(
     Extension(caller): Extension<Caller>,
     raw: Params<(String, String)>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    refuse!(owner_only(caller));
-    let (persona, id) = refuse!(params(raw));
-    let (persona, memory) = refuse!(served_memory(&state, &persona));
-    refuse!(super::conversations::empty_body(body));
-    super::persona_lifecycle::to_the_end(async move {
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, id) = params(raw)?;
+    let (persona, memory) = served_memory(&state, &persona)?;
+    super::conversations::empty_body(body)?;
+    Ok(super::persona_lifecycle::to_the_end(async move {
         match memory.remove(&persona, id).await {
             Ok(fact) => {
                 let mut body = serde_json::to_value(fact).unwrap_or_default();
@@ -144,5 +138,5 @@ pub(super) async fn remove(
             Err(error) => memory_problem(error),
         }
     })
-    .await
+    .await)
 }

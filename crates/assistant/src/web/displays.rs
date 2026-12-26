@@ -15,7 +15,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
-use super::{HostState, problem};
+use super::conversations::params;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 use crate::displays::refresh::Refresh;
 use crate::displays::{Kept, keep, offer};
 use crate::persona_host::HostCore;
@@ -32,22 +36,23 @@ fn failure(error: EngineError) -> Response {
     }
 }
 
-fn host(state: &HostState) -> Result<Arc<HostCore>, Box<Response>> {
+fn host(state: &HostState) -> Result<Arc<HostCore>, Refusal> {
     let conversations = state.conversations.as_ref();
     conversations
         .map(|conversations| Arc::clone(&conversations.host))
         .ok_or_else(|| {
-            Box::new(problem::problem(
+            problem::problem(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "conversations_unavailable",
                 vec![],
-            ))
+            )
+            .into()
         })
 }
 
-fn parsed<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Box<Response>> {
-    let body = body.map_err(|_| Box::new(problem::malformed()))?;
-    serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
+fn parsed<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refusal> {
+    let body = body.map_err(|_| Refusal::from(problem::malformed()))?;
+    serde_json::from_slice(&body).map_err(|_| problem::malformed().into())
 }
 
 /// What `read` gives, after the displays being read again ([`crate::displays::refresh::Running::beside`]).
@@ -62,15 +67,6 @@ fn beside<T>(state: &HostState, read: impl FnOnce() -> T) -> (Vec<String>, T) {
 fn live(running: &[String], mut kept: KeptDisplay) -> KeptDisplay {
     kept.refreshing = running.contains(&kept.id);
     kept
-}
-
-macro_rules! or_respond {
-    ($result:expr) => {
-        match $result {
-            Ok(value) => value,
-            Err(response) => return *response,
-        }
-    };
 }
 
 /// `GET /api/v1/displays`: every kept display, in the order they were kept.
@@ -90,16 +86,16 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
 pub(super) async fn offered(
     State(state): State<HostState>,
     source: Result<Query<AnswerRef>, QueryRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Ok(Query(source)) = source else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
-    let host = or_respond!(host(&state));
-    match offer(&host, &source).await {
+    let host = host(&state)?;
+    Ok(match offer(&host, &source).await {
         Ok(Some((offer, ..))) => Json(offer).into_response(),
         Ok(None) => problem::not_found(),
         Err(_) => unread(),
-    }
+    })
 }
 
 /// The conversation of the answer could not be read: nothing was done.
@@ -121,15 +117,15 @@ fn unread() -> Response {
 pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request: KeepRequest = or_respond!(parsed(body));
-    let host = or_respond!(host(&state));
-    match keep(&host, request).await {
+) -> Result<Response, Refusal> {
+    let request: KeepRequest = parsed(body)?;
+    let host = host(&state)?;
+    Ok(match keep(&host, request).await {
         Ok(Kept::Yes(kept)) => (StatusCode::CREATED, Json(kept)).into_response(),
         Ok(Kept::Missing) => problem::not_found(),
         Ok(Kept::Unread) => unread(),
         Err(error) => failure(error),
-    }
+    })
 }
 
 /// `PATCH /api/v1/displays/{id}`: another name or place. `200` with it; `422`; `404`.
@@ -137,21 +133,19 @@ pub(super) async fn change(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let KeptChange { name, place } = or_respond!(parsed(body));
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let KeptChange { name, place } = parsed(body)?;
     let (running, changing) = beside(&state, || {
         state
             .engine
             .change_kept_display(&id, ChangeKept { name, place })
     });
-    match changing.await {
+    Ok(match changing.await {
         Ok(Some(kept)) => Json(live(&running, kept)).into_response(),
         Ok(None) => problem::not_found(),
         Err(error) => failure(error),
-    }
+    })
 }
 
 /// `POST /api/v1/displays/{id}/refresh`, empty body: `202` once the reading started, or goes on
@@ -160,31 +154,29 @@ pub(super) async fn refresh(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    or_respond!(super::conversations::empty_body(body));
-    let host = or_respond!(host(&state));
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    super::conversations::empty_body(body)?;
+    let host = host(&state)?;
     let kept = match state.engine.kept_display(&id) {
         Ok(Some((kept, _))) => kept,
-        Ok(None) => return problem::not_found(),
-        Err(error) => return failure(error),
+        Ok(None) => return Err(problem::not_found().into()),
+        Err(error) => return Err(failure(error).into()),
     };
     if kept.mode == "as_is" {
-        return problem::problem(StatusCode::CONFLICT, "a_copy", vec![]);
+        return Err(problem::problem(StatusCode::CONFLICT, "a_copy", vec![]).into());
     }
     if let Some(refresh) = Refresh::start(&host, &id) {
         tokio::spawn(refresh.run());
     }
-    (
+    Ok((
         StatusCode::ACCEPTED,
         Json(KeptDisplay {
             refreshing: true,
             ..kept
         }),
     )
-        .into_response()
+        .into_response())
 }
 
 /// `DELETE /api/v1/displays/{id}`: `204`; its question is no longer asked. `404`.

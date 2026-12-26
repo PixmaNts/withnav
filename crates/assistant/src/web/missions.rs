@@ -12,7 +12,11 @@ use serde::Deserialize;
 
 use assistant_engine::{EngineError, NewMission, StopMission};
 
-use super::{HostState, problem};
+use super::conversations::params;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 
 /// `?state=active` (the default) or `all`.
 #[derive(Deserialize)]
@@ -106,19 +110,15 @@ pub(super) async fn stop(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
-    match state.engine.stop_mission(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    super::conversations::empty_body(body)?;
+    Ok(match state.engine.stop_mission(&id).await {
         Ok(StopMission::Stopped(mission)) => Json(mission).into_response(),
         Ok(StopMission::NotActive(_)) => {
             problem::problem(StatusCode::CONFLICT, "mission_not_active", vec![])
         }
         Ok(StopMission::Missing) => problem::not_found(),
         Err(error) => failure(error, "stopping a mission"),
-    }
+    })
 }

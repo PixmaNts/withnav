@@ -22,8 +22,12 @@ use axum::{Extension, Json};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use super::conversations::params;
 use super::no_authentication::no_session;
-use super::{Caller, HostState, browser, foreign_origin, problem};
+use super::{
+    Caller, HostState, browser, foreign_origin,
+    problem::{self, Refusal},
+};
 use crate::auth;
 use crate::pairing::SESSION_TTL;
 use crate::persona_host::HostCore;
@@ -151,20 +155,11 @@ pub(super) async fn logout(
     }
 }
 
-/// A failed engine read, as its problem response.
-pub(super) struct ReadFailure(Response);
-
-impl ReadFailure {
-    pub(super) fn into_response(self) -> Response {
-        self.0
-    }
-}
-
 pub(super) async fn engine_read<T: Send + 'static>(
     engine: Engine,
     read: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
-) -> Result<T, Box<ReadFailure>> {
-    let failure = |response| Err(Box::new(ReadFailure(response)));
+) -> Result<T, Refusal> {
+    let failure = |response: Response| Err(response.into());
     match tokio::task::spawn_blocking(move || read(&engine)).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(EngineError::Invalid(errors))) => failure(problem::problem(
@@ -181,10 +176,10 @@ pub(super) async fn engine_read<T: Send + 'static>(
     }
 }
 
-pub(super) fn json<T: Serialize>(result: Result<T, Box<ReadFailure>>) -> Response {
+pub(super) fn json<T: Serialize>(result: Result<T, Refusal>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
-        Err(failure) => failure.0,
+        Err(refused) => refused.into_response(),
     }
 }
 
@@ -428,12 +423,12 @@ const MAX_TASK_BODY: usize = 64 * 1024;
 
 fn task_body<T: serde::de::DeserializeOwned>(
     body: Result<Bytes, BytesRejection>,
-) -> Result<T, Box<Response>> {
-    let body = body.map_err(|_| Box::new(problem::malformed()))?;
+) -> Result<T, Refusal> {
+    let body = body.map_err(|_| Refusal::from(problem::malformed()))?;
     if body.len() > MAX_TASK_BODY {
-        return Err(Box::new(problem::malformed()));
+        return Err(problem::malformed().into());
     }
-    serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
+    serde_json::from_slice(&body).map_err(|_| problem::malformed().into())
 }
 
 /// The task with its `ETag`, the revision an edit names.
@@ -453,11 +448,8 @@ fn invalid_task(errors: Vec<assistant_api::web::Diagnostic>) -> Response {
 pub(super) async fn create_task(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let task: OwnerTask = match task_body(body) {
-        Ok(task) => task,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    let task: OwnerTask = task_body(body)?;
     let after = task.after.unwrap_or_default();
     let task = assistant_engine::NewTask {
         title: task.title,
@@ -467,28 +459,29 @@ pub(super) async fn create_task(
         assignee: task.assignee.unwrap_or_else(|| "owner".into()),
         result_request: false,
     };
-    match state
+    let created = state
         .engine
         .create_owner_task_after(task, after, std::time::SystemTime::now())
-        .await
-    {
+        .await;
+    Ok(match created {
         Ok(task) => with_etag(StatusCode::CREATED, &task),
         Err(EngineError::Invalid(errors)) => invalid_task(errors),
         Err(error) => {
             tracing::error!(%error, "creating a task failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// The revision `If-Match` names, or the refusal: `428` without it, `400` unreadable.
-fn if_match(headers: &HeaderMap) -> Result<u64, Box<Response>> {
+fn if_match(headers: &HeaderMap) -> Result<u64, Refusal> {
     let Some(expected) = headers.get(header::IF_MATCH) else {
-        return Err(Box::new(problem::problem(
+        return Err(problem::problem(
             StatusCode::PRECONDITION_REQUIRED,
             "precondition_required",
             vec![],
-        )));
+        )
+        .into());
     };
     expected
         .to_str()
@@ -496,7 +489,7 @@ fn if_match(headers: &HeaderMap) -> Result<u64, Box<Response>> {
         .and_then(|tag| tag.strip_prefix('"')?.strip_suffix('"'))
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|digits| digits.parse::<u64>().ok())
-        .ok_or_else(|| Box::new(problem::malformed()))
+        .ok_or_else(|| problem::malformed().into())
 }
 
 /// `PATCH /api/v1/tasks/{id}`, Owner class: the owner edits an ordinary task's title,
@@ -510,18 +503,10 @@ pub(super) async fn edit_task(
     id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let expected = match if_match(&headers) {
-        Ok(expected) => expected,
-        Err(refused) => return *refused,
-    };
-    let edit: OwnerTaskEdit = match task_body(body) {
-        Ok(edit) => edit,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let expected = if_match(&headers)?;
+    let edit: OwnerTaskEdit = task_body(body)?;
     let edit = assistant_engine::TaskEdit {
         title: edit.title,
         description: edit.description,
@@ -532,11 +517,11 @@ pub(super) async fn edit_task(
         waiting_for: edit.waiting_for.map(Option::unwrap_or_default),
         after: edit.after,
     };
-    match state
+    let edited = state
         .engine
         .edit_task_as_owner(&id, expected, edit, std::time::SystemTime::now())
-        .await
-    {
+        .await;
+    Ok(match edited {
         Ok(Edit::Edited(task)) => with_etag(StatusCode::OK, &task),
         Ok(Edit::Missing) => problem::not_found(),
         Ok(Edit::Changed) => {
@@ -557,7 +542,7 @@ pub(super) async fn edit_task(
             tracing::error!(%error, "editing a task failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// Which explicit owner claim a task route takes.
@@ -577,7 +562,7 @@ pub(super) async fn start_task(
     id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     claim_task_route(state, id, headers, body, TaskClaim::Start).await
 }
 
@@ -590,7 +575,7 @@ pub(super) async fn relaunch_task(
     id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     claim_task_route(state, id, headers, body, TaskClaim::Relaunch).await
 }
 
@@ -600,25 +585,21 @@ async fn claim_task_route(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
     claim: TaskClaim,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let revision = match if_match(&headers) {
-        Ok(revision) => revision,
-        Err(response) => return *response,
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let revision = if_match(&headers)?;
     if !matches!(body, Ok(bytes) if bytes.is_empty()) {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     // Keep the claim and launch together even if the browser drops the response.
-    match tokio::spawn(claim_task_turn(state, id, revision, claim)).await {
+    let joined = tokio::spawn(claim_task_turn(state, id, revision, claim)).await;
+    Ok(match joined {
         Ok(response) => response,
         Err(error) => {
             tracing::error!(%error, "starting an owner task stopped");
             problem::internal()
         }
-    }
+    })
 }
 
 async fn claim_task_turn(
@@ -762,37 +743,40 @@ pub(super) async fn stop_task(
     id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let revision = match if_match(&headers) {
-        Ok(revision) => revision,
-        Err(response) => return *response,
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let revision = if_match(&headers)?;
     if !matches!(body, Ok(bytes) if bytes.is_empty()) {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     let key = id.clone();
     let task = match engine_read(state.engine.clone(), move |engine| engine.task(&key)).await {
         Ok(Some(task)) => task,
-        missing => return found(missing),
+        missing => return Err(found(missing).into()),
     };
     if task.item.revision != revision {
-        return problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]);
+        return Err(
+            problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]).into(),
+        );
     }
     let Some(token) = stop_token(&state, &task) else {
         // The worker may have settled the task and removed the handle after our snapshot.
         return match engine_read(state.engine, move |engine| engine.task(&id)).await {
-            Ok(Some(current)) if current.item.revision != revision => {
-                problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
-            }
-            Ok(Some(_)) => problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]),
-            missing => found(missing),
+            Ok(Some(current)) if current.item.revision != revision => Ok(problem::problem(
+                StatusCode::PRECONDITION_FAILED,
+                "task_changed",
+                vec![],
+            )),
+            Ok(Some(_)) => Ok(problem::problem(
+                StatusCode::CONFLICT,
+                "transition_refused",
+                vec![],
+            )),
+            missing => Ok(found(missing)),
         };
     };
     token.cancel();
-    with_etag(StatusCode::ACCEPTED, &task)
+    Ok(with_etag(StatusCode::ACCEPTED, &task))
 }
 
 /// `POST /api/v1/tasks/{id}/done`, Owner class: the owner marks the task done. `If-Match`
@@ -805,16 +789,15 @@ pub(super) async fn finish_task(
     id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let Some(expected) = headers.get(header::IF_MATCH) else {
-        return problem::problem(
+        return Err(problem::problem(
             StatusCode::PRECONDITION_REQUIRED,
             "precondition_required",
             vec![],
-        );
+        )
+        .into());
     };
     let Some(expected) = expected
         .to_str()
@@ -823,12 +806,11 @@ pub(super) async fn finish_task(
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|digits| digits.parse::<u64>().ok())
     else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
-    match state.engine.finish_task_as_owner(&id, expected).await {
+    super::conversations::empty_body(body)?;
+    let finished = state.engine.finish_task_as_owner(&id, expected).await;
+    Ok(match finished {
         Ok(Finish::Done(task)) => {
             let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
                 .expect("a revision is digits");
@@ -843,7 +825,7 @@ pub(super) async fn finish_task(
             tracing::error!(%error, "finishing a task failed");
             problem::internal()
         }
-    }
+    })
 }
 
 pub(super) async fn cards(
@@ -1084,10 +1066,10 @@ pub(super) async fn run(
 }
 
 /// A read of one resource: its body, or `404 not_found` when it does not exist.
-pub(super) fn found<T: Serialize>(result: Result<Option<T>, Box<ReadFailure>>) -> Response {
+pub(super) fn found<T: Serialize>(result: Result<Option<T>, Refusal>) -> Response {
     match result {
         Ok(Some(value)) => Json(value).into_response(),
         Ok(None) => problem::not_found(),
-        Err(failure) => failure.0,
+        Err(refused) => refused.into_response(),
     }
 }

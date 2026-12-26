@@ -12,8 +12,11 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use withnav_harness::session::store::search::{Cut, Excerpt, MatchedIn, SearchHit, SearchTerms};
 
-use super::conversations::{conversations, owner_only, try_response};
-use super::{Caller, HostState, problem};
+use super::conversations::{conversations, owner_only};
+use super::{
+    Caller, HostState,
+    problem::{self, Refusal},
+};
 
 /// Most conversations one answer lists.
 const MAX_RESULTS: usize = 50;
@@ -98,21 +101,23 @@ pub(super) async fn search(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     query: Result<Query<SearchQuery>, QueryRejection>,
-) -> Response {
-    try_response!(owner_only(caller));
-    let served = try_response!(conversations(&state));
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let served = conversations(&state)?;
     let Ok(Query(SearchQuery { q })) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let q = q.trim();
     if !QUERY_CHARS.contains(&q.chars().count()) {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     let Some(terms) = SearchTerms::parse(q) else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let Some(place) = served.place(&served.searches).await else {
-        return problem::problem(StatusCode::SERVICE_UNAVAILABLE, "search_busy", vec![]);
+        return Err(
+            problem::problem(StatusCode::SERVICE_UNAVAILABLE, "search_busy", vec![]).into(),
+        );
     };
     // In a task of its own: a page that gives up on its request does not stop the databases being
     // read, so the place is held until they are.
@@ -142,7 +147,7 @@ pub(super) async fn search(
         Ok(pages) => pages,
         Err(error) => {
             tracing::error!(%error, "the conversation search stopped");
-            return problem::internal();
+            return Err(problem::internal().into());
         }
     };
 
@@ -176,5 +181,5 @@ pub(super) async fn search(
     } else {
         cuts.first().map(|_| "count")
     };
-    Json(answer).into_response()
+    Ok(Json(answer).into_response())
 }

@@ -13,7 +13,11 @@ use serde::Deserialize;
 
 use assistant_engine::{CancelTimer, EngineError, NewTimer, TimerCreator};
 
-use super::{HostState, problem};
+use super::conversations::params;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 
 /// `?state=active` (the default) or `all` for timers; `unread` (the default) or `all` for
 /// notices.
@@ -128,21 +132,17 @@ pub(super) async fn cancel(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
-    match state.engine.cancel_timer(&id, None).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    super::conversations::empty_body(body)?;
+    Ok(match state.engine.cancel_timer(&id, None).await {
         Ok(CancelTimer::Cancelled(timer)) => Json(timer).into_response(),
         Ok(CancelTimer::NotActive(_)) => {
             problem::problem(StatusCode::CONFLICT, "timer_not_active", vec![])
         }
         Ok(CancelTimer::Missing) => problem::not_found(),
         Err(error) => failure(error, "cancelling a timer"),
-    }
+    })
 }
 
 /// `POST /api/v1/notices/{id}/ack`, empty body: the owner read the notice. `200` with it,
@@ -151,7 +151,7 @@ pub(super) async fn acknowledge(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     // « m12 » is a message of an extension, a bare number a reminder's firing.
     let Some((message, id)) = id
         .ok()
@@ -162,19 +162,17 @@ pub(super) async fn acknowledge(
         })
         .filter(|(_, id)| *id > 0)
     else {
-        return problem::not_found();
+        return Err(problem::not_found().into());
     };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
+    super::conversations::empty_body(body)?;
     let read = if message {
         state.engine.acknowledge_message(id).await
     } else {
         state.engine.acknowledge_notice(id).await
     };
-    match read {
+    Ok(match read {
         Ok(Some(notice)) => Json(notice).into_response(),
         Ok(None) => problem::not_found(),
         Err(error) => failure(error, "acknowledging a notice"),
-    }
+    })
 }

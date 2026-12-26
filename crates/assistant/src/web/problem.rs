@@ -4,6 +4,23 @@ use assistant_api::web::{CardItem, Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+/// Why a route stops short of its work, handed back with `?` or `return Err`; its `Ok` is what
+/// the work came to, whatever status that is. Boxed, since a response is large.
+#[derive(Debug)]
+pub(crate) struct Refusal(Box<Response>);
+
+impl From<Response> for Refusal {
+    fn from(response: Response) -> Self {
+        Self(Box::new(response))
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        *self.0
+    }
+}
+
 /// A problem response: `application/problem+json`, never cached.
 pub(crate) fn problem(status: StatusCode, code: &str, errors: Vec<Diagnostic>) -> Response {
     respond(Problem {

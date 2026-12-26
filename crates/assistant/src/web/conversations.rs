@@ -35,7 +35,10 @@ use withnav_session_http::request::{
 };
 
 use super::conversation_attachments::image_problem;
-use super::{Caller, HostState, problem};
+use super::{
+    Caller, HostState,
+    problem::{self, Refusal},
+};
 use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
@@ -185,39 +188,42 @@ impl Chat {
     }
 }
 
-/// A refusal decided before the operation runs; boxed, since a response is large.
-pub(super) type Refused = Box<Response>;
+impl From<ServerError> for Refusal {
+    fn from(error: ServerError) -> Self {
+        session_problem(error).into()
+    }
+}
 
-pub(super) fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
+pub(super) fn conversations(state: &HostState) -> Result<&Conversations, Refusal> {
     state.conversations.as_ref().ok_or_else(|| {
-        Box::new(problem::problem(
+        problem::problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "conversations_unavailable",
             vec![],
-        ))
+        )
+        .into()
     })
 }
 
 /// The running host, for what concerns a whole persona.
 pub(super) fn host(
     state: &HostState,
-) -> Result<std::sync::Arc<crate::persona_host::HostCore>, Refused> {
+) -> Result<std::sync::Arc<crate::persona_host::HostCore>, Refusal> {
     Ok(conversations(state)?.host.clone())
 }
 
 /// Refuses new work for a persona the owner paused, with the reason: the engine starts nothing
 /// for it either.
-async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refused> {
+async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refusal> {
     let id = persona.id().to_owned();
     let paused = super::handlers::engine_read(state.engine.clone(), move |engine| {
         Ok(engine.paused_personas()?.contains(&id))
     })
-    .await
-    .map_err(|failure| Box::new(failure.into_response()))?;
+    .await?;
     if !paused {
         return Ok(());
     }
-    Err(Box::new(problem::problem(
+    Err(problem::problem(
         StatusCode::CONFLICT,
         "persona_paused",
         vec![assistant_api::web::Diagnostic {
@@ -226,14 +232,15 @@ async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refused>
             step_id: None,
             message: crate::persona_lifecycle::PAUSED.to_owned(),
         }],
-    )))
+    )
+    .into())
 }
 
 /// The persona the path names, among those served; any other is `404 not_found`.
-pub(super) fn chat(state: &HostState, persona: &str) -> Result<Chat, Refused> {
+pub(super) fn chat(state: &HostState, persona: &str) -> Result<Chat, Refusal> {
     conversations(state)?
         .chat(persona)
-        .ok_or_else(|| Box::new(problem::not_found()))
+        .ok_or_else(|| problem::not_found().into())
 }
 
 /// A session failure as a problem. Client mistakes carry their message; server faults are
@@ -308,30 +315,30 @@ fn json<T: serde::Serialize>(result: Result<T, ServerError>) -> Response {
 
 /// A strict JSON body: anything unreadable, over the limit, or with an unknown field is
 /// `400 malformed`.
-fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refused> {
-    let body = body.map_err(|_| Box::new(problem::malformed()))?;
-    serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
+fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refusal> {
+    let body = body.map_err(|_| Refusal::from(problem::malformed()))?;
+    serde_json::from_slice(&body).map_err(|_| problem::malformed().into())
 }
 
 /// The path's parameters; an unreadable path is `404 not_found`.
 pub(super) type Params<T> = Result<UrlPath<T>, PathRejection>;
 
-pub(super) fn params<T>(raw: Params<T>) -> Result<T, Refused> {
+pub(super) fn params<T>(raw: Params<T>) -> Result<T, Refusal> {
     raw.map(|UrlPath(params)| params)
-        .map_err(|_| Box::new(problem::not_found()))
+        .map_err(|_| problem::not_found().into())
 }
 
 /// The persona the path names, among those served, and the editor of its definition.
 pub(super) fn served(
     state: &HostState,
     persona: &str,
-) -> Result<(Persona, PersonaEditor), Refused> {
+) -> Result<(Persona, PersonaEditor), Refusal> {
     let found = chat(state, persona)?;
     Ok((found.persona.clone(), conversations(state)?.editor.clone()))
 }
 
 /// The editor of the host's persona definitions.
-pub(super) fn editor(state: &HostState) -> Result<PersonaEditor, Refused> {
+pub(super) fn editor(state: &HostState) -> Result<PersonaEditor, Refusal> {
     Ok(conversations(state)?.editor.clone())
 }
 
@@ -339,38 +346,28 @@ pub(super) fn editor(state: &HostState) -> Result<PersonaEditor, Refused> {
 pub(super) fn served_memory(
     state: &HostState,
     persona: &str,
-) -> Result<(Persona, crate::persona_memory::PersonaMemory), Refused> {
+) -> Result<(Persona, crate::persona_memory::PersonaMemory), Refusal> {
     let found = chat(state, persona)?;
     Ok((found.persona.clone(), conversations(state)?.memory.clone()))
 }
 
 /// The Owner class never admits the bearer; kept here too, so the owner's words can only
 /// ever be built behind that guard.
-pub(super) fn owner_only(caller: Caller) -> Result<(), Refused> {
+pub(super) fn owner_only(caller: Caller) -> Result<(), Refusal> {
     owner(caller)
 }
 
-fn owner(caller: Caller) -> Result<(), Refused> {
+fn owner(caller: Caller) -> Result<(), Refusal> {
     match caller {
         Caller::Cookie { .. } | Caller::Anyone => Ok(()),
-        Caller::Bearer => Err(Box::new(problem::forbidden("owner_only"))),
+        Caller::Bearer => Err(problem::forbidden("owner_only").into()),
     }
 }
 
-macro_rules! try_response {
-    ($value:expr) => {
-        match $value {
-            Ok(value) => value,
-            Err(refused) => return *refused,
-        }
-    };
-}
-pub(super) use try_response;
-
 /// `GET /api/v1/personas`: the personas the owner can talk to here, in roster order, each with
 /// its displayed name when it has one and `paused` while it is.
-pub(super) async fn personas(State(state): State<HostState>) -> Response {
-    let chats = try_response!(conversations(&state));
+pub(super) async fn personas(State(state): State<HostState>) -> Result<Response, Refusal> {
+    let chats = conversations(&state)?;
     #[derive(Serialize)]
     struct Listed<'a> {
         id: &'a str,
@@ -380,11 +377,8 @@ pub(super) async fn personas(State(state): State<HostState>) -> Response {
         paused: bool,
     }
     let paused =
-        super::handlers::engine_read(state.engine.clone(), |engine| engine.paused_personas()).await;
-    let paused = match paused {
-        Ok(paused) => paused,
-        Err(failure) => return failure.into_response(),
-    };
+        super::handlers::engine_read(state.engine.clone(), |engine| engine.paused_personas())
+            .await?;
     let live = chats.host.live.current();
     let served = chats.chats();
     let personas: Vec<_> = served
@@ -398,7 +392,7 @@ pub(super) async fn personas(State(state): State<HostState>) -> Response {
             })
         })
         .collect();
-    Json(serde_json::json!({ "personas": personas })).into_response()
+    Ok(Json(serde_json::json!({ "personas": personas })).into_response())
 }
 
 /// One tool a persona is granted, as the model calls it.
@@ -437,19 +431,16 @@ pub(super) async fn tools(
     State(state): State<HostState>,
     raw: Params<String>,
     query: Result<Query<ToolsQuery>, axum::extract::rejection::QueryRejection>,
-) -> Response {
-    let persona = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
+) -> Result<Response, Refusal> {
+    let persona = params(raw)?;
+    let chat = chat(&state, &persona)?;
     let Ok(Query(query)) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let conversation = match query.conversation {
         None => serde_json::Value::Null,
         Some(raw) => {
-            let id = match chat.reachable(raw).await {
-                Ok(id) => id,
-                Err(error) => return session_problem(error),
-            };
+            let id = chat.reachable(raw).await?;
             let advertised = chat.service.advertised_tools(id);
             serde_json::json!({
                 "id": id.to_string(),
@@ -460,7 +451,7 @@ pub(super) async fn tools(
     };
     let roster = chat.roster.current();
     let Some(definition) = roster.definition(&chat.persona) else {
-        return problem::not_found();
+        return Err(problem::not_found().into());
     };
     let status = chat.service.mcp_status();
     let native = definition.tools.iter().map(|name| GrantedTool {
@@ -496,13 +487,13 @@ pub(super) async fn tools(
                 .map_or_else(|| "not_declared".to_owned(), |s| s.state.clone()),
         ),
     });
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "persona": chat.persona.id(),
         "root": chat.workspace,
         "tools": native.chain(mcp).chain(servers).collect::<Vec<_>>(),
         "conversation": conversation,
     }))
-    .into_response()
+    .into_response())
 }
 
 /// `GET /api/v1/personas/{persona}/workflow-tools` (owner only): the workflow tools the persona's
@@ -515,14 +506,14 @@ pub(super) async fn workflow_tools(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
-) -> Response {
-    try_response!(owner(caller));
-    let persona = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
+) -> Result<Response, Refusal> {
+    owner(caller)?;
+    let persona = params(raw)?;
+    let chat = chat(&state, &persona)?;
     let engine = state.engine.clone();
     let id = chat.persona.id().to_owned();
     let callable = tokio::task::spawn_blocking(move || engine.callable_workflows(&id)).await;
-    match callable {
+    Ok(match callable {
         Ok(Ok(callable)) => Json(serde_json::json!({
             "persona": chat.persona.id(),
             "tools": crate::workflow_tools::offered(&callable),
@@ -536,14 +527,19 @@ pub(super) async fn workflow_tools(
             tracing::error!(%error, "callable workflows read stopped");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `GET /api/v1/personas/{persona}/models`: the catalogue a conversation can choose from.
-pub(super) async fn models(State(state): State<HostState>, raw: Params<String>) -> Response {
-    let persona = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
-    json(withnav_session_http::catalog::list_models(&chat.service, &chat.workspace).await)
+pub(super) async fn models(
+    State(state): State<HostState>,
+    raw: Params<String>,
+) -> Result<Response, Refusal> {
+    let persona = params(raw)?;
+    let chat = chat(&state, &persona)?;
+    Ok(json(
+        withnav_session_http::catalog::list_models(&chat.service, &chat.workspace).await,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -556,24 +552,21 @@ pub(super) async fn list(
     State(state): State<HostState>,
     raw: Params<String>,
     query: Result<Query<NoQuery>, axum::extract::rejection::QueryRejection>,
-) -> Response {
-    let persona = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
+) -> Result<Response, Refusal> {
+    let persona = params(raw)?;
+    let chat = chat(&state, &persona)?;
     if query.is_err() {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
-    let workspace = match chat.workspace_text() {
-        Ok(workspace) => workspace,
-        Err(error) => return session_problem(error),
-    };
-    json(
+    let workspace = chat.workspace_text()?;
+    Ok(json(
         withnav_session_http::listing::list_sessions(&chat.service, workspace)
             .await
             .map(|mut body| {
                 body.sessions.retain(|row| row.parent_session_id.is_none());
                 body
             }),
-    )
+    ))
 }
 
 /// `POST /api/v1/personas/{persona}/conversations` body: a new conversation's selection, or the id to resume.
@@ -598,22 +591,20 @@ pub(super) async fn create(
     Extension(caller): Extension<Caller>,
     persona: Params<String>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner(caller));
-    let persona = try_response!(params(persona));
-    let chat = try_response!(chat(&state, &persona));
-    let request: CreateConversation = try_response!(body(raw));
+) -> Result<Response, Refusal> {
+    owner(caller)?;
+    let persona = params(persona)?;
+    let chat = chat(&state, &persona)?;
+    let request: CreateConversation = body(raw)?;
     let start = match request.resume {
         Some(resume) => {
             if request.model.is_some() || request.variant.is_some() {
-                return session_problem(ServerError::MalformedBody(
+                return Err(ServerError::MalformedBody(
                     "resume accepts only resume; the saved selection is retained".into(),
-                ));
+                )
+                .into());
             }
-            let id = match chat.reachable(resume).await {
-                Ok(id) => id,
-                Err(error) => return session_problem(error),
-            };
+            let id = chat.reachable(resume).await?;
             SessionStart {
                 workspace: chat.workspace.clone(),
                 model: None,
@@ -623,12 +614,12 @@ pub(super) async fn create(
                 resume: Some(id),
             }
         }
-        None if let Err(refused) = not_paused(&state, &chat.persona).await => return *refused,
+        None if let Err(refused) = not_paused(&state, &chat.persona).await => return Err(refused),
         None if let Some(model) = &request.model
             && !request.other_reader_confirmed
             && let Some(refused) = other_reader(&chat, model) =>
         {
-            return refused;
+            return Err(refused.into());
         }
         None => SessionStart {
             workspace: chat.workspace.clone(),
@@ -654,23 +645,26 @@ pub(super) async fn create(
             .and_then(|body| parse_session_id(body["session_id"].as_str()?.to_owned()).ok())
         && let Err(error) = chat.service.confirm_reader(id, &model)
     {
-        return session_problem(error);
+        return Err(error.into());
     }
-    json(created)
+    Ok(json(created))
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}`: the conversation's state and
 /// selection.
-pub(super) async fn get(State(state): State<HostState>, raw: Params<(String, String)>) -> Response {
-    let (persona, raw) = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
-    json(
+pub(super) async fn get(
+    State(state): State<HostState>,
+    raw: Params<(String, String)>,
+) -> Result<Response, Refusal> {
+    let (persona, raw) = params(raw)?;
+    let chat = chat(&state, &persona)?;
+    Ok(json(
         async {
             let id = chat.reachable(raw).await?;
             chat.service.session_summary(id).await
         }
         .await,
-    )
+    ))
 }
 
 /// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
@@ -681,18 +675,15 @@ pub(super) async fn delete(
     Extension(caller): Extension<Caller>,
     raw: Params<(String, String)>,
     request: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner(caller));
-    let (persona, raw) = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
-    try_response!(empty_body(request));
-    let id = match chat.reachable(raw).await {
-        Ok(id) => id,
-        Err(error) => return session_problem(error),
-    };
-    let memory = try_response!(conversations(&state)).memory.clone();
+) -> Result<Response, Refusal> {
+    owner(caller)?;
+    let (persona, raw) = params(raw)?;
+    let chat = chat(&state, &persona)?;
+    empty_body(request)?;
+    let id = chat.reachable(raw).await?;
+    let memory = conversations(&state)?.memory.clone();
     let chat = chat.clone();
-    super::persona_lifecycle::to_the_end(async move {
+    Ok(super::persona_lifecycle::to_the_end(async move {
         let deleted = memory.delete_conversation(&chat.persona, &chat.service, id);
         match deleted.await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -700,7 +691,7 @@ pub(super) async fn delete(
             Err(DeletionError::Memory(error)) => super::persona_memory::memory_problem(error),
         }
     })
-    .await
+    .await)
 }
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/messages` body: `nav`'s message without a target, which
@@ -752,14 +743,14 @@ struct ImageBlock {
 
 /// A body that must be empty: no bytes, or the empty JSON object `{}`. Anything else (a field,
 /// an array, text) is malformed, refused before the operation acts.
-pub(super) fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refused> {
-    let raw = raw.map_err(|_| Box::new(problem::malformed()))?;
+pub(super) fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refusal> {
+    let raw = raw.map_err(|_| Refusal::from(problem::malformed()))?;
     if raw.is_empty() {
         return Ok(());
     }
     match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&raw) {
         Ok(object) if object.is_empty() => Ok(()),
-        _ => Err(Box::new(problem::malformed())),
+        _ => Err(problem::malformed().into()),
     }
 }
 
@@ -770,33 +761,20 @@ pub(super) async fn send(
     Extension(caller): Extension<Caller>,
     raw_id: Params<(String, String)>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner(caller));
-    let (persona, raw_id) = try_response!(params(raw_id));
-    let chat = try_response!(chat(&state, &persona));
-    let request: OwnerMessage = try_response!(body(raw));
-    let id = match chat.reachable(raw_id).await {
-        Ok(id) => id,
-        Err(error) => return session_problem(error),
-    };
-    if let Err(error) = chat.service.routable_handle(id).await {
-        return session_problem(error);
-    }
+) -> Result<Response, Refusal> {
+    owner(caller)?;
+    let (persona, raw_id) = params(raw_id)?;
+    let chat = chat(&state, &persona)?;
+    let request: OwnerMessage = body(raw)?;
+    let id = chat.reachable(raw_id).await?;
+    chat.service.routable_handle(id).await?;
     // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
     if request.answer.is_none() {
-        try_response!(not_paused(&state, &chat.persona).await);
+        not_paused(&state, &chat.persona).await?;
     }
-    let mode = match parse_mode(request.mode.as_deref()) {
-        Ok(mode) => mode,
-        Err(error) => return session_problem(error),
-    };
-    let content = match owner_content(request.content, request.answer.is_some()) {
-        Ok(content) => content,
-        Err(error) => return session_problem(error),
-    };
-    if let Err(refused) = known_images(&chat, id, &content).await {
-        return *refused;
-    }
+    let mode = parse_mode(request.mode.as_deref())?;
+    let content = owner_content(request.content, request.answer.is_some())?;
+    known_images(&chat, id, &content).await?;
     let names_a_file = content.iter().any(|block| {
         matches!(block, ContentBlock::Text { text } if text.contains(crate::persona_files::FOLDER))
     });
@@ -814,12 +792,12 @@ pub(super) async fn send(
         },
         mode,
     );
-    json(chat.service.send(command).await)
+    Ok(json(chat.service.send(command).await))
 }
 
 /// Refuses, as unknown, an image this very conversation does not hold. The harness checks it again
 /// when it accepts the message, but as a malformed one; here it is `404` like its other routes.
-async fn known_images(chat: &Chat, id: Ulid, content: &[ContentBlock]) -> Result<(), Refused> {
+async fn known_images(chat: &Chat, id: Ulid, content: &[ContentBlock]) -> Result<(), Refusal> {
     let ids: Vec<String> = content
         .iter()
         .filter_map(|block| match block {
@@ -831,13 +809,13 @@ async fn known_images(chat: &Chat, id: Ulid, content: &[ContentBlock]) -> Result
         return Ok(());
     }
     let Some(store) = chat.service.attachments() else {
-        return Err(Box::new(session_problem(ServerError::AttachmentStore)));
+        return Err(ServerError::AttachmentStore.into());
     };
     tokio::task::spawn_blocking(move || store.meta(&id.to_string(), &ids))
         .await
         .unwrap_or_else(|error| Err(AttachmentError::Db(error.to_string())))
         .map(drop)
-        .map_err(|error| Box::new(image_problem(error)))
+        .map_err(|error| image_problem(error).into())
 }
 
 /// The owner's blocks: each text passes through [`OwnerText`], the only form the owner's words
@@ -894,12 +872,12 @@ pub(super) async fn stop(
     Extension(caller): Extension<Caller>,
     raw: Params<(String, String)>,
     request: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner(caller));
-    let (persona, raw) = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
-    try_response!(empty_body(request));
-    json(
+) -> Result<Response, Refusal> {
+    owner(caller)?;
+    let (persona, raw) = params(raw)?;
+    let chat = chat(&state, &persona)?;
+    empty_body(request)?;
+    Ok(json(
         async {
             let id = chat.reachable(raw).await?;
             chat.service.close_session(id).await?;
@@ -909,7 +887,7 @@ pub(super) async fn stop(
             })
         }
         .await,
-    )
+    ))
 }
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/model` body: exactly one of a model alias or a variant
@@ -965,26 +943,26 @@ pub(super) async fn select_model(
     Extension(caller): Extension<Caller>,
     raw_id: Params<(String, String)>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner(caller));
-    let (persona, raw_id) = try_response!(params(raw_id));
-    let chat = try_response!(chat(&state, &persona));
-    let choice: ModelChoice = try_response!(body(raw));
+) -> Result<Response, Refusal> {
+    owner(caller)?;
+    let (persona, raw_id) = params(raw_id)?;
+    let chat = chat(&state, &persona)?;
+    let choice: ModelChoice = body(raw)?;
     let (name, argument) = match (&choice.model, &choice.variant) {
         (Some(model), None) => ("model", model.as_str()),
         (None, Some(Some(variant))) => ("variant", variant.as_str()),
         (None, Some(None)) => ("variant", withnav_harness::session::CLEAR_WORD),
         _ => {
-            return session_problem(ServerError::MalformedBody(
-                "give exactly one of model or variant".into(),
-            ));
+            return Err(
+                ServerError::MalformedBody("give exactly one of model or variant".into()).into(),
+            );
         }
     };
     if name == "model"
         && !choice.other_reader_confirmed
         && let Some(refused) = other_reader(&chat, argument)
     {
-        return refused;
+        return Err(refused.into());
     }
     let outcome = async {
         let argument = selection_word(argument)?;
@@ -995,7 +973,7 @@ pub(super) async fn select_model(
         chat.service.run_command(id, name, argument).await
     }
     .await;
-    match outcome {
+    Ok(match outcome {
         Ok(outcome) if outcome.ok => Json(outcome).into_response(),
         // The shared operation refused the choice and published its `command.result`; the
         // owner's request did not change the conversation, which is a conflict with its state.
@@ -1017,7 +995,7 @@ pub(super) async fn select_model(
             }],
         ),
         Err(error) => session_problem(error),
-    }
+    })
 }
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
@@ -1034,22 +1012,16 @@ pub(super) async fn answer_permission(
     Extension(caller): Extension<Caller>,
     raw_ids: Params<(String, String, String)>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner(caller));
-    let (persona, raw_id, request_id) = try_response!(params(raw_ids));
-    let chat = try_response!(chat(&state, &persona));
-    let id = match chat.reachable(raw_id).await {
-        Ok(id) => id,
-        Err(error) => return session_problem(error),
-    };
-    let handle = match chat.service.routable_handle(id).await {
-        Ok(handle) => handle,
-        Err(error) => return session_problem(error),
-    };
+) -> Result<Response, Refusal> {
+    owner(caller)?;
+    let (persona, raw_id, request_id) = params(raw_ids)?;
+    let chat = chat(&state, &persona)?;
+    let id = chat.reachable(raw_id).await?;
+    let handle = chat.service.routable_handle(id).await?;
     let Ok(request_id) = request_id.parse::<Ulid>() else {
-        return session_problem(ServerError::PermissionStale);
+        return Err(ServerError::PermissionStale.into());
     };
-    let request: AnswerPermissionRequest = try_response!(body(raw));
+    let request: AnswerPermissionRequest = body(raw)?;
     if lasting(request.decision) {
         let waiting = handle
             .status
@@ -1066,7 +1038,7 @@ pub(super) async fn answer_permission(
         };
         if write {
             let tool = waiting.map_or_else(|| "an unidentified request".to_owned(), |w| w.tool);
-            return problem::problem(
+            return Err(problem::problem(
                 StatusCode::CONFLICT,
                 "permission_once_only",
                 vec![assistant_api::web::Diagnostic {
@@ -1078,18 +1050,16 @@ pub(super) async fn answer_permission(
                          or a wider scope. Answer allow_once or reject."
                     ),
                 }],
-            );
+            )
+            .into());
         }
     }
-    let answer = match captain_answer(request.decision, request.message) {
-        Ok(answer) => answer,
-        Err(error) => return session_problem(error),
-    };
-    match chat
+    let answer = captain_answer(request.decision, request.message)?;
+    let answered = chat
         .service
         .answer_permission_bound(id, request_id, answer, request.call_digest, request.turn_id)
-        .await
-    {
+        .await;
+    Ok(match answered {
         Ok(AnswerOutcome::Accepted) => {
             Json(serde_json::json!({ "accepted": true })).into_response()
         }
@@ -1102,7 +1072,7 @@ pub(super) async fn answer_permission(
             problem::problem(StatusCode::CONFLICT, "permission_already_started", vec![])
         }
         Err(error) => session_problem(error),
-    }
+    })
 }
 
 /// Whether `decision` names more than this one call: Always (which stores a rule), for the
@@ -1148,23 +1118,23 @@ pub(super) async fn events(
     Extension(caller): Extension<Caller>,
     raw: Params<(String, String)>,
     headers: HeaderMap,
-) -> Response {
-    let (persona, raw) = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
+) -> Result<Response, Refusal> {
+    let (persona, raw) = params(raw)?;
+    let chat = chat(&state, &persona)?;
     let cursor = withnav_session_http::sse::parse_last_event_id(&headers);
     let subscription = async {
         let id = chat.reachable(raw).await?;
         chat.service.subscribe(id, cursor).await
     }
     .await;
-    match subscription {
+    Ok(match subscription {
         Ok(subscription) => {
             let stream = withnav_session_http::sse::sse_from_subscription(for_page(subscription))
                 .into_response();
             super::devices::until_revoked(&state, caller, &headers, stream)
         }
         Err(error) => session_problem(error),
-    }
+    })
 }
 
 /// One page event: a permission card that allows one call only carries no `always_label`, so the
@@ -1218,16 +1188,16 @@ fn for_page(subscription: Subscription) -> Subscription {
 pub(super) async fn skills(
     State(state): State<HostState>,
     raw: Params<(String, String)>,
-) -> Response {
-    let (persona, raw) = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
-    json(
+) -> Result<Response, Refusal> {
+    let (persona, raw) = params(raw)?;
+    let chat = chat(&state, &persona)?;
+    Ok(json(
         async {
             let id = chat.reachable(raw).await?;
             chat.service.skills(id).await
         }
         .await,
-    )
+    ))
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}/context`: the estimate of the next
@@ -1235,14 +1205,14 @@ pub(super) async fn skills(
 pub(super) async fn context(
     State(state): State<HostState>,
     raw: Params<(String, String)>,
-) -> Response {
-    let (persona, raw) = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
-    json(
+) -> Result<Response, Refusal> {
+    let (persona, raw) = params(raw)?;
+    let chat = chat(&state, &persona)?;
+    Ok(json(
         async {
             let id = chat.reachable(raw).await?;
             chat.service.context(id).await
         }
         .await,
-    )
+    ))
 }

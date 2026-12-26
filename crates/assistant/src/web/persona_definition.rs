@@ -11,7 +11,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::conversations::{Params, owner_only, params, served};
-use super::{Caller, HostState, problem};
+use super::{
+    Caller, HostState,
+    problem::{self, Refusal},
+};
 use crate::persona_editor::{DefinitionEdit, EditError, NEW, UpdateAnswer};
 
 fn edit_problem(error: EditError) -> Response {
@@ -58,18 +61,13 @@ pub(super) async fn get(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
-) -> Response {
-    if let Err(refused) = owner_only(caller) {
-        return *refused;
-    }
-    let (persona, editor) = match params(raw).and_then(|persona| served(&state, &persona)) {
-        Ok(found) => found,
-        Err(refused) => return *refused,
-    };
-    match editor.view(&persona).await {
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, editor) = params(raw).and_then(|persona| served(&state, &persona))?;
+    Ok(match editor.view(&persona).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => edit_problem(error),
-    }
+    })
 }
 
 /// `PUT /api/v1/personas/{persona}/definition`: saves the whole definition, made on the
@@ -81,21 +79,16 @@ pub(super) async fn put(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    if let Err(refused) = owner_only(caller) {
-        return *refused;
-    }
-    let id = match params(raw) {
-        Ok(id) => id,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let id = params(raw)?;
     let Ok(body) = body else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let edit: DefinitionEdit = match serde_json::from_slice(&body) {
         Ok(edit) => edit,
         Err(error) => {
-            return problem::problem(
+            return Err(problem::problem(
                 StatusCode::BAD_REQUEST,
                 "malformed",
                 vec![assistant_api::web::Diagnostic {
@@ -104,10 +97,11 @@ pub(super) async fn put(
                     step_id: None,
                     message: error.to_string(),
                 }],
-            );
+            )
+            .into());
         }
     };
-    match served(&state, &id) {
+    Ok(match served(&state, &id) {
         Ok((persona, editor)) if edit.revision != NEW => match editor.save(&persona, edit).await {
             Ok(view) => Json(view).into_response(),
             Err(error) => edit_problem(error),
@@ -115,17 +109,17 @@ pub(super) async fn put(
         Ok(_) => edit_problem(EditError::Exists),
         Err(refused) => {
             let Ok(editor) = super::conversations::editor(&state) else {
-                return *refused;
+                return Err(refused);
             };
             if edit.revision != NEW {
-                return *refused;
+                return Err(refused);
             }
             match editor.create(&id, edit).await {
                 Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
                 Err(error) => edit_problem(error),
             }
         }
-    }
+    })
 }
 
 /// `GET /api/v1/persona-updates`: what this version's default definitions bring that the
@@ -133,18 +127,13 @@ pub(super) async fn put(
 pub(super) async fn updates(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
-) -> Response {
-    if let Err(refused) = owner_only(caller) {
-        return *refused;
-    }
-    let editor = match super::conversations::editor(&state) {
-        Ok(editor) => editor,
-        Err(refused) => return *refused,
-    };
-    match editor.updates().await {
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let editor = super::conversations::editor(&state)?;
+    Ok(match editor.updates().await {
         Ok(updates) => Json(serde_json::json!({ "updates": updates })).into_response(),
         Err(error) => edit_problem(error),
-    }
+    })
 }
 
 /// `POST /api/v1/personas/{persona}/update`: takes or declines it; answers what remains.
@@ -153,22 +142,17 @@ pub(super) async fn answer_update(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    if let Err(refused) = owner_only(caller) {
-        return *refused;
-    }
-    let (persona, editor) = match params(raw).and_then(|persona| served(&state, &persona)) {
-        Ok(found) => found,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, editor) = params(raw).and_then(|persona| served(&state, &persona))?;
     let Some(answer) = body
         .ok()
         .and_then(|body| serde_json::from_slice::<UpdateAnswer>(&body).ok())
     else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     match editor.answer_update(&persona, answer).await {
         Ok(()) => updates(State(state), Extension(caller)).await,
-        Err(error) => edit_problem(error),
+        Err(error) => Ok(edit_problem(error)),
     }
 }

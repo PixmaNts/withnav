@@ -15,7 +15,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::conversations::{Params, empty_body, host, owner_only, params, served};
-use super::{Caller, HostState, problem};
+use super::{
+    Caller, HostState,
+    problem::{self, Refusal},
+};
 use crate::persona_lifecycle::{self as lifecycle, DeleteError, DismissError, RestoreError};
 
 fn diagnostic(code: &str, path: &str, message: String) -> assistant_api::web::Diagnostic {
@@ -71,15 +74,6 @@ fn delete_problem(error: DeleteError) -> Response {
     }
 }
 
-macro_rules! try_response {
-    ($value:expr) => {
-        match $value {
-            Ok(value) => value,
-            Err(refused) => return *refused,
-        }
-    };
-}
-
 /// Runs `work` to its end even when the browser drops the request: half a deletion would
 /// otherwise be finished at the next start only.
 pub(super) async fn to_the_end(work: impl Future<Output = Response> + Send + 'static) -> Response {
@@ -98,10 +92,10 @@ async fn set_paused(
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
     paused: bool,
-) -> Response {
-    try_response!(owner_only(caller));
-    let (persona, _) = try_response!(params(raw).and_then(|id| served(&state, &id)));
-    try_response!(empty_body(body));
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
+    empty_body(body)?;
     let engine = state.engine.clone();
     let done = if paused {
         engine
@@ -111,7 +105,7 @@ async fn set_paused(
     } else {
         engine.resume_persona(persona.id()).await
     };
-    match done {
+    Ok(match done {
         Ok(resumed) => {
             // A run that never started is its source's own driver's, which may sleep up to a
             // minute: driven here at once. A run is claimed once, whoever drives it.
@@ -134,7 +128,7 @@ async fn set_paused(
             tracing::error!(%error, persona = persona.id(), "pausing or resuming failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `POST /api/v1/personas/{persona}/pause`, empty body: nothing new starts as the persona, at
@@ -144,7 +138,7 @@ pub(super) async fn pause(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     set_paused(state, caller, raw, body, true).await
 }
 
@@ -155,7 +149,7 @@ pub(super) async fn resume(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     set_paused(state, caller, raw, body, false).await
 }
 
@@ -165,14 +159,14 @@ pub(super) async fn view(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
-) -> Response {
-    try_response!(owner_only(caller));
-    let (persona, _) = try_response!(params(raw).and_then(|id| served(&state, &id)));
-    let core = try_response!(host(&state));
-    match lifecycle::view(&core, &persona).await {
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
+    let core = host(&state)?;
+    Ok(match lifecycle::view(&core, &persona).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => delete_problem(error),
-    }
+    })
 }
 
 /// What the owner confirms: the persona's id, typed, and the folder shown as erased (`null` when
@@ -192,24 +186,24 @@ pub(super) async fn delete(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner_only(caller));
-    let (persona, _) = try_response!(params(raw).and_then(|id| served(&state, &id)));
-    let core = try_response!(host(&state));
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
+    let core = host(&state)?;
     let Some(confirmation) = body
         .ok()
         .and_then(|body| serde_json::from_slice::<Confirmation>(&body).ok())
     else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
-    to_the_end(async move {
+    Ok(to_the_end(async move {
         let folder = confirmation.folder.as_deref();
         match lifecycle::request(&core, &persona, &confirmation.confirm, folder).await {
             Ok(deleted) => (StatusCode::ACCEPTED, Json(deleted)).into_response(),
             Err(error) => delete_problem(error),
         }
     })
-    .await
+    .await)
 }
 
 /// `DELETE /api/v1/personas/{persona}/deletion`, empty body: keeps a persona whose deletion was
@@ -220,12 +214,12 @@ pub(super) async fn dismiss(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner_only(caller));
-    let id = try_response!(params(raw));
-    let core = try_response!(host(&state));
-    try_response!(empty_body(body));
-    to_the_end(async move {
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let id = params(raw)?;
+    let core = host(&state)?;
+    empty_body(body)?;
+    Ok(to_the_end(async move {
         match lifecycle::dismiss(&core, &id).await {
             Ok(()) => Json(json!({ "persona": id })).into_response(),
             Err(DismissError::NotDeleted) => problem::not_found(),
@@ -244,7 +238,7 @@ pub(super) async fn dismiss(
             }
         }
     })
-    .await
+    .await)
 }
 
 /// `POST /api/v1/personas/{persona}/restore`, empty body: a deleted built-in persona is served
@@ -254,12 +248,12 @@ pub(super) async fn restore(
     Extension(caller): Extension<Caller>,
     raw: Params<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    try_response!(owner_only(caller));
-    let id = try_response!(params(raw));
-    let core = try_response!(host(&state));
-    try_response!(empty_body(body));
-    match lifecycle::restore(&core, &id).await {
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let id = params(raw)?;
+    let core = host(&state)?;
+    empty_body(body)?;
+    Ok(match lifecycle::restore(&core, &id).await {
         Ok(()) => Json(json!({"persona": id})).into_response(),
         Err(RestoreError::NotDeleted) => problem::not_found(),
         Err(error @ RestoreError::Pending) => refused(
@@ -272,7 +266,7 @@ pub(super) async fn restore(
             tracing::error!(%error, "restoring a built-in persona failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `GET /api/v1/persona-changes`: the personas created, restored or deleted that wait for a
@@ -281,10 +275,11 @@ pub(super) async fn restore(
 pub(super) async fn changes(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
-) -> Response {
-    try_response!(owner_only(caller));
-    let core = try_response!(host(&state));
-    match tokio::task::spawn_blocking(move || lifecycle::changes(&core)).await {
+) -> Result<Response, Refusal> {
+    owner_only(caller)?;
+    let core = host(&state)?;
+    let read = tokio::task::spawn_blocking(move || lifecycle::changes(&core)).await;
+    Ok(match read {
         Ok(Ok(changes)) => Json(json!({ "changes": changes })).into_response(),
         Ok(Err(error)) => {
             tracing::error!(%error, "reading the personas' changes failed");
@@ -294,5 +289,5 @@ pub(super) async fn changes(
             tracing::error!(%error, "reading the personas' changes stopped");
             problem::internal()
         }
-    }
+    })
 }

@@ -14,21 +14,25 @@ use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::{HostState, problem};
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 use crate::telegram::{SetupError, TelegramRuntime};
 
 /// The places and a topic table fit well under this.
 const MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// The runtime and the configuration directory the routes need.
-fn setup(state: &HostState) -> Result<(&TelegramRuntime, &std::path::Path), Box<Response>> {
+fn setup(state: &HostState) -> Result<(&TelegramRuntime, &std::path::Path), Refusal> {
     match (state.telegram.as_deref(), state.config_dir.as_deref()) {
         (Some(runtime), Some(config_dir)) => Ok((runtime, config_dir)),
-        _ => Err(Box::new(problem::problem(
+        _ => Err(problem::problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "telegram_unavailable",
             vec![],
-        ))),
+        )
+        .into()),
     }
 }
 
@@ -97,10 +101,8 @@ fn answer<T: serde::Serialize>(result: Result<T, SetupError>) -> Response {
     }
 }
 
-fn body<T: serde::de::DeserializeOwned>(
-    body: Result<Bytes, BytesRejection>,
-) -> Result<T, Box<Response>> {
-    let malformed = || Box::new(problem::malformed());
+fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refusal> {
+    let malformed = || problem::malformed().into();
     let body = body.map_err(|_| malformed())?;
     if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
         return Err(malformed());
@@ -109,32 +111,25 @@ fn body<T: serde::de::DeserializeOwned>(
 }
 
 /// `GET /api/v1/admin/telegram`.
-pub(super) async fn get(State(state): State<HostState>) -> Response {
-    match setup(&state) {
-        Ok((runtime, config_dir)) => answer(runtime.state(config_dir, &personas(&state))),
-        Err(refused) => *refused,
-    }
+pub(super) async fn get(State(state): State<HostState>) -> Result<Response, Refusal> {
+    let (runtime, config_dir) = setup(&state)?;
+    Ok(answer(runtime.state(config_dir, &personas(&state))))
 }
 
 /// `PUT /api/v1/admin/telegram`: the channel's places at the revision read.
 pub(super) async fn put(
     State(state): State<HostState>,
     request: Result<Bytes, BytesRejection>,
-) -> Response {
-    let (runtime, config_dir) = match setup(&state) {
-        Ok(setup) => setup,
-        Err(refused) => return *refused,
-    };
-    let request: AdminTelegramChannelWrite = match body(request) {
-        Ok(request) => request,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    let (runtime, config_dir) = setup(&state)?;
+    let request: AdminTelegramChannelWrite = body(request)?;
     // The settings save writes the same file.
     let _guard = state.settings_lock.lock().await;
-    match runtime.write(config_dir, &request, &personas(&state)) {
+    let written = runtime.write(config_dir, &request, &personas(&state));
+    Ok(match written {
         Ok(_) => in_service(runtime, config_dir, &state).await,
         Err(error) => answer::<()>(Err(error)),
-    }
+    })
 }
 
 /// The channel as saved is put in service, then read back.
@@ -152,50 +147,41 @@ pub(super) async fn put_token(
     State(state): State<HostState>,
     query: Result<Query<Confirm>, QueryRejection>,
     request: Result<Bytes, BytesRejection>,
-) -> Response {
-    let (runtime, config_dir) = match setup(&state) {
-        Ok(setup) => setup,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    let (runtime, config_dir) = setup(&state)?;
     let Ok(Query(Confirm { confirm })) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
-    let request: AdminTelegramTokenRequest = match body(request) {
-        Ok(request) => request,
-        Err(refused) => return *refused,
-    };
+    let request: AdminTelegramTokenRequest = body(request)?;
     let secret = crate::telegram::TOKEN_SECRET;
     if let Some(refused) = unconfirmed_change(&state, config_dir, secret, confirm, Some("telegram"))
     {
-        return refused;
+        return Err(refused.into());
     }
-    match runtime.store_token(config_dir, &request.token) {
+    Ok(match runtime.store_token(config_dir, &request.token) {
         Ok(()) => token_in_service(runtime, config_dir, &state).await,
         Err(error) => answer::<()>(Err(error)),
-    }
+    })
 }
 
 /// `DELETE /api/v1/admin/telegram/token`: forget the stored token.
 pub(super) async fn delete_token(
     State(state): State<HostState>,
     query: Result<Query<Confirm>, QueryRejection>,
-) -> Response {
-    let (runtime, config_dir) = match setup(&state) {
-        Ok(setup) => setup,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    let (runtime, config_dir) = setup(&state)?;
     let Ok(Query(Confirm { confirm })) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let secret = crate::telegram::TOKEN_SECRET;
     if let Some(refused) = unconfirmed_change(&state, config_dir, secret, confirm, Some("telegram"))
     {
-        return refused;
+        return Err(refused.into());
     }
-    match runtime.remove_token(config_dir) {
+    Ok(match runtime.remove_token(config_dir) {
         Ok(()) => token_in_service(runtime, config_dir, &state).await,
         Err(error) => answer::<()>(Err(error)),
-    }
+    })
 }
 
 /// The token may be named elsewhere too: everything naming it is connected again, and the
@@ -221,11 +207,9 @@ async fn token_in_service(
 }
 
 /// `POST /api/v1/admin/telegram/test`: `getMe`, no message sent.
-pub(super) async fn test(State(state): State<HostState>) -> Response {
-    match setup(&state) {
-        Ok((runtime, config_dir)) => Json(runtime.test(config_dir).await).into_response(),
-        Err(refused) => *refused,
-    }
+pub(super) async fn test(State(state): State<HostState>) -> Result<Response, Refusal> {
+    let (runtime, config_dir) = setup(&state)?;
+    Ok(Json(runtime.test(config_dir).await).into_response())
 }
 
 /// `POST /api/v1/admin/telegram/detect`: who wrote to the bot, while the channel is stopped.
@@ -233,17 +217,13 @@ pub(super) async fn test(State(state): State<HostState>) -> Response {
 pub(super) async fn detect(
     State(state): State<HostState>,
     request: Result<Bytes, BytesRejection>,
-) -> Response {
-    let (runtime, config_dir) = match setup(&state) {
-        Ok(setup) => setup,
-        Err(refused) => return *refused,
-    };
+) -> Result<Response, Refusal> {
+    let (runtime, config_dir) = setup(&state)?;
     let request: AdminTelegramDetectRequest = match request {
         Ok(bytes) if bytes.is_empty() => AdminTelegramDetectRequest { code: None },
-        request => match body(request) {
-            Ok(request) => request,
-            Err(refused) => return *refused,
-        },
+        request => body(request)?,
     };
-    answer(runtime.detect(config_dir, request.code.as_deref()).await)
+    Ok(answer(
+        runtime.detect(config_dir, request.code.as_deref()).await,
+    ))
 }

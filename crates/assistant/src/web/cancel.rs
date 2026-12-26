@@ -11,7 +11,11 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::{HostState, problem};
+use super::conversations::params;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 
 fn unavailable() -> Response {
     problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![])
@@ -43,14 +47,10 @@ pub(super) async fn cancel(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
-    match state.engine.cancel_run(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    super::conversations::empty_body(body)?;
+    Ok(match state.engine.cancel_run(&id).await {
         Ok(RunCancelOutcome::Accepted(run)) => Json(run).into_response(),
         Ok(RunCancelOutcome::Finished) => {
             problem::problem(StatusCode::CONFLICT, "run_finished", vec![])
@@ -60,5 +60,5 @@ pub(super) async fn cancel(
             tracing::error!(%error, "cancelling a run failed");
             unavailable()
         }
-    }
+    })
 }

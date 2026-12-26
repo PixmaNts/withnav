@@ -18,9 +18,13 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::redact;
 
+use super::conversations::params;
 use super::mcp_install::body;
 use super::problem::issue;
-use super::{HostState, problem};
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 use crate::acp::probe;
 use crate::acp_agents::{
     Agents, BYPASS, Declared, FILE, FailedTry, Tried, Unready, check_start, check_words,
@@ -116,8 +120,8 @@ fn invalid(why: &'static str) -> Response {
     issue(StatusCode::BAD_REQUEST, "acp_invalid", why)
 }
 
-fn read(dir: &Path) -> Result<(Option<String>, Agents), Box<Response>> {
-    Agents::read(dir).map_err(|why| Box::new(issue(StatusCode::CONFLICT, "acp_unreadable", why)))
+fn read(dir: &Path) -> Result<(Option<String>, Agents), Refusal> {
+    Agents::read(dir).map_err(|why| issue(StatusCode::CONFLICT, "acp_unreadable", why).into())
 }
 
 /// The declarations, each with its `failed` try when the latest of what it starts did.
@@ -138,14 +142,12 @@ fn view(dir: &Path, text: Option<&str>, agents: &Agents) -> Value {
     json!({"revision": revision_of(text.map(str::as_bytes), None), "agents": listed})
 }
 
-pub(super) async fn get(State(state): State<HostState>) -> Response {
+pub(super) async fn get(State(state): State<HostState>) -> Result<Response, Refusal> {
     let Some(dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    match read(dir) {
-        Ok((text, agents)) => Json(view(dir, text.as_deref(), &agents)).into_response(),
-        Err(response) => *response,
-    }
+    let (text, agents) = read(dir)?;
+    Ok(Json(view(dir, text.as_deref(), &agents)).into_response())
 }
 
 /// Reads the file, applies `change` and replaces it, only if it is still what `revision` names.
@@ -153,16 +155,13 @@ async fn write(
     state: &HostState,
     revision: &str,
     status: StatusCode,
-    change: impl FnOnce(&mut Agents) -> Result<(), Box<Response>>,
-) -> Response {
+    change: impl FnOnce(&mut Agents) -> Result<(), Refusal>,
+) -> Result<Response, Refusal> {
     let Some(dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
     let _guard = state.settings_lock.lock().await;
-    let (before, mut agents) = match read(dir) {
-        Ok(found) => found,
-        Err(response) => return *response,
-    };
+    let (before, mut agents) = read(dir)?;
     let changed = || {
         issue(
             StatusCode::CONFLICT,
@@ -171,35 +170,34 @@ async fn write(
         )
     };
     if revision != revision_of(before.as_deref().map(str::as_bytes), None) {
-        return changed();
+        return Err(changed().into());
     }
     let file = dir.join(FILE);
     // The atomic write renames a new file over this name, which would disconnect a link.
     if std::fs::symlink_metadata(&file).is_ok_and(|found| found.file_type().is_symlink()) {
-        return issue(StatusCode::CONFLICT, "acp_linked", FILE);
+        return Err(issue(StatusCode::CONFLICT, "acp_linked", FILE).into());
     }
-    if let Err(response) = change(&mut agents) {
-        return *response;
-    }
+    change(&mut agents)?;
     let Ok(text) = serde_json::to_string_pretty(&agents) else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
     // What the next read would refuse is never written.
     if Agents::parse(&text).is_err() {
-        return invalid("too_many");
+        return Err(invalid("too_many").into());
     }
-    match crate::private_file::replace_unchanged(
+    let written = crate::private_file::replace_unchanged(
         &file,
         before.as_deref().map(str::as_bytes),
         text.as_bytes(),
-    ) {
+    );
+    Ok(match written {
         Ok(true) => (status, Json(view(dir, Some(&text), &agents))).into_response(),
         Ok(false) => changed(),
         Err(error) => {
             tracing::error!(%error, "writing acp-agents.json failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// The declaration `asked` becomes, with what its own start announced when tried, or what the
@@ -246,17 +244,20 @@ fn declare(
     })
 }
 
-pub(super) async fn create(State(state): State<HostState>, request: Body) -> Response {
+pub(super) async fn create(
+    State(state): State<HostState>,
+    request: Body,
+) -> Result<Response, Refusal> {
     let Some(Save { revision, agent }) = body(request) else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let tries = Arc::clone(&state.acp);
     write(&state, &revision, StatusCode::CREATED, |agents| {
         if agents.agents.iter().any(|old| old.id == agent.id) {
             let why = "This agent id is already declared";
-            return Err(Box::new(issue(StatusCode::CONFLICT, "acp_exists", why)));
+            return Err(issue(StatusCode::CONFLICT, "acp_exists", why).into());
         }
-        let declared = declare(&tries, agent, None).map_err(|why| Box::new(invalid(why)))?;
+        let declared = declare(&tries, agent, None).map_err(invalid)?;
         agents.agents.push(declared);
         Ok(())
     })
@@ -264,32 +265,30 @@ pub(super) async fn create(State(state): State<HostState>, request: Body) -> Res
 }
 
 /// The declared agent a route names.
-fn found<'a>(agents: &'a mut Agents, id: &str) -> Result<&'a mut Declared, Box<Response>> {
+fn found<'a>(agents: &'a mut Agents, id: &str) -> Result<&'a mut Declared, Refusal> {
     agents
         .agents
         .iter_mut()
         .find(|agent| agent.id == id)
-        .ok_or_else(|| Box::new(problem::not_found()))
+        .ok_or_else(|| problem::not_found().into())
 }
 
 pub(super) async fn replace(
     State(state): State<HostState>,
     target: Target,
     request: Body,
-) -> Response {
-    let Ok(RoutePath(id)) = target else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(target)?;
     let Some(Save { revision, agent }) = body(request) else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     if agent.id != id {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     let tries = Arc::clone(&state.acp);
     write(&state, &revision, StatusCode::OK, |agents| {
         let old = found(agents, &id)?;
-        *old = declare(&tries, agent, Some(old)).map_err(|why| Box::new(invalid(why)))?;
+        *old = declare(&tries, agent, Some(old)).map_err(invalid)?;
         Ok(())
     })
     .await
@@ -299,12 +298,10 @@ pub(super) async fn toggle(
     State(state): State<HostState>,
     target: Target,
     request: Body,
-) -> Response {
-    let Ok(RoutePath(id)) = target else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(target)?;
     let Some(Toggle { revision, enabled }) = body(request) else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     write(&state, &revision, StatusCode::OK, |agents| {
         found(agents, &id)?.enabled = enabled;
@@ -317,12 +314,10 @@ pub(super) async fn remove(
     State(state): State<HostState>,
     target: Target,
     request: Body,
-) -> Response {
-    let Ok(RoutePath(id)) = target else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(target)?;
     let Some(Remove { revision }) = body(request) else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let dir = state.config_dir.clone();
     write(&state, &revision, StatusCode::OK, |agents| {

@@ -14,8 +14,6 @@ pub enum ToolError {
     NoMatch,
     #[error("ambiguous edit: {count} matches found (use replace_all)")]
     AmbiguousMatch { count: usize },
-    #[error("tool execution timed out")]
-    Timeout,
     #[error("tool execution canceled")]
     Canceled,
     #[error("tool denied [{code}]: {message}")]

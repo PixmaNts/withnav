@@ -440,7 +440,7 @@ fn a_command_outcome_says_how_it_ended() {
         "bash",
         json!({"command": "sleep 999"}),
         ToolStatus::Error,
-        "tool execution timed out",
+        "3 tests · 2 files\nstill waiting\n[timed out after 120 s]",
         Value::Null,
     );
     log.tool(
@@ -463,7 +463,7 @@ fn a_command_outcome_says_how_it_ended() {
         outcomes,
         vec![
             CommandOutcome::Failed {
-                error: "tool execution timed out".into()
+                error: "[timed out after 120 s]".into()
             },
             CommandOutcome::Denied,
             CommandOutcome::Interrupted,

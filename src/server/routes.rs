@@ -347,23 +347,13 @@ pub async fn serve_state_on(
     Ok(())
 }
 
-/// Serve until an EXTERNAL shutdown future resolves (the navigator drives it
-/// with its LSP exit), then close every session the same way a signal
-/// would: each one's fence emits `session.end`, then the server drains.
-/// Unlike [`serve_state_on`] there is no signal handler — the caller owns
-/// the shutdown condition.
-pub async fn serve_until(
-    state: AppState,
-    listener: tokio::net::TcpListener,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<(), ServerError> {
-    serve_wrapped_until(state, listener, |router| router, shutdown).await
-}
-
-/// [`serve_until`] with the host's own outer layer around [`app`]: a host that serves the same
-/// routes under a narrower policy (one workspace, no bypass) wraps them here instead of
-/// re-implementing them. A layer `wrap` adds runs before the routes' own host, origin and token
-/// checks, so it may only refuse a request, never admit one those checks would refuse.
+/// Serve until an EXTERNAL shutdown future resolves, with the host's own outer layer around
+/// [`app`]: a host that serves the same routes under a narrower policy (one workspace, no
+/// bypass) wraps them here instead of re-implementing them. A layer `wrap` adds runs before the
+/// routes' own host, origin and token checks, so it may only refuse a request, never admit one
+/// those checks would refuse. When `shutdown` resolves, every session's fence emits
+/// `session.end` before the server drains; unlike [`serve_state_on`] there is no signal handler,
+/// the caller owns the shutdown condition.
 pub async fn serve_wrapped_until(
     state: AppState,
     listener: tokio::net::TcpListener,

@@ -48,6 +48,12 @@ requests land in `develop`.
   the command); a search in a large project no longer waits for a second walk of the tree; a
   conversation opened with an image is named after the next message, and one opened with a server's
   prompt after its command, not the server's text.
+- nav and Bosco: stopping a command no longer always takes five seconds, only the time the command
+  needs to end; the command of a Bosco workflow step that exceeds its time limit is killed instead of
+  going on after the step has failed; and a model you add at your provider is found within a minute,
+  not the next day.
+- nav: `nav doctor` reads the provider's model list when only a model's image support is left to it,
+  and no longer reports `skills` in `config.json` and `images` in `models.json` as unknown keys.
 - nav, VS Code: the conversation tabs come back when nav's server restarts, and are no longer
   forgotten when the window closes before the server answers; a conversation stopped from another
   client resumes with your next message instead of refusing it; your favorite models and agents show

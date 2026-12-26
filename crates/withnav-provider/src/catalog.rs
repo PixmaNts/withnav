@@ -76,6 +76,9 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(3);
 /// After a failed refresh the endpoint is not asked again for this long, so
 /// callers queued behind the failure do not each repeat it.
 const FAILURE_BACKOFF: Duration = Duration::from_secs(5);
+/// A model missing from a fresh list has the endpoint asked again, but no more
+/// often than this: a model nobody serves must not cost a request per message.
+const MISSING_MODEL_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Limits {
     pub context_length: Option<u64>,
@@ -159,6 +162,8 @@ struct Mem {
     cache: Option<CacheFile>,
     error: Option<String>,
     failed_at: Option<Instant>,
+    /// When the endpoint last answered or failed.
+    asked_at: Option<Instant>,
 }
 #[derive(Clone, Debug)]
 pub struct ModelCatalog {
@@ -286,8 +291,9 @@ impl ModelCatalog {
         }
     }
     /// The model's limits, refreshing the endpoint's list when the cache is
-    /// missing or past the TTL. Concurrent callers share one request; a
-    /// failed refresh returns the last known values marked stale.
+    /// missing or past the TTL, or, at most once a minute, when it lacks the
+    /// model. Concurrent callers share one request; a failed refresh returns
+    /// the last known values marked stale.
     pub async fn lookup(
         &self,
         resolved: &ResolvedModel,
@@ -312,7 +318,10 @@ impl ModelCatalog {
             .failed_at
             .is_some_and(|t| t.elapsed() < FAILURE_BACKOFF);
         if !backing_off {
-            match self.fetch(resolved, key, clients).await {
+            let fetched = self.fetch(resolved, key, clients).await;
+            // Set once the answer is in, so callers arriving meanwhile wait for it.
+            ep.mem.lock().expect("catalog state poisoned").asked_at = Some(Instant::now());
+            match fetched {
                 Ok(fetched) => {
                     let old = self.current(&ep, path.as_deref());
                     let (models, carried) = merge(old.as_ref(), fetched);
@@ -357,6 +366,18 @@ impl ModelCatalog {
     }
     fn fresh(&self, ep: &Endpoint, path: Option<&Path>, model: &str) -> Option<CatalogData> {
         let c = self.current(ep, path)?;
+        // A model the list lacks may have been added since it was read.
+        if !c.models.contains_key(model)
+            && now().saturating_sub(c.fetched_at) >= MISSING_MODEL_INTERVAL.as_secs()
+            && ep
+                .mem
+                .lock()
+                .expect("catalog state poisoned")
+                .asked_at
+                .is_none_or(|t| t.elapsed() >= MISSING_MODEL_INTERVAL)
+        {
+            return None;
+        }
         // The list is current, so it is not asked again; a model whose kept
         // values are older than the TTL still reports itself as stale.
         // A file from before the tiers were kept is refreshed once even when
@@ -796,6 +817,16 @@ pub struct NoContextWindow {
     pub provider: String,
     pub model: String,
 }
+/// Whether the provider's model list has something to tell about this model: its window, or
+/// what models.json leaves to the provider (generated variants need its tiers even when the
+/// window is configured, and a chat model's image support is learned from the same list).
+pub fn needs_list(resolved: &ResolvedModel) -> bool {
+    let listed = resolved.provider.catalog_format.is_some();
+    resolved.model.context_window.filter(|n| *n > 0).is_none()
+        || (listed && resolved.model.variants.is_none())
+        || (listed && resolved.model.images.is_none() && resolved.model.api == ApiKind::Chat)
+}
+
 /// Resolves the context window of a model, in this order:
 /// 1. `context_window` in models.json (authoritative; no network call, the
 ///    cache is only read to report a [`Discrepancy`]);
@@ -811,18 +842,9 @@ pub async fn resolve_chat(
     key: &str,
     clients: &ClientCache,
 ) -> Result<ResolvedChat, NoContextWindow> {
-    let is_chat = resolved.model.api == ApiKind::Chat;
-    let explicit = resolved.model.context_window.filter(|n| *n > 0);
-    // Generated variants need the provider's tiers even when the window is
-    // configured.
-    let needs_tiers =
-        resolved.model.variants.is_none() && resolved.provider.catalog_format.is_some();
-    // Image support not pinned in models.json is learned from the same list.
-    let needs_vision =
-        resolved.model.images.is_none() && resolved.provider.catalog_format.is_some();
-    let data = if !is_chat {
+    let data = if resolved.model.api != ApiKind::Chat {
         None
-    } else if explicit.is_some() && !needs_tiers && !needs_vision {
+    } else if !needs_list(resolved) {
         Some(catalog.cached(resolved))
     } else {
         Some(catalog.lookup(resolved, key, clients).await)

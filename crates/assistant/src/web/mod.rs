@@ -724,13 +724,6 @@ impl HostState {
     }
 
     /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
-    /// How many password verifications this host computed, so tests can require
-    /// a wrong e-mail and a wrong password to cost the same hash.
-    #[doc(hidden)]
-    pub fn password_verifications(&self) -> usize {
-        self.passwords.verifications()
-    }
-
     /// Holds the single preview slot as an offline preview in progress does, so the host's
     /// tests can meet a busy preview without racing the real replay.
     #[doc(hidden)]

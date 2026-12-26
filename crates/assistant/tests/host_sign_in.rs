@@ -79,7 +79,6 @@ struct Home {
     dir: tempfile::TempDir,
     app: axum::Router,
     engine: Engine,
-    state: HostState,
     origin: String,
 }
 
@@ -102,9 +101,8 @@ impl Home {
         .unwrap()
         .with_assistant_dirs(&host_dirs(dir.path()));
         Self {
-            app: router(state.clone()),
+            app: router(state),
             engine,
-            state,
             origin: config.allowed_origins()[0].clone(),
             dir,
         }
@@ -113,14 +111,9 @@ impl Home {
     /// The same home served again, at `config`.
     fn restarted(self, config: &HostConfig) -> Self {
         let Self {
-            dir,
-            app,
-            engine,
-            state,
-            origin: _,
+            dir, app, engine, ..
         } = self;
         drop(app);
-        drop(state);
         engine.close();
         Self::over(dir, config)
     }
@@ -389,13 +382,12 @@ async fn a_password_session_is_disconnected_like_any_other() {
 
 // Given the password on
 // When a wrong e-mail and a wrong password are tried
-// Then nothing in the answers tells one from the other, and each attempt verifies one hash
+// Then nothing in the answers tells one from the other, and the password is checked against the
+//   stored hash in both cases, so that a wrong e-mail takes as long
 #[tokio::test(start_paused = true)]
 async fn a_wrong_email_and_a_wrong_password_answer_alike() {
     let (home, owner) = Home::with_password().await;
-    let before = home.state.password_verifications();
     let mut answers = Vec::new();
-    let mut attempts = 0;
     for round in 0..4 {
         for (which, (email, password)) in [("someone@example.org", PASSWORD), (EMAIL, OTHER)]
             .into_iter()
@@ -403,7 +395,6 @@ async fn a_wrong_email_and_a_wrong_password_answer_alike() {
         {
             let from = [198, 51, 100, round * 2 + u8::try_from(which).unwrap()];
             let refused = home.sign_in_from(from, email, password).await;
-            attempts += 1;
             let status = refused.status();
             let headers = format!("{:?}", refused.headers());
             answers.push((status, headers, text(refused).await));
@@ -412,12 +403,19 @@ async fn a_wrong_email_and_a_wrong_password_answer_alike() {
     assert_eq!(answers[0].0, StatusCode::UNAUTHORIZED);
     assert!(answers[0].2.contains("unauthenticated"));
     assert!(answers.iter().all(|answer| *answer == answers[0]));
-    assert_eq!(
-        home.state.password_verifications() - before,
-        attempts,
-        "a wrong e-mail computes a hash like a wrong password"
-    );
     assert_eq!(home.devices(&owner).await.len(), 1);
+
+    // Checking a password against a stored hash nobody can read is an internal error. A wrong
+    // e-mail must meet it too: its password is checked like any other.
+    let changed = Connection::open(home.dir.path().join("browser.db"))
+        .unwrap()
+        .execute("UPDATE password_account SET hash = 'unreadable'", [])
+        .unwrap();
+    assert_eq!(changed, 1);
+    for (last, email) in [(98, "someone@example.org"), (99, EMAIL)] {
+        let ended = home.sign_in_from([198, 51, 100, last], email, OTHER).await;
+        assert_code(ended, StatusCode::INTERNAL_SERVER_ERROR, "internal").await;
+    }
 }
 
 // Given repeated failures from one address
@@ -765,9 +763,8 @@ async fn password_tries_never_use_up_the_links_budget() {
     .with_assistant_dirs(&host_dirs(dir.path()))
     .with_public_budget(3, Duration::from_secs(60));
     let home = Home {
-        app: router(state.clone()),
+        app: router(state),
         engine,
-        state,
         origin: ORIGIN.into(),
         dir,
     };

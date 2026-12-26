@@ -496,7 +496,7 @@ fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Value) -> StepEnd<'d> {
             tracing::warn!(
                 run_id = step.token.run_id(),
                 step = %step.at.next_node,
-                code = "task_not_found",
+                code = FailureCode::TaskNotFound.name(),
                 "no task matches the find step; nothing is created and the run fails there"
             );
             step.coded(FailureCode::TaskNotFound)
@@ -507,17 +507,18 @@ fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Value) -> StepEnd<'d> {
         Some(_) => {
             // Several candidates are never narrowed: the definition asked for one task
             // and a read may not pick. The list goes with the name for the owner.
+            let code = FailureCode::TaskAmbiguous {
+                candidates: ids.iter().map(|(id, _)| id.clone()).take(10).collect(),
+                matches: ids.len(),
+            };
             tracing::warn!(
                 run_id = step.token.run_id(),
                 step = %step.at.next_node,
-                code = "task_ambiguous",
+                code = code.name(),
                 matches = ids.len(),
                 "several tasks match the find step; none is chosen and the run fails there"
             );
-            step.coded(FailureCode::TaskAmbiguous {
-                candidates: ids.iter().map(|(id, _)| id.clone()).take(10).collect(),
-                matches: ids.len(),
-            })
+            step.coded(code)
         }
     }
 }

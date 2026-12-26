@@ -20,12 +20,6 @@ pub(super) enum Ending {
     /// The run fails at its step under a stable name, recorded in its path: an owner reads which
     /// rule stopped the step, not only that one did.
     Coded { code: FailureCode, started: Instant },
-    /// The decision model gave no answer: `record` holds what the call spent.
-    NoDecision {
-        outcome: FinishOutcome,
-        record: String,
-        started: Instant,
-    },
 }
 
 impl Ending {
@@ -53,47 +47,6 @@ pub(super) async fn end(
         Ending::Coded { code, started } => {
             finish_with_code(store, token, at, started, clock, &code).await
         }
-        Ending::NoDecision {
-            outcome,
-            record,
-            started,
-        } => finish_without_decision(store, token, at, started, clock, outcome, record).await,
-    }
-}
-
-async fn finish_without_decision(
-    store: &Store,
-    token: &ClaimToken,
-    at: &RunPosition,
-    started: Instant,
-    clock: Arc<dyn Clock>,
-    outcome: FinishOutcome,
-    record: String,
-) -> Result<Driven, EngineError> {
-    let elapsed = clock
-        .monotonic_now()
-        .checked_duration_since(started)
-        .ok_or_else(|| run_error(RunError::InvalidClock))?;
-    let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-    match store
-        .finish_run_with_result(
-            token.clone(),
-            outcome,
-            (at.next_node.clone(), at.iteration),
-            COORDINATOR.into(),
-            clock,
-            Some((
-                record,
-                elapsed_ms,
-                at.remaining_ms.saturating_sub(elapsed_ms).max(0),
-                None,
-            )),
-        )
-        .await
-    {
-        Ok(()) => Ok(Driven::Finished),
-        Err(RunError::StaleClaim | RunError::InvalidTransition) => Ok(Driven::Lost),
-        Err(error) => Err(run_error(error)),
     }
 }
 
@@ -106,10 +59,15 @@ pub(super) async fn finish_with_code(
     clock: Arc<dyn Clock>,
     code: &FailureCode,
 ) -> Result<Driven, EngineError> {
-    let elapsed = clock
-        .monotonic_now()
-        .checked_duration_since(started)
-        .unwrap_or_default();
+    // A monotonic clock read behind the step's start is an error for a failed decision, and
+    // counts as no time for every other code.
+    let elapsed = clock.monotonic_now().checked_duration_since(started);
+    let elapsed = match code {
+        FailureCode::NoDecision { .. } => {
+            elapsed.ok_or_else(|| run_error(RunError::InvalidClock))?
+        }
+        _ => elapsed.unwrap_or_default(),
+    };
     let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
     let Failure {
         outcome,

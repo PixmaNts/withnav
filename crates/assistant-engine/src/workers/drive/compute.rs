@@ -3,9 +3,8 @@
 
 use super::super::failure::FailureCode;
 use super::agent::MAX_AGENT_DATA_BYTES;
-use super::ending::Ending;
 use super::reading::{evaluate, evaluate_value, value_to_json};
-use super::step::{Step, StepEnd, Stop};
+use super::step::{Step, StepEnd};
 use super::{Driven, LEASE_MARGIN_MS, LEASE_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::tools::declared_result;
@@ -107,7 +106,7 @@ pub(super) async fn decide_step<'d>(
     decide: &'d Value,
     expires_at: &mut i64,
 ) -> Result<StepEnd<'d>, EngineError> {
-    use crate::ports::models::{DecideRequest, Decision, ModelError, OutputBounds};
+    use crate::ports::models::{DecideRequest, Decision, OutputBounds};
     let clock = step.clock;
     let Some(models) = step.ports.models.as_deref() else {
         return Ok(StepEnd::ended(FinishOutcome::OutsideServiceUnavailable));
@@ -210,19 +209,13 @@ pub(super) async fn decide_step<'d>(
         Ok(Decision::Unsure) => "unsure",
         Err(error) => {
             tracing::warn!(run_id = step.token.run_id(), step = %step.at.next_node, ?error, "decision model failed");
-            let outcome = match error {
-                ModelError::Timeout => FinishOutcome::TimedOut,
-                ModelError::Unavailable => FinishOutcome::OutsideServiceUnavailable,
-                ModelError::InvalidResponse | ModelError::OutputTooLarge => {
-                    FinishOutcome::InvalidModelResponse
-                }
+            let code = FailureCode::NoDecision {
+                error,
+                model: model.to_owned(),
+                usage,
+                elapsed_ms,
             };
-            let record = json!({"model":model,"usage":usage,"elapsed_ms":elapsed_ms,"error":format!("{error:?}")}).to_string();
-            return Ok(StepEnd::Stop(Stop::End(Ending::NoDecision {
-                outcome,
-                record,
-                started: step.started,
-            })));
+            return Ok(step.coded(code));
         }
     };
     let next = blocks::first(&answers[name]).or(step.then);

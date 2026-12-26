@@ -1,14 +1,17 @@
-//! Why a step ends its run under a name: what the run's path records, the cause the owner reads
-//! and how the run ends.
+//! Why a step ends its run with a record in the run's path: what it records, the cause the owner
+//! reads and how the run ends.
 
 use serde_json::{Value, json};
 
 use crate::kanban::TaskUpdateRefusal;
+use crate::ports::models::ModelError;
 use crate::ports::transform::TransformError;
 use crate::refusal::Refusal;
 use crate::store::runs::FinishOutcome;
 
-/// Every name a step can end its run under. The words are stored: do not change them.
+/// Every way a step ends its run with a record. The words are stored: do not change them. The
+/// store alone writes one other, `effect_unknown`, over whatever ending it is given when an
+/// agent's call is left in doubt.
 pub(crate) enum FailureCode {
     /// An extension no longer offers its tool as the step expects it, or a step would hand data
     /// to another model than a persona keeps to: the sentence the owner reads.
@@ -57,6 +60,24 @@ pub(crate) enum FailureCode {
     },
     SeenKeyInvalid,
     TaskUpdateRefused(TaskUpdateRefusal),
+    /// The decision model gave no answer: what its call spent is recorded with the error.
+    NoDecision {
+        error: ModelError,
+        model: String,
+        usage: Value,
+        elapsed_ms: u64,
+    },
+}
+
+/// The word a failed decision is recorded under. Not a stable code: the run's page leaves it out
+/// (`store::workflow_views::is_stable_code`).
+fn no_decision_name(error: ModelError) -> &'static str {
+    match error {
+        ModelError::Unavailable => "Unavailable",
+        ModelError::Timeout => "Timeout",
+        ModelError::InvalidResponse => "InvalidResponse",
+        ModelError::OutputTooLarge => "OutputTooLarge",
+    }
 }
 
 /// What a [`FailureCode`] writes when it ends a run.
@@ -99,6 +120,7 @@ impl FailureCode {
             Self::TaskAmbiguous { .. } => "task_ambiguous",
             Self::SeenKeyInvalid => "seen_key_invalid",
             Self::TaskUpdateRefused(refusal) => refusal.code(),
+            Self::NoDecision { error, .. } => no_decision_name(*error),
         }
     }
 
@@ -157,6 +179,15 @@ impl FailureCode {
             | Self::TaskNotFound
             | Self::SeenKeyInvalid
             | Self::TaskUpdateRefused(_) => (json!({}), None),
+            Self::NoDecision {
+                model,
+                usage,
+                elapsed_ms,
+                ..
+            } => (
+                json!({"model": model, "usage": usage, "elapsed_ms": elapsed_ms}),
+                None,
+            ),
         };
         let mut record = json!({"error": name});
         if let (Some(fields), Some(detail)) = (record.as_object_mut(), detail.as_object()) {
@@ -166,6 +197,13 @@ impl FailureCode {
         // workflow, which runs again once the extension fits, or once it is revised.
         let outcome = match self {
             Self::ExtensionUnfit(_) => FinishOutcome::OutsideServiceUnavailable,
+            Self::NoDecision { error, .. } => match error {
+                ModelError::Timeout => FinishOutcome::TimedOut,
+                ModelError::Unavailable => FinishOutcome::OutsideServiceUnavailable,
+                ModelError::InvalidResponse | ModelError::OutputTooLarge => {
+                    FinishOutcome::InvalidModelResponse
+                }
+            },
             _ => FinishOutcome::Failed,
         };
         Failure {

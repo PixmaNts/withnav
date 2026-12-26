@@ -6,6 +6,7 @@ use super::Driven;
 use super::ending::finish_with_code;
 use crate::kanban::TaskUpdateRefusal;
 use crate::ports::clock::Clock;
+use crate::ports::models::ModelError;
 use crate::ports::tools::declared_result;
 use crate::ports::transform::TransformError;
 use crate::refusal::Refusal;
@@ -54,7 +55,7 @@ fn declared_result_projects_nested_objects_bounds_the_projection_and_keeps_primi
 
 // Given one claimed run per code a step can end its run with, and the detail that goes with it
 // When each run is ended under that code
-// Then the run is failed, and its cause, its path's record and what it counts towards the
+// Then its state is the code's, and its cause, its path's record and what it counts towards the
 //   workflow's failure streak are exactly what the owner read before
 #[tokio::test]
 #[allow(clippy::disallowed_types)] // reads back what was written, beside the store
@@ -277,6 +278,46 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
         1,
     );
 
+    // A failed decision: the record holds what the call spent, the state and the cause follow
+    // the model's error, and the word under `error` is not a stable code.
+    let mut states = vec!["failed"; rows.len()];
+    for (error, name, state, cause, streak) in [
+        (ModelError::Timeout, "Timeout", "timed_out", "timeout", 1),
+        (
+            ModelError::Unavailable,
+            "Unavailable",
+            "failed",
+            "outside_service_unavailable",
+            0,
+        ),
+        (
+            ModelError::InvalidResponse,
+            "InvalidResponse",
+            "failed",
+            "invalid_response",
+            1,
+        ),
+        (
+            ModelError::OutputTooLarge,
+            "OutputTooLarge",
+            "failed",
+            "invalid_response",
+            1,
+        ),
+    ] {
+        let code = FailureCode::NoDecision {
+            error,
+            model: "m".into(),
+            usage: json!({"input_tokens": 2, "output_tokens": 1}),
+            elapsed_ms: 7,
+        };
+        let record = format!(
+            r#"{{"elapsed_ms":7,"error":"{name}","model":"m","usage":{{"input_tokens":2,"output_tokens":1}}}}"#
+        );
+        rows.push((code, record, cause.to_owned(), streak));
+        states.push(state);
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("codes.db");
     let store = Store::open(&path).unwrap();
@@ -317,6 +358,7 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .unwrap();
-        assert_eq!(written, ("failed".into(), cause, record, streak), "{name}");
+        let state = states[index].to_owned();
+        assert_eq!(written, (state, cause, record, streak), "{name}");
     }
 }

@@ -19,6 +19,7 @@ pub mod kanban;
 pub mod notes;
 pub mod owner_done;
 pub mod ports;
+mod refusal;
 pub mod run;
 pub mod settings;
 pub mod source;
@@ -44,6 +45,7 @@ pub use engine::{
     WorkflowRetirementAction, WorkflowRetirementOutcome, local_today, restored_position,
 };
 pub use guard::Permit;
+pub use refusal::Refusal;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 pub use store::{Outgoing, Posted, Sending};
 pub use store::{latest_schema_version, migration_marker, pre_migration_copies};

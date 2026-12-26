@@ -9,7 +9,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use assistant_engine::{Engine, EngineError, NoteRun, NoteSubmitted};
+use assistant_engine::{Engine, EngineError, NoteRun, NoteSubmitted, Refusal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -123,24 +123,20 @@ impl Tool for RunNote {
                          another reference"
                     ),
                 ),
-                Ok(NoteSubmitted::Refused(reason)) if reason == "workflow_paused" => {
-                    ToolResult::error(
-                        "workflow_paused",
-                        format!(
-                            "le workflow « {workflow} » est en pause ; reprenez-le depuis l'application"
-                        ),
-                    )
-                }
-                Ok(NoteSubmitted::Refused(reason)) if reason == "runs_per_day_reached" => {
-                    ToolResult::error(
-                        "runs_per_day_reached",
-                        format!(
-                            "le workflow « {workflow} » a atteint son plafond d'exécutions par jour ; réessayez demain"
-                        ),
-                    )
-                }
-                Ok(NoteSubmitted::Refused(reason)) => {
-                    ToolResult::error("workflow_unavailable", reason)
+                Ok(NoteSubmitted::Refused(Refusal::WorkflowPaused)) => ToolResult::error(
+                    "workflow_paused",
+                    format!(
+                        "le workflow « {workflow} » est en pause ; reprenez-le depuis l'application"
+                    ),
+                ),
+                Ok(NoteSubmitted::Refused(Refusal::RunsPerDayReached)) => ToolResult::error(
+                    "runs_per_day_reached",
+                    format!(
+                        "le workflow « {workflow} » a atteint son plafond d'exécutions par jour ; réessayez demain"
+                    ),
+                ),
+                Ok(NoteSubmitted::Refused(refusal)) => {
+                    ToolResult::error(refusal.code(), refusal.to_string())
                 }
                 Err(EngineError::Invalid(errors)) => ToolResult::error(
                     "invalid_note",

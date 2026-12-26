@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::kanban::TaskUpdateRefusal;
 use crate::ports::transform::TransformError;
+use crate::refusal::Refusal;
 use crate::store::runs::FinishOutcome;
 
 /// Every name a step can end its run under. The words are stored: do not change them.
@@ -43,8 +44,8 @@ pub(crate) enum FailureCode {
         run_id: String,
     },
     CallConflict,
-    /// The call was not admitted: the refusal, whose first word names the failure.
-    CallRefused(String),
+    /// The call was not admitted: the refusal names the failure.
+    CallRefused(Refusal),
     Transform(TransformError),
     TransformResultInvalid,
     TaskWaitingForInvalid,
@@ -89,7 +90,7 @@ impl FailureCode {
             Self::CallChildFailed { .. } => "workflow_call_child_failed",
             Self::CallOutputMismatch { .. } => "workflow_call_output_mismatch",
             Self::CallConflict => "workflow_call_conflict",
-            Self::CallRefused(reason) => reason.split_once(':').map_or(reason, |(name, _)| name),
+            Self::CallRefused(refusal) => refusal.code(),
             Self::Transform(error) => crate::ports::transform::failure_code(*error),
             Self::TransformResultInvalid => "transform_result_invalid",
             Self::TaskWaitingForInvalid => "task_waiting_for_invalid",
@@ -121,7 +122,10 @@ impl FailureCode {
             | Self::ChooseNoTitle
             | Self::ChooseTooLarge
             | Self::ChooseFixtureUnlisted => (json!({"reason": name}), Some(name.to_owned())),
-            Self::CallRefused(reason) => (json!({"reason": reason}), Some(name.to_owned())),
+            Self::CallRefused(refusal) => (
+                json!({"reason": refusal.to_string()}),
+                Some(name.to_owned()),
+            ),
             Self::ScheduleTooFar | Self::ScheduleAtInvalid => (json!({}), Some(name.to_owned())),
             Self::CallOutputMismatch { run_id } => {
                 (json!({"run_id": run_id}), Some(name.to_owned()))

@@ -845,14 +845,14 @@ async fn a_paused_note_workflow_refuses_notes_until_resume() {
     );
     assert_eq!(
         engine.store.note_refusal("notes".into()).unwrap(),
-        Some("workflow_paused".into())
+        Some(crate::Refusal::WorkflowPaused)
     );
     assert_eq!(
         engine
             .run_owner_note("notes", "R-1", "Rappeler le plombier", None)
             .await
             .unwrap(),
-        NoteSubmitted::Refused("workflow_paused".into())
+        NoteSubmitted::Refused(crate::Refusal::WorkflowPaused)
     );
     let bytes =
         crate::notes::event("notes", "R-2", "Rappeler", None, "2026-12-09T09:00:00Z").unwrap();

@@ -8,6 +8,7 @@ use super::{Driven, run_error};
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
+use crate::refusal::Refusal;
 use crate::run::{ClaimToken, RunError, RunPosition};
 use crate::store::Store;
 use crate::store::runs::FinishOutcome;
@@ -311,10 +312,8 @@ pub(super) async fn call_step<'d>(
         CallOutcome::Duplicate { .. } | CallOutcome::Admitted { .. } => {
             called_run_ended(step, workflow)?
         }
-        CallOutcome::Refused(reason) if reason == "stale_parent_claim" => {
-            StepEnd::left(Driven::Lost)
-        }
-        CallOutcome::Refused(reason) => step.coded(FailureCode::CallRefused(reason)),
+        CallOutcome::Refused(Refusal::StaleParentClaim) => StepEnd::left(Driven::Lost),
+        CallOutcome::Refused(refusal) => step.coded(FailureCode::CallRefused(refusal)),
         CallOutcome::Conflict => step.coded(FailureCode::CallConflict),
     })
 }

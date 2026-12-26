@@ -825,7 +825,10 @@ async fn a_workflow_of_another_persona_keeps_the_caller_restriction() {
     let assistant_engine::WorkflowCall::Refused(reason) = again else {
         panic!("{again:?}");
     };
-    assert!(reason.contains("n’est lu que par son modèle"), "{reason}");
+    assert!(
+        reason.to_string().contains("n’est lu que par son modèle"),
+        "{reason}"
+    );
     assert!(second.received_requests().await.unwrap().is_empty());
 }
 
@@ -1065,7 +1068,9 @@ async fn the_same_model_is_not_enough_without_the_setting() {
         panic!("{refused:?}");
     };
     assert!(
-        reason.contains("activez « N’utiliser que ce modèle »"),
+        reason
+            .to_string()
+            .contains("activez « N’utiliser que ce modèle »"),
         "{reason}"
     );
     host.restrict("ops").await;

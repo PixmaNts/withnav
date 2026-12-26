@@ -647,7 +647,7 @@ async fn the_owner_pauses_and_resumes_a_note_workflow_through_the_routes() {
             .run_owner_note("notes", "R-1", "Rappeler le plombier", None)
             .await
             .unwrap(),
-        assistant_engine::NoteSubmitted::Refused("workflow_paused".into())
+        assistant_engine::NoteSubmitted::Refused(assistant_engine::Refusal::WorkflowPaused)
     );
     let resume = body(host.preview_response("notes", "resume").await).await;
     let resumed = host

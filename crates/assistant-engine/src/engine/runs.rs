@@ -8,6 +8,7 @@ use assistant_core::time::instant;
 use super::{Engine, EngineError};
 use crate::admission::ParsedEvent;
 use crate::demo::{self, invoices::DemoInvoice};
+use crate::refusal::Refusal;
 use crate::workers::drive;
 use std::time::Duration;
 
@@ -297,7 +298,7 @@ pub enum NoteSubmitted {
     Conflict,
     /// The workflow takes no note now: unknown, not enabled, without an active version, not
     /// subscribed to `owner.note@1`, or its persona paused. Nothing was written.
-    Refused(String),
+    Refused(Refusal),
 }
 
 /// Notes are admitted one at a time: a retry reads the first admission's time before it builds
@@ -361,7 +362,9 @@ impl Engine {
                 ))
             }
             Admission::Conflict => Ok(NoteSubmitted::Conflict),
-            Admission::Invalid { errors } => Ok(NoteSubmitted::Refused(errors.join("; "))),
+            Admission::Invalid { errors } => {
+                Ok(NoteSubmitted::Refused(Refusal::of_note(errors.join("; "))))
+            }
             other => Err(EngineError::Store(format!(
                 "a note was not admitted: {other:?}"
             ))),

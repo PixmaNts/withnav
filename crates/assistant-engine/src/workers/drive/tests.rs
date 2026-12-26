@@ -8,6 +8,7 @@ use crate::kanban::TaskUpdateRefusal;
 use crate::ports::clock::Clock;
 use crate::ports::tools::declared_result;
 use crate::ports::transform::TransformError;
+use crate::refusal::Refusal;
 use crate::run::{ClaimToken, RunPosition};
 use crate::store::Store;
 use crate::workers::failure::FailureCode;
@@ -134,33 +135,75 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
         "workflow_call_output_mismatch",
         1,
     );
-    // A refused call: the name is the reason's first word, and so is the cause.
-    for (name, reason) in [
-        ("invalid_request", "invalid_request"),
-        ("unavailable", "unavailable"),
-        ("workflow_call_cycle", "workflow_call_cycle"),
+    // A refused call: the refusal's code is the name and the cause, its words the reason.
+    for (refusal, name, reason) in [
         (
+            Refusal::InvalidRequest,
+            "invalid_request",
+            "invalid_request",
+        ),
+        (Refusal::Unavailable, "unavailable", "unavailable"),
+        (
+            Refusal::WorkflowCallCycle,
+            "workflow_call_cycle",
+            "workflow_call_cycle",
+        ),
+        (
+            Refusal::WorkflowCallDepthExceeded,
             "workflow_call_depth_exceeded",
             "workflow_call_depth_exceeded",
         ),
-        ("invalid_input", "invalid_input: arguments"),
-        ("invalid_input", "invalid_input: arguments too large"),
         (
+            Refusal::InvalidInput("arguments".into()),
+            "invalid_input",
+            "invalid_input: arguments",
+        ),
+        (
+            Refusal::InvalidInput("arguments too large".into()),
+            "invalid_input",
+            "invalid_input: arguments too large",
+        ),
+        (
+            Refusal::InvalidInput("input at `/a`: unknown field".into()),
             "invalid_input",
             "invalid_input: input at `/a`: unknown field",
         ),
-        ("unknown_workflow", "unknown_workflow"),
-        ("no_active_version", "no_active_version"),
-        ("workflow_not_enabled", "workflow_not_enabled"),
-        ("workflow_paused", "workflow_paused"),
-        ("persona_paused", "persona_paused"),
-        ("persona_unavailable", "persona_unavailable"),
-        ("not_callable", "not_callable"),
-        ("unauthorized", "unauthorized"),
-        ("runs_per_day_reached", "runs_per_day_reached"),
+        (
+            Refusal::UnknownWorkflow,
+            "unknown_workflow",
+            "unknown_workflow",
+        ),
+        (
+            Refusal::NoActiveVersion,
+            "no_active_version",
+            "no_active_version",
+        ),
+        (
+            Refusal::WorkflowNotEnabled,
+            "workflow_not_enabled",
+            "workflow_not_enabled",
+        ),
+        (
+            Refusal::WorkflowPaused,
+            "workflow_paused",
+            "workflow_paused",
+        ),
+        (Refusal::PersonaPaused, "persona_paused", "persona_paused"),
+        (
+            Refusal::PersonaUnavailable,
+            "persona_unavailable",
+            "persona_unavailable",
+        ),
+        (Refusal::NotCallable, "not_callable", "not_callable"),
+        (Refusal::Unauthorized, "unauthorized", "unauthorized"),
+        (
+            Refusal::RunsPerDayReached,
+            "runs_per_day_reached",
+            "runs_per_day_reached",
+        ),
     ] {
         let record = format!(r#"{{"error":"{name}","reason":"{reason}"}}"#);
-        row(FailureCode::CallRefused(reason.into()), &record, name, 1);
+        row(FailureCode::CallRefused(refusal), &record, name, 1);
     }
     // Named in the path only: the run's cause stays a plain failure.
     for (code, name) in [

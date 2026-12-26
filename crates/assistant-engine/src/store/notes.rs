@@ -16,6 +16,7 @@ use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::notes::{KIND, KIND_VERSION, SOURCE};
 use crate::ports::clock::Clock;
+use crate::refusal::Refusal;
 
 /// Admits the owner's note for `workflow` alone.
 struct NotePolicy {
@@ -34,11 +35,11 @@ impl Policy for NotePolicy {
         _: &ParsedEvent,
         now_ms: i64,
     ) -> rusqlite::Result<Vec<String>> {
-        let mut errors: Vec<String> = refusal(tx, &self.workflow)?.into_iter().collect();
-        if errors.is_empty() && super::limits::stopped_by_cap(tx, &self.workflow, now_ms)? {
-            errors.push(super::limits::RUNS_PER_DAY_REACHED.into());
+        let mut refused = refusal(tx, &self.workflow)?;
+        if refused.is_none() && super::limits::stopped_by_cap(tx, &self.workflow, now_ms)? {
+            refused = Some(Refusal::RunsPerDayReached);
         }
-        Ok(errors)
+        Ok(refused.iter().map(Refusal::to_string).collect())
     }
 
     fn routes(&self, workflow: &str) -> bool {
@@ -47,9 +48,9 @@ impl Policy for NotePolicy {
 }
 
 /// Why `workflow` takes no note now, if it does not.
-fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<String>> {
+fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Refusal>> {
     if super::webhook::pause::paused(tx, workflow)? {
-        return Ok(Some("workflow_paused".into()));
+        return Ok(Some(Refusal::WorkflowPaused));
     }
     let row: Option<(String, Option<i64>, Option<String>, bool)> = tx
         .query_row(
@@ -60,7 +61,7 @@ fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Stri
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    Ok(match row {
+    let words = match row {
         None => Some(format!(
             "no approved workflow {workflow}: it is unknown, or its card waits for the owner"
         )),
@@ -78,7 +79,8 @@ fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Stri
             "{workflow} does not subscribe to {KIND}@{KIND_VERSION}"
         )),
         Some(_) => None,
-    })
+    };
+    Ok(words.map(Refusal::NoteNotTaken))
 }
 
 impl Store {
@@ -119,7 +121,7 @@ impl Store {
     }
 
     /// Why `workflow` takes no note now, if it does not.
-    pub(crate) fn note_refusal(&self, workflow: String) -> Result<Option<String>, StoreError> {
+    pub(crate) fn note_refusal(&self, workflow: String) -> Result<Option<Refusal>, StoreError> {
         self.read(move |tx| refusal(tx, &workflow))
     }
 

@@ -1,8 +1,6 @@
 //! Primary agents through the session service and the HTTP surface: the role
 //! prompt on the wire, `/agent`, persistence, resume and `nav run --agent`.
 
-use std::path::Path;
-
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
@@ -10,6 +8,7 @@ use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::server::{AppState, app};
 
 mod common;
+use common::cli::{BUILD_AND_PLAN, Ran, run_withnav};
 use common::talk::Talk;
 
 #[tokio::test]
@@ -865,29 +864,6 @@ async fn http_creates_with_an_agent_and_shows_it() {
     assert_eq!(body["data"]["previous"], "plan");
 }
 
-fn run_withnav(root: &Path, models: &Path, ws: &Path, extra: &[&str]) -> std::process::Output {
-    std::fs::create_dir_all(root.join("config/withnav")).unwrap();
-    std::fs::write(
-        root.join("config/withnav/config.json"),
-        r#"{"agents":{"build":{"model":"mock/mock-model"},"plan":{"model":"mock/mock-model"}}}"#,
-    )
-    .unwrap();
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nav"));
-    common::isolate(&mut command, root);
-    command
-        .args(["run", "--workspace"])
-        .arg(ws)
-        .arg("--models")
-        .arg(models)
-        .args(extra)
-        .env("WITHNAV_TEST_KEY", "test-key")
-        .env("HOME", root.join("home"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .output()
-        .expect("run the binary")
-}
-
 // Given `nav run --agent plan`
 // Then the request carries the plan role
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -906,22 +882,19 @@ async fn withnav_run_agent_rejects_an_unknown_role() {
     assert!(stderr.contains("unknown agent 'wizard'"), "{stderr}");
 }
 
-async fn run_agent_case(
-    agent: &'static str,
-    responses: usize,
-) -> (CapturingProvider, std::process::Output) {
+async fn run_agent_case(agent: &'static str, responses: usize) -> (CapturingProvider, Ran) {
     let env = Env::new();
     let provider = provider(responses).await;
     let cfg = config(&env, &provider);
     cfg.config();
     let models = cfg.models_path();
     let (root, ws) = (env.root.clone(), env.ws.clone());
-    let _owner_guard = common::owner::OwnerGuard::new(&env.root.join("data/withnav"));
     let output = tokio::task::spawn_blocking(move || {
         run_withnav(
             &root,
-            &models,
             &ws,
+            &models,
+            BUILD_AND_PLAN,
             &["--agent", agent, "--prompt", "hello"],
         )
     })

@@ -62,6 +62,7 @@ pub fn sweep_orphans() {
 }
 
 /// On drop, kills the owner published under `<data dir>/server/owner.json`, if any.
+#[derive(Debug)]
 pub struct OwnerGuard {
     record: PathBuf,
 }

@@ -10,6 +10,7 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::{AppState, app};
 
 mod common;
+use common::cli::{BUILD, run_withnav};
 use common::server::{
     TestServerConfig, collect_until, post_message_ok, request_json, spawn_server, temp_workspace,
 };
@@ -674,34 +675,6 @@ fn oversized_result_data_is_replaced_by_a_marker() {
     assert_eq!(bounded["truncated"], true);
 }
 
-fn run_withnav(
-    root: &std::path::Path,
-    models: &std::path::Path,
-    ws: &std::path::Path,
-    prompt: &str,
-) -> std::process::Output {
-    std::fs::create_dir_all(root.join("config/withnav")).unwrap();
-    std::fs::write(
-        root.join("config/withnav/config.json"),
-        r#"{"agents":{"build":{"model":"mock/mock-model"}}}"#,
-    )
-    .unwrap();
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nav"));
-    common::isolate(&mut command, root);
-    command
-        .args(["run", "--workspace"])
-        .arg(ws)
-        .arg("--models")
-        .arg(models)
-        .args(["--prompt", prompt])
-        .env("WITHNAV_TEST_KEY", "test-key")
-        .env("HOME", root.join("home"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .output()
-        .expect("run the binary")
-}
-
 // Given `nav run --prompt "/help"`
 // Then it prints the command list and exits 0 without a provider call; an
 //      unknown command prints an error and exits 1
@@ -711,11 +684,10 @@ async fn withnav_run_executes_a_command() {
     let cfg = TestServerConfig::unreachable(tmp.path());
     cfg.config();
     let (root, models) = (tmp.path().to_path_buf(), cfg.models_path());
-    let _owner_guard = common::owner::OwnerGuard::new(&root.join("data/withnav"));
     let (ok, bad) = tokio::task::spawn_blocking(move || {
         (
-            run_withnav(&root, &models, &ws, "/help"),
-            run_withnav(&root, &models, &ws, "/nope"),
+            run_withnav(&root, &ws, &models, BUILD, &["--prompt", "/help"]),
+            run_withnav(&root, &ws, &models, BUILD, &["--prompt", "/nope"]),
         )
     })
     .await
@@ -740,9 +712,11 @@ async fn withnav_run_double_slash_sends_a_literal_message() {
     let cfg = TestServerConfig::mock(tmp.path(), &provider.url);
     cfg.config();
     let (root, models) = (tmp.path().to_path_buf(), cfg.models_path());
-    let out = tokio::task::spawn_blocking(move || run_withnav(&root, &models, &ws, "//text"))
-        .await
-        .expect("join");
+    let out = tokio::task::spawn_blocking(move || {
+        run_withnav(&root, &ws, &models, BUILD, &["--prompt", "//text"])
+    })
+    .await
+    .expect("join");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let body: Value = serde_json::from_str(&provider.bodies()[0]).unwrap();
     let last = body["messages"].as_array().unwrap().last().unwrap().clone();

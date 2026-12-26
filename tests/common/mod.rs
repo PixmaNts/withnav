@@ -8,6 +8,8 @@ mod python;
 #[allow(unused_imports)]
 pub use python::python;
 
+pub mod cli;
+
 pub mod deadline;
 
 pub mod goal;

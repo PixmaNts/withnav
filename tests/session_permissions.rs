@@ -14,6 +14,7 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::{AppState, app};
 
 mod common;
+use common::cli::{BUILD, run_withnav};
 use common::server::{
     TestServerConfig, captain_command, clients, request_json, stored_events as events,
 };
@@ -1045,29 +1046,6 @@ async fn a_restart_expires_the_pending_request_without_replaying_it() {
     assert!(next.contains("carry on"));
 }
 
-fn run_withnav(root: &Path, ws: &Path, models: &Path, extra: &[&str]) -> std::process::Output {
-    std::fs::create_dir_all(root.join("config/withnav")).unwrap();
-    std::fs::write(
-        root.join("config/withnav/config.json"),
-        r#"{"agents":{"build":{"model":"mock/mock-model"}}}"#,
-    )
-    .unwrap();
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nav"));
-    common::isolate(&mut command, root);
-    command
-        .args(["run", "--workspace"])
-        .arg(ws)
-        .arg("--models")
-        .arg(models)
-        .args(extra)
-        .env("WITHNAV_TEST_KEY", "test-key")
-        .env("HOME", root.join("home"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .output()
-        .expect("run the binary")
-}
-
 // Given `nav run` reaching a gated call
 // Then it stops with `permission_required` and exit 3, never hanging or
 //      approving; with --yes the session's bypass lets ordinary work finish
@@ -1084,12 +1062,17 @@ async fn withnav_run_stops_on_a_permission_request_unless_yes() {
     let cfg = config(&env, &provider);
     cfg.config();
     let models = cfg.models_path();
-    let _owner_guard = common::owner::OwnerGuard::new(&env.root.join("data/withnav"));
 
     let (root_env, models_a) = (env.root.clone(), models.clone());
     let ws = env.ws.clone();
     let stopped = tokio::task::spawn_blocking(move || {
-        run_withnav(&root_env, &ws, &models_a, &["--prompt", "write a.txt"])
+        run_withnav(
+            &root_env,
+            &ws,
+            &models_a,
+            BUILD,
+            &["--prompt", "write a.txt"],
+        )
     })
     .await
     .unwrap();
@@ -1110,6 +1093,7 @@ async fn withnav_run_stops_on_a_permission_request_unless_yes() {
             &root_env,
             &ws,
             &models,
+            BUILD,
             &["--yes", "--prompt", "write a.txt"],
         )
     })
@@ -1136,6 +1120,7 @@ async fn withnav_run_yes_stops_at_the_hard_floor_without_side_effects() {
             &root_env,
             &ws,
             &models,
+            BUILD,
             &["--yes", "--prompt", "write auth.json"],
         )
     })
@@ -1216,7 +1201,13 @@ async fn withnav_run_yes_stops_when_a_child_reaches_the_hard_floor() {
     let started = std::time::Instant::now();
     let (root_env, ws) = (env.root.clone(), env.ws.clone());
     let output = tokio::task::spawn_blocking(move || {
-        run_withnav(&root_env, &ws, &models, &["--yes", "--prompt", "delegate"])
+        run_withnav(
+            &root_env,
+            &ws,
+            &models,
+            BUILD,
+            &["--yes", "--prompt", "delegate"],
+        )
     })
     .await
     .unwrap();

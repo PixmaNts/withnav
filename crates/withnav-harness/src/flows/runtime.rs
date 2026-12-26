@@ -2225,6 +2225,58 @@ mod tests {
         );
         assert_eq!(records.scores().unwrap()[0].projection, None);
     }
+    /// A provider that is over its quota answers 429: it did not decide anything, so it is not
+    /// asked again for the next call.
+    #[tokio::test]
+    async fn a_429_opens_the_outage_window_and_says_instinct_did_not_answer() {
+        struct Said(std::sync::Mutex<Vec<String>>);
+        impl FlowEffects for Said {
+            fn effect<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: &'a ProposedAction,
+                _: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<(), ApplyError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn audience(&self) -> Option<ulid::Ulid> {
+                Some(ulid::Ulid::nil())
+            }
+            fn instinct_unavailable(&self, message: &str) {
+                self.0.lock().unwrap().push(message.into());
+            }
+        }
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let client = instinct_flow::SystemOneClient::new(
+            format!("{}/systemone", server.uri()).parse().unwrap(),
+            "model".into(),
+            "secret".into(),
+            Duration::from_secs(2),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let said = Arc::new(Said(std::sync::Mutex::new(vec![])));
+        let runtime = decision_only_runtime(dir.path(), Arc::new(client), said.clone());
+        for _ in 0..2 {
+            runtime
+                .permission_pre_call(
+                    permission_call(dir.path().into(), false),
+                    RuleResult::Allow,
+                    CancellationToken::new(),
+                )
+                .await;
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let said = said.0.lock().unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Instinct did not answer: "), "{said:?}");
+    }
     #[tokio::test]
     async fn a_local_deny_flow_still_decides_during_an_outage() {
         let dir = tempfile::tempdir().unwrap();

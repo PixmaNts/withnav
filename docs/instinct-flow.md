@@ -73,7 +73,7 @@ quotes above are TOML's way of keeping those double quotes intact. There is no
 | Right: inspector | Select the trigger or a node to edit its fields, declared inputs, instructions, parameters and ports. Inspect rendered state and run detail. |
 | Centre: TOML | Edit the same definition as text. Errors show locations; invalid text leaves the last valid canvas visible and locked. |
 | Bottom: run bar | Edit sample JSON, Run sample, choose a record, View run, Replay, Clear run. Inspect path, proposed actions, failure, fallback and application status. |
-| Health | Header/list counters for the last 24 hours of live runs: runs, failures, fallbacks applied, cost. Samples and replay do not count. The flows `health` endpoint also counts, per flow, `rejections` (requests the provider refused, HTTP 4xx) and `timeouts` apart from other failures. |
+| Health | Header/list counters for the last 24 hours of live runs: runs, failures, fallbacks applied, cost. Samples and replay do not count. The flows `health` endpoint also counts, per flow, `rejections` (requests the provider refused, HTTP 4xx other than 408 and 429) and `timeouts` apart from other failures. |
 | Gesture | Result |
 | --- | --- |
 | Click a card | Select its node and open its inspector. |
@@ -414,7 +414,7 @@ The matching fallback replaces them:
 | --- | --- |
 | `on_failure` | General failure; expression, input, cancelled and limit failures. |
 | `on_timeout` | Exhausted deadline. |
-| `on_provider_error` | Provider unreachable, rejected the request (HTTP 4xx) or failed (HTTP 5xx). |
+| `on_provider_error` | Provider unreachable, rejected the request (HTTP 4xx) or failed (HTTP 408, 429 or 5xx). |
 | `on_invalid_answer` | Missing/wrong/out-of-range answer or malformed probability set. |
 
 A specific key overrides `on_failure`. Each value is `{ action, params, then? }`;
@@ -701,7 +701,7 @@ machine-readable report. `--flows` is accepted for compatibility and changes not
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Validation error "a decision needs at least one input" | The decision sends no evidence; instructions alone are not state. | Select meaningful inputs on that decision (State section), inspect the rendered state, Save and Reload. |
-| `provider rejected the request (HTTP 4xx)` | The instinct endpoint refused the request (model id, malformed state). Not an outage: no outage window, no "instinct unavailable" notice; the Captain gets one "instinct rejected" notice with the status and the provider's reason. | Check the instinct layer's model in Settings, then the rendered state of the failing decision. The next call tries Instinct again. |
+| `provider rejected the request (HTTP 4xx)` | The instinct endpoint refused the request (model id, malformed state). HTTP 408 and 429 are outages instead. Not an outage: no outage window, no "instinct unavailable" notice; the Captain gets one "instinct rejected" notice with the status and the provider's reason. | Check the instinct layer's model in Settings, then the rendered state of the failing decision. The next call tries Instinct again. |
 | `provider unreachable` / `provider error (HTTP 5xx)` | Instinct endpoint down or failing. The Captain is told once per outage. | Check the gateway; blocking flows apply their fallback meanwhile. |
 | `skipped: when is false` | Payload does not satisfy exact comparison. | Inspect text, case and whitespace; edit sample JSON or correct the condition. |
 | Unknown name in `when` | Alias not declared in `[flow.inputs]`, or dotted reference used as expression name. | Select the input chip first; bind `text = "event.text"`, then use `text`. Node inputs do not declare flow inputs. |

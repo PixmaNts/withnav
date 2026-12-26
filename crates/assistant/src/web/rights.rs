@@ -27,7 +27,7 @@ use withnav_harness::tools::{canonical_path, path_key};
 use super::handlers::engine_read;
 use super::problem::Refusal;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 use crate::persona_host::HostCore;
 
@@ -194,33 +194,32 @@ async fn rules(
     Ok(items)
 }
 
+/// A list of rights that could not be read; the read already logged why.
+fn unread(_: Refusal) -> Refusal {
+    problem::unavailable().into()
+}
+
 /// `GET /api/v1/admin/rights`: `200` with both lists; `503 unavailable` when either cannot be
 /// read, so a partial list is never taken for all there is.
-pub(super) async fn view(State(state): State<HostState>) -> Response {
-    let workflows = match engine_read(state.engine.clone(), |engine| engine.workflow_rights()).await
-    {
-        Ok(workflows) => workflows,
-        // The read already logged its cause.
-        Err(_) => return problem::unavailable(),
-    };
-    let agent_tools =
-        match engine_read(state.engine.clone(), |engine| engine.agent_step_tools()).await {
-            Ok(tools) => tools,
-            Err(_) => return problem::unavailable(),
-        };
-    let extensions =
-        match engine_read(state.engine.clone(), |engine| engine.extension_waivers()).await {
-            Ok(extensions) => extensions
-                .into_iter()
-                .map(|mut item| {
-                    item.title = exact(&item.title);
-                    item.button = exact(&item.button);
-                    item.target = exact(&crate::extensions::target_words(&item.target));
-                    item
-                })
-                .collect(),
-            Err(_) => return problem::unavailable(),
-        };
+pub(super) async fn view(State(state): State<HostState>) -> Result<Response, Refusal> {
+    let workflows = engine_read(state.engine.clone(), |engine| engine.workflow_rights())
+        .await
+        .map_err(unread)?;
+    let agent_tools = engine_read(state.engine.clone(), |engine| engine.agent_step_tools())
+        .await
+        .map_err(unread)?;
+    let extensions = engine_read(state.engine.clone(), |engine| engine.extension_waivers())
+        .await
+        .map_err(unread)?;
+    let extensions = extensions
+        .into_iter()
+        .map(|mut item| {
+            item.title = exact(&item.title);
+            item.button = exact(&item.button);
+            item.target = exact(&crate::extensions::target_words(&item.target));
+            item
+        })
+        .collect();
     let calls = Calls::of(&workflows, &agent_tools);
     let mut view = RightsView {
         rules_available: false,
@@ -236,13 +235,13 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
                 Ok(rules) => rules,
                 Err(error) => {
                     tracing::error!(%error, "reading the permission rules failed");
-                    return problem::unavailable();
+                    return Err(problem::unavailable().into());
                 }
             };
             view.rules_available = true;
         }
     }
-    Json(view).into_response()
+    Ok(Json(view).into_response())
 }
 
 /// `DELETE /api/v1/admin/rights/rules/{id}`: `204` once revoked; `404 not_found` for no such
@@ -250,19 +249,17 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
 pub(super) async fn withdraw_rule(
     State(state): State<HostState>,
     id: Result<Path<i64>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let Some(service) = state
         .conversations
         .as_ref()
         .and_then(|conversations| conversations.host.services().into_iter().next())
         .map(|(_, service)| service)
     else {
-        return problem::conversations_unavailable();
+        return Err(problem::conversations_unavailable().into());
     };
-    match service.withdraw_permission_grant(id).await {
+    Ok(match service.withdraw_permission_grant(id).await {
         Ok(Withdrawal::Withdrawn) => {
             tracing::info!(rule = id, "the owner withdrew a saved permission rule");
             StatusCode::NO_CONTENT.into_response()
@@ -273,7 +270,7 @@ pub(super) async fn withdraw_rule(
             tracing::error!(%error, "withdrawing a permission rule failed");
             problem::unavailable()
         }
-    }
+    })
 }
 
 /// `DELETE /api/v1/admin/rights/extensions/{id}`: `204` once the button asks again; `404
@@ -281,18 +278,16 @@ pub(super) async fn withdraw_rule(
 pub(super) async fn withdraw_extension(
     State(state): State<HostState>,
     id: Result<Path<i64>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    match state.engine.withdraw_extension_waiver(id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(match state.engine.withdraw_extension_waiver(id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "withdrawing an extension's right failed");
             problem::unavailable()
         }
-    }
+    })
 }
 
 /// `POST /api/v1/admin/rights/workflows/{id}/withdraw` with `{"kind","target"}`: `204` once
@@ -305,7 +300,7 @@ pub(super) async fn withdraw_right(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     let WorkflowRightWithdrawal { kind, target } =
-        object::<WorkflowRightWithdrawal>(body, ROUTER_LIMIT)?;
+        object::<WorkflowRightWithdrawal>(body, NO_OWN_LIMIT)?;
     let outcome = state
         .engine
         .withdraw_workflow_right(&id, kind, &target)

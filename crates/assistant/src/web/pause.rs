@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use super::problem::Refusal;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 
 #[derive(Clone, Copy, Deserialize)]
@@ -52,17 +52,16 @@ pub(super) async fn preview(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     query: Result<Query<PreviewQuery>, QueryRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let Ok(Query(PreviewQuery { action })) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let engine = state.engine.clone();
-    match tokio::task::spawn_blocking(move || engine.preview_workflow_pause(&id, action.into()))
-        .await
-    {
+    let outcome =
+        tokio::task::spawn_blocking(move || engine.preview_workflow_pause(&id, action.into()))
+            .await;
+    Ok(match outcome {
         Ok(Ok(Some(preview))) => Json(preview).into_response(),
         Ok(Ok(None)) => problem::not_found(),
         Ok(Err(error)) => {
@@ -70,7 +69,7 @@ pub(super) async fn preview(
             problem::unavailable()
         }
         Err(_) => problem::unavailable(),
-    }
+    })
 }
 
 /// `POST /api/v1/workflows/{id}/pause`.
@@ -105,7 +104,7 @@ async fn confirm(
     let WorkflowPauseRequest {
         preview_token,
         acknowledge,
-    } = object::<WorkflowPauseRequest>(body, ROUTER_LIMIT)?;
+    } = object::<WorkflowPauseRequest>(body, NO_OWN_LIMIT)?;
     if acknowledge != action.acknowledgement() {
         return Err(problem::malformed().into());
     }

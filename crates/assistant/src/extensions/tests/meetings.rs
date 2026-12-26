@@ -491,7 +491,7 @@ async fn a_launch_that_cannot_start_is_told_on_the_page() {
     rdv.home.extensions.launch("garden", "digest").unwrap();
     until(|| !rdv.item().running).await;
     let trouble = rdv.item().trouble.expect("the page is told");
-    assert!(trouble.contains("data"), "{trouble}");
+    assert!(trouble.contains("données"), "{trouble}");
 }
 
 // Given a collection a stop left with its answer not yet published

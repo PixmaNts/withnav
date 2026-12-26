@@ -368,6 +368,12 @@ describe("over the limit and unreadable previews", () => {
     expect(q('[data-action="pause-open"]')).toBeNull()
   })
 
+  it("a code is known only by its own sentence, never by a name every object has", () => {
+    for (const code of ["toString", "constructor"]) {
+      expect(parsePausePreview(preview("pause", { warnings: [{ code, runs: null }] }), "pause", ID)!.unknown).toEqual([code])
+    }
+  })
+
   it("an unreadable answer shows no action", async () => {
     route = () => json({ action: "pause", nope: true })
     await mount()

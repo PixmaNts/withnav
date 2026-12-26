@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from "react"
 import { XCircleIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { cancelRun, EngineError, getRunCancellation, type RunCancellation, type RunItem } from "./api"
+import { unfinished } from "./run-states"
 import { dateFr } from "./task-words"
 
 const BY_OWNER = "cancelled_by_owner"
 /** A run the first start of a restored home stopped. */
 const HOME_RESTORED = "home_restored"
-const UNFINISHED = ["held", "queued", "running", "waiting"]
 /** A run asked to stop is read again at this pace until it ends. */
 const STOPPING_POLL_MS = 5_000
 
@@ -18,7 +18,7 @@ export function RunEnd({ run }: { run: RunItem }) {
     return <> · {run.failure_cause === BY_OWNER ? "annulée par vous" : "annulée sans demande de votre part (workflow retiré, ou exécution appelante arrêtée)"}{at && <> le {at}</>}</>
   }
   if (run.failure_cause === BY_OWNER) {
-    return UNFINISHED.includes(run.state) ? null
+    return unfinished(run.state) ? null
       : <> · vous avez demandé son annulation, mais un appel externe a une issue inconnue : voyez l’incident dans Travail</>
   }
   if (run.failure_cause === HOME_RESTORED) return <> · arrêtée au premier démarrage après une restauration{at && <>, le {at}</>}</>
@@ -31,18 +31,18 @@ export function RunEnd({ run }: { run: RunItem }) {
  * the lists and the workflow again.
  */
 export function RunCancel({ run, onChanged, onSignedOut }: { run: RunItem; onChanged: () => void; onSignedOut: () => void }) {
-  const unfinished = UNFINISHED.includes(run.state)
+  const live = unfinished(run.state)
   // Whether the host can act on it now; a run already asked to stop is offered again once nobody executes it.
   const [offered, setOffered] = useState<"no" | "yes" | "stopping">("no")
   const [read, setRead] = useState<RunCancellation | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState("")
   useEffect(() => {
-    if (!unfinished) return
+    if (!live) return
     let current = true
     getRunCancellation(run.id).then((facts) => { if (current) setOffered(facts === null ? "no" : facts.cancel_requested ? "stopping" : "yes") }, () => {})
     return () => { current = false }
-  }, [run, unfinished])
+  }, [run, live])
   const changed = useRef(onChanged)
   changed.current = onChanged
   useEffect(() => {
@@ -75,8 +75,8 @@ export function RunCancel({ run, onChanged, onSignedOut }: { run: RunItem; onCha
     } finally { setBusy(false); setRead(null); onChanged() }
   }
 
-  const offer = unfinished && offered === "yes"
-  const stopping = unfinished && !!run.cancel_requested && !offer
+  const offer = live && offered === "yes"
+  const stopping = live && !!run.cancel_requested && !offer
   if (!stopping && !offer && !notice) return null
   return (
     <section data-section="run-cancel" aria-label="Annulation de l’exécution" aria-busy={busy} className="flex min-w-0 flex-col gap-2">

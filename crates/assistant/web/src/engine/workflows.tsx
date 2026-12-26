@@ -12,6 +12,7 @@ import { Facts, Loading, Observed, Pill } from "../ui"
 import { EngineError, INVOICE_KIND, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
+import { RUN_STATE, unfinished } from "./run-states"
 import { RunNow } from "./run-now"
 import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, EXTENSION_LIMITS, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
 import { loopLimits } from "./loop-words"
@@ -274,13 +275,8 @@ function WorkflowList({ load, retry, cards, selected, onNavigate }: {
   )
 }
 
-const RUN_STATE: Record<string, string> = {
-  held: "Retenue", queued: "En file", running: "En cours", waiting: "En attente", succeeded: "Réussie", failed: "Échouée",
-  timed_out: "Délai dépassé", stopped: "Arrêtée", cancelled: "Annulée",
-}
 /** A clock workflow is read again at the page's usual pace until its one run has ended (app.tsx POLL_MS). */
 const CLOCK_POLL_MS = 30_000
-const UNFINISHED = ["held", "queued", "running", "waiting"]
 
 /** Where a clock workflow's one start stands, with its run when it exists. */
 export function ClockStatus({ workflow: w, show }: { workflow: WorkflowItem; show: (run: string) => void }) {
@@ -450,7 +446,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
   // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
   // A workflow waiting for the owner to finish a task changes the same way, until it is stale or its run has ended.
   const wake = w.clock ?? (w.owner_done?.state === "stale" ? undefined : w.owner_done)
-  const live = !retired && !!w.cron || !retired && !!wake && (wake.state !== "started" || !wake.run_state || UNFINISHED.includes(wake.run_state))
+  const live = !retired && !!w.cron || !retired && !!wake && (wake.state !== "started" || !wake.run_state || unfinished(wake.run_state))
   // The tick reads the latest callbacks through a ref: the parent re-renders this page with new closures on its own
   // 30 s poll, and an interval restarted on each of those renders never fired (seen live on 2026-12-12).
   const reread = useRef(() => {})

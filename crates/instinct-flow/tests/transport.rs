@@ -195,9 +195,12 @@ async fn a_4xx_is_a_rejection_and_not_an_outage() {
     assert_eq!(echoed.rejection(), Some((401, None)));
     assert!(!echoed.is_outage());
 
-    let down = failure(503, "busy").await;
-    assert_eq!(down.rejection(), None);
-    assert!(down.is_outage());
+    // 408 and 429 refuse nothing about the request: the provider is slow or over its limit.
+    for status in [408, 429, 503] {
+        let down = failure(status, "busy").await;
+        assert_eq!(down.rejection(), None, "{status}");
+        assert!(down.is_outage(), "{status}");
+    }
     for error in [
         DecisionError::Timeout,
         DecisionError::Cancelled,

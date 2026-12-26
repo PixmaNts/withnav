@@ -315,7 +315,7 @@ pub(crate) async fn run(
         actor,
         destination_role.as_ref(),
         floor,
-        &destination,
+        (&destination, target.images),
         old_compaction.as_ref(),
     );
     let mut compacted = None;
@@ -335,7 +335,7 @@ pub(crate) async fn run(
             actor,
             destination_role.as_ref(),
             floor,
-            &destination,
+            (&destination, target.images),
             Some(&summarized.compaction),
         )
         .total()
@@ -388,7 +388,7 @@ pub(crate) async fn run(
             actor,
             destination_role.as_ref(),
             floor,
-            &destination,
+            (&destination, target.images),
             staged
                 .as_ref()
                 .map(|s| &s.checkpoint)
@@ -516,7 +516,7 @@ async fn compact_for_target(
         .map(|snapshot| snapshot.input_budget)
         .ok_or_else(|| "this session has no context budget".to_string())?;
     // The transcript as the destination reads it.
-    let seen_by_target = actor.planning_transcript(floor, &target.producer());
+    let seen_by_target = actor.planning_transcript_for(floor, &target.producer(), target.images);
     let goal = Goal {
         focus: None,
         aim: Aim::Fit,
@@ -571,7 +571,8 @@ async fn compact_for_target(
         Failure::Compaction(
             e @ (CompactionError::Capacity { .. }
             | CompactionError::NothingToCompact
-            | CompactionError::SummaryInputTooLarge { .. }),
+            | CompactionError::SummaryInputTooLarge { .. }
+            | CompactionError::SummaryChunkTooLarge { .. }),
         ) => refused(e.to_string()),
         other => format!("the compaction before the switch failed: {other}"),
     })
@@ -581,11 +582,11 @@ fn destination_breakdown(
     actor: &AgentActor,
     role: Option<&Arc<crate::agent::definitions::AgentDefinition>>,
     floor: usize,
-    destination: &Producer,
+    (destination, images): (&Producer, Option<bool>),
     compaction: Option<&crate::agent::compaction::Compaction>,
 ) -> crate::agent::context::Breakdown {
     let message = destination_message(actor, role);
-    let transcript = actor.planning_transcript(floor, destination);
+    let transcript = actor.project_transcript(floor, destination);
     let history = crate::agent::compaction::effective_history(&transcript, compaction);
     let goal = actor.goal_message();
     let tools = actor.effective_tool_schemas_for_role(role.map(Arc::as_ref));
@@ -597,7 +598,7 @@ fn destination_breakdown(
         tools: &tools,
         goal: goal.as_deref(),
     }
-    .estimate(&history)
+    .estimate(&actor.request_history_for(history, images))
 }
 
 fn destination_message(

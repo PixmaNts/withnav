@@ -77,7 +77,6 @@ function host(opts: { results?: { id: string; output: unknown; status?: string }
     if (rest === "conversations/c1") return reply({ status: 200, body: { session_id: "c1", actor_state: "stopped", agent: persona, model: "mock/mock-model", current_seq: 9, read_only: false } })
     if (rest.startsWith("tools")) return reply({ status: 200, body: { persona, root: "/r", tools: [], conversation: null } })
     if (rest === "models") return reply({ status: 200, body: { models: [] } })
-    if (rest.startsWith("memory")) return reply({ status: 200, body: { persona, enabled: false, facts: [] } })
     return reply({ status: 404, body: { code: "not_found" } })
   }))
 }

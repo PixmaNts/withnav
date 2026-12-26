@@ -2,6 +2,8 @@
 //! both, and a sample invoice kind a proposed workflow may subscribe to. Its events come in
 //! through the owner's note source, one the driver claims.
 
+#![allow(clippy::disallowed_types, clippy::disallowed_macros)]
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};

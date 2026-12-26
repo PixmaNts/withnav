@@ -53,7 +53,6 @@ function host() {
     if (one) return json(200, { session_id: one[1], actor_state: "idle", agent: persona, model: "mock/mock-model", current_seq: 3, read_only: false })
     if (rest.startsWith("tools")) return json(200, { persona, root: `/r/${persona}`, tools: [], conversation: null })
     if (rest === "models") return json(200, { models: [] })
-    if (rest.startsWith("memory")) return json(200, { persona, enabled: false, facts: [] })
     return json(404, { code: "not_found" })
   }))
 }

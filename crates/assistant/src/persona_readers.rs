@@ -13,7 +13,7 @@ use crate::persona_host::HostCore;
 use crate::personas::{Definition, Persona};
 
 const CONVERSATION: &str = "La conversation, à chaque message : vos messages, ses réponses, les \
-résultats de ses outils, sa mémoire, et les pas « agent » de ses workflows.";
+résultats de ses outils, et les pas « agent » de ses workflows.";
 const SUMMARY: &str = "Le résumé, quand une conversation devient trop longue : toute la partie \
 résumée.";
 const PRUNING: &str =
@@ -25,8 +25,6 @@ la demande et vos derniers messages.";
 const GOAL: &str = "La vérification de l’objectif, à la fin d’un tour d’une conversation qui en \
 a un : ce qui a été fait et les derniers mots de la réponse.";
 const WATCH: &str = "La surveillance d’un long travail, de temps en temps : le but et les derniers appels d’outils.";
-const LEARNING: &str = "L’apprentissage, quand une conversation est finie : vos messages, les \
-réponses, et ce qui est déjà retenu de vous.";
 const COORDINATOR: &str = "Ce que le Coordinateur lit de lui quand vous le lui demandez : ses \
 tâches, leurs résultats, et la réponse d’un travail délégué.";
 const STILL_READ: &str = "Le Coordinateur, avec son propre modèle, peut encore lire les tâches \
@@ -136,20 +134,6 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
             read(&instinct, WATCH.to_owned());
             read(&meta, WATCH.to_owned());
         }
-    }
-    if crate::settings::read_memory(config).is_ok_and(|(memory, _)| memory.learn) {
-        let learning = settings
-            .get_dotted(&format!(
-                "layers.{}",
-                assistant_core::admin::assignments::LEARNING
-            ))
-            .filter(|_| !only)
-            .and_then(|value| {
-                crate::learning::model::assigned(models.as_ref()?, value)
-                    .ok()
-                    .map(|assigned| assigned.name.to_string())
-            });
-        read(&learning.or_else(|| own.clone()), LEARNING.to_owned());
     }
     // What is listed is what would be done: the same checks as the calls themselves.
     let mut refused = std::collections::BTreeSet::new();

@@ -224,7 +224,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
               <FoldSummary>Ce qu’une sauvegarde contient</FoldSummary>
               <div className="mt-2 flex flex-col gap-2">
                 <p className="m-0 text-sm">
-                  Contient la configuration, les conversations, les tâches, les workflows, la mémoire, les dossiers des personas et les clés des
+                  Contient la configuration, les conversations, les tâches, les workflows, les dossiers des personas et les clés des
                   fournisseurs en clair (auth.json) : elle est aussi privée que le dossier de Bosco. Ne contient pas la clé du coffre
                   {state.vault_key_file && <> (<code className="font-mono [overflow-wrap:anywhere]">{state.vault_key_file}</code>)</>}
                   {state.vault_key_credential && <> (identifiant systemd « {state.vault_key_credential} »)</>}, sans laquelle

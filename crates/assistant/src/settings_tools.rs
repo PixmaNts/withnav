@@ -75,7 +75,7 @@ struct Document {
 
 const NOW: &str = "tout de suite";
 
-const DOCUMENTS: [Document; 6] = [
+const DOCUMENTS: [Document; 5] = [
     Document {
         id: "settings",
         title: "Notifications et tâches automatiques",
@@ -191,26 +191,6 @@ const DOCUMENTS: [Document; 6] = [
             field("keep", "Nombre gardé", Kind::Number, "1 to 30"),
         ],
     },
-    Document {
-        id: "memory",
-        title: "Mémoire",
-        page: "Mémoire",
-        applies: NOW,
-        fields: &[
-            field(
-                "learn",
-                "Apprendre de mes conversations",
-                Kind::Flag,
-                "true or false",
-            ),
-            field(
-                "read",
-                "S’en servir dans les conversations",
-                Kind::Flag,
-                "true or false",
-            ),
-        ],
-    },
 ];
 
 /// A document as it is now: its revision, the values of the fields it has here, and what an
@@ -268,16 +248,9 @@ fn current(host: &HostCore, document: &str) -> Result<Current, String> {
                 object(json!({"enabled": state.enabled, "days": state.days})),
             )
         }
-        "backups" => {
+        _ => {
             let (settings, revision) = crate::settings::read_backups(config)?;
             (json!(revision), object(json!(settings)))
-        }
-        _ => {
-            let (settings, revision) = crate::settings::read_memory(config)?;
-            (
-                json!(revision),
-                object(json!({"learn": settings.learn, "read": settings.read})),
-            )
         }
     };
     Ok(Current {
@@ -504,11 +477,6 @@ fn warnings(
                 ));
             }
         }
-        "memory" if !flag(after, "learn") && flag(before, "learn") => out.extend([
-            "Ce que vous avez déjà dit et qui n’est pas encore retenu ne le sera pas.".to_owned(),
-            "Ce que vous direz pendant que c’est éteint ne sera jamais relu, même si vous rallumez."
-                .to_owned(),
-        ]),
         "timezone" => out.push(
             "Les workflows déjà approuvés gardent le fuseau écrit dans leur planification."
                 .to_owned(),
@@ -753,7 +721,6 @@ mod tests {
             include_str!("../web/src/engine/admin/conversations.tsx"),
             include_str!("../web/src/engine/admin/retention.tsx"),
             include_str!("../web/src/engine/admin/backups.tsx"),
-            include_str!("../web/src/engine/memory.tsx"),
         );
         for field in DOCUMENTS.iter().flat_map(|d| d.fields) {
             assert!(pages.contains(field.name), "{}", field.name);

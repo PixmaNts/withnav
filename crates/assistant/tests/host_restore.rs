@@ -581,7 +581,7 @@ fn restore_drops_moved_persona_folder_overrides_so_the_new_home_uses_defaults() 
     );
     write_file(
         &external_defs.join("budget.md"),
-        b"---\ndescription: \"Budget\"\naccess: full\ntools: {}\nmemory: false\n---\nBudget.\n",
+        b"---\ndescription: \"Budget\"\naccess: full\ntools: {}\n---\nBudget.\n",
         0o600,
     );
     let backup_dir = root.path().join("backup");

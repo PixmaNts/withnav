@@ -1112,29 +1112,6 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   search across personas (`web/conversation_search.rs`) asks each service's own store
   (`session/store/search.rs`).
 
-- What Bosco knows of its owner: `crates/assistant/src/persona_memory.rs` over WithNav's
-  `memory::MemoryStore`, whoever wrote it (the owner, a persona's `memory_remember`, the learning).
-  Its `Audience` is the scope: every persona (`Session("assistant-shared")`), one
-  (`assistant-persona:<id>`), and a place for one mini-app (`assistant-app:<id>`) nothing uses yet.
-  Routes in `web/persona_memory.rs` (one persona) and `web/known.rs` (all of it, one conversation's
-  lessons, the switches). `HostCore::composition` appends the bounded `<owner_memory>` block to the
-  contract when the definition's `memory:` and the global switch (`settings::MemorySettings`) are on;
-  every change refreshes the services' compositions for their next sessions. It never enters a
-  permission decision.
-
-- What a finished conversation teaches: `learning.rs` (when one is read, held, kept, tried again),
-  `learning/reading.rs` (what the model is given and asked, what the host accepts),
-  `learning/model.rs` (the one call, on `layers.learning` or the persona's model) and
-  `learning/ledger.rs` (how far each conversation was read, what the calls cost, the current fault:
-  `learning_*` tables of `withnav.db`). Only the owner's typed messages teach; a new kind of event is
-  a source only if `reading::said` says so. It writes through `PersonaMemory::learn` alone. All that
-  is written of the owner is written under one lock, `HostCore::memory_writes`, which says what may be
-  awaited under it; a look takes it before each write and checks again there (`Look::hold`) the
-  settings, that the conversation exists and is not being deleted, and what the ledger holds. A
-  conversation is deleted by `PersonaMemory::delete_conversation` alone, which notes it first;
-  `finish_erasing` ends what a stop cut short, at the head of each look. Erasing ends with
-  `Ledger::wipe`.
-
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,
   where nav's permission flow decides unchanged; the owner's answer route accepts Allow once or
@@ -1190,7 +1167,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
   (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
-  read six documents (settings, time zone, conversations, retention, backups, memory), listing
+  read five documents (settings, time zone, conversations, retention, backups), listing
   every value that may leave, and check changes with the saves' own validation, writing nothing.
   The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
   the revision the draft was made on.

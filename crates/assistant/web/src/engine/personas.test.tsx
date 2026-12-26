@@ -31,8 +31,6 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       // fetch and bash: grantable by name, held by no persona by default, never by a whole group.
       { id: "web", whole: false, whole_allowed: false, tools: [tool("fetch", false)], note: "fetch reads any http(s) address…" },
       { id: "shell", whole: false, whole_allowed: false, tools: [tool("bash", false)], note: "bash runs any command…" },
-      // Memory: memory_remember for any persona, by name, granted to none by default.
-      { id: "memory", whole: false, whole_allowed: false, tools: [tool("memory_remember", false)] },
       // The task board may be granted to any persona, by command or whole; none holds it by default but the Coordinator.
       { id: "tasks", whole: coordinator, whole_allowed: true, tools: [tool("tasks_read", coordinator), tool("task_create", coordinator)] },
       // Reminders: grantable to any persona, held by none until the owner ticks them.
@@ -57,8 +55,7 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
         // Granted by name, not declared, unreachable.
         { id: "thunderbird", declared: false, state: null, granted: ["list_mail"], whole: false, offered: null },
       ] },
-    // Shopper's memory is on, the Coordinator's off; automatic tasks start off.
-    memory: persona === "shopper",
+    // Automatic tasks start off.
     auto_tasks: false,
     auto_tasks_concurrent: null,
     auto_tasks_per_hour: null,
@@ -71,18 +68,8 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
 
 type Reply = { status: number; body?: unknown }
 /** The host: one definition per persona, a revision bumped on each save, and optional overrides per request. */
-type Fact = { id: string; text: string; created_at: string; source?: string }
 function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona: string, rev: number) => ReturnType<typeof viewOf> } = {}) {
   const revs: Record<string, number> = { coordinator: 1, shopper: 1 }
-  // Each persona's own facts, newest first: one persona's never appear under another.
-  const facts: Record<string, Fact[]> = {
-    shopper: [
-      { id: "f2", text: "Le budget vélo est de 260 €.", created_at: "2026-12-10T09:00:00Z" },
-      { id: "f1", text: "Préférer les magasins de Lyon.", created_at: "2026-12-01T09:00:00Z", source: "owner" },
-    ],
-    coordinator: [{ id: "c1", text: "Le résumé du matin part à 7 h 30.", created_at: "2026-12-02T09:00:00Z" }],
-  }
-  let next = 10
   const saved: Record<string, unknown> = {}
   calls = []
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -107,25 +94,6 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
         ],
       })
     }
-    const mem = c.path.match(/^\/api\/v1\/personas\/(\w+)\/memory(?:\/([^/?]+))?(?:\?q=(.*))?$/)
-    if (mem) {
-      const [, persona, id, q] = mem
-      const list = facts[persona]
-      if (c.method === "GET") {
-        const needle = q ? decodeURIComponent(q).toLowerCase() : ""
-        const enabled = ((saved[persona] ?? viewOf(persona, revs[persona])) as { memory: boolean }).memory
-        return json(200, { persona, enabled, facts: list.filter((f) => f.text.toLowerCase().includes(needle)) })
-      }
-      if (c.method === "POST") {
-        const fact = { id: `f${next++}`, text: JSON.parse(c.body!).text, created_at: "2026-12-12T09:00:00Z", source: "owner" }
-        list.unshift(fact)
-        return json(201, fact)
-      }
-      const at = list.findIndex((f) => f.id === id)
-      if (at < 0) return json(404, { code: "not_found" })
-      const [gone] = list.splice(at, 1)
-      return json(200, { ...gone, removed: true })
-    }
     const m = c.path.match(/^\/api\/v1\/personas\/(\w+)\/(definition|models|conversations)$/)
     if (!m) return json(404, { code: "not_found" })
     const [, persona, what] = m
@@ -145,16 +113,15 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
         const e = edit.mcp.find((x: { server: string }) => x.server === s.id)
         return { ...s, whole: !!e?.whole, granted: e && !e.whole ? e.tools : [] }
       }) },
-      memory: edit.memory ?? previous.memory,
       auto_tasks: edit.auto_tasks ?? previous.auto_tasks,
       auto_tasks_concurrent: "auto_tasks_concurrent" in edit ? edit.auto_tasks_concurrent : previous.auto_tasks_concurrent,
       auto_tasks_per_hour: "auto_tasks_per_hour" in edit ? edit.auto_tasks_per_hour : previous.auto_tasks_per_hour,
       pending_restart: ["mcp", "root"].filter((f) => f === "root" ? edit.root !== null : false) }
     saved[persona] = view
     const mcpChanged = grants(previous) !== grants(view as ReturnType<typeof viewOf>)
-    return json(200, { ...view, applied: { next_message: edit.auto_tasks !== undefined ? ["auto_tasks"] : edit.memory !== undefined ? ["memory"] : mcpChanged ? ["role", "mcp"] : ["role"] } })
+    return json(200, { ...view, applied: { next_message: edit.auto_tasks !== undefined ? ["auto_tasks"]  : mcpChanged ? ["role", "mcp"] : ["role"] } })
   }))
-  return { revs, facts }
+  return { revs }
 }
 
 const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
@@ -215,7 +182,6 @@ describe("Personas", () => {
     expect(within(group("docs")).getByText(/y compris ceux qu’il ajoutera/)).toBeTruthy()
     expect(screen.getByText(/Absent de persona-mcp.json/)).toBeTruthy()
     expect(screen.getByText(/un outil retiré est refusé dès sa prochaine utilisation/)).toBeTruthy()
-    expect(screen.getByRole("switch", { name: "Mémoire activée" }).getAttribute("aria-checked")).toBe("true")
     // Telegram is only named among what uses the id or a pause: this screen sets nothing of it.
     expect(screen.queryByRole("heading", { name: /Telegram/ })).toBeNull()
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
@@ -375,7 +341,6 @@ describe("Personas", () => {
         { group: "agentic", whole: false, granted: [] },
         { group: "web", whole: false, granted: [] },
         { group: "shell", whole: false, granted: [] },
-        { group: "memory", whole: false, granted: [] },
         { group: "tasks", whole: false, granted: [] },
         { group: "reminders", whole: false, granted: [] },
         { group: "introspection", whole: false, granted: [] },
@@ -821,156 +786,11 @@ describe("Personas workflow tools", () => {
   })
 })
 
-describe("Personas memory", () => {
-  const memory = () => document.querySelector<HTMLElement>('[data-section="memory"]')!
-  const listed = () => [...memory().querySelectorAll("[data-fact-id]")].map((li) => li.getAttribute("data-fact-id"))
-  const writes = () => calls.filter((c) => c.method !== "GET")
-  const bar = () => screen.queryByRole("region", { name: "Modifications non enregistrées" })
-
-  it("lists each persona's own facts, switching persona writes nothing", async () => {
-    host()
-    await open("personas/shopper")
-    await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
-    expect(within(memory()).getByText("2 faits")).toBeTruthy()
-    expect(within(memory()).getByText(/les faits que vous écrivez ici et, si vous lui accordez memory_remember/)).toBeTruthy()
-    expect(within(memory()).getByText(/ces faits et ceux que tous les personas partagent, 50 au plus et dans la limite de 8 000 caractères ; une conversation déjà en cours garde ce qu’elle avait/)).toBeTruthy()
-    await act(async () => { location.hash = "personas/coordinator"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    await settle()
-    await waitFor(() => expect(listed()).toEqual(["c1"]))
-    expect(screen.queryByText("Le budget vélo est de 260 €.")).toBeNull()
-    // Off: the facts stay listed and editable, and nothing reads them.
-    expect(screen.getByRole("switch", { name: "Mémoire activée" }).getAttribute("aria-checked")).toBe("false")
-    expect(within(memory()).getByText(/Désactivée, les faits restent ici, modifiables, et aucune conversation de Coordinateur ne les lit/)).toBeTruthy()
-    expect(writes()).toEqual([])
-    expect(bar()).toBeNull()
-  })
-
-  it("reads the facts again on returning to a persona, showing one the persona noted meanwhile, its staged changes kept", async () => {
-    const { facts } = host()
-    await open("personas/shopper")
-    await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
-    expect(within(memory()).getByText(/^Ajouté par vous le /)).toBeTruthy()
-    expect(within(memory()).getByText(/^Ajouté le /)).toBeTruthy()
-    expect(within(memory()).getByText(/ceux qu’il note quand vous le lui demandez dans une conversation\. S’y ajoute ce que Bosco a compris de vos conversations et ne vaut que pour Shopper\./)).toBeTruthy()
-    fireEvent.change(within(memory()).getByLabelText("Nouveau fait"), { target: { value: "Gardé en attente." } })
-    fireEvent.click(within(memory()).getByRole("button", { name: "Ajouter" }))
-    const reads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/v1/personas/shopper/memory").length
-    const before = reads()
-    // Shopper's conversation writes a fact while Personas is not shown.
-    await act(async () => { location.hash = "aujourdhui"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    await settle()
-    facts.shopper.unshift({ id: "f9", text: "Le vélo doit être livré le samedi.", created_at: "2026-12-12T10:00:00Z", source: "persona" })
-    await act(async () => { location.hash = "personas/shopper"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    await settle()
-    await waitFor(() => expect(listed()).toEqual(["f9", "f2", "f1"]))
-    const row = memory().querySelector<HTMLElement>('[data-fact-id="f9"]')!
-    expect(within(row).getByText(/^Noté par Shopper à votre demande, avec ses mots, le /)).toBeTruthy()
-    expect(within(row).queryByText(/par vous/)).toBeNull()
-    expect(within(memory()).getByText("Gardé en attente.")).toBeTruthy()
-    // One read per return, no polling.
-    await settle()
-    expect(reads() - before).toBe(1)
-    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
-  })
-
-  it("names the memory group and says memory_remember also needs the switch", async () => {
-    host()
-    await open("personas/shopper")
-    const group = await screen.findByRole("group", { name: "Mémoire" })
-    expect(within(group).getByText("Noter un fait que vous lui demandez de retenir")).toBeTruthy()
-    expect(group.querySelector('[data-section="memory-group-note"]')?.textContent).toMatch(/Il faut aussi activer sa mémoire \(section Mémoire\) : sans elle, rien n’est noté\..*Seules les conversations nouvelles ou reprises le lisent\./)
-  })
-
-  it("stages additions and removals with Restore, keeps them across personas, and discards without writing", async () => {
-    host()
-    await open("personas/shopper")
-    await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
-    fireEvent.change(within(memory()).getByLabelText("Nouveau fait"), { target: { value: "Jamais d’achat sans accord." } })
-    fireEvent.click(within(memory()).getByRole("button", { name: "Ajouter" }))
-    fireEvent.click(within(memory()).getByRole("button", { name: "Supprimer : Préférer les magasins de Lyon." }))
-    expect(within(memory()).getByText("Ajouté à l’enregistrement")).toBeTruthy()
-    expect(within(memory()).getByText("Supprimé à l’enregistrement")).toBeTruthy()
-    expect(within(bar()!).getByText("· Mémoire")).toBeTruthy()
-    await act(async () => { location.hash = "personas/coordinator"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    await settle()
-    expect(within(screen.getByRole("navigation", { name: "Personas" })).getByText(", modifications non enregistrées")).toBeTruthy()
-    await act(async () => { location.hash = "personas/shopper"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    await settle()
-    fireEvent.click(within(memory()).getByRole("button", { name: "Rétablir : Préférer les magasins de Lyon." }))
-    expect(within(memory()).queryByText("Supprimé à l’enregistrement")).toBeNull()
-    expect(within(memory()).getByText("Ajouté à l’enregistrement")).toBeTruthy()
-    fireEvent.click(within(bar()!).getByRole("button", { name: "Abandonner" }))
-    expect(within(memory()).queryByText("Jamais d’achat sans accord.")).toBeNull()
-    expect(bar()).toBeNull()
-    expect(writes()).toEqual([])
-  })
-
-  it("saves the switch alone in the definition and each fact change once", async () => {
-    const { facts } = host()
-    await open("personas/shopper")
-    await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
-    fireEvent.click(screen.getByRole("switch", { name: "Mémoire activée" }))
-    fireEvent.change(within(memory()).getByLabelText("Nouveau fait"), { target: { value: "Livraison au bureau." } })
-    fireEvent.click(within(memory()).getByRole("button", { name: "Ajouter" }))
-    fireEvent.click(within(memory()).getByRole("button", { name: "Supprimer : Le budget vélo est de 260 €." }))
-    fireEvent.click(within(bar()!).getByRole("button", { name: "Enregistrer" }))
-    await settle()
-    expect(writes().map((c) => [c.method, c.path, c.headers["x-assistant-request"]])).toEqual([
-      ["PUT", "/api/v1/personas/shopper/definition", "1"],
-      ["POST", "/api/v1/personas/shopper/memory", "1"],
-      ["DELETE", "/api/v1/personas/shopper/memory/f2", "1"],
-    ])
-    const edit = JSON.parse(writes()[0].body!)
-    // Only the switch moved: every grant and field goes back as read.
-    expect(edit.memory).toBe(false)
-    expect(edit.mcp).toEqual([{ server: "searxng", whole: false, tools: ["searxng_web_search", "old_search"] }, { server: "docs", whole: true, tools: [] }, { server: "thunderbird", whole: false, tools: ["list_mail"] }])
-    expect(edit.tools.find((g: { group: string }) => g.group === "files")).toEqual({ group: "files", whole: false, granted: ["read", "grep", "glob", "write", "edit"] })
-    expect(JSON.parse(writes()[1].body!)).toEqual({ text: "Livraison au bureau." })
-    expect(writes()[2].body).toBeNull()
-    expect(facts.shopper.map((f) => f.text)).toEqual(["Livraison au bureau.", "Préférer les magasins de Lyon."])
-    expect(within(memory()).getByText("Mémoire : 1 fait ajouté, 1 supprimé.")).toBeTruthy()
-    expect(screen.getByText(/En vigueur dès le prochain message, dans les conversations en cours aussi : mémoire/)).toBeTruthy()
-    expect(bar()).toBeNull()
-  })
-
-  it("keeps a refused change to save again, without repeating what succeeded", async () => {
-    let refuse = true
-    host({ override: (c) => (refuse && c.method === "POST" && c.body?.includes("Trop") ? { status: 503, body: { status: 503, code: "memory_unavailable", title: "x" } } : undefined) })
-    await open("personas/shopper")
-    await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
-    for (const text of ["Bon fait.", "Trop tôt."]) {
-      fireEvent.change(within(memory()).getByLabelText("Nouveau fait"), { target: { value: text } })
-      fireEvent.click(within(memory()).getByRole("button", { name: "Ajouter" }))
-    }
-    fireEvent.click(within(bar()!).getByRole("button", { name: "Enregistrer" }))
-    await settle()
-    expect(writes().map((c) => c.body)).toEqual([JSON.stringify({ text: "Bon fait." }), JSON.stringify({ text: "Trop tôt." })])
-    expect(within(memory()).getByText(/^Non ajouté :/)).toBeTruthy()
-    expect(within(memory()).getByText(/Mémoire : 1 changement non enregistré ; il reste à enregistrer\. Fait : 1 fait ajouté\./)).toBeTruthy()
-    expect(within(bar()!).getByText("· Mémoire")).toBeTruthy()
-    refuse = false
-    fireEvent.click(within(bar()!).getByRole("button", { name: "Enregistrer" }))
-    await settle()
-    expect(writes().slice(2).map((c) => [c.method, c.body])).toEqual([["POST", JSON.stringify({ text: "Trop tôt." })]])
-    expect(bar()).toBeNull()
-  })
-
-  it("searches the memory inline", async () => {
-    host()
-    await open("personas/shopper")
-    await waitFor(() => expect(listed()).toEqual(["f2", "f1"]))
-    fireEvent.change(within(memory()).getByRole("searchbox", { name: "Rechercher dans la mémoire" }), { target: { value: "VÉLO" } })
-    await waitFor(() => expect(listed()).toEqual(["f2"]), { timeout: 2000 })
-    expect(calls.some((c) => c.path === "/api/v1/personas/shopper/memory?q=V%C3%89LO")).toBe(true)
-    expect(writes()).toEqual([])
-  })
-})
-
 describe("what an update brings", () => {
   it("« Choisir » ticks the new rights, saves nothing, and declines what he leaves once he saves", async () => {
     let answered: unknown
     host({ override: (c) => {
-      if (c.path === "/api/v1/persona-updates") return { status: 200, body: { updates: answered ? [] : [{ persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "memory_remember", words: "retenir un fait" }, { tool: "fetch", words: "lire une page" }] }] } }
+      if (c.path === "/api/v1/persona-updates") return { status: 200, body: { updates: answered ? [] : [{ persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "bash", words: "lancer des commandes" }, { tool: "fetch", words: "lire une page" }] }] } }
       if (c.path === "/api/v1/personas/shopper/update") { answered = JSON.parse(c.body!); return { status: 200, body: { updates: [] } } }
     } })
     await open("personas/shopper")
@@ -987,7 +807,7 @@ describe("what an update brings", () => {
 })
 
 describe("declining after « Choisir »", () => {
-  const offer = { persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "memory_remember", words: "retenir un fait" }, { tool: "fetch", words: "lire une page" }] }
+  const offer = { persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, role: null, rights: [{ tool: "fetch", words: "lire une page" }] }
   const serve = () => {
     let declined = false
     host({ override: (c) => {

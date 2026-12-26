@@ -7,7 +7,7 @@ The schemas are read from the code, not from a live database.
 | `<data>/withnav.db` | nav | sessions, permissions, memory |
 | `<home>/data/personas/<id>.db` | Bosco | each persona's sessions (same session schema) |
 | `<home>/data/assistant.db` | Bosco | sessions of `bosco ask` |
-| `<home>/data/withnav.db` | Bosco | permissions, memory, learning ledger |
+| `<home>/data/withnav.db` | Bosco | permissions |
 | `<home>/data/engine.db` | Bosco | the engine: definitions, events, runs, board, cards |
 | `<home>/data/browser.db` | Bosco | pairing codes, browser sessions and devices, password account, OIDC provider |
 | `<home>/data/extensions/<id>/data.sqlite` | Bosco | one extension's own tables, plus `_bosco_*` bookkeeping |
@@ -72,9 +72,7 @@ Neither is rebuilt from the other.
 - `memory/store.rs`: `projects`, `project_aliases` (git common dir or path), `memory_groups`,
   `project_groups`, `session_projects` (one active project per session),
   `membership_changes`, `memory_items`, `memory_versions` (triggers refuse UPDATE and DELETE;
-  only forgetting a source and erasing Bosco's own items lift them).
-- Bosco only, `crates/assistant/src/learning/ledger.rs`: `learning_conversations`,
-  `learning_calls`, `learning_state`.
+  only forgetting a source and erasing items lift them).
 
 ## Bosco's engine (`engine.db`)
 

@@ -9,7 +9,6 @@ import {
   getAdminSettings, getAdminTimeZone, getConversationSettings, getRetention, listBackups,
   writeAdminSettings, writeAdminTimeZone, writeAutomaticBackups, writeConversationSettings, writeRetention,
 } from "./admin-api"
-import { getKnown, saveMemorySwitches } from "./conversation-client"
 import { setOwnerZone } from "./owner-zone"
 import { outcomeOf, proposedBy, record, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 
@@ -33,7 +32,7 @@ export type SettingsDraft = {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
-const DOCUMENTS = ["settings", "timezone", "conversations", "retention", "backups", "memory"]
+const DOCUMENTS = ["settings", "timezone", "conversations", "retention", "backups"]
 
 /** The drafts of a conversation's successful `settings_draft` calls, oldest first. */
 export function settingsDraftsIn(view: SessionView): SettingsDraft[] {
@@ -54,7 +53,7 @@ export function settingsDraftsIn(view: SessionView): SettingsDraft[] {
 /** A document as the page's route gives it now: its revision, and the save of it with `changes`. */
 type Present = { revision: string | number; save: (changes: Record<string, unknown>, runs: number) => Promise<number | void> }
 
-async function present(document: string, onUnauthorized: () => void): Promise<Present> {
+async function present(document: string): Promise<Present> {
   if (document === "settings") {
     const s = await getAdminSettings()
     const pick = <T extends object>(from: T, changes: Record<string, unknown>) =>
@@ -89,16 +88,9 @@ async function present(document: string, onUnauthorized: () => void): Promise<Pr
       },
     }
   }
-  if (document === "backups") {
-    const s = (await listBackups()).automatic
-    if (!s) throw new EngineError(200, "réglages des sauvegardes illisibles")
-    return { revision: s.revision, save: async (c) => { await writeAutomaticBackups({ revision: s.revision, enabled: s.enabled, at: s.at, keep: s.keep, ...c }) } }
-  }
-  const { settings } = await getKnown(onUnauthorized)
-  return {
-    revision: settings.revision,
-    save: async (c) => { await saveMemorySwitches({ revision: settings.revision, learn: settings.learn, read: settings.read, ...c }, onUnauthorized) },
-  }
+  const s = (await listBackups()).automatic
+  if (!s) throw new EngineError(200, "réglages des sauvegardes illisibles")
+  return { revision: s.revision, save: async (c) => { await writeAutomaticBackups({ revision: s.revision, enabled: s.enabled, at: s.at, keep: s.keep, ...c }) } }
 }
 
 const STALE = "Ces réglages ont changé depuis cette proposition : elle ne peut plus être enregistrée. Demandez-en une autre au Coordinateur."
@@ -138,7 +130,7 @@ export function SettingsDraftSheet({ draft, conversation, onClose, onUnauthorize
   const [busy, setBusy] = useState(false)
   const check = useCallback(async () => {
     try {
-      const now = await present(draft.document, onUnauthorized)
+      const now = await present(draft.document)
       const state = now.revision === draft.baseRevision ? "open" : "stale"
       noteChecked(`${conversation}:${draft.call}`, state)
       setCurrent(state)
@@ -154,7 +146,7 @@ export function SettingsDraftSheet({ draft, conversation, onClose, onUnauthorize
     setNotice(null)
     let sent = false
     try {
-      const now = await present(draft.document, onUnauthorized)
+      const now = await present(draft.document)
       if (now.revision !== draft.baseRevision) return setCurrent("stale")
       sent = true
       const more = await now.save(draft.changes, draft.runs)

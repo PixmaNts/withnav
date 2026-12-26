@@ -402,21 +402,6 @@ pub(super) fn object_or_array(conversation: &str) -> Vec<(Case, u16, &'static st
             "not_found",
         ),
         (
-            on("POST", "/api/v1/memory", json!(["a fact of the pins"])),
-            201,
-            "",
-        ),
-        (
-            on("PUT", "/api/v1/memory/x", json!(["t", 1])),
-            404,
-            "not_found",
-        ),
-        (
-            on("PUT", "/api/v1/admin/memory", json!(["r", false, false])),
-            409,
-            "settings_changed",
-        ),
-        (
             on("POST", "/api/v1/missions", json!(["coordinator", "goal"])),
             422,
             "invalid",
@@ -447,15 +432,6 @@ pub(super) fn object_or_array(conversation: &str) -> Vec<(Case, u16, &'static st
             ),
             409,
             "persona_protected",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/personas/coordinator/memory",
-                json!(["a persona's pin"]),
-            ),
-            201,
-            "",
         ),
         (
             on(
@@ -688,7 +664,6 @@ async fn each_stale_write_says_which_setting_moved() {
         ("/api/v1/admin/timezone", bosco),
         ("/api/v1/admin/backups", bosco),
         ("/api/v1/admin/public-access", bosco),
-        ("/api/v1/admin/memory", bosco),
         (
             "/api/v1/admin/conversations",
             ("config.json is at revision ", "; read it again"),
@@ -708,13 +683,7 @@ async fn each_stale_write_says_which_setting_moved() {
             ),
         ),
     ];
-    let memory = case(
-        "PUT",
-        "/api/v1/admin/memory",
-        json!({"revision": "r", "learn": false, "read": false}),
-        Value::Null,
-    );
-    let writes: Vec<Case> = object_only().into_iter().chain([memory]).collect();
+    let writes: Vec<Case> = object_only().into_iter().collect();
     for (path, (starts, ends)) in said {
         let write = writes
             .iter()

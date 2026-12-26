@@ -43,7 +43,6 @@ use super::{
 use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
-use crate::persona_memory::DeletionError;
 use crate::personas::Persona;
 
 /// The personas this host serves, each with its session service and the one workspace its
@@ -53,7 +52,6 @@ pub struct Conversations {
     pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
     live: std::sync::Arc<LiveRoster>,
     editor: PersonaEditor,
-    pub(super) memory: crate::persona_memory::PersonaMemory,
     /// The files each conversation stored since this host started, by their path: the only ones
     /// the page may remove. Held while one is removed and while a message that names one is
     /// accepted, so a file is never removed under a message.
@@ -118,7 +116,6 @@ impl Conversations {
             host: host.core().clone(),
             live: host.live_roster(),
             editor: host.editor(),
-            memory: host.memory(),
             attached: Default::default(),
             outside_confirmed: Default::default(),
             limits: ConversationLimits::default(),
@@ -317,15 +314,6 @@ pub(super) fn served(
 /// The editor of the host's persona definitions.
 pub(super) fn editor(state: &HostState) -> Result<PersonaEditor, Refusal> {
     Ok(conversations(state)?.editor.clone())
-}
-
-/// The persona the path names, among those served, and the handle on its remembered facts.
-pub(super) fn served_memory(
-    state: &HostState,
-    persona: &str,
-) -> Result<(Persona, crate::persona_memory::PersonaMemory), Refusal> {
-    let found = chat(state, persona)?;
-    Ok((found.persona.clone(), conversations(state)?.memory.clone()))
 }
 
 /// The Owner class never admits the bearer; kept here too, so the owner's words can only
@@ -645,8 +633,7 @@ pub(super) async fn get(
 }
 
 /// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
-/// children; `204`. What was learned in it stays known, without its words nor the link; `503
-/// memory_text_remains` when it is gone and they are not yet.
+/// children; `204`.
 pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -658,14 +645,11 @@ pub(super) async fn delete(
     let chat = chat(&state, &persona)?;
     empty_body(request)?;
     let id = chat.reachable(raw).await?;
-    let memory = conversations(&state)?.memory.clone();
     let chat = chat.clone();
     Ok(super::persona_lifecycle::to_the_end(async move {
-        let deleted = memory.delete_conversation(&chat.persona, &chat.service, id);
-        match deleted.await {
+        match chat.service.delete(id).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(DeletionError::Conversation(error)) => session_problem(error),
-            Err(DeletionError::Memory(error)) => super::persona_memory::memory_problem(error),
+            Err(error) => session_problem(error),
         }
     })
     .await)

@@ -28,8 +28,7 @@ mod support;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
-const NOTES: &str =
-    "---\ndescription: Keeps notes\nmemory: true\n---\nYou keep the owner's notes.\n";
+const NOTES: &str = "---\ndescription: Keeps notes\n---\nYou keep the owner's notes.\n";
 
 struct Host {
     _root: tempfile::TempDir,
@@ -322,18 +321,6 @@ impl Host {
             .find(|change| change["persona"] == persona)
             .cloned()
     }
-
-    fn facts(&self, persona: &str) -> i64 {
-        rusqlite::Connection::open(self.dirs.data_dir.join("withnav.db"))
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM memory_versions v JOIN memory_items i ON i.id=v.item_id
-                 WHERE i.scope_ref=?1",
-                [format!("assistant-persona:{persona}")],
-                |r| r.get(0),
-            )
-            .unwrap()
-    }
 }
 
 /// The editable fields of a definition view, on its revision.
@@ -564,11 +551,11 @@ async fn a_created_persona_is_served_at_once() {
     host.personas.close().await;
 }
 
-// Given a persona with a conversation, facts (one removed), files, a link out of its folder, a
+// Given a persona with a conversation, files, a link out of its folder, a
 //   permission rule of its own, open and finished tasks, beside Budget with the same
 // When the owner reads what deleting it does, confirms wrongly, then rightly
 // Then what is shown is what is there; a wrong confirmation changes nothing; once confirmed the
-//   persona is gone everywhere and its conversations, facts, files, rule and definition are
+//   persona is gone everywhere and its conversations, files, rule and definition are
 //   erased, never what the link points to nor anything of Budget; its open tasks are the owner's,
 //   the finished one keeps its name; and its id can be used again at once, empty and not paused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -581,30 +568,11 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
         let id = host.converse(persona).await;
         host.say(persona, &id, "Bonjour").await;
         host.ended(persona, &id, 1).await;
-        for text in ["un", "deux"] {
-            let (status, _) = host
-                .post(
-                    &format!("/api/v1/personas/{persona}/memory"),
-                    json!({"text": text}),
-                )
-                .await;
-            assert_eq!(status, StatusCode::CREATED);
-        }
         write(&host.folder(persona).join("a.txt"), "12345");
         write(&host.folder(persona).join("sub/b.txt"), "678");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, host.folder(persona).join("sub/link")).unwrap();
     }
-    let removed = host.read("/api/v1/personas/notes/memory").await.1["facts"][0]["id"].clone();
-    host.owner(
-        "DELETE",
-        &format!(
-            "/api/v1/personas/notes/memory/{}",
-            removed.as_str().unwrap()
-        ),
-        Value::Null,
-    )
-    .await;
     let rules =
         withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir).unwrap();
     for persona in ["notes", "budget"] {
@@ -640,7 +608,7 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(
         shown,
-        json!({"persona": "notes", "builtin": false, "conversations": 1, "facts": 1,
+        json!({"persona": "notes", "builtin": false, "conversations": 1,
             "folder": {"path": host.folder("notes"), "files": 2, "bytes": 8, "links": 1},
             "kept": [], "open_tasks": 1, "blockers": []})
     );
@@ -688,7 +656,6 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     for path in [
         "/api/v1/personas/notes/conversations",
         "/api/v1/personas/notes/definition",
-        "/api/v1/personas/notes/memory",
         path,
     ] {
         assert_eq!(host.read(path).await.0, StatusCode::NOT_FOUND, "{path}");
@@ -723,14 +690,6 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     assert_eq!(
         std::fs::read_to_string(outside.join("precious.txt")).unwrap(),
         "precious"
-    );
-    assert_eq!((host.facts("notes"), host.facts("budget")), (0, 2));
-    assert!(
-        rusqlite::Connection::open(host.dirs.data_dir.join("withnav.db"))
-            .unwrap()
-            .execute("DELETE FROM memory_versions", [])
-            .is_err(),
-        "the register refuses to drop a version again"
     );
     let left: Vec<_> = rules
         .list(&RuleFilter::default())

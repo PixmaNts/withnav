@@ -25,7 +25,6 @@ const DRAFTS: Record<string, unknown> = {
   conversations: draft("conversations", "Conversations", { chunk_tokens: 30000 }, [line("Taille des morceaux à résumer (tokens)", "Par défaut (24000)", "30000")]),
   retention: draft("retention", "Conservation des exécutions", { days: 7 }, [line("Après combien de jours", "90", "7")], { warnings: [WARNING], runs: 4 }),
   backups: draft("backups", "Sauvegarde", { keep: 2 }, [line("Sauvegardes : Nombre gardé", "7", "2")]),
-  memory: draft("memory", "Mémoire", { learn: false }, [line("Apprendre de mes conversations", "Activé", "Désactivé")]),
 }
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-12T08:00:00Z", payload })}\n\n`
@@ -48,13 +47,12 @@ const documents = () => ({
   "/api/v1/admin/conversations": { revision: revision.conversations, review: "off", compaction_writer: "metacognition", chunk_tokens: 24000, chunk_tokens_min: 20000, defaults: {}, set: ["review"], problems: [] },
   "/api/v1/admin/retention": { revision: revision.retention, enabled: true, days: 90, erased_runs: 0, last_purge: null, suspended: null },
   "/api/v1/admin/backups": { directory: "/b", backups: [], not_included: [], automatic: { revision: revision.backups, enabled: true, at: "03:00", keep: 7 } },
-  "/api/v1/memory": { lessons: [], personas: [], settings: { revision: revision.memory, learn: true, read: true, rest_minutes: 20 }, fault: null, usage: null },
 }) as Record<string, unknown>
 
 type Put = (path: string) => Response | null
 function host(put: Put = () => null) {
   calls = []
-  revision = { settings: "r1", timezone: "r1", conversations: "r1", retention: 3, backups: "r1", memory: "r1" }
+  revision = { settings: "r1", timezone: "r1", conversations: "r1", retention: 3, backups: "r1" }
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1:8711")
     const c: Call = { method: init?.method ?? "GET", path: url.pathname, body: typeof init?.body === "string" ? init.body : null }
@@ -66,7 +64,7 @@ function host(put: Put = () => null) {
       if (refused) return refused
       const id = p.split("/").pop()!
       revision[id] = id === "retention" ? 4 : "r2"
-      return json(200, documents()[p === "/api/v1/admin/memory" ? "/api/v1/memory" : p])
+      return json(200, documents()[p])
     }
     if (p in documents()) return json(200, documents()[p])
     if (p === "/api/v1/session") return json(200, { via: "cookie" })
@@ -83,7 +81,6 @@ function host(put: Put = () => null) {
     if (/^conversations\/\w+$/.test(rest)) return json(200, { session_id: rest.slice(14), actor_state: "stopped", agent: persona, model: "mock/mock-model", current_seq: 30, read_only: false })
     if (rest.startsWith("tools")) return json(200, { persona, root: "/r", tools: [], conversation: null })
     if (rest === "models") return json(200, { models: [] })
-    if (rest.startsWith("memory")) return json(200, { persona, enabled: false, facts: [] })
     return json(404, { code: "not_found" }, true)
   }))
 }
@@ -137,7 +134,6 @@ describe("settings drafts in the Coordinator's conversation", () => {
     ["conversations", "/api/v1/admin/conversations", { revision: "r1", review: "off", compaction_writer: null, chunk_tokens: 30000, confirm_review: false }],
     ["retention", "/api/v1/admin/retention", { revision: 3, enabled: true, days: 7, confirmed_runs: 4 }],
     ["backups", "/api/v1/admin/backups", { revision: "r1", enabled: true, at: "03:00", keep: 2 }],
-    ["memory", "/api/v1/admin/memory", { revision: "r1", learn: false, read: true }],
   ])("saves %s by the page's route at the revision read, once, also after a reload", async (id, path, body) => {
     host()
     await open()
@@ -195,9 +191,9 @@ describe("settings drafts in the Coordinator's conversation", () => {
   it("dismisses without a write", async () => {
     host()
     await open()
-    fireEvent.click(button(await sheetOf("memory"), "settings-draft-dismiss")!)
+    fireEvent.click(button(await sheetOf("timezone"), "settings-draft-dismiss")!)
     await settle()
-    expect(said(await item("memory"))).toBe("Réglages proposés : MémoireÉcarté")
+    expect(said(await item("timezone"))).toBe("Réglages proposés : Fuseau horaireÉcarté")
     expect(writes()).toEqual([])
   })
 
@@ -206,12 +202,12 @@ describe("settings drafts in the Coordinator's conversation", () => {
     await open()
     revision.backups = "r9"
     expect(said(await item("backups"))).toBe("Réglages proposés : SauvegardeÀ vérifier")
-    for (const call of ["backups", "memory"]) {
+    for (const call of ["backups", "timezone"]) {
       await sheetOf(call)
       fireEvent.click(document.querySelector('[data-action="settings-draft-close"]')!)
     }
     expect(said(await item("backups"))).toBe("Réglages proposés : SauvegardePlus à jour")
-    expect(said(await item("memory"))).toBe("Réglages proposés : MémoireÀ relire")
+    expect(said(await item("timezone"))).toBe("Réglages proposés : Fuseau horaireÀ relire")
   })
 
   it("never leaves a French punctuation mark free to begin a line", async () => {
@@ -225,7 +221,7 @@ describe("settings drafts in the Coordinator's conversation", () => {
     expect(panel().textContent).not.toMatch(/ [;:!?»]|« /)
   })
 
-  it.each(["settings", "timezone", "conversations", "retention", "backups", "memory"])(
+  it.each(["settings", "timezone", "conversations", "retention", "backups"])(
     "calls unknown a save of %s that failed after it may have been written", async (id) => {
       host(() => new Response(JSON.stringify({ code: "internal" }), { status: 500, headers: { "content-type": "application/problem+json" } }))
       await open()
@@ -234,7 +230,7 @@ describe("settings drafts in the Coordinator's conversation", () => {
       expect(said(sheet.querySelector('[role="status"]'))).toContain("Résultat inconnu")
     })
 
-  it.each(["settings", "timezone", "conversations", "retention", "backups", "memory"])(
+  it.each(["settings", "timezone", "conversations", "retention", "backups"])(
     "calls unknown a save of %s answered with a success that cannot be read", async (id) => {
       host(() => new Response("<html>", { status: 200, headers: { "content-type": "text/html" } }))
       await open()

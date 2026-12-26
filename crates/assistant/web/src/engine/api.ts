@@ -292,8 +292,6 @@ export async function listSources(): Promise<EngineSource[]> {
 export type EngineOutages = {
   workflows: { workflow_id: string; step?: string; since?: string }[]
   sources: { source_id: string; reason: string; since?: string }[]
-  /** Why the owner's finished conversations cannot be read for what they teach, while it lasts. */
-  learning?: { reason: string; since?: string }
 }
 
 /** What does not answer now, from `GET /api/v1/outages`. */
@@ -306,7 +304,6 @@ export async function listOutages(): Promise<EngineOutages> {
       ? [{ workflow_id: raw.workflow_id, step: str(raw.step), since: str(raw.since) }] : []),
     sources: body.sources.flatMap((raw) => isObject(raw) && typeof raw.source_id === "string" && typeof raw.reason === "string"
       ? [{ source_id: raw.source_id, reason: raw.reason, since: str(raw.since) }] : []),
-    learning: isObject(body.learning) && typeof body.learning.reason === "string" ? { reason: body.learning.reason, since: str(body.learning.since) } : undefined,
   }
 }
 
@@ -1819,7 +1816,7 @@ export type KeptFolder = { path: string; code: string; detail: string }
 export type DeletionBlocker = { code: string; message: string; items: { id: string; title: string }[] }
 /** `GET .../deletion`: what deleting the persona would erase, move and leave (persona_lifecycle.rs). */
 export type PersonaDeletion = {
-  persona: string; builtin: boolean; conversations: number; facts: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
+  persona: string; builtin: boolean; conversations: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
 }
 /**
  * A persona the running host does not reflect yet, a deletion that failed, was not confirmed in this home (`unmatched`)
@@ -1839,11 +1836,11 @@ export async function personaDeletion(persona: string): Promise<PersonaDeletion>
   const v = await getOne(`${personaPath(persona)}/deletion`)
   if (!v) throw new EngineError(404, "not_found")
   const folder = isObject(v.folder) ? v.folder : null
-  const counts = [v.conversations, v.facts, v.open_tasks]
+  const counts = [v.conversations, v.open_tasks]
   if (!counts.every((n) => typeof n === "number") || !Array.isArray(v.blockers) || !Array.isArray(v.kept)
     || (v.folder !== null && (!folder || typeof folder.path !== "string" || typeof folder.files !== "number" || typeof folder.bytes !== "number"))) throw new EngineError(200, "réponse illisible")
   return {
-    persona, builtin: v.builtin === true, conversations: num(v.conversations) ?? 0, facts: num(v.facts) ?? 0, open_tasks: num(v.open_tasks) ?? 0,
+    persona, builtin: v.builtin === true, conversations: num(v.conversations) ?? 0, open_tasks: num(v.open_tasks) ?? 0,
     folder: folder && { path: String(folder.path), files: num(folder.files) ?? 0, bytes: num(folder.bytes) ?? 0, links: num(folder.links) ?? 0 },
     kept: keptOf(v.kept),
     blockers: objects(v.blockers).map((b) => ({ code: str(b.code) ?? "", message: str(b.message) ?? "", items: objects(b.items).map((i) => ({ id: str(i.id) ?? "", title: str(i.title) ?? "" })) })),

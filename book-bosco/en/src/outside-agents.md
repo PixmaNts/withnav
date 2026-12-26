@@ -95,4 +95,4 @@ The agent’s sheet shows the result of the last try, often followed by the prog
 | `has no usable model` (nav) | First set up a model in nav, on the machine where it runs. |
 | `Permission denied (publickey` (SSH) | The key is not accepted, or an SSH agent holds it: see the variable above. |
 
-Next: [what Bosco remembers about you](memory.md).
+Next: [back up, restore, update](backup-update.md).

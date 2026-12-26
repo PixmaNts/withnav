@@ -891,7 +891,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
             introspection: None,
             delegation: None,
             persona: Persona::Budget,
-            memory: Arc::default(),
+            host: Arc::default(),
             workflows: home.engine.clone(),
         }),
         Arc::new(host),

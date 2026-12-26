@@ -59,7 +59,6 @@ function host() {
     if (/^conversations\/\w+$/.test(rest)) return json(200, { session_id: rest.slice(14), actor_state: "stopped", agent: persona, model: "mock/mock-model", current_seq: 30, read_only: false })
     if (rest.startsWith("tools")) return json(200, { persona, root: "/r", tools: [], conversation: null })
     if (rest === "models") return json(200, { models: [] })
-    if (rest.startsWith("memory")) return json(200, { persona, enabled: false, facts: [] })
     return json(404, { code: "not_found" })
   }))
 }

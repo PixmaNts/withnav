@@ -43,8 +43,6 @@ pub enum ParkPoint {
     ResumeRegistration,
     /// A root operation parks before its result is published.
     RootPublication,
-    /// A folder move parks before it takes the folder map for writing.
-    WorkspaceMove,
     /// A watchdog stop parks while child operations are being handed back.
     WatchdogOwnership,
     /// A watchdog stop parks just before its terminal write is claimed.
@@ -233,9 +231,6 @@ pub(crate) struct TestPoints {
     /// Arming slot for the root-publication park.
     #[cfg(any(test, feature = "test-support"))]
     root_publication_barrier: Arc<Mutex<Option<ChildPreparationBarrier>>>,
-    /// Arming slot for the folder-move park.
-    #[cfg(any(test, feature = "test-support"))]
-    workspace_move_barrier: Arc<Mutex<Option<ChildPreparationBarrier>>>,
     /// Injected root-publication failure, consumed on the next publication.
     #[cfg(any(test, feature = "test-support"))]
     root_publication_failure: Arc<std::sync::atomic::AtomicBool>,
@@ -398,15 +393,6 @@ impl TestPoints {
             .store(skip + 1, std::sync::atomic::Ordering::Release);
     }
 
-    /// Arms the folder-move park.
-    #[cfg(test)]
-    pub(super) fn pause_workspace_move(&self, barrier: ChildPreparationBarrier) {
-        *self
-            .workspace_move_barrier
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(barrier);
-    }
-
     /// Arms the root-publication park.
     pub(super) fn pause_root_publication(&self, barrier: ChildPreparationBarrier) {
         *self
@@ -532,7 +518,6 @@ impl TestPoints {
             ParkPoint::SkillLoading => &self.skill_loading_barrier,
             ParkPoint::ResumeRegistration => &self.resume_registration_barrier,
             ParkPoint::RootPublication => &self.root_publication_barrier,
-            ParkPoint::WorkspaceMove => &self.workspace_move_barrier,
             ParkPoint::WatchdogOwnership => &self.watchdog_ownership_barrier,
             ParkPoint::WatchdogClaimWrite => &self.watchdog_claim_write_barrier,
             ParkPoint::WatchdogTeardown => &self.watchdog_teardown_barrier,

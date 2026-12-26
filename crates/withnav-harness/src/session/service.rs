@@ -759,9 +759,6 @@ impl Service {
     /// composition installed after this call. A start under way is waited for; one still
     /// naming `from` later works in `to`.
     pub async fn move_workspace(&self, from: &Path, to: &Path) -> Result<(), ServerError> {
-        self.test_points
-            .park(crate::session::test_points::ParkPoint::WorkspaceMove)
-            .await;
         let mut folders = self.folders.write().await;
         self.history
             .move_workspace(from.display().to_string(), to.display().to_string())

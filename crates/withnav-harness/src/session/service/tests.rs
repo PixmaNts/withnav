@@ -734,23 +734,21 @@ async fn a_folder_moved_while_a_session_starts_takes_it_along() {
     )
     .await
     .expect("the start reaches its registration");
-    let move_barrier = ChildPreparationBarrier::default();
-    service
-        .test_points
-        .pause_workspace_move(move_barrier.clone());
     let moving = tokio::spawn({
         let (service, from, to) = (service.clone(), from.clone(), to.clone());
         async move { service.move_workspace(&from, &to).await }
     });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        move_barrier.reached.notified(),
-    )
+    // A move that waits for the folders keeps new readers out: it is then behind the start, which
+    // still holds them.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while service.folders.try_read().is_ok() && !moving.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
     .await
-    .expect("the move starts while the start still holds its folder");
+    .expect("the move reaches the folders");
     barrier.release.notify_one();
     let during = starting.await.unwrap().expect("session");
-    move_barrier.release.notify_one();
     moving.await.unwrap().expect("moved");
     let after = service
         .create_session(&from, None, false)

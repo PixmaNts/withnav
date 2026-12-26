@@ -1,6 +1,12 @@
-//! The identifiers the engine composes from other identifiers and later looks for. Each is stored,
-//! so its text never changes. A query that rebuilds one from the columns of a row uses the SQL
-//! form written under the Rust one: the two must say the same.
+//! The identifiers the engine composes in more than one place, or rebuilds or matches in SQL. Each
+//! is stored, so its text never changes. A query uses the SQL form written under the Rust one: the
+//! two must say the same.
+//!
+//! An identifier with a single writer that is looked up only through that writer stays with it:
+//! `cron::event_id` (built on [`cron_prefix`]), `notes::event_id`, the `persona-attempt:` incident
+//! (`store/kanban/delegation.rs`), the `home-restored:` and `home-restored-in-use:` incidents
+//! (`store/restored.rs`), and the request ids of cards (`ask:` in `workers/drive.rs`;
+//! `<kind>:<id>:<version>` in `store/definitions` and `store/extensions.rs`).
 
 /// The run of `workflow` for the event admitted as `admission`.
 pub(crate) fn event_run(admission: i64, workflow: &str) -> String {
@@ -69,6 +75,18 @@ macro_rules! sql_workflow_failure {
     };
 }
 
+/// The receipt of the tool call `node` of `run` makes at `iteration`.
+pub(crate) fn tool_effect(run: &str, node: &str, iteration: impl std::fmt::Display) -> String {
+    format!("tool:{run}:{node}:{iteration}")
+}
+
+/// Whether the effect id in `$id` is a [`tool_effect`].
+macro_rules! sql_tool_effect {
+    ($id:literal) => {
+        concat!($id, " LIKE 'tool:%'")
+    };
+}
+
 /// The event of the one instant of `workflow`'s version `version`.
 pub(crate) fn once_event(workflow: &str, version: i64) -> String {
     format!("once:{workflow}:{version}")
@@ -124,6 +142,16 @@ macro_rules! sql_hand_marker {
     };
 }
 
+/// The event of a start by hand at `now_ms`, of a recurring workflow or of a one-instant one: it
+/// holds the [`hand_marker`] and is no scheduled occurrence.
+pub(crate) fn hand_event(recurring: bool, workflow: &str, version: i64, now_ms: i64) -> String {
+    if recurring {
+        format!("{}hand:{now_ms}", cron_prefix(workflow, version))
+    } else {
+        format!("{}:hand:{now_ms}", once_event(workflow, version))
+    }
+}
+
 /// The event of the transition that left `task` at `revision`.
 pub(crate) fn owner_done_event(task: &str, revision: u64) -> String {
     format!("owner_done:{task}:{revision}")
@@ -138,7 +166,7 @@ macro_rules! sql_owner_done_event {
 
 pub(crate) use {
     sql_agent_call_recovery, sql_cron_occurrence, sql_hand_marker, sql_once_event,
-    sql_owner_done_event, sql_step_task_of, sql_workflow_failure,
+    sql_owner_done_event, sql_step_task_of, sql_tool_effect, sql_workflow_failure,
 };
 
 #[cfg(test)]
@@ -191,6 +219,13 @@ mod tests {
         assert!(!holds(occurrence, "cron:w:2:hand:1797339600000"));
         assert_eq!(hand_marker("w", 2), "w:2:hand:");
         assert_eq!(sql(sql_hand_marker!("'w'", "2")), hand_marker("w", 2));
+        assert_eq!(hand_event(true, "w", 2, 5), "cron:w:2:hand:5");
+        assert_eq!(hand_event(false, "w", 2, 5), "once:w:2:hand:5");
+        assert!(hand_event(false, "w", 2, 5).contains(&hand_marker("w", 2)));
+        let tool = sql_tool_effect!("?1");
+        assert!(holds(tool, &tool_effect(&run, "n", 2)));
+        assert!(!holds(tool, &call));
+        assert_eq!(tool_effect(&run, "n", 2), "tool:event:7:w:n:2");
         assert_eq!(owner_done_event("t", 4), "owner_done:t:4");
         assert_eq!(
             sql(sql_owner_done_event!("'t'", "(3 + 1)")),

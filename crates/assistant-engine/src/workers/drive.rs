@@ -2696,7 +2696,7 @@ async fn call_tool(
             call.tool["name"].as_str().unwrap_or_default(),
         ),
     };
-    let effect_id = format!("tool:{}:{}:{}", token.run_id(), at.next_node, at.iteration);
+    let effect_id = crate::ids::tool_effect(token.run_id(), &at.next_node, at.iteration);
     let extension = server.starts_with(WORKFLOW_SERVER);
     let class = match (native, extension) {
         (Some(_), _) => "read",

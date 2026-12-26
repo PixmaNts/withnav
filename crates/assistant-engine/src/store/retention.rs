@@ -7,9 +7,7 @@
 //! docs/adr/0035-run-retention.md.
 #![allow(clippy::disallowed_macros)]
 
-use crate::ids::sql_agent_call_recovery;
-use crate::ids::sql_step_task_of;
-use crate::ids::sql_workflow_failure;
+use crate::ids::{sql_agent_call_recovery, sql_step_task_of, sql_workflow_failure};
 use std::sync::Arc;
 
 use assistant_core::definitions::blocks;

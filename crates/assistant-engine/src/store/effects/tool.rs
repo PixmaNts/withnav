@@ -12,6 +12,7 @@
 //! call is never sent again. A read interrupted by a crash is the one call made again: recovery
 //! leaves it as `intent`, and the first commit takes that same record back.
 
+use crate::ids::sql_tool_effect;
 use std::sync::Arc;
 
 use assistant_core::definitions::rights;
@@ -154,11 +155,13 @@ impl Store {
     /// may be made again.
     pub(crate) fn unsettled_tool_calls(&self) -> Result<Vec<String>, super::super::StoreError> {
         self.read(|tx| {
-            tx.prepare(
+            tx.prepare(concat!(
                 "SELECT e.id FROM effect e JOIN run r ON r.id=e.run_id
-                 WHERE e.state IN ('intent','dispatching') AND e.id LIKE 'tool:%'
-                   AND r.state IN ('queued','running','waiting') AND r.cancel_requested=0",
-            )?
+                 WHERE e.state IN ('intent','dispatching') AND ",
+                sql_tool_effect!("e.id"),
+                "
+                   AND r.state IN ('queued','running','waiting') AND r.cancel_requested=0"
+            ))?
             .query_map([], |row| row.get(0))?
             .collect()
         })

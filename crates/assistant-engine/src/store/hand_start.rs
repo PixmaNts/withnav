@@ -165,19 +165,14 @@ impl Store {
             Ok(found) => found,
             Err(why) => return Ok((why, None)),
         };
-        let (prefix, kind) = if source == crate::cron::SOURCE {
-            (
-                "cron",
-                format!("{}@{}", crate::cron::KIND, crate::cron::KIND_VERSION),
-            )
+        let recurring = source == crate::cron::SOURCE;
+        let kind = if recurring {
+            format!("{}@{}", crate::cron::KIND, crate::cron::KIND_VERSION)
         } else {
-            (
-                "once",
-                format!("{}@{}", crate::clock::KIND, crate::clock::KIND_VERSION),
-            )
+            format!("{}@{}", crate::clock::KIND, crate::clock::KIND_VERSION)
         };
         let envelope = json!({
-            "id": format!("{prefix}:{}{now_ms}", crate::ids::hand_marker(&workflow, version)),
+            "id": crate::ids::hand_event(recurring, &workflow, version, now_ms),
             "kind": kind,
             "occurred": occurred,
             "payload": {}

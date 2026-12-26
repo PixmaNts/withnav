@@ -248,8 +248,7 @@ fn sentences(tx: &Transaction<'_>, run: &str, facts: &Facts) -> rusqlite::Result
     }
     let tasks = count(concat!(
         "SELECT count(*) FROM task WHERE ",
-        sql_step_task_of!("id", "?1"),
-        ""
+        sql_step_task_of!("id", "?1")
     ))?;
     if tasks > 0 {
         out.push(format!(

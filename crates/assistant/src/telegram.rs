@@ -2030,11 +2030,20 @@ impl Inner {
             fresh
         })?;
         for card in to_send {
-            let message = match self.engine.get() {
-                Some(engine) if of_extension(&card) => {
-                    format_extension(engine, &card, self.zone())?
+            let formatted = match self.engine.get() {
+                Some(engine) if of_extension(&card) => format_extension(engine, &card, self.zone()),
+                _ => Ok(format_ask(&card, self.zone())),
+            };
+            // Unread, it is not sent and the next sweep reads it again.
+            let message = match formatted {
+                Ok(message) => message,
+                Err(error) => {
+                    tracing::warn!(%error, "an ask card was not sent to Telegram");
+                    self.update_state(|state| {
+                        state.asks_sent.remove(&card.id);
+                    })?;
+                    continue;
                 }
-                _ => format_ask(&card, self.zone()),
             };
             let silent = !card.urgent && self.quiet_now();
             let body = ask_body(&card, &message, &target, silent);
@@ -4677,6 +4686,55 @@ mod tests {
             .await;
         answering.await.unwrap().unwrap();
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    // Given two extensions waiting for his answer, one of which cannot be read
+    // When the cards are announced
+    // Then the other is sent, and the unreadable one is not held as sent
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_card_does_not_hold_back_the_others() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": {"message_id": 1}})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("e.db");
+        let engine = Engine::open(database.clone()).unwrap();
+        for id in ["budget", "stock"] {
+            let toml = format!("id = \"{id}\"\ntitle = \"T\"\napi = 1\n");
+            let files = [("extension.toml", toml), ("main.py", String::new())];
+            let new = assistant_engine::extensions::NewExtension {
+                id: id.into(),
+                title: "T".into(),
+                files: Some(files.map(|(n, t)| (n.to_owned(), t)).into()),
+                tools: Default::default(),
+                trial: None,
+                sentence: "Suit.".into(),
+                evidence: Default::default(),
+                options: vec![assistant_engine::cards::APPROVE.into()],
+                aside: None,
+                prepared_on: None,
+                conversation: None,
+            };
+            engine.propose_extension(new).await.unwrap();
+        }
+        rusqlite::Connection::open(database)
+            .unwrap()
+            .execute(
+                "UPDATE extension_proposal SET sentence=CAST(x'ff' AS TEXT) WHERE id='budget'",
+                [],
+            )
+            .unwrap();
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = server.uri();
+        assert!(inner.engine.set(engine).is_ok());
+        inner.announce_asks().await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(inner.load().unwrap().asks_sent.len(), 1);
     }
 
     fn test_inner(state: PathBuf) -> Inner {

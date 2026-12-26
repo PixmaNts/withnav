@@ -67,28 +67,46 @@ pub(crate) struct CardRecord {
     pub(crate) change: Option<StoredChange>,
 }
 
+/// Terminal tasks a Telegram notification may tell the owner about: the board started the last
+/// attempt, the creation asked for the result on Telegram, or the task was entrusted to an
+/// outside agent.
+const NOTICEABLE: &str = "state IN ('done','blocked','failure','cancelled')
+    AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
+                WHERE entry.value = 'start:board:' || task.last_lock_generation)
+         OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)
+         OR EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=task.id))";
+
 impl Store {
-    /// Terminal tasks a Telegram notification may tell the owner about: the tasks whose last
-    /// attempt was started by the board (its evidence holds `start:board:<last_lock_generation>`)
-    /// and the tasks whose creation asked for their result on Telegram, newest created first,
-    /// at most `limit`, each with the lock generation of its last attempt. The state and mark
-    /// filters run before the limit, so a task created long ago that ends now is not pushed out
-    /// by newer tasks; the table records no ended instant, so creation order is the only
-    /// available order.
+    /// The [`NOTICEABLE`] tasks the channel looks at: the `limit` newest created and the `limit`
+    /// whose last attempt ended last, newest created first, each with the lock generation of that
+    /// attempt. Creation order alone missed a task that ends long after `limit` newer ones. The
+    /// work of an outside agent, and a start that failed before its conversation opened, date no
+    /// end: only their creation counts.
+    ///
+    /// The page does not depend on what was already announced. The channel forgets its oldest keys,
+    /// so a page that skipped the announced tasks would reach the forgotten ones and announce them
+    /// again, at every poll (seen past 250 ended tasks on 2026-12-26).
     pub(crate) fn terminal_notice_tasks(
         &self,
         limit: u32,
     ) -> Result<Vec<(TaskItem, u64)>, StoreError> {
         self.read(move |tx| {
+            // The attempts are sorted before their tasks are read (`LIMIT -1` keeps SQLite from
+            // merging the two), so the scan stops at the page instead of reading every task.
             let mut items = tx
                 .prepare(&format!(
                     "SELECT {TASK_COLUMNS} FROM task
-                     WHERE state IN ('done','blocked','failure','cancelled')
-                       AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
-                                   WHERE entry.value = 'start:board:' || task.last_lock_generation)
-                            OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)
-                            OR EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=task.id))
-                     ORDER BY rowid DESC LIMIT ?1"
+                     WHERE rowid IN (SELECT rowid FROM task WHERE {NOTICEABLE}
+                                     ORDER BY rowid DESC LIMIT ?1)
+                        OR rowid IN (SELECT task.rowid
+                                     FROM (SELECT rowid AS started,task_id,generation,ended_at
+                                           FROM delegation_attempt WHERE ended_at IS NOT NULL
+                                           ORDER BY ended_at DESC,rowid DESC LIMIT -1) attempt
+                                     CROSS JOIN task ON task.id=attempt.task_id
+                                       AND task.last_lock_generation=attempt.generation
+                                     WHERE {NOTICEABLE}
+                                     ORDER BY attempt.ended_at DESC,attempt.started DESC LIMIT ?1)
+                     ORDER BY rowid DESC"
                 ))?
                 .query_map([i64::from(limit)], |row| {
                     let generation = u64::try_from(row.get::<_, i64>(27)?)

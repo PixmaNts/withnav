@@ -6,7 +6,7 @@
 //   #/chat?ws=<path>&s=<id>             chat, one session
 //   #/chat?ws=<path>&s=<id>&sub=<id>    subagent view of a child of that session
 //   #/settings?ws=<path>&section=<id>   settings (gateways, layers, permissions, subagents, appearance)
-//   #/studio?ws=<path>&flow=<name>&loc=<location>   InstinctFlow Studio; `&mock=1` uses the in-memory API
+//   #/studio?ws=<path>&flow=<name>&loc=<location>   InstinctFlow Studio
 //   #/memory?ws=<path>&item=<id>&view=needs   the memory register; `item` opens one item, `view=needs` the waiting changes
 //   #/projects?ws=<path>&item=<project id>    projects, groups and their sessions
 
@@ -22,8 +22,6 @@ export interface Route {
   /** Studio: the open flow and its location (workspace, global, builtin). */
   flow?: string | null;
   loc?: string | null;
-  /** Studio: use the in-memory flows API instead of the server's. */
-  mock?: boolean;
   /** Memory: the open item id. Projects: the open project id. */
   item?: string | null;
   /** Memory: `needs` shows the changes that wait for the Captain instead of the list. */
@@ -46,7 +44,6 @@ export function parseRoute(hash: string): Route {
     section: settings ? params.get("section") : null,
     flow: studio ? params.get("flow") : null,
     loc: studio ? params.get("loc") : null,
-    mock: studio && params.get("mock") === "1",
     item: memory || projects ? params.get("item") : null,
     view: memory ? params.get("view") : null,
   };
@@ -61,7 +58,6 @@ export function formatRoute(route: Route): string {
   if (route.page === "settings" && route.section) params.set("section", route.section);
   if (route.page === "studio" && route.flow) params.set("flow", route.flow);
   if (route.page === "studio" && route.flow && route.loc) params.set("loc", route.loc);
-  if (route.page === "studio" && route.mock) params.set("mock", "1");
   if ((route.page === "memory" || route.page === "projects") && route.item) params.set("item", route.item);
   if (route.page === "memory" && route.view) params.set("view", route.view);
   const query = params.toString();

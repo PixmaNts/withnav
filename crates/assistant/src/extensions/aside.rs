@@ -213,7 +213,7 @@ impl Extensions {
         match from {
             Some(from) => {
                 let text = serde_json::to_vec(from).map_err(|error| error.to_string())?;
-                crate::settings::write_private(&at, &text)
+                crate::private_file::write_private(&at, &text)
             }
             None => {
                 let _ = fs::remove_file(at);

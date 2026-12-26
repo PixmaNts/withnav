@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use withnav_harness::settings::{ReviewMode, Settings, SettingsError};
 
 use crate::dirs::{AutoTaskSettings, SETTINGS_FILE, parse_auto_tasks};
+use crate::private_file::{Pending, write_atomically, write_private};
 use crate::public_access::{Network, PublicAccess, parse_origin};
 use crate::telegram::{self, CONFIG_FILE};
 
@@ -938,62 +939,6 @@ pub(crate) fn diagnostic(path: &str, message: impl Into<String>) -> Diagnostic {
     }
 }
 
-/// Replaces `target` with `bytes`, readable by its owner alone, through a private sibling.
-pub(crate) fn write_private(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    Staged::stage(target, bytes)?.commit()
-}
-
-/// One file written to a private sibling, waiting to be renamed over its target.
-struct Staged {
-    target: std::path::PathBuf,
-    staged: std::path::PathBuf,
-}
-
-impl Staged {
-    fn stage(target: &Path, bytes: &[u8]) -> Result<Self, String> {
-        use std::io::Write;
-        let dir = target
-            .parent()
-            .ok_or_else(|| format!("{} has no folder", target.display()))?;
-        let name = target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("{} has no file name", target.display()))?;
-        let staged = dir.join(format!(".{name}.{}.new", ulid::Ulid::generate()));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let written = (|| {
-            let mut file = options.open(&staged)?;
-            file.write_all(bytes)?;
-            file.sync_all()
-        })();
-        if let Err(error) = written {
-            let _ = std::fs::remove_file(&staged);
-            return Err(format!("{}: {error}", target.display()));
-        }
-        Ok(Self {
-            target: target.to_path_buf(),
-            staged,
-        })
-    }
-
-    fn commit(self) -> Result<(), String> {
-        let result = std::fs::rename(&self.staged, &self.target);
-        if result.is_err() {
-            let _ = std::fs::remove_file(&self.staged);
-        } else if let Some(dir) = self.target.parent() {
-            let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
-        }
-        result.map_err(|error| format!("{}: {error}", self.target.display()))
-    }
-
-    fn discard(self) {
-        let _ = std::fs::remove_file(&self.staged);
-    }
-}
-
 /// Writes both files of the settings: both siblings are written first, then renamed over their
 /// targets. If the second rename fails, the first target is put back as it was, so a failed save
 /// leaves both files unchanged.
@@ -1003,31 +948,18 @@ fn write_pair(
     telegram: Option<(&Path, &[u8])>,
     bosco_old: Option<&str>,
 ) -> Result<(), String> {
-    let bosco = Staged::stage(bosco_path, bosco_bytes)?;
+    let bosco = Pending::stage_private(bosco_path, bosco_bytes)?;
     let telegram = match telegram {
-        Some((path, bytes)) => match Staged::stage(path, bytes) {
-            Ok(staged) => Some(staged),
-            Err(error) => {
-                bosco.discard();
-                return Err(error);
-            }
-        },
+        Some((path, bytes)) => Some(Pending::stage_private(path, bytes)?),
         None => None,
     };
-    if let Err(error) = bosco.commit() {
-        if let Some(staged) = telegram {
-            staged.discard();
-        }
-        return Err(error);
-    }
-    if let Some(staged) = telegram
-        && let Err(error) = staged.commit()
+    bosco.commit_private()?;
+    if let Some(telegram) = telegram
+        && let Err(error) = telegram.commit_private()
     {
         match bosco_old {
             Some(old) => {
-                if let Err(restore) =
-                    crate::persona_editor::write_atomically(bosco_path, old.as_bytes())
-                {
+                if let Err(restore) = write_atomically(bosco_path, old.as_bytes()) {
                     tracing::error!(%restore, "putting the settings file back failed");
                 }
             }

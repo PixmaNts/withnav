@@ -188,7 +188,7 @@ async fn write(
     if Agents::parse(&text).is_err() {
         return invalid("too_many");
     }
-    match crate::persona_editor::replace_unchanged(
+    match crate::private_file::replace_unchanged(
         &file,
         before.as_deref().map(str::as_bytes),
         text.as_bytes(),

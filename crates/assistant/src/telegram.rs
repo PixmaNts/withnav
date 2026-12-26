@@ -2306,7 +2306,7 @@ impl Inner {
         let mut state = self.load()?;
         let result = change(&mut state);
         let bytes = serde_json::to_vec(&state).expect("the state serializes");
-        crate::persona_editor::write_atomically(&self.state, &bytes)
+        crate::private_file::write_atomically(&self.state, &bytes)
             .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
         Ok(result)
     }
@@ -2426,7 +2426,7 @@ pub(crate) fn skip_replayed(
         state.last_digest_day = Some(date_text(date));
     }
     let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
-    crate::persona_editor::write_atomically(&path, &bytes).map_err(|error| error.to_string())
+    crate::private_file::write_atomically(&path, &bytes).map_err(|error| error.to_string())
 }
 
 /// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the

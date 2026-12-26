@@ -26,7 +26,8 @@ use tokio::sync::Semaphore;
 
 use crate::AssistantDirs;
 use crate::backup::{self, PageBackupError};
-use crate::settings::{BackupSettings, read_backups, write_private};
+use crate::private_file::write_private;
+use crate::settings::{BackupSettings, read_backups};
 
 /// The state file, in the data directory. Backups leave it out.
 pub(crate) const STATE_FILE: &str = "automatic-backups.json";

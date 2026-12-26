@@ -449,7 +449,7 @@ fn read_marker(path: &Path) -> Result<Marker, String> {
 fn write_marker(personas_dir: &Path, id: &str, marker: &Marker) -> Result<(), String> {
     let path = deletion_marker(personas_dir, id);
     let bytes = serde_json::to_vec_pretty(marker).map_err(|e| e.to_string())?;
-    crate::persona_editor::write_atomically(&path, &bytes)
+    crate::private_file::write_atomically(&path, &bytes)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 

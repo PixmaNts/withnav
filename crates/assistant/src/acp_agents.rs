@@ -348,9 +348,7 @@ pub(crate) fn record_try(config_dir: &Path, start: &str, failed: Option<FailedTr
     tries.drain(..tries.len().saturating_sub(MAX_FAILURES));
     let written = serde_json::to_vec(&tries)
         .map_err(std::io::Error::from)
-        .and_then(|bytes| {
-            crate::persona_editor::replace_unchanged(&file, before.as_deref(), &bytes)
-        });
+        .and_then(|bytes| crate::private_file::replace_unchanged(&file, before.as_deref(), &bytes));
     if let Err(error) = written {
         tracing::error!(%error, "recording a failed try failed");
     }

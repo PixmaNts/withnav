@@ -14,10 +14,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::persona_editor::{digest, write_atomically};
+use crate::persona_editor::digest;
 use crate::personas::{
     BUILTIN, Definition, Persona, definition_file, parse_definition, refusal, shipped_earlier,
 };
+use crate::private_file::write_atomically;
 
 const FILE: &str = "persona-defaults.json";
 

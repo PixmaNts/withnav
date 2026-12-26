@@ -1444,6 +1444,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   (`redact_in_place`, `redact_json`, `redact_message`), reached from `ToolContext.secrets`; a new
   process the agent starts gets `SecretAccess::environment()`. A value travels only in
   `SecretSubmission` (whose `Debug` hides it), from the client to `session/secrets.rs`.
+- A file Bosco replaces for its owner alone goes through `crates/assistant/src/private_file.rs`
+  (`write_private`, `write_atomically`, `replace_unchanged`); its header says which failure each
+  one reports.
 - A helper you need probably exists. Look first in: `withnav-provider`'s `client.rs` (any HTTP call to a
   model) and `config.rs` (`load_models`), `navigator/log.rs` (`excerpt`, `new_ulid_string`),
   `bus/event.rs` (`now_rfc3339`), `navigator/lsp/uri.rs`, `navigator/document.rs` (diffs and

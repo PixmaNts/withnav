@@ -436,7 +436,7 @@ impl TelegramRuntime {
         }
         crate::dirs::create_private(config_dir)
             .map_err(|error| SetupError::Internal(error.to_string()))?;
-        crate::settings::write_private(&config_dir.join(CONFIG_FILE), text.as_bytes())
+        crate::private_file::write_private(&config_dir.join(CONFIG_FILE), text.as_bytes())
             .map_err(SetupError::Internal)?;
         self.state(config_dir, personas)
     }

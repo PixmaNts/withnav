@@ -45,7 +45,7 @@ pub(crate) fn mark(data_dir: &Path, backup_dir: &Path, created_at: &str) -> anyh
             .context("read the backup's engine database")?,
     };
     crate::dirs::create_private(data_dir)?;
-    crate::settings::write_private(&data_dir.join(MARK_FILE), &serde_json::to_vec(&mark)?)
+    crate::private_file::write_private(&data_dir.join(MARK_FILE), &serde_json::to_vec(&mark)?)
         .map_err(anyhow::Error::msg)
 }
 

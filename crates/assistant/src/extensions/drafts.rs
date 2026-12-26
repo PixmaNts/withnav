@@ -124,7 +124,7 @@ pub(super) fn count_call(dirs: &AssistantDirs, id: &str, day: &str) -> Result<bo
     *made += 1;
     crate::dirs::create_private(&root(dirs)).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(&days).map_err(|error| error.to_string())?;
-    crate::persona_editor::write_atomically(&at, &bytes).map_err(|error| error.to_string())?;
+    crate::private_file::write_atomically(&at, &bytes).map_err(|error| error.to_string())?;
     Ok(true)
 }
 
@@ -207,7 +207,7 @@ pub(super) fn keep_trial(dirs: &AssistantDirs, id: &str, trial: &Trial) -> Resul
     let dir = dir(dirs, id);
     crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(trial).map_err(|error| error.to_string())?;
-    crate::persona_editor::write_atomically(&dir.join("trial.json"), &bytes)
+    crate::private_file::write_atomically(&dir.join("trial.json"), &bytes)
         .map_err(|error| error.to_string())
 }
 

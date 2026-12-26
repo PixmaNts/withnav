@@ -955,7 +955,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("{} cannot be created: {error}", parent.display()))?;
     }
-    crate::persona_editor::write_atomically(path, bytes)
+    crate::private_file::write_atomically(path, bytes)
         .map_err(|error| format!("{} cannot be written: {error}", path.display()))?;
     Ok(())
 }

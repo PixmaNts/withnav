@@ -463,7 +463,7 @@ impl Vault {
                 VaultError::Store(format!("cannot create {}: {error}", parent.display()))
             })?;
         }
-        crate::persona_editor::write_atomically(&self.path, &bytes).map_err(|error| {
+        crate::private_file::write_atomically(&self.path, &bytes).map_err(|error| {
             VaultError::Store(format!("cannot write {}: {error}", self.path.display()))
         })
     }

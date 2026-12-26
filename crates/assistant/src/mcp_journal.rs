@@ -35,7 +35,7 @@ impl Journal {
     /// Records the save before its next write.
     pub(crate) fn record(&self, config_dir: &Path) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        crate::persona_editor::write_atomically(&config_dir.join(FILE), &bytes)
+        crate::private_file::write_atomically(&config_dir.join(FILE), &bytes)
     }
 
     /// Records, then creates the secret `name`: `false`, with nothing stored, when the name is
@@ -82,7 +82,7 @@ impl Journal {
             }
             match &change.before {
                 Some(before) => {
-                    crate::persona_editor::write_atomically(&change.file, before.as_bytes())?;
+                    crate::private_file::write_atomically(&change.file, before.as_bytes())?;
                 }
                 None => std::fs::remove_file(&change.file)?,
             }

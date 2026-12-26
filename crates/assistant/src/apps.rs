@@ -14,7 +14,8 @@ use assistant_api::apps::{Apps, AppsItem, AppsLook, AppsSeen, AppsWrite};
 use assistant_core::extension::look;
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{revision_of, write_private};
+use crate::private_file::write_private;
+use crate::settings::revision_of;
 
 const LAYOUT_FILE: &str = "apps.json";
 const SEEN_FILE: &str = "apps-seen.json";

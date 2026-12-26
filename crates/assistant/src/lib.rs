@@ -69,6 +69,7 @@ pub mod persona_readers;
 pub(crate) mod persona_tools;
 pub(crate) mod persona_update;
 pub mod personas;
+pub(crate) mod private_file;
 pub mod profile;
 pub mod public_access;
 pub mod restart;

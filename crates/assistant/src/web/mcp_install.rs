@@ -533,7 +533,7 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
             return save.take_back(locked());
         }
     }
-    let written = crate::persona_editor::replace_unchanged(
+    let written = crate::private_file::replace_unchanged(
         &file,
         before.as_deref().map(str::as_bytes),
         after.as_bytes(),

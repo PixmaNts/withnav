@@ -811,7 +811,7 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             }
         };
     }
-    match crate::persona_editor::replace_unchanged(
+    match crate::private_file::replace_unchanged(
         &file,
         current.text.as_deref().map(str::as_bytes),
         text.as_bytes(),

@@ -184,36 +184,30 @@ pub(super) async fn tasks(
 pub(super) async fn task(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    // An id that does not decode (not UTF-8) names no resource.
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let task = match engine_read(state.engine.clone(), move |engine| engine.task(&id)).await {
-        Ok(Some(task)) => task,
-        Ok(None) => return problem::not_found(),
-        Err(failure) => return failure.into_response(),
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let Some(task) = engine_read(state.engine.clone(), move |engine| engine.task(&id)).await?
+    else {
+        return Err(problem::not_found().into());
     };
     let hold = if task.item.kind == "task"
         && task.item.state == "todo"
         && task.item.assignee.kind == "persona"
     {
-        match engine_read(state.engine.clone(), |engine| engine.auto_task_counts()).await {
-            Ok(counts) => auto_hold(
-                &task,
-                state
-                    .conversations
-                    .as_ref()
-                    .map(|conversations| conversations.host.as_ref()),
-                &counts,
-            ),
-            Err(failure) => return failure.into_response(),
-        }
+        let counts = engine_read(state.engine.clone(), |engine| engine.auto_task_counts()).await?;
+        auto_hold(
+            &task,
+            state
+                .conversations
+                .as_ref()
+                .map(|conversations| conversations.host.as_ref()),
+            &counts,
+        )
     } else {
         None
     };
     let stoppable = stop_token(&state, &task).is_some_and(|token| !token.is_cancelled());
-    task_with_stop(StatusCode::OK, &task, stoppable, hold)
+    Ok(task_with_stop(StatusCode::OK, &task, stoppable, hold))
 }
 
 /// What stops the work of `task`: the owner's or the board's turn, or an outside agent's run.
@@ -697,19 +691,16 @@ pub(super) async fn stop_task(
     }
     let Some(token) = stop_token(&state, &task) else {
         // The worker may have settled the task and removed the handle after our snapshot.
-        return match engine_read(state.engine, move |engine| engine.task(&id)).await {
-            Ok(Some(current)) if current.item.revision != revision => Ok(problem::problem(
-                StatusCode::PRECONDITION_FAILED,
-                "task_changed",
-                vec![],
-            )),
-            Ok(Some(_)) => Ok(problem::problem(
-                StatusCode::CONFLICT,
-                "transition_refused",
-                vec![],
-            )),
-            missing => Ok(found(missing)),
-        };
+        return Err(
+            match engine_read(state.engine, move |engine| engine.task(&id)).await {
+                Ok(Some(current)) if current.item.revision != revision => {
+                    problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
+                }
+                Ok(Some(_)) => problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]),
+                missing => found(missing),
+            }
+            .into(),
+        );
     };
     token.cancel();
     Ok(with_etag(StatusCode::ACCEPTED, &task))
@@ -757,12 +748,11 @@ pub(super) async fn cards(
 pub(super) async fn card(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    // An id that does not decode (not UTF-8) names no resource.
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    found(engine_read(state.engine, move |engine| engine.card(&id)).await)
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(found(
+        engine_read(state.engine, move |engine| engine.card(&id)).await,
+    ))
 }
 
 /// The most bytes a card answer body may take; `{"option":"approve","binding":"<64 hex>"}` takes
@@ -905,12 +895,11 @@ pub(super) async fn workflows(
 pub(super) async fn workflow(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    // An id that does not decode (not UTF-8) names no resource.
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    found(engine_read(state.engine, move |engine| engine.workflow(&id)).await)
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(found(
+        engine_read(state.engine, move |engine| engine.workflow(&id)).await,
+    ))
 }
 
 /// `GET /api/v1/workflows/{id}/definition` (Owner): the active version as stored.
@@ -937,12 +926,11 @@ pub(super) async fn runs(
 pub(super) async fn run(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    // An id that does not decode (not UTF-8) names no resource.
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    found(engine_read(state.engine, move |engine| engine.run(&id)).await)
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(found(
+        engine_read(state.engine, move |engine| engine.run(&id)).await,
+    ))
 }
 
 /// A read of one resource: its body, or `404 not_found` when it does not exist.

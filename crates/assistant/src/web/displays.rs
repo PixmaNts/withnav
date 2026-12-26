@@ -147,13 +147,11 @@ pub(super) async fn refresh(
 pub(super) async fn remove(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    match state.engine.remove_kept_display(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(match state.engine.remove_kept_display(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::not_found(),
         Err(error) => problem::engine_failure(error, "the kept displays"),
-    }
+    })
 }

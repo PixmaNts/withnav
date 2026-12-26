@@ -52,17 +52,16 @@ pub(super) async fn preview(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     query: Result<Query<PreviewQuery>, QueryRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let Ok(Query(PreviewQuery { action })) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     let engine = state.engine.clone();
-    match tokio::task::spawn_blocking(move || engine.preview_workflow_pause(&id, action.into()))
-        .await
-    {
+    let outcome =
+        tokio::task::spawn_blocking(move || engine.preview_workflow_pause(&id, action.into()))
+            .await;
+    Ok(match outcome {
         Ok(Ok(Some(preview))) => Json(preview).into_response(),
         Ok(Ok(None)) => problem::not_found(),
         Ok(Err(error)) => {
@@ -70,7 +69,7 @@ pub(super) async fn preview(
             problem::unavailable()
         }
         Err(_) => problem::unavailable(),
-    }
+    })
 }
 
 /// `POST /api/v1/workflows/{id}/pause`.

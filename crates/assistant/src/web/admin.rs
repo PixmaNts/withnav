@@ -470,14 +470,13 @@ pub(super) async fn replace_preview(
         return Err(problem::malformed().into());
     };
     let choice: ReplacementChoice = object(body, NO_OWN_LIMIT)?;
-    Ok({
-        match state
+    let usage =
+        state
             .engine
-            .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref())
-        {
-            Ok(usage) => Json(usage).into_response(),
-            Err(error) => problem::engine_failure(error, "previewing a model replacement failed"),
-        }
+            .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref());
+    Ok(match usage {
+        Ok(usage) => Json(usage).into_response(),
+        Err(error) => problem::engine_failure(error, "previewing a model replacement failed"),
     })
 }
 
@@ -498,24 +497,22 @@ pub(super) async fn replace(
         return Err(problem::malformed().into());
     };
     let request: ReplacementRequest = object(body, NO_OWN_LIMIT)?;
-    Ok({
-        // A disconnected browser must not cancel the save after files have been installed.
-        match tokio::spawn(async move {
-            state
-                .engine
-                .replace_model(
-                    &alias,
-                    &request.to,
-                    request.variant.as_deref(),
-                    request.revision,
-                )
-                .await
-        })
-        .await
-        {
-            Ok(result) => replacement(result),
-            Err(_) => problem::internal(),
-        }
+    // A disconnected browser must not cancel the save after files have been installed.
+    let saved = tokio::spawn(async move {
+        state
+            .engine
+            .replace_model(
+                &alias,
+                &request.to,
+                request.variant.as_deref(),
+                request.revision,
+            )
+            .await
+    })
+    .await;
+    Ok(match saved {
+        Ok(result) => replacement(result),
+        Err(_) => problem::internal(),
     })
 }
 
@@ -550,11 +547,9 @@ fn replacement(
 pub(super) async fn discover(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    match state.engine.discover_models(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(match state.engine.discover_models(&id).await {
         Ok(body) => Json(body).into_response(),
         Err(assistant_engine::EngineError::Invalid(errors)) => {
             let code = if errors.iter().any(|error| error.code == "unknown_provider") {
@@ -573,18 +568,16 @@ pub(super) async fn discover(
             tracing::error!(%error, "discovering a connection's models failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `POST /api/v1/admin/providers/{id}/test`: one connectivity probe, nothing stored.
 pub(super) async fn test(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    match state.engine.test_connection(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(match state.engine.test_connection(&id).await {
         Ok(body) => Json(body).into_response(),
         Err(assistant_engine::EngineError::Invalid(errors)) => {
             problem::problem(StatusCode::NOT_FOUND, "not_found", errors)
@@ -593,7 +586,7 @@ pub(super) async fn test(
             tracing::error!(%error, "testing a connection failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// How long a decision test waits for the provider.
@@ -604,19 +597,17 @@ const DECISION_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 pub(super) async fn decision_test(
     State(state): State<HostState>,
     alias: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(alias)) = alias else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let alias = params(alias)?;
     let Some(config_dir) = state.config_dir.clone() else {
-        return unavailable();
+        return Err(unavailable().into());
     };
     let Ok(_running) = state.decision_tests.try_acquire() else {
-        return problem::problem(StatusCode::CONFLICT, "test_running", vec![]);
+        return Err(problem::problem(StatusCode::CONFLICT, "test_running", vec![]).into());
     };
     let admin = match state.engine.admin_state() {
         Ok(admin) => admin,
-        Err(_) => return problem::internal(),
+        Err(_) => return Err(problem::internal().into()),
     };
     let refused = match admin.models.iter().find(|model| model.alias == alias) {
         None => Some(DecisionTestReason::UnknownAlias),
@@ -633,13 +624,13 @@ pub(super) async fn decision_test(
                 .await
         }
     };
-    Json(AdminDecisionTest {
+    Ok(Json(AdminDecisionTest {
         alias,
         ok: reason.is_none(),
         elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         reason,
     })
-    .into_response()
+    .into_response())
 }
 
 /// `GET /api/v1/admin/models/usage?alias=gateway/id`: what would break if the model were removed.

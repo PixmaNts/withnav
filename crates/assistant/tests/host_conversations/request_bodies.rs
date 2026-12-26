@@ -1,4 +1,5 @@
-//! What each route that takes a JSON body refuses: its shape, its size, and in which order.
+//! What a route refuses before its work: a body that is no object or too big, a revision or a
+//! binding of another form.
 
 use super::*;
 use axum::extract::ConnectInfo;
@@ -33,7 +34,7 @@ impl Case {
 
 const HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// Routes of every family that reads a JSON body.
+/// Routes that read a JSON body, each with its own limit when it has one.
 pub(super) fn object_only() -> Vec<Case> {
     let auto = json!({"per_persona": 1, "total": 2, "per_hour": 6});
     let agent = json!({"id": "a", "name": "A", "command": ["a"], "folder": "/tmp"});

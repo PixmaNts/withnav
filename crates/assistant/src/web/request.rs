@@ -1,5 +1,6 @@
 //! What a route reads from a request before it does its work: the path's parameters, `If-Match`
-//! and a JSON body. A refused body says nothing more, as a parser's error may quote a secret.
+//! and a JSON body. A refused body says nothing more, as a parser's error may quote a secret;
+//! [`object_told_why`] is for the one that carries none.
 
 use axum::body::Bytes;
 use axum::extract::Path;

@@ -96,14 +96,12 @@ async fn confirm(
 pub(super) async fn run_now(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let started = |run_id: String, already: bool| {
         Json(serde_json::json!({"run_id": run_id, "already": already})).into_response()
     };
-    match state.engine.start_by_hand(&id).await {
+    Ok(match state.engine.start_by_hand(&id).await {
         Ok(HandStart::Started(run)) => started(run, false),
         Ok(HandStart::Already(run)) => started(run, true),
         Ok(HandStart::Refused(code)) => problem::problem(StatusCode::CONFLICT, code, vec![]),
@@ -112,5 +110,5 @@ pub(super) async fn run_now(
             tracing::error!(%error, "starting a workflow by hand failed");
             problem::unavailable()
         }
-    }
+    })
 }

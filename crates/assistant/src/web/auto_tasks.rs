@@ -10,23 +10,18 @@ use axum::Json;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 
-use super::{HostState, problem};
+use super::HostState;
+use super::conversations::conversations;
+use super::problem::Refusal;
 use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 
 /// `GET /api/v1/auto-tasks`: the automatic-start bounds, the total running and one entry per
 /// persona the host knows, from one engine read and the live definitions.
-pub(super) async fn status(State(state): State<HostState>) -> Response {
-    let Some(conversations) = &state.conversations else {
-        return problem::conversations_unavailable();
-    };
-    let counts = match super::handlers::engine_read(state.engine.clone(), |engine| {
-        engine.auto_task_counts()
-    })
-    .await
-    {
-        Ok(counts) => counts,
-        Err(failure) => return failure.into_response(),
-    };
+pub(super) async fn status(State(state): State<HostState>) -> Result<Response, Refusal> {
+    let conversations = conversations(&state)?;
+    let counts =
+        super::handlers::engine_read(state.engine.clone(), |engine| engine.auto_task_counts())
+            .await?;
     let host = &conversations.host;
     let roster = host.live.current();
     let limits = host.auto_task_limits(&roster);
@@ -48,14 +43,14 @@ pub(super) async fn status(State(state): State<HostState>) -> Response {
             }
         })
         .collect();
-    Json(AutoTasksStatus {
+    Ok(Json(AutoTasksStatus {
         per_persona: limits.per_persona,
         total: limits.total,
         per_hour: limits.per_hour,
         total_running: counts.total_running,
         personas,
     })
-    .into_response()
+    .into_response())
 }
 
 impl HostState {

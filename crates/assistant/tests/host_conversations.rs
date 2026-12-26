@@ -10811,6 +10811,21 @@ async fn an_agent_that_cannot_go_on_blocks_its_task() {
     host.personas.close().await;
 }
 
+// When the agent is refused a command, then ends its turn without a word
+// Then the task ends blocked with what was refused, never failed for want of an answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_refused_then_silent_blocks_its_task() {
+    let host = shell_host(shell_model(&["rm -rf a"], "").await, true, true).await;
+    let (task, _) = run_shell_task(&host).await;
+    assert_eq!(task["state"], "blocked", "{task}");
+    let reason = task["block_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("rm -rf a") && reason.contains("sans copie"),
+        "{reason}"
+    );
+    host.personas.close().await;
+}
+
 // Given a written deny rule, then a command naming a credential file
 // Then each is refused by name and nothing runs
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

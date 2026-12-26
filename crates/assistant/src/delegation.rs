@@ -712,17 +712,10 @@ async fn run_turn_inner(
             reason: "the call that started the turn was cancelled".into(),
             evidence,
         },
-        Some(Ok(end)) if end.outcome == "done" => {
-            let answer: String = end.text.chars().take(MAX_ANSWER).collect();
-            if answer.trim().is_empty() {
-                DelegationEnd::Failed {
-                    reason: "the persona ended the turn without an answer".into(),
-                    evidence,
-                }
-            } else {
-                DelegationEnd::Done { answer, evidence }
-            }
-        }
+        Some(Ok(end)) if end.outcome == "done" => DelegationEnd::Done {
+            answer: end.text.chars().take(MAX_ANSWER).collect(),
+            evidence,
+        },
         Some(Ok(end)) => match end.permission {
             Some(ask) => DelegationEnd::Blocked {
                 reason: format!(
@@ -767,6 +760,17 @@ async fn run_turn_inner(
             files.settle(&turn.id.to_string(), target, end, &hide)
         }
         None => end,
+    };
+    // Judged after the refusals: a turn they stopped is blocked with what was refused, even when
+    // the persona ends it without a word.
+    let end = match end {
+        DelegationEnd::Done { answer, evidence } if answer.trim().is_empty() => {
+            DelegationEnd::Failed {
+                reason: "the persona ended the turn without an answer".into(),
+                evidence,
+            }
+        }
+        end => end,
     };
     if !closed
         && !matches!(end, DelegationEnd::Done { .. })

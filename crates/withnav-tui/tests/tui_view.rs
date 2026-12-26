@@ -86,7 +86,7 @@ fn choice_question_requires_explicit_selection_and_replays_answered() {
     )
     .unwrap();
     assert!(
-        matches!(action, Action::AnswerQuestion(AskAnswer { selected, .. }) if selected == vec![1])
+        matches!(action, Action::AnswerQuestion { answer: AskAnswer { selected, .. }, .. } if selected == vec![1])
     );
     handle_action(&mut s, &mut ui, Action::QuestionMove(1));
     assert_eq!(

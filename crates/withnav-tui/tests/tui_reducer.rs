@@ -33,18 +33,36 @@ fn choice_answers_retry_refusals_and_replay_by_call_id() {
         selected: vec![1],
         custom: Some("After review".into()),
     };
-    let effects = handle_action(&mut s, &mut ui(), Action::AnswerQuestion(answer.clone()));
+    let effects = handle_action(
+        &mut s,
+        &mut ui(),
+        Action::AnswerQuestion {
+            answer: answer.clone(),
+            revision: 0,
+        },
+    );
     assert!(matches!(
         effects.as_slice(),
         [Effect::AnswerQuestion { .. }]
     ));
-    assert!(handle_action(&mut s, &mut ui(), Action::AnswerQuestion(answer.clone())).is_empty());
+    assert!(
+        handle_action(
+            &mut s,
+            &mut ui(),
+            Action::AnswerQuestion {
+                answer: answer.clone(),
+                revision: 0,
+            },
+        )
+        .is_empty()
+    );
     let generation = s.generation.clone();
     update(
         &mut s,
         ClientEvent::QuestionAnswered {
             generation,
             call_id: "ask".into(),
+            revision: 0,
             result: Err("invalid or stale answer".into()),
         },
     )
@@ -62,6 +80,84 @@ fn choice_answers_retry_refusals_and_replay_by_call_id() {
             |b| matches!(&b.kind, BlockKind::Question(p) if p.answer.as_ref() == Some(&answer))
         )
     );
+}
+
+#[test]
+fn a_free_question_answer_clears_the_editor_only_when_accepted_and_keeps_it_for_a_retry() {
+    let mut s = subagent_parent();
+    let mut event = load("yield_ask")
+        .into_iter()
+        .find(|e| e.kind.as_str() == "agent.yield")
+        .unwrap();
+    event.seq = s.last_applied_seq.unwrap_or(0) + 1;
+    event.payload = json!({"question":"Where next?","question_call_id":"ask","choices":{"options":[{"label":"Develop"},{"label":"Leave open"}],"multiple":true,"allow_custom":true,"recommended":0}});
+    feed(&mut s, &[event]);
+    let answer = withnav_client_api::tools::AskAnswer {
+        question_call_id: "ask".into(),
+        selected: vec![],
+        custom: Some("my own answer".into()),
+    };
+    let effects = handle_action(
+        &mut s,
+        &mut ui(),
+        Action::AnswerQuestion {
+            answer: answer.clone(),
+            revision: 7,
+        },
+    );
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::AnswerQuestion { revision: 7, .. }]
+        ),
+        "{effects:?}"
+    );
+    let generation = s.generation.clone();
+    let failed = update(
+        &mut s,
+        ClientEvent::QuestionAnswered {
+            generation: generation.clone(),
+            call_id: "ask".into(),
+            revision: 7,
+            result: Err("server down".into()),
+        },
+    )
+    .unwrap();
+    assert!(
+        failed.is_empty(),
+        "a refused answer must keep the editor text: {failed:?}"
+    );
+    let retried = handle_action(
+        &mut s,
+        &mut ui(),
+        Action::AnswerQuestion {
+            answer: answer.clone(),
+            revision: 7,
+        },
+    );
+    assert!(
+        matches!(
+            retried.as_slice(),
+            [Effect::AnswerQuestion { revision: 7, .. }]
+        ),
+        "the text goes out again: {retried:?}"
+    );
+    let accepted = update(
+        &mut s,
+        ClientEvent::QuestionAnswered {
+            generation,
+            call_id: "ask".into(),
+            revision: 7,
+            result: Ok(SubmitResponse {
+                command_id: "c".into(),
+                accepted: true,
+                actor_state: "running".into(),
+                notice: None,
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!(accepted, vec![Effect::ClearEditor { revision: 7 }]);
 }
 
 #[test]

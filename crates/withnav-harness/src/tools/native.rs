@@ -237,6 +237,29 @@ fn atomic_write(target: &Path, content: &[u8]) -> Result<(), ToolError> {
         .filter(|p| !p.as_os_str().is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    // NamedTempFile creates the replacement 0600 and persist only renames it,
+    // so editing a 0755 script made it non-executable (observed 2026-12-26 on
+    // the self-test reports written by nav, all 0600). Keep an existing
+    // target's mode; for a new file ask for 0666 so the umask reduces it like
+    // std::fs::write does.
+    #[cfg(unix)]
+    let mut tmp = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = tempfile::Builder::new();
+        let existing = match std::fs::metadata(target) {
+            Ok(meta) => Some(meta.permissions()),
+            Err(_) => {
+                builder.permissions(std::fs::Permissions::from_mode(0o666));
+                None
+            }
+        };
+        let tmp = builder.tempfile_in(&parent)?;
+        if let Some(permissions) = existing {
+            tmp.as_file().set_permissions(permissions)?;
+        }
+        tmp
+    };
+    #[cfg(not(unix))]
     let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
     tmp.write_all(content)?;
     tmp.as_file().sync_all()?;
@@ -999,5 +1022,55 @@ mod tests {
             .unwrap();
         assert_eq!(res.status, ToolStatus::Ok);
         assert!(res.output.is_empty());
+    }
+
+    // Given a script another program runs (0755)
+    // When `edit` replaces part of it
+    // Then the script keeps its mode, so `./deploy.sh` still runs
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn edit_keeps_an_executable_script_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deploy.sh");
+        std::fs::write(&path, "#!/bin/sh\necho old\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        EditTool
+            .call(
+                json!({"path": path, "old_string": "old", "new_string": "new"}),
+                CancellationToken::new(),
+                &ctx(dir.path()),
+            )
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "edit dropped the script's permissions");
+    }
+
+    // Given a folder and the process umask
+    // When `write` creates a new file there
+    // Then its mode is the one `std::fs::write` gives a file in the same folder
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_of_a_new_file_matches_std_fs_write_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let via_tool = dir.path().join("tool.txt");
+        let via_std = dir.path().join("std.txt");
+        WriteTool
+            .call(
+                json!({"path": via_tool, "content": "x"}),
+                CancellationToken::new(),
+                &ctx(dir.path()),
+            )
+            .await
+            .unwrap();
+        std::fs::write(&via_std, "x").unwrap();
+        let tool_mode = std::fs::metadata(&via_tool).unwrap().permissions().mode() & 0o777;
+        let std_mode = std::fs::metadata(&via_std).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            tool_mode, std_mode,
+            "write should leave the same mode as std::fs::write"
+        );
     }
 }

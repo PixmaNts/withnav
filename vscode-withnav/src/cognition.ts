@@ -602,7 +602,9 @@ export class CognitionBackend implements ChatBackend {
       const summary = this.conversations.find((c) => c.id === id);
       const before = await this.reconcileSession(id, generation);
       this.checkGeneration(generation);
-      if (before?.parent_session_id || before?.promptable === false) throw new Error("Open subagents from their parent; they cannot be resumed.");
+      // The server reports promptable false for both a child and an archived conversation: only
+      // the parent link tells a subagent apart, since a read-only archive opens in its own tab.
+      if (before?.parent_session_id) throw new Error("Open subagents from their parent; they cannot be resumed.");
       if (before?.read_only === true) {
         this.state.session = id; this.state.readOnly = true; this.state.starting = false;
         this.emit({ type: "conversationOpened", id, title: `${before.title ?? id} · archive` });

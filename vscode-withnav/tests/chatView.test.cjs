@@ -336,6 +336,16 @@ test('review2 immediate creation omits unselected agent while assignment respons
   const loading=b.refreshAssignments().catch(()=>{});send('immediate');await tick();assert.equal(bodies[0].agent,undefined);
   finishAgents(new Response(JSON.stringify({default_agent:'plan',agents:[]})));finishLayers(new Response(JSON.stringify({layers:[]})));await loading;
 });
+test('an archived conversation the server reports as not promptable opens as read-only history',async t=>{
+  const {b,dom}=fullChat(t);
+  t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({current_seq:10,read_only:true,promptable:false,resume_disabled_reason:'identity unproven',title:'Old history',agent:'plan'})));
+  await b.openConversation('archive');
+  assert.equal(b.isReadOnly(),true);
+  assert.equal(b.state.session,'archive');
+  assert.equal(dom.window.document.querySelector('.composer').hidden,true);
+  assert.match(dom.window.document.querySelector('.child-header').textContent,/archive/);
+  assert.doesNotMatch(dom.window.document.querySelector('.child-header').textContent,/subagent of/);
+});
 test('review3 archive mode persists on ready and list refresh, inert history and new root lifecycle',async t=>{
   const {b,dom,tick,event}=fullChat(t);let posts=0;
   t.mock.method(globalThis,'fetch',async(_url,init)=>{if(init.method==='POST')posts++;return new Response(JSON.stringify({current_seq:10,read_only:true,resume_disabled_reason:'identity unproven',title:'Old history',agent:'plan',model:'gw/history',source:'config'}));});

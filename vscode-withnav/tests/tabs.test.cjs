@@ -47,13 +47,21 @@ function fakeBackend() {
   const listeners = new Set();
   return {
     endpoint: undefined, session: undefined, generation: 1, disposed: false, opened: [], sent: [], list: [],
-    setServerInfo(info) { this.endpoint = info; },
+    setServerInfo(info) {
+      const restarted = !!this.endpoint && (this.endpoint.port !== info.port || this.endpoint.token !== info.token);
+      this.endpoint = info;
+      if (restarted) {
+        this.session = undefined;
+        this.emit({ type: "conversationOpened", title: "Server restarted" });
+        this.emit({ type: "history", items: [] });
+      }
+    },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     emit(message) { for (const listener of [...listeners]) listener({ generation: this.generation, ...message }); },
     dispose() { this.disposed = true; listeners.clear(); },
     currentGeneration() { return this.generation; },
     currentConversationId() { return this.session; },
-    async openConversation(id) { this.session = id; this.opened.push(id); },
+    async openConversation(id) { this.session = id; this.opened.push(id); await Promise.resolve(); this.emit({ type: "conversationOpened", id, title: id }); },
     async listConversations() { return this.list; },
     async deleteConversation() {},
     history: () => [], currentContext: () => undefined, publishSubagents() {}, publishCompaction() {}, publishBypass() {},
@@ -136,6 +144,29 @@ test("hub: tabs are restored from the store and reopen their sessions after a se
   hub.setServerInfo({ port: 2, token: "t" });
   assert.deepEqual(backends.map(b => b.opened), [["A", "A"], [], ["B", "B"]], "each tab with a session reopens it on the new server");
   assert.deepEqual(backends.map(b => b.endpoint.port), [2, 2, 2]);
+});
+
+test("hub: a server restart reopens each tab's conversation and saves no empty tab list meanwhile", async () => {
+  const { hub, backends, saves } = makeHub({ sessions: ["A", "B"], active: 0 });
+  saves.length = 0;
+  let release;
+  backends[0].openConversation = id => {
+    backends[0].opened.push(id);
+    return new Promise(resolve => {
+      release = () => { backends[0].session = id; backends[0].emit({ type: "conversationOpened", id, title: id }); resolve(); };
+    });
+  };
+  hub.setServerInfo({ port: 1, token: "t" });
+  hub.setServerInfo({ port: 2, token: "t" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(backends[0].session, undefined, "the restart cleared the backend's conversation");
+  assert.deepEqual(backends[0].opened, ["A", "A"], "the tab reopens the conversation it had before the restart");
+  assert.deepEqual(backends[1].opened, ["B", "B"]);
+  assert.deepEqual(saves, [], "no tab list is saved before the reopen answers");
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(hub.tabs().map(tab => tab.sessionId), ["A", "B"]);
+  assert.deepEqual(saves.at(-1), { sessions: ["A", "B"], active: 0 });
 });
 
 test("hub: a conversation's tabs close only once the server delete succeeds; a refused delete keeps tabs and list", async () => {
@@ -425,6 +456,29 @@ test("page: tab icons show running, waiting for you and error; beyond four tabs 
   assert.equal(d.querySelectorAll(".tab-strip .tab").length, 4);
   assert.ok(d.querySelector('.tab-strip .tab[data-tab="e"]'), "the focused tab is always visible");
   assert.equal(d.querySelector(".tab-overflow").textContent, "» 2");
+  dom.window.close();
+});
+
+test("page: a view mode in one tab neither re-enables answered questions nor locks another tab's permission", () => {
+  const { dom, d, tab, tabs } = page();
+  tabs(["t1", "t2"], "t1");
+  tab("t1", { type: "conversationOpened", id: "S1", title: "One" });
+  tab("t2", { type: "conversationOpened", id: "S2", title: "Two" });
+  tab("t1", { type: "question", id: "T1", questionCallId: "Q1", text: "Which?", choices: { header: "Pick", options: [{ label: "A" }, { label: "B" }] } });
+  tab("t1", { type: "message", id: "m1", author: "cognition", text: "", answer: { question_call_id: "Q1", selected: [0] } });
+  const answered = [...d.querySelectorAll('#panel-t1 .question-option')];
+  assert.equal(answered.length, 2);
+  assert.ok(answered.every(button => button.disabled), "an answered question is settled");
+  tab("t2", { type: "permission", card: { requestId: "R1", callId: "C1", tool: "bash", agent: "build", scope: { kind: "folder", value: "/a" }, reason: "Review", call: "pwd" } });
+  const allow = [...d.querySelectorAll('#panel-t2 .permission-card button')].find(button => button.textContent === "Allow once");
+  assert.equal(allow.disabled, false);
+  // Opening another conversation in t2 publishes its view mode: it must not touch t1's cards.
+  tab("t2", { type: "viewMode", readOnly: false });
+  assert.ok(answered.every(button => button.disabled), "settled question stays settled when another tab opens a conversation");
+  // Opening a read-only archive in t1 must not disable a permission waiting in t2.
+  tab("t1", { type: "viewMode", readOnly: true, archiveReason: "Archived history is read-only" });
+  assert.equal(allow.disabled, false, "the waiting permission in the other tab stays answerable");
+  assert.ok(answered.every(button => button.disabled), "the archived tab's own controls are locked");
   dom.window.close();
 });
 

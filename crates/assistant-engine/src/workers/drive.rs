@@ -420,6 +420,8 @@ impl<'a> StepEnd<'a> {
 struct Step<'a, 'd> {
     store: &'a Store,
     token: &'a ClaimToken,
+    clock: &'a Arc<dyn Clock>,
+    ports: &'a HostPorts,
     origin: &'a Origin<'a>,
     reading: &'a Reading,
     at: &'a RunPosition,
@@ -1409,6 +1411,8 @@ async fn drive(
             let here = Step {
                 store,
                 token: &token,
+                clock: &clock,
+                ports,
                 origin: &origin,
                 reading: &reading,
                 at: &at,
@@ -1520,106 +1524,10 @@ async fn drive(
                     }
                 }
                 if let Some(ask) = located.step.get("ask") {
-                    if ask.get("choose").is_some()
-                        && ports.canned.as_ref().is_some_and(|c| c.stops_at_lists)
-                        && prepare(ask, &reading.env()).is_ok()
-                    {
-                        break 'step StepEnd::Left(Driven::Stopped);
-                    }
-                    let asked = match ports
-                        .canned
-                        .as_deref()
-                        .and_then(|c| c.asks.get(&at.next_node))
-                    {
-                        Some(choice) => canned_ask(ask, choice.as_deref(), &reading.env()),
-                        None => {
-                            drive_ask(store, &token, &at, ask, &reading, clock.clone(), rules)
-                                .await?
-                        }
-                    };
-                    match asked {
-                        AskStep::Waited => break 'step StepEnd::Left(Driven::Waited),
-                        AskStep::Answered(option, item) => {
-                            let arm = if item.is_some() { "chosen" } else { &option };
-                            next = ask
-                                .pointer("/on_answer")
-                                .and_then(Value::as_object)
-                                .and_then(|answers| answers.get(arm))
-                                .and_then(blocks::first)
-                                .or(next);
-                            let mut result = json!({"answer": option});
-                            if let Some(item) = item {
-                                result["item"] = item;
-                                reading.record(&definition, &at.next_node, at.iteration, &result);
-                            }
-                            break 'step StepEnd::result(result, next, next_iteration);
-                        }
-                        AskStep::Nothing => {
-                            next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
-                            break 'step StepEnd::result(json!({"found": 0}), next, next_iteration);
-                        }
-                        AskStep::Code(code) => {
-                            break 'step StepEnd::coded(code, json!({"reason": code}), started);
-                        }
-                        AskStep::Refused => {
-                            next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
-                            break 'step StepEnd::result(json!({}), next, next_iteration);
-                        }
-                        AskStep::Cancelled => {
-                            break 'step StepEnd::ended(FinishOutcome::Cancelled);
-                        }
-                        AskStep::Lost => break 'step StepEnd::Left(Driven::Lost),
-                        AskStep::Failed(outcome) => {
-                            break 'step StepEnd::ended(outcome);
-                        }
-                    }
+                    break 'step ask_step(&here, ask, rules).await?;
                 } else {
                     let done = if let Some(schedule) = located.step.get("schedule") {
-                        use crate::store::drive::{ScheduleDeadline, Scheduled};
-                        let schedule = schedule.clone();
-                        let env = reading.env();
-                        let result = store
-                            .schedule_step(
-                                token.clone(),
-                                (at.next_node.clone(), at.iteration),
-                                clock.clone(),
-                                move || {
-                                    if let Some(minutes) = schedule["in_minutes"]
-                                        .as_i64()
-                                        .filter(|n| (1..=43_200).contains(n))
-                                    {
-                                        return ScheduleDeadline::Relative(minutes * 60_000);
-                                    }
-                                    let value = evaluate(&schedule["at"], &env);
-                                    value
-                                        .as_ref()
-                                        .and_then(Value::as_str)
-                                        .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
-                                        .and_then(instant::to_ms_up)
-                                        .map_or(
-                                            ScheduleDeadline::Invalid,
-                                            ScheduleDeadline::Absolute,
-                                        )
-                                },
-                            )
-                            .await
-                            .map_err(run_error)?;
-                        match result {
-                            Scheduled::Ready => Some(StepDone::result(json!({}))),
-                            Scheduled::Parked => break 'step StepEnd::Left(Driven::Waited),
-                            Scheduled::Lost => break 'step StepEnd::Left(Driven::Lost),
-                            Scheduled::Cancelled => {
-                                break 'step StepEnd::ended(FinishOutcome::Cancelled);
-                            }
-                            Scheduled::TooFar | Scheduled::Invalid => {
-                                let code = if matches!(result, Scheduled::TooFar) {
-                                    "schedule_too_far"
-                                } else {
-                                    "schedule_at_invalid"
-                                };
-                                break 'step StepEnd::coded(code, json!({}), started);
-                            }
-                        }
+                        break 'step wait_until(&here, schedule).await?;
                     } else if let Some(outputs) = ports
                         .canned
                         .as_deref()
@@ -2272,6 +2180,104 @@ fn take_branch<'d>(step: &Step<'_, 'd>, expression: &Value) -> StepEnd<'d> {
             StepEnd::ended(FinishOutcome::Failed)
         }
     }
+}
+
+/// An `ask` step: put its question, or read what its card answers, and go down the matching arm.
+async fn ask_step<'d>(
+    step: &Step<'_, 'd>,
+    ask: &'d Value,
+    rules: &CardRules,
+) -> Result<StepEnd<'d>, EngineError> {
+    let canned = step.ports.canned.as_deref();
+    if ask.get("choose").is_some()
+        && canned.is_some_and(|c| c.stops_at_lists)
+        && prepare(ask, &step.reading.env()).is_ok()
+    {
+        return Ok(StepEnd::Left(Driven::Stopped));
+    }
+    let asked = match canned.and_then(|c| c.asks.get(&step.at.next_node)) {
+        Some(choice) => canned_ask(ask, choice.as_deref(), &step.reading.env()),
+        None => {
+            let clock = step.clock.clone();
+            drive_ask(
+                step.store,
+                step.token,
+                step.at,
+                ask,
+                step.reading,
+                clock,
+                rules,
+            )
+            .await?
+        }
+    };
+    let refused = || {
+        ask.pointer("/on_refused")
+            .and_then(blocks::first)
+            .or(step.then)
+    };
+    Ok(match asked {
+        AskStep::Waited => StepEnd::Left(Driven::Waited),
+        AskStep::Answered(option, item) => {
+            let arm = if item.is_some() { "chosen" } else { &option };
+            let next = ask
+                .pointer("/on_answer")
+                .and_then(Value::as_object)
+                .and_then(|answers| answers.get(arm))
+                .and_then(blocks::first)
+                .or(step.then);
+            let mut result = json!({"answer": option});
+            if let Some(item) = item {
+                result["item"] = item;
+            }
+            step.goes(next, result)
+        }
+        AskStep::Nothing => step.goes(refused(), json!({"found": 0})),
+        AskStep::Code(code) => step.coded(code, json!({"reason": code})),
+        AskStep::Refused => step.goes(refused(), json!({})),
+        AskStep::Cancelled => StepEnd::ended(FinishOutcome::Cancelled),
+        AskStep::Lost => StepEnd::Left(Driven::Lost),
+        AskStep::Failed(outcome) => StepEnd::ended(outcome),
+    })
+}
+
+/// A `schedule` step parks the run until its instant, frozen the first time the run reaches it.
+async fn wait_until<'d>(step: &Step<'_, 'd>, schedule: &Value) -> Result<StepEnd<'d>, EngineError> {
+    use crate::store::drive::{ScheduleDeadline, Scheduled};
+    let schedule = schedule.clone();
+    let env = step.reading.env();
+    let result = step
+        .store
+        .schedule_step(
+            step.token.clone(),
+            (step.at.next_node.clone(), step.at.iteration),
+            step.clock.clone(),
+            move || {
+                if let Some(minutes) = schedule["in_minutes"]
+                    .as_i64()
+                    .filter(|n| (1..=43_200).contains(n))
+                {
+                    return ScheduleDeadline::Relative(minutes * 60_000);
+                }
+                let value = evaluate(&schedule["at"], &env);
+                value
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
+                    .and_then(instant::to_ms_up)
+                    .map_or(ScheduleDeadline::Invalid, ScheduleDeadline::Absolute)
+            },
+        )
+        .await
+        .map_err(run_error)?;
+    Ok(match result {
+        Scheduled::Ready => step.done(json!({})),
+        Scheduled::Parked => StepEnd::Left(Driven::Waited),
+        Scheduled::Lost => StepEnd::Left(Driven::Lost),
+        Scheduled::Cancelled => StepEnd::ended(FinishOutcome::Cancelled),
+        Scheduled::TooFar => step.coded("schedule_too_far", json!({})),
+        Scheduled::Invalid => step.coded("schedule_at_invalid", json!({})),
+    })
 }
 
 /// Where a run goes after the step `at.next_node` committed with successor `next` and

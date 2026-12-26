@@ -18,7 +18,8 @@ pub(super) struct Input {
     pub text: String,
     /// Criteria sent, numbered 1 to this: a status for a later one is dropped.
     pub sent_criteria: usize,
-    /// The command and file-change items sent: the only lines a `supported` may quote.
+    /// The command and file-change items sent: the only lines a `supported` or a
+    /// `contradicted` may quote.
     evidence: Vec<Evidence>,
     /// Every command and file change the ledger has is in `text`: no item was cut by a bound.
     /// Only then does the absence of a line prove a claim invented.
@@ -280,9 +281,9 @@ impl Evidence {
 /// The statuses of an answer (see [`answer`]).
 ///
 /// An entry for a criterion that was not sent, with an unknown status, or for an index already
-/// given is dropped. A `supported` stands only on a quote of a command or file-change line that
-/// was sent: with no quote, a quote the input does not hold, or one of the agent's own words or
-/// of the goal, it becomes `not_checked` (the quote is kept for the log).
+/// given is dropped. A `supported` or a `contradicted` stands only on a quote of a command or
+/// file-change line that was sent: with no quote, a quote the input does not hold, or one of the
+/// agent's own words or of the goal, it becomes `not_checked` (the quote is kept for the log).
 pub(super) fn parse(text: &str, input: &Input) -> Option<Vec<CriterionCheck>> {
     let value = answer(text)?;
     let mut statuses: Vec<CriterionCheck> = Vec::new();

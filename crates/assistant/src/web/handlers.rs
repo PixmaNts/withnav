@@ -162,16 +162,7 @@ pub(super) async fn engine_read<T: Send + 'static>(
     let failure = |response: Response| Err(response.into());
     match tokio::task::spawn_blocking(move || read(&engine)).await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(EngineError::Invalid(errors))) => failure(problem::problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid",
-            errors,
-        )),
-        // A read never opens the store or seeds, so the other errors only report a fault here.
-        Ok(Err(error)) => {
-            tracing::error!(%error, "engine read failed");
-            failure(problem::internal())
-        }
+        Ok(Err(error)) => failure(problem::engine_failure(error, "engine read failed")),
         Err(_) => failure(problem::internal()),
     }
 }
@@ -438,10 +429,6 @@ fn with_etag(status: StatusCode, task: &assistant_api::web::TaskDetail) -> Respo
     (status, [(header::ETAG, etag)], Json(task)).into_response()
 }
 
-fn invalid_task(errors: Vec<assistant_api::web::Diagnostic>) -> Response {
-    problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-}
-
 /// `POST /api/v1/tasks`, Owner class: the owner creates an ordinary task, to do, with the owner
 /// as its creator, for itself or a persona. `201` with the task and its `ETag`; `422 invalid`
 /// with one diagnostic per refused field.
@@ -465,11 +452,7 @@ pub(super) async fn create_task(
         .await;
     Ok(match created {
         Ok(task) => with_etag(StatusCode::CREATED, &task),
-        Err(EngineError::Invalid(errors)) => invalid_task(errors),
-        Err(error) => {
-            tracing::error!(%error, "creating a task failed");
-            problem::internal()
-        }
+        Err(error) => problem::engine_failure(error, "creating a task failed"),
     })
 }
 
@@ -537,11 +520,7 @@ pub(super) async fn edit_task(
                 message: reason,
             }],
         ),
-        Err(EngineError::Invalid(errors)) => invalid_task(errors),
-        Err(error) => {
-            tracing::error!(%error, "editing a task failed");
-            problem::internal()
-        }
+        Err(error) => problem::engine_failure(error, "editing a task failed"),
     })
 }
 
@@ -1002,13 +981,7 @@ pub(super) async fn submit_demo_invoice(
             problem::problem(StatusCode::CONFLICT, "event_conflict", vec![])
         }
         Ok(InvoiceSubmitted::NotDemo) => problem::not_found(),
-        Err(EngineError::Invalid(errors)) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "submitting a sample invoice failed");
-            problem::internal()
-        }
+        Err(error) => problem::engine_failure(error, "submitting a sample invoice failed"),
     }
 }
 

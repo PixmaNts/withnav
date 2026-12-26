@@ -42,18 +42,6 @@ struct OwnerMission {
     every_minutes: Option<u64>,
 }
 
-fn failure(error: EngineError, what: &str) -> Response {
-    match error {
-        EngineError::Invalid(errors) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        other => {
-            tracing::error!(error = %other, "{what} failed");
-            problem::internal()
-        }
-    }
-}
-
 /// `GET /api/v1/missions[?state=active|all]`: `{"missions": [...]}`, newest first, at most 200.
 pub(super) async fn list(
     State(state): State<HostState>,
@@ -73,7 +61,7 @@ pub(super) async fn list(
         .unwrap_or_else(|_| Err(EngineError::Store("the read stopped".into())));
     match read {
         Ok(missions) => Json(serde_json::json!({ "missions": missions })).into_response(),
-        Err(error) => failure(error, "listing missions"),
+        Err(error) => problem::engine_failure(error, "listing missions failed"),
     }
 }
 
@@ -99,7 +87,7 @@ pub(super) async fn create(
     };
     match state.engine.create_mission(mission).await {
         Ok(mission) => (StatusCode::CREATED, Json(mission)).into_response(),
-        Err(error) => failure(error, "scheduling a mission"),
+        Err(error) => problem::engine_failure(error, "scheduling a mission failed"),
     }
 }
 
@@ -119,6 +107,6 @@ pub(super) async fn stop(
             problem::problem(StatusCode::CONFLICT, "mission_not_active", vec![])
         }
         Ok(StopMission::Missing) => problem::not_found(),
-        Err(error) => failure(error, "stopping a mission"),
+        Err(error) => problem::engine_failure(error, "stopping a mission failed"),
     })
 }

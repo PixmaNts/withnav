@@ -10,7 +10,7 @@ use assistant_api::web::{
 };
 use assistant_core::time::instant;
 use assistant_engine::{
-    EngineError, ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
+    ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
     ReplayPartialReason, ReplayReport, ReplayTaskEffectKind, TestCasesOutcome,
 };
 use axum::Json;
@@ -79,13 +79,7 @@ pub(super) async fn preview(
         .await
     {
         Ok(outcome) => preview_response(outcome),
-        Err(EngineError::Invalid(errors)) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "previewing a pending modification failed");
-            problem::internal()
-        }
+        Err(error) => problem::engine_failure(error, "previewing a pending modification failed"),
     };
     drop(permit);
     response
@@ -331,12 +325,6 @@ pub(super) async fn test_cases(
         Ok(TestCasesOutcome::NoKeptCases) => {
             problem::problem(StatusCode::CONFLICT, "no_kept_cases", vec![])
         }
-        Err(EngineError::Invalid(errors)) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "running test cases failed");
-            problem::internal()
-        }
+        Err(error) => problem::engine_failure(error, "running test cases failed"),
     }
 }

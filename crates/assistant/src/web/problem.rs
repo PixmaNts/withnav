@@ -1,6 +1,7 @@
 //! RFC 9457 problem responses with the web API's stable codes.
 
 use assistant_api::web::{CardItem, Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
+use assistant_engine::EngineError;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
@@ -113,6 +114,20 @@ pub(crate) fn malformed() -> Response {
 
 pub(crate) fn internal() -> Response {
     problem(StatusCode::INTERNAL_SERVER_ERROR, "internal", vec![])
+}
+
+/// What a failed engine operation answers: `422 invalid` with the engine's diagnostics, else
+/// `500 internal`, the error logged under `what`.
+pub(crate) fn engine_failure(error: EngineError, what: &str) -> Response {
+    match error {
+        EngineError::Invalid(errors) => {
+            problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+        }
+        error => {
+            tracing::error!(%error, "{what}");
+            internal()
+        }
+    }
 }
 
 pub(crate) fn rate_limited(retry_after_secs: u64) -> Response {

@@ -41,18 +41,6 @@ struct OwnerTimer {
     every_minutes: Option<u64>,
 }
 
-fn failure(error: EngineError, what: &str) -> Response {
-    match error {
-        EngineError::Invalid(errors) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        other => {
-            tracing::error!(error = %other, "{what} failed");
-            problem::internal()
-        }
-    }
-}
-
 /// Runs a read off the async threads.
 async fn read<T: Send + 'static>(
     state: &HostState,
@@ -85,7 +73,7 @@ pub(super) async fn list(
     };
     match read(&state, move |e| e.timers(active, None)).await {
         Ok(timers) => Json(serde_json::json!({ "timers": timers })).into_response(),
-        Err(error) => failure(error, "listing timers"),
+        Err(error) => problem::engine_failure(error, "listing timers failed"),
     }
 }
 
@@ -99,7 +87,7 @@ pub(super) async fn notices(
     };
     match read(&state, move |e| e.notices(unread, None)).await {
         Ok(notices) => Json(serde_json::json!({ "notices": notices })).into_response(),
-        Err(error) => failure(error, "listing notices"),
+        Err(error) => problem::engine_failure(error, "listing notices failed"),
     }
 }
 
@@ -122,7 +110,7 @@ pub(super) async fn create(
     };
     match state.engine.create_timer(TimerCreator::Owner, timer).await {
         Ok(timer) => (StatusCode::CREATED, Json(timer)).into_response(),
-        Err(error) => failure(error, "setting a timer"),
+        Err(error) => problem::engine_failure(error, "setting a timer failed"),
     }
 }
 
@@ -141,7 +129,7 @@ pub(super) async fn cancel(
             problem::problem(StatusCode::CONFLICT, "timer_not_active", vec![])
         }
         Ok(CancelTimer::Missing) => problem::not_found(),
-        Err(error) => failure(error, "cancelling a timer"),
+        Err(error) => problem::engine_failure(error, "cancelling a timer failed"),
     })
 }
 
@@ -173,6 +161,6 @@ pub(super) async fn acknowledge(
     Ok(match read {
         Ok(Some(notice)) => Json(notice).into_response(),
         Ok(None) => problem::not_found(),
-        Err(error) => failure(error, "acknowledging a notice"),
+        Err(error) => problem::engine_failure(error, "acknowledging a notice failed"),
     })
 }

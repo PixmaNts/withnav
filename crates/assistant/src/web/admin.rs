@@ -508,13 +508,7 @@ pub(super) async fn replace_preview(
         .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref())
     {
         Ok(usage) => Json(usage).into_response(),
-        Err(assistant_engine::EngineError::Invalid(errors)) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "previewing a model replacement failed");
-            problem::internal()
-        }
+        Err(error) => problem::engine_failure(error, "previewing a model replacement failed"),
     }
 }
 
@@ -569,7 +563,7 @@ pub(super) async fn replace_undo(
 fn replacement(
     result: Result<assistant_engine::ReplacementWrite, assistant_engine::EngineError>,
 ) -> Response {
-    use assistant_engine::{EngineError, ReplacementWrite};
+    use assistant_engine::ReplacementWrite;
     match result {
         Ok(ReplacementWrite::Done(body)) => Json(body).into_response(),
         Ok(ReplacementWrite::Admin(outcome)) => applied(Ok(outcome)),
@@ -577,10 +571,7 @@ fn replacement(
         Ok(ReplacementWrite::Moved(errors)) => {
             problem::problem(StatusCode::CONFLICT, "replacement_changed", errors)
         }
-        Err(EngineError::Invalid(errors)) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        Err(error) => applied(Err(error)),
+        Err(error) => problem::engine_failure(error, "writing the administration document failed"),
     }
 }
 

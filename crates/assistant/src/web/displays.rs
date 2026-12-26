@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use assistant_api::web::{AnswerRef, KeepRequest, KeptChange, KeptDisplay};
-use assistant_engine::{ChangeKept, EngineError};
+use assistant_engine::ChangeKept;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
@@ -23,18 +23,6 @@ use super::{
 use crate::displays::refresh::Refresh;
 use crate::displays::{Kept, keep, offer};
 use crate::persona_host::HostCore;
-
-fn failure(error: EngineError) -> Response {
-    match error {
-        EngineError::Invalid(errors) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        error => {
-            tracing::error!(%error, "the kept displays");
-            problem::internal()
-        }
-    }
-}
 
 fn host(state: &HostState) -> Result<Arc<HostCore>, Refusal> {
     let conversations = state.conversations.as_ref();
@@ -77,7 +65,7 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
             let kept: Vec<_> = kept.into_iter().map(|kept| live(&running, kept)).collect();
             Json(serde_json::json!({ "displays": kept })).into_response()
         }
-        Err(error) => failure(error),
+        Err(error) => problem::engine_failure(error, "the kept displays"),
     }
 }
 
@@ -124,7 +112,7 @@ pub(super) async fn create(
         Ok(Kept::Yes(kept)) => (StatusCode::CREATED, Json(kept)).into_response(),
         Ok(Kept::Missing) => problem::not_found(),
         Ok(Kept::Unread) => unread(),
-        Err(error) => failure(error),
+        Err(error) => problem::engine_failure(error, "the kept displays"),
     })
 }
 
@@ -144,7 +132,7 @@ pub(super) async fn change(
     Ok(match changing.await {
         Ok(Some(kept)) => Json(live(&running, kept)).into_response(),
         Ok(None) => problem::not_found(),
-        Err(error) => failure(error),
+        Err(error) => problem::engine_failure(error, "the kept displays"),
     })
 }
 
@@ -161,7 +149,9 @@ pub(super) async fn refresh(
     let kept = match state.engine.kept_display(&id) {
         Ok(Some((kept, _))) => kept,
         Ok(None) => return Err(problem::not_found().into()),
-        Err(error) => return Err(failure(error).into()),
+        Err(error) => {
+            return Err(problem::engine_failure(error, "the kept displays").into());
+        }
     };
     if kept.mode == "as_is" {
         return Err(problem::problem(StatusCode::CONFLICT, "a_copy", vec![]).into());
@@ -190,6 +180,6 @@ pub(super) async fn remove(
     match state.engine.remove_kept_display(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::not_found(),
-        Err(error) => failure(error),
+        Err(error) => problem::engine_failure(error, "the kept displays"),
     }
 }

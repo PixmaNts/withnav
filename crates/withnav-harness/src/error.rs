@@ -104,7 +104,7 @@ pub enum ServerError {
     AttachmentStore,
     #[error("message content must be text")]
     NonTextContent,
-    #[error("non-loopback bind refused: {0} (pass --allow-non-loopback to override)")]
+    #[error("nav listens on this machine only: use 127.0.0.1 or ::1")]
     NonLoopbackBind(std::net::SocketAddr),
     #[error(transparent)]
     Config(#[from] ConfigError),

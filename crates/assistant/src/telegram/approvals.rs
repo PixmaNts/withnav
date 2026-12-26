@@ -427,16 +427,16 @@ impl Inner {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "an agent's question was not sent to Telegram");
-                    // A refusal would repeat: only what the network or a wait held back is
-                    // tried again, at the risk of a second card for the same question.
-                    if matches!(
-                        error,
-                        ChannelError::Request(_)
-                            | ChannelError::Unreachable(_)
-                            | ChannelError::RateLimited(_)
-                    ) {
-                        let asks = Arc::clone(&host.agent_runs.asks);
-                        let pause = self.retry;
+                    let asks = Arc::clone(&host.agent_runs.asks);
+                    // A refusal would repeat. What never left is tried again; a card that may
+                    // have arrived, a few times only.
+                    let pause = match error {
+                        ChannelError::Unreachable(_) => Some(self.retry),
+                        ChannelError::RateLimited(wait) => Some(wait.max(self.retry)),
+                        ChannelError::Request(_) => asks.lost(&id).then_some(self.retry),
+                        _ => None,
+                    };
+                    if let Some(pause) = pause {
                         tokio::spawn(async move {
                             tokio::time::sleep(pause).await;
                             asks.send_again(&id);

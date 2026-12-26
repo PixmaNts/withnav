@@ -1,107 +1,139 @@
 # Entities: the databases and the central types
 
-Two SQLite databases exist. `withnav.db` belongs to `nav serve` (one per data directory, ADR 0041);
-Bosco's engine keeps its own store under its home. The schemas below are read from the code, not
-from a live database.
+The schemas are read from the code, not from a live database.
 
-## `withnav.db` — the session database
+| File | Who | Holds |
+| --- | --- | --- |
+| `<data>/withnav.db` | nav | sessions, permissions, memory |
+| `<home>/data/personas/<id>.db` | Bosco | each persona's sessions (same session schema) |
+| `<home>/data/assistant.db` | Bosco | sessions of `bosco ask` |
+| `<home>/data/withnav.db` | Bosco | permissions, memory, learning ledger |
+| `<home>/data/engine.db` | Bosco | the engine: definitions, events, runs, board, cards |
+| `<home>/data/browser.db` | Bosco | pairing codes, browser sessions and devices, password account, OIDC provider |
+| `<home>/data/extensions/<id>/data.sqlite` | Bosco | one extension's own tables, plus `_bosco_*` bookkeeping |
 
-Schema: `crates/withnav-harness/src/session/store.rs:1987-2052` (plus later `ALTER`s in the same
-function). Tables:
+## Sessions
+
+Schema: `migrate` in `crates/withnav-harness/src/session/store.rs`.
 
 ```mermaid
 erDiagram
-    sessions ||--o{ events : "replay log, PK (session_id, seq)"
-    sessions ||--o{ child_links : "parent FK, cascade"
-    sessions ||--o{ attachments : "image/message bytes"
-    child_links ||--|| completion_outbox : "one per child"
-    sessions ||--o{ permission_outbox : "parent id + request id"
-    hidden_workspaces {
-        string path PK
-        string hidden_at
-    }
+    sessions ||--o{ events : "replay log"
+    sessions ||--o{ child_links : "parent"
+    sessions ||--o| child_links : "child"
+    child_links ||--o| completion_outbox : "result to deliver"
+    sessions ||--o{ permission_outbox : "parent_id"
+    sessions ||--o{ attachments : "session_id"
     sessions {
-        string id PK "ULID"
+        string id PK
         string workspace
         string model
         string transcript "what the model sees"
         string checkpoint "compaction checkpoint"
-        int last_seq "event numbering continues on resume"
+        int last_seq "numbering continues on resume"
         string primary_agent
     }
     events {
-        string session_id FK
-        int seq
+        string session_id PK
+        int seq PK
         string kind
         string envelope "JSON"
     }
     child_links {
-        string parent_id FK
         string child_id PK
+        string parent_id FK
         string agent
         string goal
         string policy_snapshot
         string status
         string result_text
+        string delivery
     }
     attachments {
         string id PK
         string session_id
         blob bytes
     }
+    hidden_workspaces {
+        string path PK
+        string hidden_at
+    }
 ```
 
-Two records of one conversation, neither rebuilt from the other: `events` is the replay log
-clients subscribe to; `sessions.transcript` is what the model sees. A resume loads the transcript
-and continues the event numbering from `last_seq`. A tool call with no result when the process
-stopped is settled as `interrupted` and never run again (`agent/actor.rs:19`).
+`events` is the replay log clients subscribe to; `sessions.transcript` is what the model sees.
+Neither is rebuilt from the other.
 
-The permission store (`permission/store.rs:115-173`) and the memory register
-(`memory/store.rs:191-247`) live in the same database with their own connections:
+## Permissions and memory (`withnav.db`)
 
-- `permission_rules` (action/resource globs, effect allow|ask|deny, scope
-  global|project|agent|agent_workspace, origin always|manual|flow),
-  `permission_decisions` (one row per *decided* call — a free read inside the readable roots
-  writes no row, `decide.rs:181-185`), `validations` (validated skill/flow content hashes).
-- Memory: `projects`, `project_aliases` (git common dir or path), `memory_groups`,
-  `project_groups`, `session_projects` (one active project per session, enforced by a partial
-  unique index), `membership_changes`, `memory_items` and append-only `memory_versions` — two
-  triggers abort any UPDATE or DELETE on versions.
+- `permission/store.rs`: `permission_rules` (action and resource globs; effect allow, ask or deny;
+  scope global, project, agent or agent_workspace; origin always, manual or flow),
+  `permission_decisions` (one row per decided call; a free read writes none), `validations`
+  (validated skill and flow content hashes).
+- `memory/store.rs`: `projects`, `project_aliases` (git common dir or path), `memory_groups`,
+  `project_groups`, `session_projects` (one active project per session),
+  `membership_changes`, `memory_items`, `memory_versions` (triggers refuse UPDATE and DELETE;
+  only forgetting a source and erasing Bosco's own items lift them).
+- Bosco only, `crates/assistant/src/learning/ledger.rs`: `learning_conversations`,
+  `learning_calls`, `learning_state`.
 
-## Bosco's engine store
+## Bosco's engine (`engine.db`)
 
-`crates/assistant-engine/src/store/migrations/` holds ~40 numbered, never-edited SQL files
-(registered migrations; `PRAGMA user_version` tracks them). The central tables:
+Numbered SQL files in `crates/assistant-engine/src/store/migrations/`, registered in `mod.rs`
+(a registered one is never edited; `PRAGMA user_version` tracks them). The main relations follow;
+`workflow`, `persona` and `extension` point at `definition_version`.
 
-- `task` (`migrations/task.sql`): the kanban. `state` CHECK-constrained to
-  `todo|running|waiting|blocked|done|failure|cancelled`; `kind` task|suggestion|incident;
-  creator/assignee kinds; `lock_owner`+`last_lock_generation` for claim locks; `revision` for
-  optimistic concurrency; CHECKs tie incident kind to watchdog/recovery creators and terminal
-  states to `ever_terminal`.
-- `run` + `run_schedule` (`run_schedule.sql`): a workflow run; a parked schedule step persists
-  its `due_ms` so a restart still wakes the run once, at or after that instant.
-- `card` (`card.sql`): an authorization request — idempotent by `request_id`, answered at most
-  once, approval applied at most once, `binding` is a 64-hex hash, state
-  `pending|approved|refused|expired|withdrawn`, surface `telegram|web`.
-- Around them: `event`/`admission` (event intake with content hashes and a watermark),
-  `workflow`/`subscription`/`definition_version`, `effect`/`effect_checkpoint`/`node_result`
-  (effects with durable checkpoints), `dispatcher_reservation`, `delegation_attempt`,
-  `extension*`, `mail_intake*`, `run_retention`, `seen_key`.
+```mermaid
+erDiagram
+    definition_version ||--o{ grant_right : ""
+    definition_version ||--o{ definition_change : ""
+    definition_version ||--o| workflow : "active"
+    definition_version ||--o| persona : "active"
+    persona ||--o{ workflow : ""
+    source ||--o{ event : ""
+    workflow ||--o{ subscription : ""
+    event ||--o{ run : ""
+    workflow ||--o{ run : ""
+    run ||--o{ run : "parent"
+    run ||--o{ effect : ""
+    effect ||--o| effect_checkpoint : ""
+    run ||--o{ node_result : ""
+    run ||--o{ agent_call : ""
+    run ||--o| run_schedule : "parked until due_ms"
+    run ||--o{ output : ""
+    run ||--o{ card : "a step asks"
+    definition_change ||--o{ card : "a change asks"
+    card ||--o| card_withdrawal : ""
+```
+
+```mermaid
+erDiagram
+    task ||--o{ task : "parent"
+    task ||--o{ delegation_attempt : ""
+    delegation_attempt ||--o{ delegation_attempt_call : ""
+    task ||--o| dispatcher_reservation : ""
+    task ||--o{ task_dependency : ""
+    task ||--o{ waiting_task_key : ""
+    task ||--o{ task_receipt : ""
+    task ||--o{ mission : "last task"
+    timer ||--o{ timer_notice : ""
+    source ||--o| mail_intake : ""
+    source ||--o{ mail_intake_message : ""
+```
+
+Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `kept_display`,
+`setting` and `change_log`, the extension tables (`extension`, `extension_file`,
+`extension_proposal`, `extension_action`, `extension_answer`, `extension_waiver`,
+`extension_message`), mail screening and extraction, and run retention.
 
 ## Central types
 
-| Type | Crate, file | Role |
+| Type | File | Role |
 | --- | --- | --- |
-| `EventEnvelope` | `withnav-client-api/src/event.rs` | the one event type on the wire/SSE; `id:` = `seq` |
-| `SessionId` = `Ulid` | `withnav-harness/src/session/service.rs:69` | session identity on the wire and in the registry |
-| `AgentState` | `withnav-harness/src/agent/actor.rs:23` | `Idle \| Running \| Yielded \| Stopped` |
-| `PendingInteraction` | `agent/actor.rs:33` | `Ask` or `Permission` — what a yielded actor waits for |
-| `Verdict` / `Decision` | `withnav-harness/src/permission/decide.rs:151` | `Run{approved_by} \| Deny \| AskCaptain`, plus a trace |
-| `TaskState`, `Actor`, `may_transition` | `assistant-core/src/kanban.rs:102,181,199` | the kanban's pure transition table |
-| `RunState`, `run_transition` | `assistant-core/src/execution.rs:92,121` | a workflow run's pure state machine |
-| `EffectState`, `effect_transition` | `assistant-core/src/execution.rs:38,61` | a dispatched effect's recovery machine |
-| `CardState` | `assistant-engine/src/cards/mod.rs:79` | `Pending \| Approved \| Refused \| Expired \| Withdrawn` |
-| `TurnState` | `assistant/src/restart.rs:20` | `Working \| WaitingForYou` — what the page shows before a restart |
-
-Sources: files and lines cited above; table lists from `docs/architecture/` reading of
-`session/store.rs`, `permission/store.rs`, `memory/store.rs`, `store/migrations/*.sql`.
+| `EventEnvelope` | `withnav-client-api/src/event.rs` | the event on the wire; SSE `id:` is its `seq` |
+| `SessionId` (a `Ulid`) | `withnav-harness/src/session/service.rs` | session identity |
+| `AgentState`, `PendingInteraction` | `withnav-harness/src/agent/actor.rs` | where the agent stands; what a yielded one waits for |
+| `Verdict`, `Decision` | `withnav-harness/src/permission/decide.rs` | run, deny or ask, plus a trace |
+| `TaskState`, `Actor`, `may_transition` | `assistant-core/src/kanban.rs` | the board's pure transition table |
+| `RunState`, `run_transition` | `assistant-core/src/execution.rs` | a workflow run's states |
+| `EffectState`, `effect_transition` | `assistant-core/src/execution.rs` | an external call's states |
+| `CardState` | `assistant-engine/src/cards/mod.rs` | an authorization card's states |

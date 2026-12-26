@@ -415,6 +415,38 @@ impl<'a> StepEnd<'a> {
     }
 }
 
+/// The step a run is at, with what running it reads. `'d` is the run's definition, which the
+/// step's end outlives.
+struct Step<'a, 'd> {
+    store: &'a Store,
+    token: &'a ClaimToken,
+    origin: &'a Origin<'a>,
+    reading: &'a Reading,
+    at: &'a RunPosition,
+    value: &'d Value,
+    /// Where the run goes after the step when nothing sends it elsewhere.
+    then: Option<&'d str>,
+    started: Instant,
+}
+
+impl<'d> Step<'_, 'd> {
+    fn iteration(&self) -> u64 {
+        u64::try_from(self.at.iteration).unwrap_or_default()
+    }
+
+    fn done(&self, result: Value) -> StepEnd<'d> {
+        self.goes(self.then, result)
+    }
+
+    fn goes(&self, next: Option<&'d str>, result: Value) -> StepEnd<'d> {
+        StepEnd::result(result, next, self.iteration())
+    }
+
+    fn coded(&self, code: &str, detail: Value) -> StepEnd<'d> {
+        StepEnd::coded(code, detail, self.started)
+    }
+}
+
 /// What a step reads: `now` (the event time), `event`, typed from its approved kind, and the
 /// committed results of the run's earlier steps by step id.
 struct Reading {
@@ -1373,7 +1405,17 @@ async fn drive(
                 }
             }
             let mut next = located.then;
-            let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
+            let next_iteration = u64::try_from(at.iteration).unwrap_or_default();
+            let here = Step {
+                store,
+                token: &token,
+                origin: &origin,
+                reading: &reading,
+                at: &at,
+                value: located.step,
+                then: located.then,
+                started,
+            };
             let reached = 'step: {
                 if let Some(tool) = located.step.get("tool") {
                     let Some((next, next_iteration)) = loop_back(
@@ -1931,178 +1973,8 @@ async fn drive(
                         Some(StepDone::result(
                             json!({"decision":name,"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64}),
                         ))
-                    } else if let Some(loop_def) = located.step.get("loop") {
-                        match evaluate(&loop_def["over"], &reading.env()) {
-                            Some(Value::Array(mut items)) => {
-                                let Some(max) = loop_def["max"]
-                                    .as_u64()
-                                    .and_then(|n| usize::try_from(n).ok())
-                                    .filter(|n| (1..=100).contains(n))
-                                else {
-                                    break 'step StepEnd::ended(FinishOutcome::Failed);
-                                };
-                                items.truncate(max);
-                                if !items.is_empty() {
-                                    next = blocks::first(&loop_def["do"]);
-                                }
-                                next_iteration = 0;
-                                Some(StepDone::result(json!({"items": items})))
-                            }
-                            _ => None,
-                        }
-                    } else if let Some(find_tasks) = located
-                        .step
-                        .pointer("/find_tasks")
-                        .and_then(Value::as_object)
-                    {
-                        let criteria: Map<String, Value> = find_tasks
-                            .iter()
-                            .filter(|(name, _)| {
-                                !["none", "one", "several"].contains(&name.as_str())
-                            })
-                            .map(|(name, value)| (name.clone(), value.clone()))
-                            .collect();
-                        let ids = match find_step(store, &Value::Object(criteria), &reading.env()) {
-                            Ok(ids) => ids,
-                            Err(FindFailure::WaitingForInvalid) => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    code = "task_waiting_for_invalid",
-                                    "a routed find step's waiting_for is not usable text; nothing is read or chosen and the run fails there"
-                                );
-                                break 'step StepEnd::coded(
-                                    "task_waiting_for_invalid",
-                                    json!({}),
-                                    started,
-                                );
-                            }
-                            Err(FindFailure::Unusable(reason)) => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    %reason,
-                                    "a routed find step's fields are unusable; the run fails there"
-                                );
-                                break 'step StepEnd::ended(FinishOutcome::Failed);
-                            }
-                        };
-                        let outcome = match ids.as_slice() {
-                            [] => "none",
-                            [_] => "one",
-                            _ => "several",
-                        };
-                        next = blocks::first(&located.step["find_tasks"][outcome]).or(next);
-                        Some(StepDone::result(match ids.first() {
-                            Some((task_id, revision)) if ids.len() == 1 => {
-                                json!({"outcome": "one", "task_id": task_id, "revision": revision})
-                            }
-                            _ => json!({"outcome": outcome}),
-                        }))
-                    } else if let Some(find) = located.step.pointer("/task/find") {
-                        let ids = match find_step(store, find, &reading.env()) {
-                            Ok(ids) => ids,
-                            Err(FindFailure::WaitingForInvalid) => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    code = "task_waiting_for_invalid",
-                                    "a find step's waiting_for is not usable text; nothing is read or chosen and the run fails there"
-                                );
-                                break 'step StepEnd::coded(
-                                    "task_waiting_for_invalid",
-                                    json!({}),
-                                    started,
-                                );
-                            }
-                            Err(FindFailure::Unusable(reason)) => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    %reason,
-                                    "a find step's fields are unusable; the run fails there"
-                                );
-                                break 'step StepEnd::ended(FinishOutcome::Failed);
-                            }
-                        };
-                        match ids.first() {
-                            None => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    code = "task_not_found",
-                                    "no task matches the find step; nothing is created and the run fails there"
-                                );
-                                break 'step StepEnd::coded("task_not_found", json!({}), started);
-                            }
-                            Some((task_id, revision)) if ids.len() == 1 => Some(StepDone::result(
-                                json!({"task_id": task_id, "revision": revision}),
-                            )),
-                            Some(_) => {
-                                // Several candidates are never narrowed: the definition asked for one task
-                                // and a read may not pick. The list goes with the name for the owner.
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    code = "task_ambiguous",
-                                    matches = ids.len(),
-                                    "several tasks match the find step; none is chosen and the run fails there"
-                                );
-                                break 'step StepEnd::coded(
-                                    "task_ambiguous",
-                                    json!({"candidates": ids.iter().map(|(id, _)| id).take(10).collect::<Vec<_>>(), "matches": ids.len()}),
-                                    started,
-                                );
-                            }
-                        }
-                    } else if located.step.pointer("/task/create").is_some() {
-                        match create_step(located.step, &reading, &origin, at.iteration) {
-                            Ok(done) => done,
-                            Err(code) => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    code,
-                                    "a create step's field is not usable; nothing is created and the run fails there"
-                                );
-                                break 'step StepEnd::coded(code, json!({}), started);
-                            }
-                        }
-                    } else if located.step.get("seen").is_some() {
-                        match seen_step(located.step, &reading) {
-                            Ok(done) => done,
-                            Err(code) => {
-                                tracing::warn!(
-                                    run_id = token.run_id(),
-                                    step = %at.next_node,
-                                    code,
-                                    "a seen step's key is empty or too long; nothing is remembered and the run fails there"
-                                );
-                                break 'step StepEnd::coded(code, json!({}), started);
-                            }
-                        }
                     } else {
-                        match located.step.get("if") {
-                            Some(expression) => match condition(expression, &reading.env()) {
-                                Ok(value) => {
-                                    let taken = blocks::branch(value);
-                                    next = blocks::first(&located.step[taken]).or(next);
-                                    Some(StepDone::result(
-                                        json!({"condition": value, "branch": taken}),
-                                    ))
-                                }
-                                Err(reason) => {
-                                    tracing::warn!(
-                                        run_id = token.run_id(),
-                                        step = %at.next_node,
-                                        %reason,
-                                        "an if step's condition has no truth value; the run fails there"
-                                    );
-                                    None
-                                }
-                            },
-                            None => execute(located.step, &reading, &origin),
-                        }
+                        break 'step local_step(&here);
                     };
                     StepEnd::of(done, next, next_iteration)
                 }
@@ -2210,6 +2082,196 @@ async fn drive(
         }
     };
     end(store, &token, &at, clock, ending, before_finish).await
+}
+
+/// The steps that read and write the home alone: nothing they do leaves it.
+fn local_step<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
+    let value = step.value;
+    if let Some(definition) = value.get("loop") {
+        start_loop(step, definition)
+    } else if let Some(find) = value.pointer("/find_tasks").and_then(Value::as_object) {
+        find_and_route(step, find)
+    } else if let Some(find) = value.pointer("/task/find") {
+        find_one_task(step, find)
+    } else if value.pointer("/task/create").is_some() {
+        create_task(step)
+    } else if value.get("seen").is_some() {
+        remember_key(step)
+    } else if let Some(expression) = value.get("if") {
+        take_branch(step, expression)
+    } else {
+        let done = execute(value, step.reading, step.origin);
+        StepEnd::of(done, step.then, step.iteration())
+    }
+}
+
+/// A `loop` step commits the items it goes over, cut at its bound, then runs its body once for
+/// each, starting at iteration 0.
+fn start_loop<'d>(step: &Step<'_, 'd>, definition: &'d Value) -> StepEnd<'d> {
+    let Some(Value::Array(mut items)) = evaluate(&definition["over"], &step.reading.env()) else {
+        return StepEnd::ended(FinishOutcome::Failed);
+    };
+    let Some(max) = definition["max"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (1..=100).contains(n))
+    else {
+        return StepEnd::ended(FinishOutcome::Failed);
+    };
+    items.truncate(max);
+    let next = if items.is_empty() {
+        step.then
+    } else {
+        blocks::first(&definition["do"])
+    };
+    StepEnd::result(json!({"items": items}), next, 0)
+}
+
+/// The tasks a find step's `criteria` select; `kind` names the step in the log when it has none
+/// to give.
+fn found<'d>(
+    step: &Step<'_, 'd>,
+    criteria: &Value,
+    kind: &str,
+) -> Result<Vec<(String, u64)>, StepEnd<'d>> {
+    match find_step(step.store, criteria, &step.reading.env()) {
+        Ok(ids) => Ok(ids),
+        Err(FindFailure::WaitingForInvalid) => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                code = "task_waiting_for_invalid",
+                "{kind}'s waiting_for is not usable text; nothing is read or chosen and the run fails there"
+            );
+            Err(step.coded("task_waiting_for_invalid", json!({})))
+        }
+        Err(FindFailure::Unusable(reason)) => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                %reason,
+                "{kind}'s fields are unusable; the run fails there"
+            );
+            Err(StepEnd::ended(FinishOutcome::Failed))
+        }
+    }
+}
+
+/// A `find_tasks` step goes down the arm named by how many tasks it found.
+fn find_and_route<'d>(step: &Step<'_, 'd>, find: &Map<String, Value>) -> StepEnd<'d> {
+    let criteria: Map<String, Value> = find
+        .iter()
+        .filter(|(name, _)| !["none", "one", "several"].contains(&name.as_str()))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let ids = match found(step, &Value::Object(criteria), "a routed find step") {
+        Ok(ids) => ids,
+        Err(end) => return end,
+    };
+    let outcome = match ids.as_slice() {
+        [] => "none",
+        [_] => "one",
+        _ => "several",
+    };
+    let next = blocks::first(&step.value["find_tasks"][outcome]).or(step.then);
+    step.goes(
+        next,
+        match ids.first() {
+            Some((task_id, revision)) if ids.len() == 1 => {
+                json!({"outcome": "one", "task_id": task_id, "revision": revision})
+            }
+            _ => json!({"outcome": outcome}),
+        },
+    )
+}
+
+/// A `task.find` step needs exactly one task: none or several fail the run there.
+fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Value) -> StepEnd<'d> {
+    let ids = match found(step, find, "a find step") {
+        Ok(ids) => ids,
+        Err(end) => return end,
+    };
+    match ids.first() {
+        None => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                code = "task_not_found",
+                "no task matches the find step; nothing is created and the run fails there"
+            );
+            step.coded("task_not_found", json!({}))
+        }
+        Some((task_id, revision)) if ids.len() == 1 => {
+            step.done(json!({"task_id": task_id, "revision": revision}))
+        }
+        Some(_) => {
+            // Several candidates are never narrowed: the definition asked for one task
+            // and a read may not pick. The list goes with the name for the owner.
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                code = "task_ambiguous",
+                matches = ids.len(),
+                "several tasks match the find step; none is chosen and the run fails there"
+            );
+            step.coded(
+                "task_ambiguous",
+                json!({"candidates": ids.iter().map(|(id, _)| id).take(10).collect::<Vec<_>>(), "matches": ids.len()}),
+            )
+        }
+    }
+}
+
+fn create_task<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
+    match create_step(step.value, step.reading, step.origin, step.at.iteration) {
+        Ok(done) => StepEnd::of(done, step.then, step.iteration()),
+        Err(code) => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                code,
+                "a create step's field is not usable; nothing is created and the run fails there"
+            );
+            step.coded(code, json!({}))
+        }
+    }
+}
+
+fn remember_key<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
+    match seen_step(step.value, step.reading) {
+        Ok(done) => StepEnd::of(done, step.then, step.iteration()),
+        Err(code) => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                code,
+                "a seen step's key is empty or too long; nothing is remembered and the run fails there"
+            );
+            step.coded(code, json!({}))
+        }
+    }
+}
+
+/// An `if` step commits its condition's value and the branch it takes; the position then moves
+/// to that arm's first step, so a resumed run follows the committed branch and never evaluates
+/// the condition again. After the arm's last step the run goes on with the step after the `if`.
+fn take_branch<'d>(step: &Step<'_, 'd>, expression: &Value) -> StepEnd<'d> {
+    match condition(expression, &step.reading.env()) {
+        Ok(value) => {
+            let taken = blocks::branch(value);
+            let next = blocks::first(&step.value[taken]).or(step.then);
+            step.goes(next, json!({"condition": value, "branch": taken}))
+        }
+        Err(reason) => {
+            tracing::warn!(
+                run_id = step.token.run_id(),
+                step = %step.at.next_node,
+                %reason,
+                "an if step's condition has no truth value; the run fails there"
+            );
+            StepEnd::ended(FinishOutcome::Failed)
+        }
+    }
 }
 
 /// Where a run goes after the step `at.next_node` committed with successor `next` and

@@ -1506,8 +1506,9 @@ permission card or a question, the chat says to open it in the web app and appro
 there (no Telegram text answers a card); while its earlier turn still runs, the chat says so. A
 turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
 answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
-sent again after the wait the API names, three attempts at most; a wait over 30 seconds, or the
-third refusal, drops the answer (logged, without its text) and never runs the turn again.
+sent again after the wait the API names, and when no connection can be made, after 5 seconds; three
+attempts at most. A wait over 30 seconds, the third failure, or a connection cut once the request
+left drops the answer (logged, without its text) and never runs the turn again.
 
 With `notify` on, the owner's private chat is told about problems, one line per problem rather
 than per run. Failed and timed-out runs are grouped per workflow and cause into episodes, read in
@@ -1550,7 +1551,9 @@ and nothing else from the task. The events found at a poll go in one message of 
 (more are counted in one more line, `and <n> more: see the web app.`, and not sent again: Aujourd'hui
 lists every workflow and source that is down now); once `max_per_hour` messages went out within the hour, new
 events wait and go together in the next one allowed, but for a source that works again meanwhile. Delivery is best effort and at most once: an
-event is marked announced before the message is sent, so a failed send loses it; what had already
+event is marked announced before the message is sent, and unmarked only when the message never
+left (no connection, or a 429), so that a send cut midway or refused loses it; while Telegram
+cannot be reached nothing is announced; what had already
 failed or ended when notifications were first switched on is never announced; an ended task
 beyond its scan window (the last 50 board-started tasks) may be missed.
 

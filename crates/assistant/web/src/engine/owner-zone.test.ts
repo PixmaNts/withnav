@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { probe } from "./api"
-import { setOwnerZone } from "./owner-zone"
+import { dateTimeFr, hourFr, momentFr, setOwnerZone, weekdayFr } from "./owner-zone"
 import { atFr } from "./reminder-views"
-import { dateTimeFr, dayOf } from "./task-words"
+import { dayOf } from "./task-words"
 
 afterEach(() => { vi.unstubAllGlobals(); setOwnerZone("Europe/Paris") })
 
@@ -15,6 +15,11 @@ describe("the owner's time zone on the page", () => {
     expect(dayOf(instant)).toBe("2026-12-21")
     expect(dateTimeFr(instant)).toContain("18:30")
     expect(atFr(instant, new Date(instant))).toBe("à 18:30")
+  })
+  it("writes an instant the same way on every screen", () => {
+    const at = new Date("2026-12-18T13:05:00Z")
+    expect([dateTimeFr(at.toISOString()), hourFr(at), weekdayFr(at)]).toEqual(["18 déc. 2026, 14:05", "14:05", "ven. 18 déc."])
+    expect([momentFr("bientôt"), momentFr(""), dateTimeFr(""), dateTimeFr(undefined)]).toEqual(["bientôt", "", null, null])
   })
   it("keeps the zone it had when a name is unknown to this browser", () => {
     setOwnerZone("Mars/Olympus")

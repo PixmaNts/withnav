@@ -1,4 +1,4 @@
-import { ownerZone } from "../engine/owner-zone"
+import { hourFr, ownerZone } from "../engine/owner-zone"
 
 /**
  * Figures, days and instants as they are read in French. `assistant-core`'s `display/words.rs` writes them the same
@@ -80,7 +80,7 @@ export function words(text: string): string {
   if (instant && dayOf(instant[1])) {
     const d = new Date(text)
     if (!Number.isNaN(d.getTime()))
-      return `${dayFr(d, ownerZone())} à ${d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}`
+      return `${dayFr(d, ownerZone())} à ${hourFr(d)}`
   }
   return text
 }

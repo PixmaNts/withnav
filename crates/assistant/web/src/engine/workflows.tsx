@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { ownerZone, dateTimeFr } from "./owner-zone"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, CheckSquareIcon, ClockIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -354,15 +354,10 @@ export function OwnerDoneStatus({ workflow: w, show }: { workflow: WorkflowItem;
 
 const runTone = (s: string) => (s === "succeeded" ? "ok" : s === "failed" || s === "timed_out" ? "bad" : "muted")
 
-const dateFr = (iso: string | undefined) => {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
 
 type Tab = "canvas" | "steps" | "runs" | "versions" | "file"
 const INITIAL_ZOOM = 0.85
-const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateFr(run.occurred_at)}` : ` · ${run.id}`}`
+const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateTimeFr(run.occurred_at)}` : ` · ${run.id}`}`
 const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
 
 /** A workflow's last seen key as its page shows it: at most 80 characters, then an ellipsis. */
@@ -835,7 +830,7 @@ function RunRow({ run, workflow, onSignedOut, onRunChanged, show }: { run: RunIt
         {run.cancel_requested && <Pill tone="warn">arrêt demandé</Pill>}
         {run.stalled && <Pill tone="warn">n'avance plus</Pill>}
         <ErasedPill run={run} />
-        <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.by_hand ? "lancée à la main" : run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateFr(run.occurred_at)}</>}</span>
+        <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.by_hand ? "lancée à la main" : run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateTimeFr(run.occurred_at)}</>}</span>
         {run.definition_version !== undefined && <span className="font-mono text-[11px] text-muted-foreground">v{run.definition_version}</span>}
       </button>
       {open && (

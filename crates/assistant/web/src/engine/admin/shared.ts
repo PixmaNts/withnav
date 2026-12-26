@@ -1,4 +1,4 @@
-import { ownerZone } from "../owner-zone"
+import { momentFr } from "../owner-zone"
 import { plural } from "../../ui"
 import { EngineError, reasonOf } from "../api"
 import { CAPABILITIES } from "../admin-api"
@@ -299,10 +299,7 @@ export function consumerOf(entry: string): Consumer {
   return { kind: "role", name: entry, label: roleLabel(entry) }
 }
 
-export const dateLabel = (raw: string) => {
-  const date = new Date(raw)
-  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
+export { momentFr as dateLabel }
 
 /**
  * Why a model a role names cannot serve a call: absent from the catalogue, or switched off, alone or with its

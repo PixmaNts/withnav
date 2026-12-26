@@ -10,6 +10,7 @@ import {
 } from "../admin-api"
 import { FieldError, FoldSummary, Group } from "./parts"
 import { dateLabel, describe, explain } from "./shared"
+import { megabytesFr } from "../sizes"
 
 const REFUSED: Record<string, string> = {
   backup_running: "Une sauvegarde est déjà en cours : attendez qu’elle se termine.",
@@ -19,7 +20,7 @@ const REFUSED: Record<string, string> = {
 
 const sizeLabel = (bytes: number) => bytes >= 1e9
   ? `${(bytes / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go`
-  : `${(bytes / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`
+  : megabytesFr(bytes)
 
 const WHY: Record<string, string> = {
   persona_root: "dossier de persona placé ailleurs",

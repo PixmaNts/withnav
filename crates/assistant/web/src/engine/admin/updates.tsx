@@ -8,6 +8,7 @@ import { EngineError } from "../api"
 import { getUpdate, getUpdateStatus, installUpdate, type UpdateStatus, type UpdateView } from "../admin-api"
 import { Banner, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { dateLabel, describe } from "./shared"
+import { megabytesFr } from "../sizes"
 
 /**
  * Administration › Mises à jour: the release offered with its changelog, « Installer » or « Plus tard », and the
@@ -170,7 +171,6 @@ function Failure({ status }: { status: UpdateStatus }) {
   )
 }
 
-const megabytes = (bytes: number) => `${(bytes / 1_000_000).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`
 
 export function UpdatesScreen({ onSignedOut, notify, reload = () => location.reload(), pollMs = 2000 }: {
   onSignedOut: () => void
@@ -279,7 +279,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
             <span className="rounded-full bg-tint px-2 text-meta font-medium text-accent-text">Disponible</span>
             <span className="font-heading text-lead font-semibold">Bosco {offer.version}</span>
             <span className="text-meta text-muted-foreground">
-              {[offer.published_at ? `publiée le ${dateLabel(offer.published_at)}` : null, offer.size > 0 ? megabytes(offer.size) : null, "signée"].filter(Boolean).join(" · ")}
+              {[offer.published_at ? `publiée le ${dateLabel(offer.published_at)}` : null, offer.size > 0 ? megabytesFr(offer.size) : null, "signée"].filter(Boolean).join(" · ")}
             </span>
           </div>
           {offer.notes.trim()

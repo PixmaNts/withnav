@@ -1,4 +1,4 @@
-import { ownerZone, dayOf } from "./owner-zone"
+import { ownerZone, dayOf, hourFr } from "./owner-zone"
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
@@ -563,7 +563,7 @@ const timeFr = (iso: string | undefined) => {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ""
   return dayOf(d) === dayOf(new Date())
-    ? d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
+    ? hourFr(d)
     : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short" })
 }
 

@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { dateTimeFr } from "./owner-zone"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import type { CardReading, Definition } from "./definition"
@@ -6,11 +6,6 @@ import { EngineError, previewCard, reasonOf, type CardPreview, type PreviewEvent
 
 /** What the offline preview shows for a pending workflow modification; it never blocks approval. */
 
-const dateTimeFr = (iso: string | undefined) => {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
 
 /** A stable JSON spelling for comparing trigger definitions regardless of key order. */
 const canonical = (value: unknown): string => {

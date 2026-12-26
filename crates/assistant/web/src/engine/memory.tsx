@@ -8,7 +8,7 @@ import { Page } from "../app"
 import { Callout, H1, H2, Loading, plural } from "../ui"
 import { addEntry, getKnown, saveMemorySwitches, type KnownEntry, type OwnerMemory } from "./conversation-client"
 import { AudienceSelect, LessonList, MAX_ENTRY_CHARS, refusalFr } from "./lessons"
-import { ownerZone } from "./owner-zone"
+import { momentFr } from "./owner-zone"
 import { nameOf, setNames } from "./persona-names"
 
 export const MEMORY_HREF = "#memoire"
@@ -22,10 +22,6 @@ const FAULT_FR: Record<string, string> = {
 }
 export const learningFaultFr = (reason: string) => FAULT_FR[reason] ?? "la lecture a échoué"
 
-const dateTimeFr = (iso: string) => {
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
 const count = (n: number) => n.toLocaleString("fr-FR")
 
 type Load = { status: "loading" } | { status: "error"; error: string } | { status: "ready"; memory: OwnerMemory }
@@ -75,7 +71,7 @@ export function MemoryPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           <p>Rien de tout cela n’autorise une action : Bosco vous demande toujours ce qu’il devait vous demander.</p>
         </>}>Ce que Bosco sait de vous</H1>
 
-      {memory.fault && <Callout tone="warn" title="Bosco n’apprend plus pour l’instant"><p className="m-0">Bosco n’arrive plus à relire vos conversations depuis le {dateTimeFr(memory.fault.since)} : {learningFaultFr(memory.fault.reason)}. Il réessaie de lui-même. <a href="#administration/roles" className="text-info no-underline hover:underline">Choisir un autre modèle</a></p></Callout>}
+      {memory.fault && <Callout tone="warn" title="Bosco n’apprend plus pour l’instant"><p className="m-0">Bosco n’arrive plus à relire vos conversations depuis le {momentFr(memory.fault.since)} : {learningFaultFr(memory.fault.reason)}. Il réessaie de lui-même. <a href="#administration/roles" className="text-info no-underline hover:underline">Choisir un autre modèle</a></p></Callout>}
 
       <section aria-label="Réglages de la mémoire" className="flex flex-col gap-3 rounded-xl border bg-card px-3.5 py-3">
         <Toggle on={memory.settings.learn} label="Apprendre de mes conversations" onChange={(learn) => void flip({ learn, read: memory.settings.read })}>

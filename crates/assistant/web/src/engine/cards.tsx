@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { dateTimeFr } from "./owner-zone"
 import { nameOf } from "./persona-names"
 import { useMemo, useState } from "react"
 import { ArrowRightIcon, CheckIcon, ClockIcon } from "@phosphor-icons/react"
@@ -28,11 +28,6 @@ import { textCalls, textRight, toolWords, type TextCall } from "./workflow-tool-
  */
 
 const describe = (e: unknown) => reasonOf(e)
-const dateTimeFr = (iso: string | undefined) => {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
 
 /** What a refused answer means to the owner, by the problem's code. */
 const ANSWER_REFUSED: Record<string, string> = {

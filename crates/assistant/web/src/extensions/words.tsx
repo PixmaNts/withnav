@@ -1,4 +1,4 @@
-import { ownerZone } from "../engine/owner-zone"
+import { hourFr, ownerZone } from "../engine/owner-zone"
 
 /** A program's own words end with its last line; the rest is for who writes extensions, one click away. */
 export function Reason({ text }: { text: string }) {
@@ -18,6 +18,6 @@ export function whenFr(iso?: string) {
   if (Number.isNaN(at.getTime())) return ""
   const timeZone = ownerZone()
   const day = (d: Date) => d.toLocaleDateString("fr-FR", { timeZone, day: "numeric", month: "long" })
-  const hour = at.toLocaleTimeString("fr-FR", { timeZone, hour: "2-digit", minute: "2-digit" })
+  const hour = hourFr(at)
   return day(at) === day(new Date()) ? hour : `${day(at)} à ${hour}`
 }

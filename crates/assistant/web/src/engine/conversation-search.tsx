@@ -1,4 +1,4 @@
-import { ownerZone, dayOf } from "./owner-zone"
+import { ownerZone, dayOf, hourFr } from "./owner-zone"
 import { useEffect, useState } from "react"
 import { HttpError, sessionTitle } from "@withnav/chat"
 import { cn } from "cn"
@@ -41,7 +41,7 @@ const dayFr = (iso: string) => {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ""
   const now = new Date()
-  if (dayOf(d) === dayOf(now)) return d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
+  if (dayOf(d) === dayOf(now)) return hourFr(d)
   return d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })
 }
 

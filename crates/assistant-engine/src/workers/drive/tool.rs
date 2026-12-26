@@ -2,8 +2,9 @@
 
 use super::super::failure::FailureCode;
 use super::course::loop_back;
+use super::ending::Stop;
 use super::reading::evaluate;
-use super::step::{Step, StepEnd, Stop};
+use super::step::{Step, StepEnd};
 use super::{COORDINATOR, Driven, LEASE_MARGIN_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::actuator::EffectOutcome;

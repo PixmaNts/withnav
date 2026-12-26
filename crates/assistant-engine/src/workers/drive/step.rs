@@ -3,7 +3,7 @@
 use super::super::failure::FailureCode;
 use super::agent::agent_step;
 use super::compute::{decide_step, transform_step};
-use super::ending::Ending;
+use super::ending::Stop;
 use super::local::local_step;
 use super::reading::{Origin, Reading};
 use super::tool::tool_step;
@@ -24,7 +24,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// What a step came to. [`super::drive`] alone commits it, records it or ends the run with it.
+/// What a step came to. The driver's turn alone commits it, records it or stops the run with it.
 pub(super) enum StepEnd<'a> {
     /// The step's work, to commit with the run's next position.
     Done {
@@ -36,18 +36,6 @@ pub(super) enum StepEnd<'a> {
     Recorded(Value),
     /// The run goes no further from here.
     Stop(Stop),
-}
-
-/// Why a driven run takes no further step.
-pub(super) enum Stop {
-    End(Ending),
-    /// The workflow's persona is paused: the run goes back to the queue at this step.
-    Held,
-    /// A tool call of unknown outcome stopped the run, in the transaction that recorded it:
-    /// nothing is left to write.
-    EndedByCall,
-    /// The driver leaves the run as it stands: parked, another's now, or held by a test.
-    Left(Driven),
 }
 
 impl<'a> StepEnd<'a> {
@@ -68,15 +56,15 @@ impl<'a> StepEnd<'a> {
     }
 
     pub(super) fn ended(outcome: FinishOutcome) -> Self {
-        Self::Stop(Stop::End(Ending::Outcome(outcome)))
+        Self::Stop(Stop::Finish(outcome))
     }
 
     pub(super) fn coded(code: FailureCode, started: Instant) -> Self {
-        Self::Stop(Stop::End(Ending::Coded { code, started }))
+        Self::Stop(Stop::Fail { code, started })
     }
 
     pub(super) fn unfit(reason: String, started: Instant) -> Self {
-        Self::Stop(Stop::End(Ending::unfit(reason, started)))
+        Self::Stop(Stop::unfit(reason, started))
     }
 
     pub(super) const fn held() -> Self {

@@ -1,13 +1,12 @@
-//! What surrounds a step: loading a run, the checks before a step, the loop it is in and the
-//! commit of what it did.
+//! The run a driver holds between two turns of its loop: loading it, the checks before a step,
+//! the loop it is in and the commit of what a step did.
 
 use super::super::failure::FailureCode;
-use super::ending::Ending;
+use super::ending::Stop;
 use super::reading::{Origin, Reading, reading};
-use super::step::Stop;
-use super::{Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, run_error};
+use super::{BeforeStep, Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, run_error};
+use crate::cards::CardRules;
 use crate::engine::EngineError;
-use crate::kanban::TaskUpdateRefusal;
 use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, END_NODE, Run, RunError, RunPosition};
 use crate::store::Store;
@@ -17,6 +16,7 @@ use crate::workers::checkpoint;
 use crate::workers::checkpoint::CompletedNode;
 use assistant_core::definitions::{blocks, origin};
 use serde_json::Value;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -94,179 +94,197 @@ pub(super) fn origin_of<'a>(
     }
 }
 
-/// Why the run takes no further step from `at`, if it does not.
-pub(super) fn closed_before(
-    store: &Store,
-    token: &ClaimToken,
-    clock: &Arc<dyn Clock>,
-    ports: &HostPorts,
-    steps: &Value,
-    at: &RunPosition,
-) -> Result<Option<Stop>, EngineError> {
-    let ended = |outcome| Ok(Some(Stop::End(Ending::Outcome(outcome))));
-    // Every step, and the end, waits on the owner's cancellation: a run cancelled once
-    // admitted commits no further step, output or success, whatever its steps are.
-    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-    let generation = token.stored_generation().map_err(run_error)?;
-    match store.pinned_at(
-        token.run_id().to_owned(),
-        token.owner().to_owned(),
-        generation,
-        at.next_node.clone(),
-        at.iteration,
-        now,
-    )? {
-        Pinned::Stale => return Ok(Some(Stop::Left(Driven::Lost))),
-        Pinned::CancelRequested => return ended(FinishOutcome::Cancelled),
-        // No step starts for a paused persona; a run with none left only has to be ended.
-        Pinned::PersonaPaused if at.next_node != END_NODE => return Ok(Some(Stop::Held)),
-        // A withdrawn version is each step kind's own check: an agent turn and a tool call
-        // refuse then.
-        Pinned::PersonaPaused | Pinned::Withdrawn | Pinned::Ready => {}
-    }
-    if at.remaining_ms <= 0 {
-        return ended(FinishOutcome::TimedOut);
-    }
-    if at.next_node == END_NODE {
-        return Ok(Some(Stop::End(Ending::Succeeded)));
-    }
-    // Before the first step: a run that could not end would spend its persona's turns first.
-    if at.iteration == 0
-        && steps[0]["id"] == at.next_node.as_str()
-        && let Some(tools) = ports.tools.as_deref()
-        && let Some(reason) = blocks::all(steps)
-            .into_iter()
-            .filter_map(|step| step.get("tool"))
-            .find_map(|tool| tools.unfit(tool))
-    {
-        let started = clock.monotonic_now();
-        return Ok(Some(Stop::End(Ending::unfit(reason, started))));
-    }
-    Ok(None)
+/// What one turn of the driver's loop came to: go on, or take no further step from a position.
+pub(super) type Turn = ControlFlow<(RunPosition, Stop)>;
+
+/// A run being driven: what stays for all of it, then what its turns move on.
+pub(super) struct Course<'a> {
+    pub(super) store: &'a Store,
+    pub(super) token: &'a ClaimToken,
+    pub(super) clock: &'a Arc<dyn Clock>,
+    pub(super) ports: &'a HostPorts,
+    pub(super) rules: &'a CardRules,
+    pub(super) before_step: Option<&'a BeforeStep>,
+    pub(super) origin: Origin<'a>,
+    pub(super) definition: &'a Value,
+    pub(super) steps: &'a Value,
+    /// The definition's loop, if it has one.
+    pub(super) loop_step: Option<&'a Value>,
+    /// The stored position, as last read or committed.
+    pub(super) run: Run,
+    pub(super) reading: Reading,
+    /// When the claim expires.
+    pub(super) expires_at: i64,
 }
 
-/// Whether the time since `started` already takes the rest of the run's allowance. Only the test
-/// hook runs between the two, so in production this reads no time: a step's own time is charged
-/// when its work is committed.
-pub(super) fn allowance_spent_before_step(
-    clock: &Arc<dyn Clock>,
-    started: Instant,
-    at: &RunPosition,
-) -> bool {
-    let work_elapsed = clock
-        .monotonic_now()
-        .checked_duration_since(started)
-        .unwrap_or_default();
-    work_elapsed.as_millis() >= u128::try_from(at.remaining_ms).unwrap_or(0)
-}
-
-/// Give the step the values of the loop iteration it is at, and keep the claim long enough for
-/// a step of the loop's body. A workflow without a loop, or a loop not reached, changes nothing.
-pub(super) async fn enter_iteration(
-    store: &Store,
-    token: &ClaimToken,
-    clock: &Arc<dyn Clock>,
-    loop_step: &Value,
-    at: &RunPosition,
-    reading: &mut Reading,
-    expires_at: &mut i64,
-) -> Result<Option<Stop>, EngineError> {
-    if reading.loop_items.is_none() {
-        return Ok(None);
-    }
-    let body = &loop_step["loop"]["do"];
-    let in_body = blocks::all(body)
-        .iter()
-        .any(|step| step["id"] == at.next_node);
-    if !reading.loop_scope(loop_step, at.iteration, in_body) {
-        return Ok(Some(Stop::End(Ending::Outcome(FinishOutcome::Failed))));
-    }
-    if in_body
-        && expires_at.saturating_sub(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
-            <= LOOP_BODY_ESTIMATE_MS
-    {
-        *expires_at = match store
-            .renew_claim(token.clone(), LEASE_MS, clock.clone())
-            .await
-        {
-            Ok(expiry) => expiry,
-            Err(RunError::StaleClaim) => return Ok(Some(Stop::Left(Driven::Lost))),
-            Err(error) => return Err(run_error(error)),
-        };
-    }
-    Ok(None)
-}
-
-/// What the store made of a step's work.
-pub(super) enum Commit {
-    /// Committed with the next position: the result as stored.
-    Stored(Value),
-    /// Nothing is written and the run stays where it was.
-    Refused(Refused),
-    Lost,
-}
-
-/// Why the store refused a step's work.
-pub(super) enum Refused {
-    AllowanceExhausted,
-    /// The task was already there, or against the task rules.
-    Task,
-    /// An update the task rules refuse: the task is left as it was.
-    TaskUpdate(TaskUpdateRefusal),
-}
-
-/// Commit a step's work with the run's next position, and wake the automatic-task loop when it
-/// wrote a task.
-pub(super) async fn commit(
-    store: &Store,
-    run: &mut Run,
-    token: &ClaimToken,
-    completed: CompletedNode,
-    started: Instant,
-    clock: &Arc<dyn Clock>,
-    ports: &HostPorts,
-) -> Result<Commit, EngineError> {
-    let writes_task = completed.task.is_some() || completed.task_update.is_some();
-    let committed =
-        checkpoint::checkpoint(store, run, token, completed, started, clock.clone()).await;
-    Ok(match committed {
-        Ok(result) => {
-            if writes_task && let Some(changed) = &ports.board_changed {
-                changed.notify_one();
-            }
-            Commit::Stored(serde_json::from_str::<Value>(&result).unwrap_or(Value::Null))
+impl Course<'_> {
+    /// Why the run takes no further step from `at`, if it does not.
+    pub(super) fn closed_before(&self, at: &RunPosition) -> Result<Option<Stop>, EngineError> {
+        let ended = |outcome| Ok(Some(Stop::Finish(outcome)));
+        // Every step, and the end, waits on the owner's cancellation: a run cancelled once
+        // admitted commits no further step, output or success, whatever its steps are.
+        let now = crate::run::clock_ms(self.clock.as_ref()).map_err(run_error)?;
+        let generation = self.token.stored_generation().map_err(run_error)?;
+        match self.store.pinned_at(
+            self.token.run_id().to_owned(),
+            self.token.owner().to_owned(),
+            generation,
+            at.next_node.clone(),
+            at.iteration,
+            now,
+        )? {
+            Pinned::Stale => return Ok(Some(Stop::Left(Driven::Lost))),
+            Pinned::CancelRequested => return ended(FinishOutcome::Cancelled),
+            // No step starts for a paused persona; a run with none left only has to be ended.
+            Pinned::PersonaPaused if at.next_node != END_NODE => return Ok(Some(Stop::Held)),
+            // A withdrawn version is each step kind's own check: an agent turn and a tool call
+            // refuse then.
+            Pinned::PersonaPaused | Pinned::Withdrawn | Pinned::Ready => {}
         }
-        Err(RunError::StaleClaim) => Commit::Lost,
-        Err(RunError::AllowanceExhausted) => Commit::Refused(Refused::AllowanceExhausted),
-        Err(RunError::TaskRefused) => Commit::Refused(Refused::Task),
-        Err(RunError::TaskUpdateRefused(refusal)) => Commit::Refused(Refused::TaskUpdate(refusal)),
-        Err(error) => return Err(run_error(error)),
-    })
-}
+        if at.remaining_ms <= 0 {
+            return ended(FinishOutcome::TimedOut);
+        }
+        if at.next_node == END_NODE {
+            return ended(FinishOutcome::Succeeded);
+        }
+        // Before the first step: a run that could not end would spend its persona's turns first.
+        if at.iteration == 0
+            && self.steps[0]["id"] == at.next_node.as_str()
+            && let Some(tools) = self.ports.tools.as_deref()
+            && let Some(reason) = blocks::all(self.steps)
+                .into_iter()
+                .filter_map(|step| step.get("tool"))
+                .find_map(|tool| tools.unfit(tool))
+        {
+            let started = self.clock.monotonic_now();
+            return Ok(Some(Stop::unfit(reason, started)));
+        }
+        Ok(None)
+    }
 
-/// How a run whose step the store refused ends. A refused update's name is the run's last node
-/// result, so the owner reads which rule stopped the step, not only that one did.
-pub(super) fn refused(
-    token: &ClaimToken,
-    at: &RunPosition,
-    refusal: Refused,
-    started: Instant,
-) -> Ending {
-    match refusal {
-        Refused::AllowanceExhausted => Ending::Outcome(FinishOutcome::TimedOut),
-        Refused::Task => Ending::Outcome(FinishOutcome::Failed),
-        Refused::TaskUpdate(refusal) => {
-            tracing::warn!(
-                run_id = token.run_id(),
-                step = %at.next_node,
-                code = refusal.code(),
-                "a task step's update was refused; the task is unchanged and the run fails there"
-            );
-            Ending::Coded {
+    /// Whether the time since `started` already takes the rest of the run's allowance. Only the
+    /// test hook runs between the two, so in production this reads no time: a step's own time is
+    /// charged when its work is committed.
+    pub(super) fn allowance_spent_before_step(&self, started: Instant, at: &RunPosition) -> bool {
+        let work_elapsed = self
+            .clock
+            .monotonic_now()
+            .checked_duration_since(started)
+            .unwrap_or_default();
+        work_elapsed.as_millis() >= u128::try_from(at.remaining_ms).unwrap_or(0)
+    }
+
+    /// Give the step the values of the loop iteration it is at, and keep the claim long enough
+    /// for a step of the loop's body. A workflow without a loop, or a loop not reached, changes
+    /// nothing.
+    pub(super) async fn enter_iteration(
+        &mut self,
+        at: &RunPosition,
+    ) -> Result<Option<Stop>, EngineError> {
+        let Some(loop_step) = self.loop_step else {
+            return Ok(None);
+        };
+        if self.reading.loop_items.is_none() {
+            return Ok(None);
+        }
+        let body = &loop_step["loop"]["do"];
+        let in_body = blocks::all(body)
+            .iter()
+            .any(|step| step["id"] == at.next_node);
+        if !self.reading.loop_scope(loop_step, at.iteration, in_body) {
+            return Ok(Some(Stop::Finish(FinishOutcome::Failed)));
+        }
+        if in_body
+            && self
+                .expires_at
+                .saturating_sub(crate::run::clock_ms(self.clock.as_ref()).map_err(run_error)?)
+                <= LOOP_BODY_ESTIMATE_MS
+        {
+            self.expires_at = match self
+                .store
+                .renew_claim(self.token.clone(), LEASE_MS, self.clock.clone())
+                .await
+            {
+                Ok(expiry) => expiry,
+                Err(RunError::StaleClaim) => return Ok(Some(Stop::Left(Driven::Lost))),
+                Err(error) => return Err(run_error(error)),
+            };
+        }
+        Ok(None)
+    }
+
+    /// Go on after a step that committed its own result and the next position: read them back.
+    pub(super) async fn read_back(
+        &mut self,
+        at: RunPosition,
+        result: Value,
+    ) -> Result<Turn, EngineError> {
+        self.reading
+            .record(self.definition, &at.next_node, at.iteration, &result);
+        let Some(run) = resume(self.store, self.token, self.expires_at, self.clock).await? else {
+            return Ok(Turn::Break((at, Stop::Left(Driven::Lost))));
+        };
+        self.run = run;
+        Ok(Turn::Continue(()))
+    }
+
+    /// Commit a step's work with the run's next position, and wake the automatic-task loop when
+    /// it wrote a task. Work the store refuses ends the run.
+    pub(super) async fn commit(
+        &mut self,
+        at: RunPosition,
+        completed: CompletedNode,
+        started: Instant,
+    ) -> Result<Turn, EngineError> {
+        let writes_task = completed.task.is_some() || completed.task_update.is_some();
+        let committed = checkpoint::checkpoint(
+            self.store,
+            &mut self.run,
+            self.token,
+            completed,
+            started,
+            self.clock.clone(),
+        )
+        .await;
+        let refused = match committed {
+            Ok(result) => {
+                if writes_task && let Some(changed) = &self.ports.board_changed {
+                    changed.notify_one();
+                }
+                let result = serde_json::from_str::<Value>(&result).unwrap_or(Value::Null);
+                self.reading
+                    .record(self.definition, &at.next_node, at.iteration, &result);
+                return Ok(Turn::Continue(()));
+            }
+            Err(RunError::StaleClaim) => {
+                return Ok(Turn::Break((at, Stop::Left(Driven::Lost))));
+            }
+            Err(RunError::AllowanceExhausted) => Stop::Finish(FinishOutcome::TimedOut),
+            // The task was already there, or against the task rules.
+            Err(RunError::TaskRefused) => Stop::Finish(FinishOutcome::Failed),
+            // The update's name is the run's last node result, so the owner reads which rule
+            // stopped the step, not only that one did.
+            Err(RunError::TaskUpdateRefused(refusal)) => Stop::Fail {
                 code: FailureCode::TaskUpdateRefused(refusal),
                 started,
-            }
+            },
+            Err(error) => return Err(run_error(error)),
+        };
+        // Nothing was written: the run kept its position, which is read again under the fence
+        // before the run ends there.
+        let Some(run) = resume(self.store, self.token, self.expires_at, self.clock).await? else {
+            return Ok(Turn::Break((at, Stop::Left(Driven::Lost))));
+        };
+        let at = position(&run)?;
+        if let Stop::Fail { code, .. } = &refused {
+            tracing::warn!(
+                run_id = self.token.run_id(),
+                step = %at.next_node,
+                code = code.name(),
+                "a task step's update was refused; the task is unchanged and the run fails there"
+            );
         }
+        Ok(Turn::Break((at, refused)))
     }
 }
 

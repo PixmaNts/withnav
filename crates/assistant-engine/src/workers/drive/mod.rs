@@ -35,24 +35,21 @@ use crate::engine::EngineError;
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
-use crate::run::{ClaimToken, END_NODE, RunError};
+use crate::run::{END_NODE, RunError};
 use crate::store::Store;
 use crate::store::claim::{ClaimedRun, Limits, ReclaimOutcome};
 use crate::store::demo::DEMO_SOURCE;
 use crate::store::runs::FinishOutcome;
 use crate::workers::checkpoint::CompletedNode;
 use assistant_core::definitions::blocks;
-use course::{
-    Commit, Script, allowance_spent_before_step, closed_before, commit, enter_iteration, loop_back,
-    origin_of, position, read_script, refused, resume,
-};
-use ending::{Ending, end};
+use course::{Course, Script, Turn, loop_back, origin_of, position, read_script, resume};
+use ending::{Stop, conclude};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 pub(super) use reading::{evaluate_value, value_to_json};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use step::{Step, StepEnd, Stop, take_step};
+use step::{Step, StepEnd, take_step};
 use tokio::sync::Notify;
 
 /// Who claims the runs, and for how long a claim holds without renewal. An agent turn, a decision
@@ -330,24 +327,8 @@ enum Driven {
     Stopped,
 }
 
-/// Leave the run at its position for the resume of its paused persona.
-async fn hold(
-    store: &Store,
-    token: &ClaimToken,
-    clock: Arc<dyn Clock>,
-) -> Result<Driven, EngineError> {
-    match store.release_claim(token.clone(), clock).await {
-        Ok(true) => Ok(Driven::Waited),
-        Ok(false) => Ok(Driven::Lost),
-        Err(error) => Err(run_error(error)),
-    }
-}
-
 /// Run a claimed run's remaining steps from its stored position, then finish it. A step that
 /// cannot run ends its run as failed; the caller goes on with the next run.
-///
-/// Each turn of the loop asks whether the run may go on, runs the step it is at, commits what the
-/// step came to, or else stops: with an ending that [`end`] writes, or leaving the run as it is.
 async fn drive(
     store: &Store,
     claimed: ClaimedRun,
@@ -358,131 +339,115 @@ async fn drive(
     before_step: Option<&BeforeStep>,
 ) -> Result<Driven, EngineError> {
     let token = claimed.token;
-    let mut expires_at = claimed.expires_at;
-    let Some(mut run) = resume(store, &token, expires_at, &clock).await? else {
+    let expires_at = claimed.expires_at;
+    let Some(run) = resume(store, &token, expires_at, &clock).await? else {
         return Ok(Driven::Lost);
     };
-    let (at, ending) = 'run: {
-        let Some(Script {
-            context,
-            definition,
-            mut reading,
-        }) = read_script(store, &token)?
-        else {
-            break 'run (position(&run)?, Ending::Outcome(FinishOutcome::Failed));
-        };
-        let origin = origin_of(&token, &context, &definition);
-        let steps = &definition["steps"];
-        let loop_step = blocks::all(steps)
+    let Some(Script {
+        context,
+        definition,
+        reading,
+    }) = read_script(store, &token)?
+    else {
+        let at = position(&run)?;
+        let failed = Stop::Finish(FinishOutcome::Failed);
+        return conclude(store, &token, &at, clock, failed, before_finish).await;
+    };
+    let steps = &definition["steps"];
+    let mut course = Course {
+        store,
+        token: &token,
+        clock: &clock,
+        ports,
+        rules,
+        before_step,
+        origin: origin_of(&token, &context, &definition),
+        definition: &definition,
+        steps,
+        loop_step: blocks::all(steps)
             .into_iter()
-            .find(|step| step.get("loop").is_some());
-        'steps: loop {
-            let at = position(&run)?;
-            let stop = 'step: {
-                if let Some(stop) = closed_before(store, &token, &clock, ports, steps, &at)? {
-                    break 'step stop;
-                }
-                let Some(located) = blocks::locate(steps, &at.next_node) else {
-                    break 'step Stop::End(Ending::Outcome(FinishOutcome::Failed));
-                };
-                let started = clock.monotonic_now();
-                if let Some(hook) = before_step
-                    && !hook(token.run_id(), &at.next_node)
-                {
-                    break 'step Stop::Left(Driven::Stopped);
-                }
-                if allowance_spent_before_step(&clock, started, &at) {
-                    break 'step Stop::End(Ending::Outcome(FinishOutcome::TimedOut));
-                }
-                if let Some(loop_step) = loop_step
-                    && let Some(stop) = enter_iteration(
-                        store,
-                        &token,
-                        &clock,
-                        loop_step,
-                        &at,
-                        &mut reading,
-                        &mut expires_at,
-                    )
-                    .await?
-                {
-                    break 'step stop;
-                }
-                let here = Step {
-                    store,
-                    token: &token,
-                    clock: &clock,
-                    ports,
-                    origin: &origin,
-                    reading: &reading,
-                    at: &at,
-                    value: located.step,
-                    then: located.then,
-                    started,
-                };
-                match take_step(&here, rules, steps, loop_step, &mut expires_at).await? {
-                    StepEnd::Stop(stop) => stop,
-                    // The step committed the position itself: read it back.
-                    StepEnd::Recorded(result) => {
-                        reading.record(&definition, &at.next_node, at.iteration, &result);
-                        let Some(read) = resume(store, &token, expires_at, &clock).await? else {
-                            break 'step Stop::Left(Driven::Lost);
-                        };
-                        run = read;
-                        continue 'steps;
-                    }
-                    StepEnd::Done {
-                        done,
-                        next,
-                        iteration,
-                    } => {
-                        let Some((next, iteration)) =
-                            loop_back(steps, loop_step, &at, &reading, next, iteration)
-                        else {
-                            break 'step Stop::End(Ending::Outcome(FinishOutcome::Failed));
-                        };
-                        let completed = CompletedNode {
-                            node_id: at.next_node.clone(),
-                            result: done.result.to_string(),
-                            next_node: next.unwrap_or(END_NODE).to_owned(),
-                            next_iteration: iteration,
-                            outputs: done.outputs,
-                            task: done.task,
-                            task_update: done.task_update,
-                            seen: done.seen,
-                        };
-                        match commit(store, &mut run, &token, completed, started, &clock, ports)
-                            .await?
-                        {
-                            Commit::Stored(result) => {
-                                reading.record(&definition, &at.next_node, at.iteration, &result);
-                                continue 'steps;
-                            }
-                            Commit::Lost => Stop::Left(Driven::Lost),
-                            // The run kept its position, which is read again under the fence
-                            // before the run ends there.
-                            Commit::Refused(refusal) => {
-                                let Some(read) = resume(store, &token, expires_at, &clock).await?
-                                else {
-                                    break 'step Stop::Left(Driven::Lost);
-                                };
-                                let at = position(&read)?;
-                                let ending = refused(&token, &at, refusal, started);
-                                break 'run (at, ending);
-                            }
-                        }
-                    }
-                }
-            };
-            match stop {
-                Stop::End(ending) => break 'run (at, ending),
-                Stop::Held => return hold(store, &token, clock).await,
-                Stop::EndedByCall => return Ok(Driven::Finished),
-                Stop::Left(driven) => return Ok(driven),
-            }
+            .find(|step| step.get("loop").is_some()),
+        run,
+        reading,
+        expires_at,
+    };
+    let (at, stop) = loop {
+        if let Turn::Break(stopped) = course.turn().await? {
+            break stopped;
         }
     };
-    end(store, &token, &at, clock, ending, before_finish).await
+    conclude(store, &token, &at, clock, stop, before_finish).await
+}
+
+impl Course<'_> {
+    /// One turn: may the run go on from where it stands, what does its step come to, and is
+    /// that committed.
+    async fn turn(&mut self) -> Result<Turn, EngineError> {
+        let at = position(&self.run)?;
+        if let Some(stop) = self.closed_before(&at)? {
+            return Ok(Turn::Break((at, stop)));
+        }
+        let Some(located) = blocks::locate(self.steps, &at.next_node) else {
+            return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::Failed))));
+        };
+        let started = self.clock.monotonic_now();
+        if let Some(hook) = self.before_step
+            && !hook(self.token.run_id(), &at.next_node)
+        {
+            return Ok(Turn::Break((at, Stop::Left(Driven::Stopped))));
+        }
+        if self.allowance_spent_before_step(started, &at) {
+            return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::TimedOut))));
+        }
+        if let Some(stop) = self.enter_iteration(&at).await? {
+            return Ok(Turn::Break((at, stop)));
+        }
+        let step = Step {
+            store: self.store,
+            token: self.token,
+            clock: self.clock,
+            ports: self.ports,
+            origin: &self.origin,
+            reading: &self.reading,
+            at: &at,
+            value: located.step,
+            then: located.then,
+            started,
+        };
+        let expires_at = &mut self.expires_at;
+        match take_step(&step, self.rules, self.steps, self.loop_step, expires_at).await? {
+            StepEnd::Stop(stop) => Ok(Turn::Break((at, stop))),
+            StepEnd::Recorded(result) => self.read_back(at, result).await,
+            StepEnd::Done {
+                done,
+                next,
+                iteration,
+            } => {
+                let after = loop_back(
+                    self.steps,
+                    self.loop_step,
+                    &at,
+                    &self.reading,
+                    next,
+                    iteration,
+                );
+                let Some((next, iteration)) = after else {
+                    return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::Failed))));
+                };
+                let completed = CompletedNode {
+                    node_id: at.next_node.clone(),
+                    result: done.result.to_string(),
+                    next_node: next.unwrap_or(END_NODE).to_owned(),
+                    next_iteration: iteration,
+                    outputs: done.outputs,
+                    task: done.task,
+                    task_update: done.task_update,
+                    seen: done.seen,
+                };
+                self.commit(at, completed, started).await
+            }
+        }
+    }
 }
 
 /// How one private replay run ended under the production driver.

@@ -1,5 +1,6 @@
-//! Where the driver ends a run, this file alone. A run also ends outside it in one case: a tool
-//! call of unknown outcome, which the store stops as it records it (`Stop::EndedByCall`).
+//! Why a driven run takes no further step, and the one place the driver acts on it. The driver
+//! ends a run here alone; a run also ends outside it in one case: a tool call of unknown outcome,
+//! which the store stops as it records it ([`Stop::EndedByCall`]).
 
 use super::super::failure::{Failure, FailureCode};
 use super::{BeforeFinish, COORDINATOR, Driven, run_error};
@@ -11,42 +12,63 @@ use crate::store::runs::FinishOutcome;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// How the driver ends a run. [`super::drive`] hands each ending to [`end`], which writes it.
-pub(super) enum Ending {
-    /// No step is left.
-    Succeeded,
-    /// The run ends at its step, with nothing in its path to say why.
-    Outcome(FinishOutcome),
+/// Why a driven run takes no further step.
+pub(super) enum Stop {
+    /// The run ends at its step, or after its last, with nothing in its path to say why.
+    Finish(FinishOutcome),
     /// The run fails at its step under a stable name, recorded in its path: an owner reads which
     /// rule stopped the step, not only that one did.
-    Coded { code: FailureCode, started: Instant },
+    Fail { code: FailureCode, started: Instant },
+    /// The workflow's persona is paused: the run goes back to the queue at this step.
+    Held,
+    /// A tool call of unknown outcome stopped the run, in the transaction that recorded it:
+    /// nothing is left to write.
+    EndedByCall,
+    /// The driver leaves the run as it stands: parked, another's now, or held by a test.
+    Left(Driven),
 }
 
-impl Ending {
+impl Stop {
     pub(super) fn unfit(reason: String, started: Instant) -> Self {
         let code = FailureCode::ExtensionUnfit(reason);
-        Self::Coded { code, started }
+        Self::Fail { code, started }
     }
 }
 
-/// End the run at `at` as `ending` says.
-pub(super) async fn end(
+/// Do what a run that takes no further step from `at` needs: end it, give it back, or nothing.
+pub(super) async fn conclude(
     store: &Store,
     token: &ClaimToken,
     at: &RunPosition,
     clock: Arc<dyn Clock>,
-    ending: Ending,
+    stop: Stop,
     before_finish: Option<&BeforeFinish>,
 ) -> Result<Driven, EngineError> {
-    match ending {
-        Ending::Succeeded => {
-            let succeeded = FinishOutcome::Succeeded;
-            finish(store, token, succeeded, at, clock, before_finish).await
+    match stop {
+        Stop::Finish(outcome) => {
+            // The crash tests' hook stands before a success alone.
+            let hook = before_finish.filter(|_| outcome == FinishOutcome::Succeeded);
+            finish(store, token, outcome, at, clock, hook).await
         }
-        Ending::Outcome(outcome) => finish(store, token, outcome, at, clock, None).await,
-        Ending::Coded { code, started } => {
+        Stop::Fail { code, started } => {
             finish_with_code(store, token, at, started, clock, &code).await
         }
+        Stop::Held => hold(store, token, clock).await,
+        Stop::EndedByCall => Ok(Driven::Finished),
+        Stop::Left(driven) => Ok(driven),
+    }
+}
+
+/// Leave the run at its position for the resume of its paused persona.
+async fn hold(
+    store: &Store,
+    token: &ClaimToken,
+    clock: Arc<dyn Clock>,
+) -> Result<Driven, EngineError> {
+    match store.release_claim(token.clone(), clock).await {
+        Ok(true) => Ok(Driven::Waited),
+        Ok(false) => Ok(Driven::Lost),
+        Err(error) => Err(run_error(error)),
     }
 }
 

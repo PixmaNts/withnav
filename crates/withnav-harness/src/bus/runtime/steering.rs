@@ -236,14 +236,18 @@ mod tests {
     #[test]
     fn notes_wait_for_another_turn_and_flow_wakes_are_coalesced_for_two_minutes() {
         let steering = Steering::default();
-        assert!(steering
-            .admit_flow_report("queued".into(), "review".into(), "a".into(), false, false)
-            .is_ok());
+        assert!(
+            steering
+                .admit_flow_report("queued".into(), "review".into(), "a".into(), false, false)
+                .is_ok()
+        );
         assert!(!steering.has_wake());
         assert_eq!(steering.apply(vec![]).len(), 1);
-        assert!(steering
-            .admit_flow_report("wake".into(), "review".into(), "b".into(), true, false)
-            .is_ok());
+        assert!(
+            steering
+                .admit_flow_report("wake".into(), "review".into(), "b".into(), true, false)
+                .is_ok()
+        );
         assert!(steering.has_wake());
         assert_eq!(steering.apply(vec![]).len(), 1);
         assert_eq!(
@@ -260,9 +264,11 @@ mod tests {
         assert!(steering.apply(vec![]).is_empty());
         steering.flow_wakes.lock().unwrap().last =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(120));
-        assert!(steering
-            .admit_flow_report("later".into(), "review".into(), "d".into(), true, false)
-            .is_ok());
+        assert!(
+            steering
+                .admit_flow_report("later".into(), "review".into(), "d".into(), true, false)
+                .is_ok()
+        );
         assert!(steering.has_wake());
     }
 

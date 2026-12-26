@@ -274,6 +274,99 @@ fn restore_refuses_a_manifest_newer_than_this_binary() {
     assert!(!home.exists());
 }
 
+// Given a persona's folder holding a script its owner may run
+// When the home is backed up and restored
+// Then the script can still be run, by its owner only
+#[cfg(unix)]
+#[test]
+fn a_restored_script_can_still_be_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    write_file(&source.join("personas/ops/check.sh"), b"#!/bin/sh\n", 0o755);
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source, &backup_dir).status.success());
+    let home = root.path().join("restored");
+    let output = restore(&backup_dir, &home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    for script in [
+        backup_dir.join("personas/ops/check.sh"),
+        home.join("personas/ops/check.sh"),
+    ] {
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", script.display());
+    }
+}
+
+// Given a backup whose permission database was damaged and is no database any more
+// When it is restored
+// Then the rest of the home is back, and that file as it was
+#[test]
+fn a_damaged_permission_database_does_not_cost_the_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    write_file(&source.join("data/withnav.db"), &[7; 8192], 0o600);
+    make_db(&source.join("data/engine.db"), "rows", "engine-row", 23);
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source, &backup_dir).status.success());
+    let home = root.path().join("restored");
+    let output = restore(&backup_dir, &home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let engine = home.join("data/engine.db");
+    assert_eq!(read_rows(&engine, "rows"), ["engine-row"]);
+    assert_eq!(
+        std::fs::read(home.join("data/withnav.db")).unwrap(),
+        [7; 8192]
+    );
+}
+
+// Given a backup read from a read-only disc, which shows every file as readable by all and writable
+//   by nobody
+// When it is restored
+// Then the home is complete, Bosco can write every file of it, and nobody else can read one
+#[cfg(unix)]
+#[test]
+fn a_write_protected_backup_is_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    use withnav_harness::permission::store::PermissionStore;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    write_file(&source.join("config/auth.json"), b"{}", 0o600);
+    write_file(&source.join("personas/ops/check.sh"), b"#!/bin/sh\n", 0o755);
+    PermissionStore::open(source.join("data")).unwrap();
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source, &backup_dir).status.success());
+    let mut files: Vec<String> = manifest_files(&backup_dir).into_keys().collect();
+    files.sort();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for file in &files {
+        let path = backup_dir.join(file);
+        let shown = if file.ends_with(".sh") { 0o555 } else { 0o444 };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(shown)).unwrap();
+    }
+
+    let home = root.path().join("restored");
+    let output = restore(&backup_dir, &home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for file in &files {
+        let expected = if file.ends_with(".sh") { 0o700 } else { 0o600 };
+        assert_eq!(mode(&home.join(file)), expected, "{file}");
+    }
+}
+
 #[test]
 fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
     let root = tempfile::tempdir().unwrap();

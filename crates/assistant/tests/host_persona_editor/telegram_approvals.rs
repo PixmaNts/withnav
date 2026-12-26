@@ -641,15 +641,23 @@ async fn a_press_before_the_card_has_its_number_is_asked_again() {
     let mut jobs = tokio::task::JoinSet::new();
     bot.queue(vec![budget(10, &count(&ran))]);
     channel.poll_detached(&mut jobs).await.unwrap();
-    while cards(&bot).await.is_empty() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    eventually::eventually(
+        Duration::from_secs(10),
+        "the first card of the slow press",
+        || async { !cards(&bot).await.is_empty() },
+    )
+    .await;
     let asked = card(&bot).await;
     let mut early = asked.press(11, "o");
     early["callback_query"]["message"]["message_id"] = json!(999);
     bot.queue(vec![early]);
     channel.poll_detached(&mut jobs).await.unwrap();
-    while jobs.join_next().await.is_some() {}
+    eventually::within(
+        Duration::from_secs(10),
+        "the detached telegram polls to finish",
+        async { while jobs.join_next().await.is_some() {} },
+    )
+    .await;
     assert_eq!(runs(&ran), 0);
     let said = toasts(&bot).await;
     assert!(said[0].contains("réessayez"), "{said:?}");

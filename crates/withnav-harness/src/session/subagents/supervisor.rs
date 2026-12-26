@@ -83,8 +83,13 @@ impl Service {
                     _ = handle.status.watchdog.supervisor_cancel.cancelled() => break,
                     _ = clock.sleep(interval) => {}
                 }
-                let Ok(Some(link)) = service.child_metadata(child).await else {
-                    break;
+                let link = match service.child_metadata(child).await {
+                    Ok(Some(link)) => link,
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(%child, %error, "child watchdog metadata read failed");
+                        continue;
+                    }
                 };
                 if link.status != "running" {
                     break;

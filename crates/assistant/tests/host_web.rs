@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use assistant::AssistantDirs;
 use assistant::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
 use assistant::web::{Class, HostConfig, HostState, ROUTES, Route, router};
 use assistant_engine::{Engine, demo};
@@ -26,6 +27,14 @@ struct Host {
     dir: tempfile::TempDir,
     app: Router,
     engine: Engine,
+}
+
+/// The directories of a test host whose database and settings sit at `root`.
+fn host_dirs(root: &std::path::Path) -> AssistantDirs {
+    let mut dirs = AssistantDirs::under(root).unwrap();
+    dirs.data_dir = root.to_path_buf();
+    dirs.config_dir = root.join("config");
+    dirs
 }
 
 fn now_ms() -> i64 {
@@ -57,7 +66,8 @@ impl Host {
             TOKEN.into(),
             &config,
         )
-        .unwrap();
+        .unwrap()
+        .with_assistant_dirs(&host_dirs(dir.path()));
         Self {
             app: router(adjust(state)),
             dir,
@@ -2748,7 +2758,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
         task_row(&host, "relaunch-failed"),
         Some(("failure".into(), 2))
     );
-    // The previous reopen-then-start path stays available for existing clients.
+    // A failed persona task is relaunched, never reopened to todo with PATCH.
     let reopened = host
         .send(
             "PATCH",
@@ -2757,9 +2767,11 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
             &at("\"2\""),
         )
         .await;
-    assert_eq!(reopened.status(), StatusCode::OK);
-    assert_eq!(reopened.headers()[header::ETAG], "\"3\"");
-    assert_eq!(task_row(&host, "relaunch-failed"), Some(("todo".into(), 3)));
+    assert_problem(reopened, StatusCode::CONFLICT, "transition_refused").await;
+    assert_eq!(
+        task_row(&host, "relaunch-failed"),
+        Some(("failure".into(), 2))
+    );
     assert_problem(
         host.send("POST", "/api/v1/tasks/missing/relaunch", "", &at("\"0\""))
             .await,
@@ -2868,7 +2880,8 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         TOKEN.into(),
         &config(None),
     )
-    .unwrap();
+    .unwrap()
+    .with_assistant_dirs(&host_dirs(dir.path()));
     let host = Host {
         app: router(state),
         dir,
@@ -3841,7 +3854,8 @@ async fn sample_invoices_do_not_exist_outside_a_demo_home() {
         TOKEN.into(),
         &config(None),
     )
-    .unwrap();
+    .unwrap()
+    .with_assistant_dirs(&host_dirs(dir.path()));
     let host = Host {
         app: router(state),
         dir,
@@ -5129,11 +5143,10 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
 
 // Given a pending modification with enough retained events and effects that one preview keeps the
 //   host busy for a while
-// When a second preview for the same host arrives while the first is still running, then another
-//   preview arrives after both finished
-// Then exactly one of the concurrent pair answers 200, the other is refused with 409
-//   preview_in_progress, the later preview answers 200, and the card stays pending with no live
-//   effects
+// When others for the same host arrive while the first is still running, then another after it
+//   finished
+// Then the first answers 200, the others are refused with 409 preview_in_progress, the later
+//   preview answers 200, and the card stays pending with no live effects
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_concurrent_preview_is_refused() {
     let host = Host::new().await;
@@ -5171,56 +5184,44 @@ async fn a_second_concurrent_preview_is_refused() {
     let card = propose_engine_workflow(&host, &candidate).await;
     let path = format!("/api/v1/cards/{}/preview", card.id);
     let body = json!({"binding": card.binding, "limit": 50}).to_string();
-    let app = host.app.clone();
-    let first_path = path.clone();
-    let first_body = body.clone();
-    let first_cookie = cookie.clone();
-    let first = tokio::spawn(async move {
-        let request = Request::builder()
-            .method("POST")
-            .uri(first_path)
-            .header(header::COOKIE, first_cookie)
-            .header("x-assistant-request", "1")
-            .header(header::ORIGIN, ORIGIN)
-            .body(Body::from(first_body))
-            .unwrap();
-        app.oneshot(request).await.unwrap()
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let second = host
-        .send(
-            "POST",
-            &path,
-            &body,
-            &[
-                ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    let first = first.await.unwrap();
-    let (ok, busy) = if first.status() == StatusCode::OK {
-        (first, second)
-    } else {
-        (second, first)
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let one = || {
+        let mut request = Request::builder().method("POST").uri(&path);
+        for (name, value) in owner {
+            request = request.header(name, value);
+        }
+        let request = request.body(Body::from(body.clone())).unwrap();
+        tokio::spawn(host.app.clone().oneshot(request))
     };
-    assert_eq!(ok.status(), StatusCode::OK);
-    assert_problem(busy, StatusCode::CONFLICT, "preview_in_progress").await;
+    // Whatever is answered before the first preview ends was refused. Sent again when the first
+    // is the one refused, or ended before two answers: one alone may only have crossed it.
+    let mut refused = Vec::new();
+    for _ in 0..20 {
+        refused.clear();
+        let first = one();
+        loop {
+            let other = host.send("POST", &path, &body, &owner).await;
+            if first.is_finished() {
+                break;
+            }
+            refused.push(other);
+        }
+        if refused.len() > 1 {
+            assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            break;
+        }
+    }
+    assert!(refused.len() > 1, "a preview under way refuses the others");
+    for other in refused {
+        assert_problem(other, StatusCode::CONFLICT, "preview_in_progress").await;
+    }
     assert_eq!(card_row(&host, &card.id), pending());
-    // Both requests are finished, so the permit was released and a later preview succeeds.
-    let third = host
-        .send(
-            "POST",
-            &path,
-            &body,
-            &[
-                ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
+    // The first is finished, so the permit was released and a later preview succeeds.
+    let third = host.send("POST", &path, &body, &owner).await;
     assert_eq!(third.status(), StatusCode::OK);
     assert_eq!(card_row(&host, &card.id), pending());
 }

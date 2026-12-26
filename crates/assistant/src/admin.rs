@@ -798,7 +798,7 @@ impl AdminEnvironment for HostAdmin {
         // rather than blocking an administrative edit.
         self.served()
             .values()
-            .map(|path| count_pinned(path, alias))
+            .map(|path| withnav_harness::session::store::HistoryStore::count_pinned(path, alias))
             .sum()
     }
 }
@@ -1090,25 +1090,6 @@ fn check_assignments(
             problems.join("; ")
         ))
     }
-}
-
-/// How many conversations of `path` are pinned to `alias`. The column exists in every persona
-/// database the harness writes; a database without it, or unreadable, yields none.
-fn count_pinned(path: &Path, alias: &str) -> u64 {
-    let Ok(connection) =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-    else {
-        return 0;
-    };
-    connection
-        .query_row(
-            "SELECT count(*) FROM sessions WHERE model=?1",
-            [alias],
-            |row| row.get::<_, i64>(0),
-        )
-        .ok()
-        .and_then(|count| u64::try_from(count).ok())
-        .unwrap_or(0)
 }
 
 /// Whether the stored assignments name a model the catalogue no longer holds, for the screen to

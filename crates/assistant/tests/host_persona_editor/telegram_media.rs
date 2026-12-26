@@ -260,7 +260,12 @@ async fn an_album_split_over_two_polls_is_one_message() {
     channel.poll_detached(&mut jobs).await.unwrap();
     bot.queue(vec![first, stranger, second]);
     channel.poll_detached(&mut jobs).await.unwrap();
-    while jobs.join_next().await.is_some() {}
+    eventually::within(
+        Duration::from_secs(10),
+        "the detached telegram polls to finish",
+        async { while jobs.join_next().await.is_some() {} },
+    )
+    .await;
     channel.poll_once().await.unwrap();
     assert_eq!(turns(&host).await, 1);
     let said = said_to_model(&host).await;
@@ -426,9 +431,12 @@ async fn a_restart_during_a_download_loses_that_message_and_says_so_once() {
     bot.queue(vec![media(1, photo("p"))]);
     let mut jobs = tokio::task::JoinSet::new();
     host.channel(&bot).poll_detached(&mut jobs).await.unwrap();
-    while bot.fetched().await.is_empty() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    eventually::eventually(
+        Duration::from_secs(10),
+        "the first download to start",
+        || async { !bot.fetched().await.is_empty() },
+    )
+    .await;
     jobs.shutdown().await;
     let channel = host.channel(&bot);
     channel.poll_once().await.unwrap();
@@ -633,7 +641,12 @@ async fn a_photo_while_the_previous_one_is_received_is_refused() {
     channel.poll_detached(&mut jobs).await.unwrap();
     bot.queue(vec![media(2, photo("b"))]);
     channel.poll_detached(&mut jobs).await.unwrap();
-    while jobs.join_next().await.is_some() {}
+    eventually::within(
+        Duration::from_secs(10),
+        "the detached telegram polls to finish",
+        async { while jobs.join_next().await.is_some() {} },
+    )
+    .await;
     assert_eq!(
         bot.texts().await,
         [
@@ -658,14 +671,22 @@ async fn a_persona_paused_during_the_download_takes_nothing() {
     bot.queue(vec![update]);
     let mut jobs = tokio::task::JoinSet::new();
     host.channel(&bot).poll_detached(&mut jobs).await.unwrap();
-    while bot.fetched().await.is_empty() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    eventually::eventually(
+        Duration::from_secs(10),
+        "the first download to start",
+        || async { !bot.fetched().await.is_empty() },
+    )
+    .await;
     let paused = host
         .owner("POST", "/api/v1/personas/ops/pause", &json!({}))
         .await;
     assert_eq!(paused.status(), StatusCode::OK);
-    while jobs.join_next().await.is_some() {}
+    eventually::within(
+        Duration::from_secs(10),
+        "the detached telegram polls to finish",
+        async { while jobs.join_next().await.is_some() {} },
+    )
+    .await;
     assert_eq!(
         bot.texts().await,
         ["Pas reçu : ce persona est en pause. Reprenez-le dans « Personas », puis renvoyez."]

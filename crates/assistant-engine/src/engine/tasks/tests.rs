@@ -995,3 +995,111 @@ fn a_transitive_cycle_and_a_missing_predecessor_are_refused_on_edit() {
         "the refused edit left the predecessor list unchanged"
     );
 }
+
+// Given a failed task assigned to a persona and one assigned to the owner
+// When the owner moves each back to do, then gives the persona's to another persona, then to
+//   himself
+// Then his own reopens; the persona's is refused untouched, stays failed for the other persona,
+//   where automatic tasks do not start it, and reopens once it is his
+#[test]
+fn a_failed_persona_task_is_relaunched_not_reopened_while_the_owners_reopens() {
+    let (_dir, engine) = engine();
+    engine.set_personas(["coordinator", "budget"]);
+    let rt = runtime();
+    let create = |assignee: &str| {
+        let task = NewTask {
+            assignee: assignee.into(),
+            ..edf()
+        };
+        rt.block_on(engine.create_owner_task(task, morning()))
+            .unwrap()
+            .item
+            .id
+    };
+    let (theirs, mine) = (create("persona:budget"), create("owner"));
+    rt.block_on(engine.store.execute_batch_for_test(format!(
+        "UPDATE task SET state='failure', ever_terminal=1, revision=1 WHERE id IN ('{theirs}','{mine}')"
+    )));
+    let edit = |id: &str, revision: u64, edit: TaskEdit| {
+        rt.block_on(engine.edit_task_as_owner(id, revision, edit, morning()))
+            .unwrap()
+    };
+    let reopen = || TaskEdit {
+        state: Some("todo".into()),
+        ..TaskEdit::default()
+    };
+    let give = |assignee: &str| TaskEdit {
+        assignee: Some(assignee.into()),
+        ..TaskEdit::default()
+    };
+    let seen = |id: &str| {
+        let item = engine.task(id).unwrap().unwrap().item;
+        (item.state, item.revision)
+    };
+    assert!(matches!(edit(&mine, 1, reopen()), Edit::Edited(_)));
+    assert_eq!(seen(&mine), ("todo".into(), 2));
+
+    assert!(matches!(edit(&theirs, 1, reopen()), Edit::Refused(_)));
+    assert_eq!(seen(&theirs), ("failure".into(), 1));
+    let given = edit(&theirs, 1, give("persona:coordinator"));
+    assert!(matches!(given, Edit::Edited(_)), "{given:?}");
+    assert_eq!(seen(&theirs), ("failure".into(), 2));
+    let personas = ["coordinator".to_owned(), "budget".to_owned()];
+    let started = rt
+        .block_on(engine.claim_auto_task(&personas, 1, 4, 6, "auto", Duration::from_secs(60)))
+        .unwrap();
+    assert!(started.is_none(), "{started:?}");
+    assert!(matches!(edit(&theirs, 2, reopen()), Edit::Refused(_)));
+
+    assert!(matches!(edit(&theirs, 2, give("owner")), Edit::Edited(_)));
+    assert!(matches!(edit(&theirs, 3, reopen()), Edit::Edited(_)));
+    assert_eq!(seen(&theirs), ("todo".into(), 4));
+}
+
+// Given two blocked tasks with a recorded reason, a result and evidence
+// When the owner finishes one and moves the other back to todo
+// Then neither detail keeps the block reason, while its result and evidence stay
+#[test]
+fn leaving_blocked_or_failed_clears_the_recorded_reason() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let finished = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    let reopened = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    rt.block_on(engine.store.execute_batch_for_test(format!(
+        "UPDATE task SET state='blocked', block_reason='attend une pièce', revision=1, \
+         result='{{\"note\":\"gardé\"}}', evidence='[\"mail:abc\"]' \
+         WHERE id IN ('{finished}','{reopened}')"
+    )));
+    let outcome = rt
+        .block_on(engine.finish_task_as_owner(&finished, 1))
+        .unwrap();
+    assert!(matches!(outcome, Finish::Done(_)), "{outcome:?}");
+    let done = engine.task(&finished).unwrap().unwrap();
+    assert_eq!(done.block_reason, None);
+    assert!(done.result.is_some());
+    assert_eq!(done.evidence, ["mail:abc"]);
+    let edited = rt
+        .block_on(engine.edit_task_as_owner(
+            &reopened,
+            1,
+            TaskEdit {
+                state: Some("todo".into()),
+                ..TaskEdit::default()
+            },
+            morning(),
+        ))
+        .unwrap();
+    assert!(matches!(edited, Edit::Edited(_)), "{edited:?}");
+    let todo = engine.task(&reopened).unwrap().unwrap();
+    assert_eq!(todo.block_reason, None);
+    assert!(todo.result.is_some());
+    assert_eq!(todo.evidence, ["mail:abc"]);
+}

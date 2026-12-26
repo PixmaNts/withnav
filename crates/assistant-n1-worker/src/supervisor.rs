@@ -412,6 +412,19 @@ mod tests {
     }
 
     #[test]
+    fn a_null_result_is_a_result_while_an_absent_one_is_not() {
+        let null: Reply =
+            serde_json::from_str(r#"{"ok":true,"result":null}"#).expect("deserializes");
+        assert_eq!(null.result, Some(Value::Null));
+        assert!(is_consistent(&null));
+        let absent: Reply = serde_json::from_str(r#"{"ok":true}"#).expect("deserializes");
+        assert_eq!(absent.result, None);
+        assert!(!is_consistent(&absent));
+        let encoded = serde_json::to_string(&Reply::result(Value::Null)).unwrap();
+        assert_eq!(encoded, r#"{"ok":true,"result":null}"#);
+    }
+
+    #[test]
     fn a_missing_worker_is_reported_not_simulated() {
         let supervisor = Supervisor::new("/nonexistent/assistant-n1-worker");
         let outcome = supervisor.run_request(b"{}", Limits::default());

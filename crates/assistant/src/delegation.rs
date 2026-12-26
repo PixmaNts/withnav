@@ -8,7 +8,8 @@
 //! never as the owner's (`delegation:coordinator`). Its
 //! session is marked unattended in its persona's [`crate::grants::Confinement`] before the
 //! first turn, so the gate treats it as a service nobody attends: file tools inside its root
-//! only, no shell, no fetch, no engine write, no question to the owner, no further delegation.
+//! only, a granted shell or fetch judged with nobody to ask, no engine write, no question to the
+//! owner, no further delegation.
 //! And a turn that stops on a permission card is not left waiting: the conversation is stopped
 //! and the delegation reported blocked, with the tool it needed. Nothing here answers a card.
 //!
@@ -570,15 +571,6 @@ pub(crate) async fn run_owner_task(
             evidence: vec![],
         },
     };
-    let end = match end {
-        DelegationEnd::Done { answer, evidence } if answer.trim().is_empty() => {
-            DelegationEnd::Failed {
-                reason: "the persona ended the turn without an answer".into(),
-                evidence,
-            }
-        }
-        end => end,
-    };
     match engine
         .close_delegated_task(&task.id, &lock, started.generation, end)
         .await
@@ -768,6 +760,17 @@ async fn run_turn_inner(
             files.settle(&turn.id.to_string(), target, end, &hide)
         }
         None => end,
+    };
+    // Judged after the refusals: a turn they stopped is blocked with what was refused, even when
+    // the persona ends it without a word.
+    let end = match end {
+        DelegationEnd::Done { answer, evidence } if answer.trim().is_empty() => {
+            DelegationEnd::Failed {
+                reason: "the persona ended the turn without an answer".into(),
+                evidence,
+            }
+        }
+        end => end,
     };
     if !closed
         && !matches!(end, DelegationEnd::Done { .. })

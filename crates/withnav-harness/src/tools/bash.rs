@@ -2,21 +2,21 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-#[cfg(unix)]
-use nix::sys::signal::{Signal, killpg};
-#[cfg(unix)]
-use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ToolError;
+#[cfg(unix)]
+use crate::mcp::process::Group;
 use crate::tools::{DEFAULT_BASH_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES};
-use crate::tools::{Tool, ToolContext, ToolResult, ToolStatus, bash_grace_ms, bound_output};
+use crate::tools::{
+    Tool, ToolContext, ToolErrorObj, ToolResult, ToolStatus, bash_grace_ms, bound_output,
+};
 
 const READER_JOIN_DEADLINE_MS: u64 = 500;
 
@@ -164,15 +164,11 @@ async fn run_bash_in(
     #[cfg(windows)]
     let (mut child, job) = super::process_job::Job::spawn(&mut launcher, None)?;
 
+    // Kills the group if this call is dropped before the command has ended.
     #[cfg(unix)]
-    let pid = child.id().ok_or_else(|| ToolError::Denied {
+    let group = Group::of(&child).ok_or_else(|| ToolError::Denied {
         code: "spawn_failed".into(),
         message: "child process exited before a pid was available".into(),
-    })?;
-    #[cfg(unix)]
-    let pgid = positive_pgid(pid).ok_or_else(|| ToolError::Denied {
-        code: "spawn_failed".into(),
-        message: "child process id is not a positive process group id".into(),
     })?;
 
     let stdout = child.stdout.take().ok_or_else(|| ToolError::Denied {
@@ -202,22 +198,30 @@ async fn run_bash_in(
     };
 
     let exit_status = match ending {
-        Ending::Exited(status) => Some(status),
+        Ending::Exited(status) => {
+            // What the command left running goes on.
+            #[cfg(unix)]
+            group.release();
+            Some(status)
+        }
         Ending::Canceled | Ending::TimedOut => {
             #[cfg(unix)]
-            terminate_group(pgid, grace_ms).await;
+            group
+                .stop(&mut child, Duration::from_millis(grace_ms))
+                .await;
             #[cfg(windows)]
             {
                 let _ = grace_ms;
                 job.terminate();
             }
+            #[cfg(windows)]
             let _ = child.wait().await;
             None
         }
     };
 
-    let stdout_text = join_reader(&mut out_reader).await;
-    let stderr_text = join_reader(&mut err_reader).await;
+    let (stdout_text, stderr_text) =
+        tokio::join!(join_reader(&mut out_reader), join_reader(&mut err_reader));
 
     let mut combined = String::new();
     combined.push_str(&stdout_text);
@@ -227,12 +231,39 @@ async fn run_bash_in(
         }
         combined.push_str(&stderr_text);
     }
-    let (output, truncated) = bound_output(&combined, DEFAULT_MAX_OUTPUT_BYTES);
     match ending {
-        Ending::Canceled => return Ok(ToolResult::interrupted_with(output)),
-        Ending::TimedOut => return Err(ToolError::Timeout),
+        Ending::Canceled => {
+            let (output, _) = bound_output(&combined, DEFAULT_MAX_OUTPUT_BYTES);
+            return Ok(ToolResult::interrupted_with(output));
+        }
+        Ending::TimedOut => {
+            let seconds = timeout_ms as f64 / 1000.0;
+            let mut text = combined;
+            if !text.trim().is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("[timed out after {seconds} s]"));
+            let (output, truncated) = bound_output(&text, DEFAULT_MAX_OUTPUT_BYTES);
+            let mut result = ToolResult {
+                status: ToolStatus::Error,
+                output,
+                truncated: None,
+                error: Some(ToolErrorObj {
+                    code: "timeout".into(),
+                    plugin_id: None,
+                    message: "tool execution timed out".into(),
+                }),
+                metadata: Value::Null,
+                images: Vec::new(),
+            };
+            if let Some(orig) = truncated {
+                result = result.with_truncation(orig);
+            }
+            return Ok(result);
+        }
         Ending::Exited(_) => {}
     }
+    let (output, truncated) = bound_output(&combined, DEFAULT_MAX_OUTPUT_BYTES);
     let code = exit_status.and_then(|s| s.code()).unwrap_or(-1);
     let status = if code == 0 {
         ToolStatus::Ok
@@ -254,80 +285,66 @@ async fn run_bash_in(
 }
 
 struct Reader {
-    handle: tokio::task::JoinHandle<String>,
+    handle: tokio::task::JoinHandle<()>,
+    buffer: Arc<Mutex<Vec<u8>>>,
 }
 
 fn spawn_reader<R>(reader: R) -> Reader
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let shared = Arc::clone(&buffer);
     let handle = tokio::spawn(async move {
-        let mut buf = Vec::new();
+        let mut kept = 0usize;
+        let cap = DEFAULT_MAX_OUTPUT_BYTES * 2;
         let mut r = BufReader::new(reader);
         let mut chunk = [0u8; 64 * 1024];
         loop {
             // Drain excess output in larger reads without slowing the command or
             // closing its pipe (which could deliver SIGPIPE).
-            let read_size = if buf.len() < DEFAULT_MAX_OUTPUT_BYTES * 2 {
-                8192
-            } else {
-                chunk.len()
-            };
+            let read_size = if kept < cap { 8192 } else { chunk.len() };
             match r.read(&mut chunk[..read_size]).await {
                 Ok(0) => break,
                 Ok(n) => {
-                    if buf.len() < DEFAULT_MAX_OUTPUT_BYTES * 2 {
-                        let remaining = DEFAULT_MAX_OUTPUT_BYTES * 2 - buf.len();
-                        buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                    let take = n.min(cap.saturating_sub(kept));
+                    if take > 0 {
+                        let mut buf = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        buf.extend_from_slice(&chunk[..take]);
+                        kept += take;
                     }
                 }
                 Err(_) => break,
             }
         }
-        String::from_utf8_lossy(&buf).into_owned()
     });
-    Reader { handle }
+    Reader { handle, buffer }
+}
+
+impl Reader {
+    fn snapshot(&self) -> String {
+        let buf = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&buf).into_owned()
+    }
 }
 
 async fn join_reader(reader: &mut Reader) -> String {
-    match tokio::time::timeout(
+    // Wait briefly for the pipe to close, then take what was read so far. A program the
+    // command left running keeps the pipe open: the reader stays alive (dropping it would
+    // close the pipe and deliver SIGPIPE to that program) and its buffer keeps growing.
+    let _ = tokio::time::timeout(
         Duration::from_millis(READER_JOIN_DEADLINE_MS),
         &mut reader.handle,
     )
-    .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err(_)) => String::new(),
-        Err(_) => {
-            reader.handle.abort();
-            String::new()
-        }
-    }
-}
-
-#[cfg(unix)]
-fn positive_pgid(pid: u32) -> Option<Pid> {
-    i32::try_from(pid)
-        .ok()
-        .filter(|pid| *pid > 0)
-        .map(Pid::from_raw)
-}
-
-#[cfg(unix)]
-async fn terminate_group(pgid: Pid, grace_ms: u64) {
-    if pgid.as_raw() <= 0 {
-        return;
-    }
-    if matches!(killpg(pgid, Signal::SIGTERM), Err(nix::errno::Errno::ESRCH)) {
-        return;
-    }
-    tokio::time::sleep(Duration::from_millis(grace_ms)).await;
-    let _ = killpg(pgid, Signal::SIGKILL);
+    .await;
+    reader.snapshot()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use nix::{sys::signal::Signal, unistd::Pid};
     use std::path::Path;
 
     fn ctx(root: &Path) -> ToolContext {
@@ -432,16 +449,6 @@ mod tests {
         assert!(!marker.exists());
     }
 
-    #[test]
-    #[cfg(unix)]
-    fn process_group_id_rejects_zero_and_overflow() {
-        assert!(positive_pgid(0).is_none());
-        assert!(positive_pgid(i32::MAX as u32 + 1).is_none());
-        assert!(positive_pgid(u32::MAX).is_none());
-        assert_eq!(positive_pgid(1).unwrap().as_raw(), 1);
-        assert_eq!(positive_pgid(i32::MAX as u32).unwrap().as_raw(), i32::MAX);
-    }
-
     #[tokio::test]
     async fn output_reader_caps_retained_bytes() {
         let input = vec![b'x'; DEFAULT_MAX_OUTPUT_BYTES * 2 + 8192];
@@ -532,7 +539,7 @@ mod tests {
     async fn timeout_returns_timeout_within_bound() {
         let tmp = tempfile::tempdir().unwrap();
         let start = std::time::Instant::now();
-        let err = run_bash(
+        let res = run_bash(
             "sleep 30",
             &ctx(tmp.path()),
             CancellationToken::new(),
@@ -540,10 +547,83 @@ mod tests {
             200,
         )
         .await
-        .unwrap_err();
+        .unwrap();
         let elapsed = start.elapsed();
-        assert!(matches!(err, ToolError::Timeout));
+        assert_eq!(res.status, ToolStatus::Error);
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
+        assert!(
+            res.output.contains("[timed out after 1 s]"),
+            "{:?}",
+            res.output
+        );
         assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_background_program_does_not_hide_the_output_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let start = std::time::Instant::now();
+        let res = run_bash(
+            "echo resultat; sleep 5 &",
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            5000,
+            200,
+        )
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(res.status, ToolStatus::Ok);
+        assert!(res.output.contains("resultat"), "{:?}", res.output);
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_background_program_can_still_write_after_the_tool_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("wrote");
+        let cmd = format!(
+            "echo resultat; (sleep 1; echo apres; touch '{}') &",
+            marker.display()
+        );
+        let res = run_bash(&cmd, &ctx(tmp.path()), CancellationToken::new(), 5000, 200)
+            .await
+            .unwrap();
+        assert_eq!(res.status, ToolStatus::Ok);
+        assert!(res.output.contains("resultat"), "{:?}", res.output);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the background program could not write after the tool returned"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_timed_out_command_keeps_its_partial_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let res = run_bash(
+            "echo resultat; sleep 30",
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            1000,
+            200,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status, ToolStatus::Error);
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
+        assert!(res.output.contains("resultat"), "{:?}", res.output);
+        assert!(
+            res.output.contains("[timed out after 1 s]"),
+            "{:?}",
+            res.output
+        );
     }
 
     #[tokio::test]
@@ -595,10 +675,29 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
+    async fn a_command_that_stops_at_once_does_not_wait_out_the_grace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let start = std::time::Instant::now();
+        let res = run_bash(
+            "sleep 60",
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            1000,
+            crate::tools::DEFAULT_BASH_GRACE_MS,
+        )
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
     async fn kill_path_reaches_child_that_ignores_term() {
         let tmp = tempfile::tempdir().unwrap();
         let start = std::time::Instant::now();
-        let err = run_bash(
+        let res = run_bash(
             "trap '' TERM; sleep 30",
             &ctx(tmp.path()),
             CancellationToken::new(),
@@ -606,9 +705,10 @@ mod tests {
             300,
         )
         .await
-        .unwrap_err();
+        .unwrap();
         let elapsed = start.elapsed();
-        assert!(matches!(err, ToolError::Timeout));
+        assert_eq!(res.status, ToolStatus::Error);
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
         assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
     }
 
@@ -668,6 +768,71 @@ mod tests {
             200,
         )
         .await;
+    }
+
+    // Given a command still running
+    // When its caller drops the call, as a workflow step does past its time limit
+    // Then the command and what it started are gone
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_dropped_call_kills_the_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pidfile = tmp.path().join("child.pid");
+        let cmd = format!("sleep 60 & echo $! > {}; wait", pidfile.display());
+        let handle = tokio::spawn({
+            let cx = ctx(tmp.path());
+            async move { run_bash(&cmd, &cx, CancellationToken::new(), 30_000, 200).await }
+        });
+        let pid = written_pid(&pidfile).await;
+        handle.abort();
+        assert!(handle.await.unwrap_err().is_cancelled());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while alive(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(pid), "process {pid} survived the dropped call");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_program_left_running_outlives_a_command_that_ended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pidfile = tmp.path().join("child.pid");
+        let cmd = format!("sleep 60 >/dev/null 2>&1 & echo $! > {}", pidfile.display());
+        let res = run_bash(&cmd, &ctx(tmp.path()), CancellationToken::new(), 5000, 200)
+            .await
+            .unwrap();
+        assert_eq!(res.status, ToolStatus::Ok);
+        let pid = written_pid(&pidfile).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let survived = alive(pid);
+        let _ = nix::sys::signal::kill(pid, Signal::SIGKILL);
+        assert!(
+            survived,
+            "process {pid} was killed with the finished command"
+        );
+    }
+
+    /// The pid a test command writes, once it is there.
+    #[cfg(unix)]
+    async fn written_pid(file: &Path) -> Pid {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(file)
+                .ok()
+                .filter(|text| text.ends_with('\n'))
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return Pid::from_raw(pid);
+            }
+            assert!(std::time::Instant::now() < deadline, "no pid was written");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: Pid) -> bool {
+        nix::sys::signal::kill(pid, None).is_ok()
     }
 
     #[test]

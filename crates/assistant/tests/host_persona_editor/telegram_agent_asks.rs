@@ -308,6 +308,73 @@ async fn a_card_is_rewritten_at_its_deadline_and_when_its_run_ends() {
     }
 }
 
+// Given an agent's question on its way to his phone
+// When the connection drops under the card, or Telegram refuses it for good
+// Then a dropped card is sent again after a pause, and a refused one is not
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_the_network_lost_is_sent_again_and_a_refused_one_is_not() {
+    for (cut, cards_expected) in [(true, 2), (false, 1)] {
+        let (bot, host, channel) = holding(json!([command("ls")])).await;
+        if cut {
+            bot.cuts_send("L’agent").await;
+        } else {
+            bot.refuses_send("L’agent").await;
+        }
+        let channel = channel.with_retry_pause(Duration::from_millis(50));
+        ask_now(&host);
+        polled(&bot, &channel, cards_expected).await;
+        assert_eq!(agent_cards(&bot).await.len(), cards_expected, "cut: {cut}");
+        host.personas.close().await;
+    }
+}
+
+// Given a Telegram that keeps failing under an agent's card
+// When the outcome is unknown each time, or it asks to wait an hour
+// Then three cards at most are tried, and the hour is waited
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_is_not_sent_without_end() {
+    let failed = json!({"ok": false, "error_code": 500, "description": "Internal Server Error"});
+    let wait = json!({"ok": false, "error_code": 429, "description": "Too Many Requests",
+                      "parameters": {"retry_after": 3600}});
+    for (status, answer, cards_expected) in [(500, failed, 3), (429, wait, 1)] {
+        let (bot, host, channel) = holding(json!([command("ls")])).await;
+        bot.breaks_send("L’agent")
+            .respond_with(ResponseTemplate::new(status).set_body_json(answer))
+            .with_priority(1)
+            .mount(&bot.server)
+            .await;
+        let channel = channel.with_retry_pause(Duration::from_millis(50));
+        ask_now(&host);
+        polled(&bot, &channel, cards_expected).await;
+        assert_eq!(agent_cards(&bot).await.len(), cards_expected, "{status}");
+        host.personas.close().await;
+    }
+}
+
+/// Polls until `count` agent's cards were tried, then for several pauses more.
+async fn polled(bot: &FakeBot, channel: &assistant::telegram::TelegramChannel, count: usize) {
+    for _ in 0..400 {
+        channel.poll_once().await.unwrap();
+        if agent_cards(bot).await.len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        channel.poll_once().await.unwrap();
+    }
+}
+
+/// Every `sendMessage` of an agent's card, the failed ones too.
+async fn agent_cards(bot: &FakeBot) -> Vec<Value> {
+    bot.send_bodies()
+        .await
+        .into_iter()
+        .filter(|body| body["text"].as_str().unwrap().starts_with("L’agent"))
+        .collect()
+}
+
 /// [`working`], the agent holding its question until [`ask_now`].
 async fn holding(questions: Value) -> (FakeBot, Host, assistant::telegram::TelegramChannel) {
     work("ask", questions, None, true).await

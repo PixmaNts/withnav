@@ -24,6 +24,8 @@ const MAX_WAITING: usize = 8;
 const MAX_PAST: usize = 64;
 /// Answers of one run kept word for word; older ones are only counted.
 const MAX_KEPT: usize = 20;
+/// The most cards of one question whose outcome is unknown.
+const MAX_LOST: u8 = 3;
 const MAX_WHAT: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +131,8 @@ struct Open {
     changed: CancellationToken,
     /// Sent to the owner's phone, or being sent.
     told: bool,
+    /// Cards whose outcome nobody knows: each may be on his phone.
+    lost: u8,
 }
 
 #[derive(Default)]
@@ -331,6 +335,7 @@ impl Asks {
             expires,
             settled,
             told: false,
+            lost: 0,
         });
         drop(state);
         self.tell();
@@ -418,6 +423,17 @@ impl Asks {
         open.told = false;
         drop(state);
         self.tell();
+    }
+
+    /// Counts a card of `id` that may or may not have reached him; `false` once
+    /// [`MAX_LOST`] did, so that a failing Telegram cannot fill his phone.
+    pub(crate) fn lost(&self, id: &str) -> bool {
+        let mut state = self.state();
+        let Some(open) = state.open.iter_mut().find(|open| open.ask.id == id) else {
+            return false;
+        };
+        open.lost = open.lost.saturating_add(1);
+        open.lost < MAX_LOST
     }
 
     /// The questions not yet sent to the phone, each given once.

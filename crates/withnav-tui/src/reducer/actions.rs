@@ -794,7 +794,7 @@ pub fn handle_action(s: &mut State, ui: &mut UiState, a: Action) -> Vec<Effect> 
         | Action::QuestionToggle
         | Action::QuestionDismiss
         | Action::QuestionCustom
-        | Action::AnswerQuestion(_) => {
+        | Action::AnswerQuestion { .. } => {
             if s.read_only() {
                 return vec![];
             }
@@ -841,7 +841,7 @@ pub fn handle_action(s: &mut State, ui: &mut UiState, a: Action) -> Vec<Effect> 
                         revision: 0,
                     }];
                 }
-                Action::AnswerQuestion(answer) => {
+                Action::AnswerQuestion { answer, revision } => {
                     if p.call_id != answer.question_call_id
                         || p.choices.answer_text(&p.text, &answer).is_err()
                     {
@@ -850,7 +850,11 @@ pub fn handle_action(s: &mut State, ui: &mut UiState, a: Action) -> Vec<Effect> 
                     if let Some(session_id) = session {
                         p.sending = true;
                         p.error = None;
-                        return vec![Effect::AnswerQuestion { session_id, answer }];
+                        return vec![Effect::AnswerQuestion {
+                            session_id,
+                            answer,
+                            revision,
+                        }];
                     }
                 }
                 _ => {}

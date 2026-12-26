@@ -180,7 +180,7 @@ impl Data {
         if path.is_file() {
             Self::open(path)
         } else {
-            Err("the file of its data is not there".to_owned())
+            Err("le fichier de ses données n’est pas là".to_owned())
         }
     }
 

@@ -22,6 +22,8 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// The bytes of the dropped files kept until a button reads them, all together.
 const WAITING_BYTES: usize = 40_000_000;
 
+const GONE: &str = "le fichier n’est plus là ; déposez-le de nouveau";
+
 /// A file as it came: what the program receives, and for one that is no text what a tool is
 /// handed.
 #[derive(Clone)]
@@ -65,6 +67,9 @@ pub(crate) fn received(
     fs::rename(&staged, &to)
 }
 
+/// The inputs with their files in, the files that are no text, and the tokens of the drops read.
+type Read = (Map<String, Value>, Vec<Held>, Vec<String>);
+
 /// Who gives the inputs of a call, and so what may name a file in them.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum From {
@@ -90,17 +95,19 @@ impl Extensions {
         Ok(token)
     }
 
-    /// `with`, each reference to a file replaced by the file, and the files that are no text; a
-    /// token serves once. `takes` says whether the extension declares a tool that receives files.
+    /// `with`, each reference to a file replaced by the file; a drop read stays until
+    /// [`Self::take_given`]. `takes` says whether the extension declares a tool that receives
+    /// files.
     pub(super) fn given_files(
         &self,
         inputs: &[rules::Input],
         with: &Map<String, Value>,
         from: From,
         takes: bool,
-    ) -> Result<(Map<String, Value>, Vec<Held>), String> {
+    ) -> Result<Read, String> {
         let mut with = with.clone();
         let mut held = Vec::new();
+        let mut tokens = Vec::new();
         // The files of one call, texts included: each is held whole while it runs.
         let mut size = 0;
         for input in inputs.iter().filter(|input| input.kind == Kind::File) {
@@ -110,10 +117,11 @@ impl Extensions {
             let file = match from {
                 From::Page => {
                     let token = value.as_str().unwrap_or_default();
-                    let mut all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
-                    let at = all.iter().position(|(known, _)| known == token);
-                    let at = at.ok_or("le fichier n’est plus là ; déposez-le de nouveau")?;
-                    all.remove(at).1
+                    let all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+                    let kept = all.iter().find(|(known, _)| known == token);
+                    let file = kept.ok_or(GONE)?.1.clone();
+                    tokens.push(token.to_owned());
+                    file
                 }
                 From::Conversation => {
                     let path = value
@@ -144,7 +152,20 @@ impl Extensions {
             *value = file.value;
             held.extend(file.held);
         }
-        Ok((with, held))
+        Ok((with, held, tokens))
+    }
+
+    /// Takes the dropped files a call is about to run with: a token serves once, all or none.
+    pub(super) fn take_given(&self, tokens: &[String]) -> Result<(), String> {
+        let mut all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        if !tokens
+            .iter()
+            .all(|token| all.iter().any(|(known, _)| known == token))
+        {
+            return Err(GONE.to_owned());
+        }
+        all.retain(|(known, _)| !tokens.contains(known));
+        Ok(())
     }
 
     /// A file he attached to a conversation, by the path its message names: the bytes Bosco

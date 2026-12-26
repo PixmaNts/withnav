@@ -27,6 +27,8 @@ pub enum ParkPoint {
     ChildPreparation,
     /// A child parks after its preparation pass, before its publication pass.
     ChildPublication,
+    /// A child parks after its publication checks, before its parent link is written.
+    ChildCommit,
     /// A session parks just before it is registered in the session map.
     ChildRegistration,
     /// A session parks while the bypass gate is held, before a bypass change
@@ -210,6 +212,9 @@ pub(crate) struct TestPoints {
     /// Arming slot for the child-publication park.
     #[cfg(any(test, feature = "test-support"))]
     child_publication_barrier: Arc<Mutex<Option<ChildPreparationBarrier>>>,
+    /// Arming slot for the child-commit park.
+    #[cfg(any(test, feature = "test-support"))]
+    child_commit_barrier: Arc<Mutex<Option<ChildPreparationBarrier>>>,
     /// Arming slot for the resume-registration park.
     #[cfg(any(test, feature = "test-support"))]
     resume_registration_barrier: Arc<Mutex<Option<ChildPreparationBarrier>>>,
@@ -434,6 +439,14 @@ impl TestPoints {
             .unwrap_or_else(|e| e.into_inner()) = Some(barrier);
     }
 
+    /// Arms the child-commit park.
+    pub(super) fn pause_child_commit(&self, barrier: ChildPreparationBarrier) {
+        *self
+            .child_commit_barrier
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(barrier);
+    }
+
     /// Arms the resume-registration park.
     pub(super) fn pause_resume_registration(&self, barrier: ChildPreparationBarrier) {
         *self
@@ -498,6 +511,7 @@ impl TestPoints {
         let slot = match point {
             ParkPoint::ChildPreparation => &self.child_preparation_barrier,
             ParkPoint::ChildPublication => &self.child_publication_barrier,
+            ParkPoint::ChildCommit => &self.child_commit_barrier,
             ParkPoint::ChildRegistration => &self.child_registration_barrier,
             ParkPoint::ChildBypass => &self.child_bypass_barrier,
             ParkPoint::ChildCleanup => &self.child_cleanup_barrier,

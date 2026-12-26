@@ -313,6 +313,41 @@ fn add_rule(
     )?)
 }
 
+/// Moves the file rule `id` names with the folder `old` it is bound to, now `new`: the "Always" of
+/// one agent in one workspace names a file by its whole path. A file outside `old` stays the same.
+pub(super) fn move_file(
+    db: &rusqlite::Connection,
+    id: i64,
+    old: &Path,
+    new: &Path,
+) -> Result<(), Error> {
+    let (action, resource): (String, String) = db.query_row(
+        "SELECT action, resource FROM permission_rules WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let Some(inside) = resource
+        .strip_prefix(&literal(path_text(old)?))
+        .filter(|inside| inside.starts_with(std::path::MAIN_SEPARATOR))
+    else {
+        return Ok(());
+    };
+    let resource = format!("{}{inside}", literal(path_text(new)?));
+    let (resource_glob, precision) = glob(&resource);
+    db.execute(
+        "UPDATE permission_rules SET resource=?1, resource_glob=?2, resource_bare_glob=?3,
+            precision=?4 WHERE id=?5",
+        params![
+            resource,
+            resource_glob,
+            bare_glob(&resource),
+            (glob(&action).1 + precision) as i64,
+            id
+        ],
+    )?;
+    Ok(())
+}
+
 impl PermissionStore {
     pub fn add(
         &self,

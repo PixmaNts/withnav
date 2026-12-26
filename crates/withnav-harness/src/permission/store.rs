@@ -1,8 +1,11 @@
 //! The SQLite connection and schema shared by rules, decisions and validations.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -36,6 +39,69 @@ impl PermissionStore {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         Self::init(connection)
+    }
+
+    /// Rewrites the folder of every rule bound to one, in every scope that names a folder, where
+    /// `moved` gives a new one, with the file an "Always" names in it; returns how many were
+    /// rewritten and how many left as they were.
+    /// For a host that moved those folders while nothing else has the database open.
+    pub fn relocate_workspaces(
+        data_dir: impl AsRef<Path>,
+        moved: impl Fn(&Path) -> Option<PathBuf>,
+    ) -> Result<(usize, usize), Error> {
+        let database = data_dir.as_ref().join("withnav.db");
+        if !database.is_file() {
+            return Ok((0, 0));
+        }
+        let mut connection = Connection::open(database)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        // A file that is no database any more has no rule to move: the host keeps the rest.
+        if !connection
+            .table_exists(None, "permission_rules")
+            .unwrap_or(false)
+        {
+            return Ok((0, 0));
+        }
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows: Vec<(i64, String, String)> = transaction
+            .prepare(
+                "SELECT id, scope, scope_value FROM permission_rules
+                 WHERE scope IN ('project','agent_workspace') ORDER BY id",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let (mut rewritten, mut unchanged) = (0, 0);
+        for (id, scope, value) in rows {
+            let new = if scope == "project" {
+                match moved(Path::new(&value)) {
+                    Some(new) => Some(path_text(&new)?.to_owned()),
+                    None => None,
+                }
+            } else {
+                let (agent, workspace): (String, PathBuf) = serde_json::from_str(&value)?;
+                match moved(&workspace) {
+                    Some(new) => {
+                        super::rules::move_file(&transaction, id, &workspace, &new)?;
+                        Some(serde_json::to_string(&(
+                            agent,
+                            path_text(&crate::tools::path_key(&new))?,
+                        ))?)
+                    }
+                    None => None,
+                }
+            };
+            let Some(new) = new else {
+                unchanged += 1;
+                continue;
+            };
+            transaction.execute(
+                "UPDATE permission_rules SET scope_value=?1 WHERE id=?2",
+                (new, id),
+            )?;
+            rewritten += 1;
+        }
+        transaction.commit()?;
+        Ok((rewritten, unchanged))
     }
 
     /// A private database that lives as long as the store: an actor built

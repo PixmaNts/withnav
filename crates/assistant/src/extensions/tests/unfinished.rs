@@ -172,7 +172,7 @@ async fn missing_data_is_never_an_empty_page() {
         .extensions
         .view("garden", "page", &Map::new(), false)
         .await;
-    assert!(opened.unwrap_err().contains("not there"));
+    assert!(opened.unwrap_err().contains("n’est pas là"));
     Arc::clone(&home.extensions).start().await;
     assert_eq!(home.extensions.list().unwrap()[0].state, "suspended");
     assert!(!home.extensions.data("garden").exists());

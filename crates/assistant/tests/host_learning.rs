@@ -367,6 +367,10 @@ impl Host {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        panic!(
+            "the reading model was asked {} times, not {count}",
+            self.readings().await.len()
+        );
     }
 
     async fn known(&self) -> Vec<Value> {

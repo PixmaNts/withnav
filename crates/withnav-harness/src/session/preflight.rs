@@ -39,6 +39,7 @@ impl Preflight {
     /// Captures assignments and catalog once, without provider requests.
     pub async fn capture(
         config_dir: &Path,
+        data_dir: &Path,
         models_path: Option<&Path>,
         workspace: &Path,
         rules_roots: &RulesRoots,
@@ -78,7 +79,7 @@ impl Preflight {
                 config_dir: Some(config_dir.clone()),
             },
             config_dir,
-            catalog: ModelCatalog::system(),
+            catalog: ModelCatalog::new(Some(data_dir.to_path_buf())),
             clients,
         })
     }
@@ -197,9 +198,18 @@ pub async fn check(
     rules_roots: &RulesRoots,
     clients: Arc<ClientCache>,
 ) -> anyhow::Result<()> {
-    Preflight::capture(config_dir, models_path, workspace, rules_roots, clients)
-        .await?
-        .check(workspace)
-        .await?;
+    let data_dir = crate::paths::data_dir()
+        .ok_or_else(|| anyhow::anyhow!("cannot resolve the WithNav data dir"))?;
+    Preflight::capture(
+        config_dir,
+        &data_dir,
+        models_path,
+        workspace,
+        rules_roots,
+        clients,
+    )
+    .await?
+    .check(workspace)
+    .await?;
     Ok(())
 }

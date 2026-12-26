@@ -17,14 +17,12 @@ use withnav_client::stream::{EventStream, StreamEvent, subscribe};
 use withnav_tui::protocol::{CreateSessionRequest, SubmitRequest};
 
 mod common;
-use common::server::{CuttableProxy, TestServer, TestServerConfig, spawn_server};
-use common::sse::{http_sse, sse_body, text_chunk, tool_call_chunk};
+use common::server::{CuttableProxy, TestServer, TestServerConfig, spawn_server, temp_workspace};
+use common::sse::text_response as answer;
+use common::sse::{http_sse, sse_body, tool_call_chunk};
+use common::talk::Talk;
 
 const WAIT: Duration = Duration::from_secs(15);
-
-fn answer(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
-}
 
 fn submit(text: &str) -> SubmitRequest {
     SubmitRequest {
@@ -41,21 +39,13 @@ async fn question_client_sends_structured_answer_as_a_captain_message() {
     let server = TestServer::start(vec![http_sse(&sse_body(&[ask])), answer("ok")]).await;
     let client = Client::new(&server.base, None);
     let id = create(&client, &server).await;
-    let sub = server
-        .state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .unwrap();
+    let sub = server.state.follow(id.parse().unwrap()).await;
     client.send(&id, submit("Choose")).await.unwrap();
     common::server::collect_until(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
     })
     .await;
-    let sub = server
-        .state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .unwrap();
+    let sub = server.state.follow(id.parse().unwrap()).await;
     client
         .answer_question(
             &id,
@@ -606,9 +596,7 @@ async fn a_send_that_never_connected_or_was_refused_is_rejected() {
 // Then the error it shows is the status line plus the exact refusal text
 #[tokio::test]
 async fn create_without_a_known_window_shows_the_refusal() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::unreachable(tmp.path()).without_window();
     let (addr, _task) = spawn_server(cfg.state()).await;
     let client = Client::new(format!("http://{addr}"), None);

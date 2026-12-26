@@ -22,16 +22,17 @@ use withnav::agent::prompt::SYSTEM_CONTRACT;
 use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::bus::event::EventEnvelope;
 use withnav::flows::profile::FlowProfile;
-use withnav::provider::openai::{ChatMessage, ClientCache};
+use withnav::provider::openai::ChatMessage;
 use withnav::server::ServerConfig;
 use withnav::session::{NoHooks, Service};
 
 mod common;
 use common::TestEnv;
-use common::server::{TestServerConfig, captain_command, collect_until, wait_for};
+use common::server::{TestServerConfig, captain_command, clients, collect_until, wait_for};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_calls_chunk,
 };
+use common::talk::Talk;
 
 const PERSONAL_CONTRACT: &str = "You are a personal assistant. You follow up on the owner's \
 recurring work and propose actions; you never act on code or files.";
@@ -138,7 +139,7 @@ fn host_config(env: &TestEnv, provider: &str, personal: bool) -> ServerConfig {
 
 fn service(cfg: ServerConfig, host: Option<Arc<HostComposition>>) -> Service {
     let (session, _http) = cfg.split();
-    let cache = Arc::new(ClientCache::new());
+    let cache = clients();
     match host {
         Some(host) => Service::with_composition(session, Arc::new(NoHooks), host, cache),
         None => Service::with_hooks(session, Arc::new(NoHooks), cache),
@@ -147,7 +148,7 @@ fn service(cfg: ServerConfig, host: Option<Arc<HostComposition>>) -> Service {
 }
 
 async fn events(service: &Service, id: Ulid, kind: &str) -> Vec<EventEnvelope> {
-    let sub = service.subscribe(id, None).await.expect("subscribe");
+    let sub = service.follow(id).await;
     match sub.replay {
         withnav::bus::ResumeOutcome::Replay(all) => {
             all.into_iter().filter(|e| e.kind == kind).collect()
@@ -268,11 +269,8 @@ async fn the_same_turn_runs_under_two_host_compositions() {
     let env = TestEnv::new();
     let provider = spawn_capturing_provider(vec![code_calls(&env.ws), text("hello")]).await;
     let withnav = service(host_config(&env, &provider.url, false), None);
-    let id = withnav.create_session(&env.ws, None, false).await.unwrap();
-    withnav
-        .send(captain_command(id, "check mail".into()))
-        .await
-        .unwrap();
+    let id = withnav.open(&env.ws).await;
+    withnav.say(id, "check mail").await;
     turns_ended(&withnav, id, 1).await;
     let request = body(&provider, 0);
     assert_eq!(system_texts(&request)[0], SYSTEM_CONTRACT);
@@ -298,14 +296,8 @@ async fn the_same_turn_runs_under_two_host_compositions() {
     let env = TestEnv::new();
     let provider = spawn_capturing_provider(vec![code_calls(&env.ws), text("nothing to do")]).await;
     let personal_service = service(config(&env, &provider.url), Some(personal(&["ask"])));
-    let id = personal_service
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
-    personal_service
-        .send(captain_command(id, "check mail".into()))
-        .await
-        .unwrap();
+    let id = personal_service.open(&env.ws).await;
+    personal_service.say(id, "check mail").await;
     turns_ended(&personal_service, id, 1).await;
     // The context gauge counts the contract the requests actually start with.
     let role = withnav::agent::actor::compose_role_message(Some(PERSONA_PROMPT), None);
@@ -336,11 +328,8 @@ async fn a_resumed_personal_session_keeps_the_ceiling() {
     ])
     .await;
     let first = service(config(&env, &provider.url), Some(personal(&["ask"])));
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
-    first
-        .send(captain_command(id, "check mail".into()))
-        .await
-        .unwrap();
+    let id = first.open(&env.ws).await;
+    first.say(id, "check mail").await;
     turns_ended(&first, id, 1).await;
     first.close_all().await;
     drop(first);
@@ -351,10 +340,7 @@ async fn a_resumed_personal_session_keeps_the_ceiling() {
         .await
         .unwrap();
     assert!(was_resumed && resumed == id);
-    second
-        .send(captain_command(id, "check again".into()))
-        .await
-        .unwrap();
+    second.say(id, "check again").await;
     turns_ended(&second, id, 2).await;
     assert_eq!(provider.bodies().len(), 4);
     for index in 0..4 {
@@ -376,11 +362,8 @@ async fn a_personal_child_inherits_the_ceiling() {
         config(&env, &provider.url),
         Some(personal(&["ask", "read"])),
     );
-    let parent = service.create_session(&env.ws, None, false).await.unwrap();
-    let child = service
-        .create_child_session(parent, "helper", "summarize the inbox")
-        .await
-        .unwrap();
+    let parent = service.open(&env.ws).await;
+    let child = service.child(parent, "helper", "summarize the inbox").await;
     turns_ended(&service, child, 1).await;
     assert_eq!(provider.bodies().len(), 2);
     let request = body(&provider, 0);
@@ -428,16 +411,13 @@ async fn an_mcp_refresh_installs_nothing_outside_the_ceiling() {
             .any(|s| s.server_id == "fake" && s.state == "ready")
     })
     .await;
-    let id = service.create_session(&env.ws, None, false).await.unwrap();
-    service
-        .send(captain_command(id, "first".into()))
-        .await
-        .unwrap();
+    let id = service.open(&env.ws).await;
+    service.say(id, "first").await;
     turns_ended(&service, id, 1).await;
     assert_eq!(tool_names(&body(&provider, 0)), vec!["ask".to_string()]);
     assert_eq!(service.advertised_tools(id), Some(vec!["ask".to_string()]));
 
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     common::replace_file(&tools_file, &json!(["echo", "alpha"]).to_string());
     let seen = collect_until(sub, mcp_note).await;
     let note = &seen.iter().rev().find(|e| mcp_note(e)).unwrap().payload["data"];
@@ -450,10 +430,7 @@ async fn an_mcp_refresh_installs_nothing_outside_the_ceiling() {
         vec!["ask".to_string(), "mcp__fake__alpha".to_string()]
     );
 
-    service
-        .send(captain_command(id, "second".into()))
-        .await
-        .unwrap();
+    service.say(id, "second").await;
     turns_ended(&service, id, 2).await;
     let mut offered = tool_names(&body(&provider, 1));
     offered.sort();
@@ -510,11 +487,8 @@ async fn an_external_event_never_becomes_captain_evidence_even_after_replay() {
     ])
     .await;
     let first = service(config(&env, &provider.url), Some(personal(&["ask"])));
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
-    first
-        .send(captain_command(id, "Watch my invoices.".into()))
-        .await
-        .unwrap();
+    let id = first.open(&env.ws).await;
+    first.say(id, "Watch my invoices.").await;
     turns_ended(&first, id, 1).await;
     first.send(external(id, EMAIL)).await.unwrap();
     turns_ended(&first, id, 2).await;
@@ -762,11 +736,8 @@ async fn an_allowing_gate_is_asked_once_per_dispatched_call() {
         controlled_config(&env, &provider.url, &["bash"]),
         Some(gated(&["read", "write", "bash"], Some(gate.clone()))),
     );
-    let id = service.create_session(&env.ws, None, false).await.unwrap();
-    service
-        .send(captain_command(id, "go".into()))
-        .await
-        .unwrap();
+    let id = service.open(&env.ws).await;
+    service.say(id, "go").await;
     turns_ended(&service, id, 1).await;
     assert!(env.ws.join("w.txt").exists());
     let started: Vec<String> = pre_call_ids(&service, id)
@@ -804,11 +775,8 @@ async fn a_refusing_or_unavailable_gate_settles_the_call_as_one_error() {
             controlled_config(&env, &provider.url, &[]),
             Some(gated(&["write"], Some(gate.clone()))),
         );
-        let id = service.create_session(&env.ws, None, false).await.unwrap();
-        service
-            .send(captain_command(id, "go".into()))
-            .await
-            .unwrap();
+        let id = service.open(&env.ws).await;
+        service.say(id, "go").await;
         turns_ended(&service, id, 1).await;
         assert!(!target.exists());
         let posts = post_call_texts(&service, id).await;
@@ -851,11 +819,8 @@ async fn a_revocation_between_two_calls_of_one_turn_stops_the_second() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["read"], Some(gate.clone()))),
     );
-    let id = service.create_session(&env.ws, None, false).await.unwrap();
-    service
-        .send(captain_command(id, "go".into()))
-        .await
-        .unwrap();
+    let id = service.open(&env.ws).await;
+    service.say(id, "go").await;
     turns_ended(&service, id, 1).await;
     let posts = post_call_texts(&service, id).await;
     assert_eq!(posts.len(), 2, "{posts:?}");
@@ -883,7 +848,7 @@ fn rule_count(env: &TestEnv) -> usize {
 }
 
 async fn first_request(service: &Service, id: Ulid) -> Ulid {
-    let sub = service.subscribe(id, None).await.unwrap();
+    let sub = service.follow(id).await;
     let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
     seen.iter()
         .find(|e| e.kind == "permission.requested")
@@ -915,11 +880,8 @@ async fn a_refused_ask_never_yields_and_its_sibling_runs() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["ask", "read"], Some(gate.clone()))),
     );
-    let id = service.create_session(&env.ws, None, false).await.unwrap();
-    service
-        .send(captain_command(id, "go".into()))
-        .await
-        .unwrap();
+    let id = service.open(&env.ws).await;
+    service.say(id, "go").await;
     turns_ended(&service, id, 1).await;
     assert!(events(&service, id, "agent.yield").await.is_empty());
     assert_eq!(
@@ -955,8 +917,8 @@ async fn a_refused_call_raises_no_question_and_a_revoked_one_ignores_the_answer(
         asking_config(&env, &provider.url),
         Some(gated(&["write"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     assert!(events(&svc, id, "permission.requested").await.is_empty());
     assert!(gate.at(GatePoint::Dispatch).is_empty());
@@ -980,9 +942,9 @@ async fn a_refused_call_raises_no_question_and_a_revoked_one_ignores_the_answer(
             asking_config(&env, &provider.url),
             Some(gated(&["write"], Some(gate.clone()))),
         );
-        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        let id = svc.open(&env.ws).await;
         let rules = rule_count(&env);
-        svc.send(captain_command(id, "go".into())).await.unwrap();
+        svc.say(id, "go").await;
         let request = first_request(&svc, id).await;
         turns_ended(&svc, id, 1).await;
         gate.refused.lock().unwrap().insert("write".into());
@@ -1023,6 +985,27 @@ fn select_skill(session: Ulid) -> Command {
     command
 }
 
+// Given a personal host whose ceiling has no `skill` tool, and a real skill on disk
+// When the conversation lists its skills
+// Then the list is empty and names the same reason a selection is refused with
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_without_the_skill_ceiling_lists_no_skills() {
+    let env = TestEnv::new();
+    with_skill(&env);
+    let service = service(
+        asking_config(&env, "http://127.0.0.1:1/v1"),
+        Some(personal(&["read"])),
+    );
+    let id = service.open(&env.ws).await;
+    let listed = service.skills(id).await.unwrap();
+    assert!(listed.skills.is_empty(), "{listed:?}");
+    assert_eq!(
+        listed.disabled_reason.as_deref(),
+        Some("this agent cannot use the skill tool")
+    );
+    service.close_all().await;
+}
+
 // Given a personal host with a real skill on disk, whose gate refuses skill
 // When the model calls the skill, and when the Captain selects it
 // Then the model reads the host's refusal, not a lookup result, and the selection is refused
@@ -1041,11 +1024,8 @@ async fn a_refused_skill_is_refused_before_its_lookup() {
         asking_config(&env, &provider.url),
         Some(gated(&["skill"], Some(gate.clone()))),
     );
-    let id = service.create_session(&env.ws, None, false).await.unwrap();
-    service
-        .send(captain_command(id, "use ask-matt".into()))
-        .await
-        .unwrap();
+    let id = service.open(&env.ws).await;
+    service.say(id, "use ask-matt").await;
     turns_ended(&service, id, 1).await;
     let posts = post_call_texts(&service, id).await;
     assert_eq!(posts.len(), 1, "{posts:?}");
@@ -1082,8 +1062,8 @@ async fn a_skill_revoked_during_its_validation_is_neither_validated_nor_loaded()
         asking_config(&env, &provider.url),
         Some(gated(&["skill"], Some(gate.clone()))),
     );
-    let id = service.create_session(&env.ws, None, false).await.unwrap();
-    let sub = service.subscribe(id, None).await.unwrap();
+    let id = service.open(&env.ws).await;
+    let sub = service.follow(id).await;
     service.send(select_skill(id)).await.unwrap();
     let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
     let request: Ulid = seen
@@ -1150,13 +1130,13 @@ async fn a_gated_host_refuses_bypass_at_the_setter() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["read"], Some(Arc::new(Gate::default())))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    let id = svc.open(&env.ws).await;
     skip_refused(svc.set_bypass(id, true, BypassOrigin::Http).await, "bypass");
     skip_refused(svc.set_bypass(id, true, BypassOrigin::Cli).await, "bypass");
-    assert!(!svc.session_summary(id).await.unwrap().bypass);
+    assert!(!svc.summary(id).await.bypass);
     assert!(events(&svc, id, "session.bypass").await.is_empty());
     svc.set_bypass(id, false, BypassOrigin::Http).await.unwrap();
-    svc.close_session(id).await.unwrap();
+    svc.close(id).await;
     assert!(matches!(
         svc.set_bypass(id, true, BypassOrigin::Http).await,
         Err(withnav::error::ServerError::ResumeRequired)
@@ -1179,12 +1159,12 @@ async fn a_gated_host_refuses_to_start_or_resume_under_yolo() {
     let cfg = controlled_config(&env, &provider.url, &[]);
     let gate: Arc<dyn ToolGate> = Arc::new(Gate::default());
     let first = service(cfg.clone(), Some(gated(&["read"], Some(gate.clone()))));
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
+    let id = first.open(&env.ws).await;
     first.close_all().await;
     drop(first);
     let before = {
         let svc = service(cfg.clone(), Some(gated(&["read"], Some(gate.clone()))));
-        let all = svc.subscribe(id, None).await.unwrap();
+        let all = svc.follow(id).await;
         let count = match all.replay {
             withnav::bus::ResumeOutcome::Replay(all) => all.len(),
             other => panic!("{other:?}"),
@@ -1205,7 +1185,7 @@ async fn a_gated_host_refuses_to_start_or_resume_under_yolo() {
     );
     let listed = svc.list(&env.ws.display().to_string()).await.unwrap();
     assert_eq!(listed.len(), 1, "no session was added");
-    let after = match svc.subscribe(id, None).await.unwrap().replay {
+    let after = match svc.follow(id).await.replay {
         withnav::bus::ResumeOutcome::Replay(all) => all,
         other => panic!("{other:?}"),
     };
@@ -1234,10 +1214,8 @@ async fn a_refused_delegation_creates_no_child() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["task", "read"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "delegate".into()))
-        .await
-        .unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "delegate").await;
     turns_ended(&svc, id, 1).await;
     let posts = post_call_texts(&svc, id).await;
     assert_eq!(posts.len(), 1, "{posts:?}");
@@ -1268,11 +1246,8 @@ async fn a_child_is_narrowed_by_its_roots_gate() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["ask", "read"], Some(gate.clone()))),
     );
-    let parent = svc.create_session(&env.ws, None, false).await.unwrap();
-    let child = svc
-        .create_child_session(parent, "helper", "read r.txt")
-        .await
-        .unwrap();
+    let parent = svc.open(&env.ws).await;
+    let child = svc.child(parent, "helper", "read r.txt").await;
     turns_ended(&svc, child, 1).await;
     let posts = post_call_texts(&svc, child).await;
     assert_eq!(posts.len(), 1, "{posts:?}");
@@ -1337,8 +1312,8 @@ async fn a_yield_refusal_settles_the_question_once() {
                 Some(gate.clone()),
             )),
         );
-        let id = svc.create_session(&env.ws, None, false).await.unwrap();
-        svc.send(captain_command(id, "go".into())).await.unwrap();
+        let id = svc.open(&env.ws).await;
+        svc.say(id, "go").await;
         turns_ended(&svc, id, 1).await;
         assert!(events(&svc, id, "permission.requested").await.is_empty());
         let asked: Vec<_> = post_call_texts(&svc, id)
@@ -1435,8 +1410,8 @@ async fn a_grant_revoked_during_the_decision_raises_no_card() {
         asking_config(&env, &provider.url),
         Some(gated(&["write"], Some(revoking("write", 1)))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     assert!(events(&svc, id, "permission.requested").await.is_empty());
     assert_eq!(pending_decisions(&env, id), 0);
@@ -1470,10 +1445,8 @@ async fn a_skill_revoked_after_its_admission_is_neither_asked_nor_loaded() {
             asking_config(&env, &provider.url)
         };
         let svc = service(cfg, Some(gated(&["skill"], Some(revoking("skill", 1)))));
-        let id = svc.create_session(&env.ws, None, false).await.unwrap();
-        svc.send(captain_command(id, "use ask-matt".into()))
-            .await
-            .unwrap();
+        let id = svc.open(&env.ws).await;
+        svc.say(id, "use ask-matt").await;
         turns_ended(&svc, id, 1).await;
         assert!(
             events(&svc, id, "permission.requested").await.is_empty(),
@@ -1502,9 +1475,9 @@ async fn a_skill_revoked_while_its_answer_is_decided_is_not_loaded() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["skill"], Some(revoking("skill", 3)))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    let id = svc.open(&env.ws).await;
     let request = {
-        let sub = svc.subscribe(id, None).await.unwrap();
+        let sub = svc.follow(id).await;
         svc.send(select_skill(id)).await.unwrap();
         let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
         seen.iter()
@@ -1554,8 +1527,8 @@ async fn a_resume_does_not_restore_a_question_the_host_now_refuses() {
         cfg.clone(),
         Some(gated(&["ask"], Some(Arc::new(Gate::default())))),
     );
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
-    first.send(captain_command(id, "go".into())).await.unwrap();
+    let id = first.open(&env.ws).await;
+    first.say(id, "go").await;
     turns_ended(&first, id, 1).await;
     assert_eq!(events(&first, id, "agent.yield").await.len(), 1);
     first.close_all().await;
@@ -1567,9 +1540,7 @@ async fn a_resume_does_not_restore_a_question_the_host_now_refuses() {
         .await
         .unwrap();
     assert_eq!(resumed, id);
-    svc.send(captain_command(id, "CAPTAIN-WORDS".into()))
-        .await
-        .unwrap();
+    svc.say(id, "CAPTAIN-WORDS").await;
     turns_ended(&svc, id, 2).await;
     let results = tool_results(&svc, id).await;
     let q1: Vec<_> = results.iter().filter(|(call, _)| call == "q1").collect();
@@ -1592,7 +1563,7 @@ async fn a_yolo_resume_is_refused_before_the_model_is_resolved() {
         let cfg = controlled_config(&env, &provider.url, &[]);
         let gate: Arc<dyn ToolGate> = Arc::new(Gate::default());
         let first = service(cfg.clone(), Some(gated(&["read"], Some(gate.clone()))));
-        let id = first.create_session(&env.ws, None, false).await.unwrap();
+        let id = first.open(&env.ws).await;
         first.close_all().await;
         drop(first);
 
@@ -1669,11 +1640,8 @@ async fn a_child_that_may_not_use_skill_never_looks_one_up() {
         controlled_config(&env, &provider.url, &[]),
         Some(Arc::new(composition)),
     );
-    let parent = svc.create_session(&env.ws, None, false).await.unwrap();
-    let child = svc
-        .create_child_session(parent, "helper", "use ask-matt")
-        .await
-        .unwrap();
+    let parent = svc.open(&env.ws).await;
+    let child = svc.child(parent, "helper", "use ask-matt").await;
     turns_ended(&svc, child, 1).await;
     let pre = events(&svc, child, "tool.pre_call").await;
     assert_eq!(pre.len(), 1, "{pre:?}");
@@ -1723,8 +1691,8 @@ async fn a_gate_reason_never_leaks_a_secret() {
     *gate.only_at.lock().unwrap() = Some(GatePoint::SaveRule);
     *gate.reason.lock().unwrap() = Some(format!("the rule store said {SECRET_VALUE}"));
     let svc = service(cfg, Some(gated(&["write"], Some(gate.clone()))));
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     let request = first_request(&svc, id).await;
     turns_ended(&svc, id, 1).await;
     gate.refused.lock().unwrap().insert("write".into());
@@ -1745,7 +1713,7 @@ async fn a_gate_reason_never_leaks_a_secret() {
             .contains("[secret API_KEY]"),
         "{resolved:?}"
     );
-    let replay = match svc.subscribe(id, None).await.unwrap().replay {
+    let replay = match svc.follow(id).await.replay {
         withnav::bus::ResumeOutcome::Replay(all) => all,
         other => panic!("{other:?}"),
     };
@@ -1791,8 +1759,8 @@ async fn a_dispatch_refusal_alone_stops_the_effect() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["write"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     assert!(!target.exists());
     assert_eq!(pre_call_ids(&svc, id).await, vec!["w1".to_string()]);
@@ -1828,8 +1796,8 @@ async fn a_refused_secret_request_keeps_the_hosts_reason() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["request_secret"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     assert!(events(&svc, id, "agent.yield").await.is_empty());
     let posts = post_call_texts(&svc, id).await;
@@ -1851,7 +1819,7 @@ async fn answer_selected_skill(
     id: Ulid,
     decision: withnav::agent::permissions::PermissionDecision,
 ) {
-    let sub = svc.subscribe(id, None).await.unwrap();
+    let sub = svc.follow(id).await;
     svc.send(select_skill(id)).await.unwrap();
     let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
     let request: Ulid = seen
@@ -1891,7 +1859,7 @@ async fn a_skill_always_the_gate_refuses_saves_no_validation() {
             asking_config(&env, &provider.url),
             Some(gated(&["skill"], Some(gate.clone()))),
         );
-        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        let id = svc.open(&env.ws).await;
         answer_selected_skill(
             &svc,
             id,
@@ -1933,8 +1901,8 @@ async fn a_grant_revoked_while_the_question_is_stored_raises_no_card() {
         asking_config(&env, &provider.url),
         Some(gated(&["write"], Some(revoking("write", 2)))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     assert!(events(&svc, id, "permission.requested").await.is_empty());
     assert_eq!(pending_decisions(&env, id), 0);
@@ -1966,10 +1934,10 @@ async fn a_refusal_settled_at_resume_is_stored() {
             Some(gated(&[tool], Some(Arc::new(Gate::default()))))
         };
         let first = service(cfg.clone(), allowing());
-        let id = first.create_session(&env.ws, None, false).await.unwrap();
-        first.send(captain_command(id, "go".into())).await.unwrap();
+        let id = first.open(&env.ws).await;
+        first.say(id, "go").await;
         turns_ended(&first, id, 1).await;
-        let asking = first.session_summary(id).await.unwrap().actor_state;
+        let asking = first.summary(id).await.actor_state;
         first.close_all().await;
         drop(first);
 
@@ -1996,11 +1964,7 @@ async fn a_refusal_settled_at_resume_is_stored() {
             .create_or_resume_session(&env.ws, None, false, Some(id))
             .await
             .unwrap();
-        assert_ne!(
-            again.session_summary(id).await.unwrap().actor_state,
-            asking,
-            "{tool}"
-        );
+        assert_ne!(again.summary(id).await.actor_state, asking, "{tool}");
         assert_eq!(tool_results(&again, id).await, results);
         again.close_all().await;
     }
@@ -2037,7 +2001,7 @@ async fn a_skill_always_reported_saved_is_stored_even_if_revoked_after() {
         asking_config(&env, &provider.url),
         Some(gated(&["skill"], Some(revoking("skill", 3)))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    let id = svc.open(&env.ws).await;
     answer_selected_skill(
         &svc,
         id,
@@ -2092,8 +2056,8 @@ async fn a_gate_sees_the_same_file_target_at_admission_and_dispatch() {
             Some(gate.clone()),
         )),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     let expected = [
         ("r1", Some(env.ws.join("r.txt"))),
@@ -2143,8 +2107,8 @@ async fn an_approved_write_whose_target_changed_is_refused() {
         asking_config(&env, &provider.url),
         Some(gated(&["write"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     let request = first_request(&svc, id).await;
     turns_ended(&svc, id, 1).await;
     #[cfg(unix)]
@@ -2185,8 +2149,8 @@ async fn a_write_whose_target_changed_during_its_decision_is_refused() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["write"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     assert!(!outside.exists());
     let posts = post_call_texts(&svc, id).await;
@@ -2218,8 +2182,8 @@ async fn a_target_changed_before_its_card_raises_none() {
         asking_config(&env, &provider.url),
         Some(gated(&["write"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     assert!(events(&svc, id, "permission.requested").await.is_empty());
     assert_eq!(pending_decisions(&env, id), 0);
@@ -2248,9 +2212,9 @@ async fn an_always_for_a_changed_target_saves_no_rule() {
         asking_config(&env, &provider.url),
         Some(gated(&["write"], Some(Arc::new(Gate::default())))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    let id = svc.open(&env.ws).await;
     let rules = rule_count(&env);
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    svc.say(id, "go").await;
     let request = first_request(&svc, id).await;
     turns_ended(&svc, id, 1).await;
     std::os::unix::fs::symlink(&outside, &target).unwrap();
@@ -2288,9 +2252,9 @@ async fn a_card_offers_always_only_when_the_gate_would_save_its_rule() {
             asking_config(&env, &provider.url),
             Some(gated(&["write"], Some(gate.clone()))),
         );
-        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        let id = svc.open(&env.ws).await;
         let rules = rule_count(&env);
-        svc.send(captain_command(id, "go".into())).await.unwrap();
+        svc.say(id, "go").await;
         let request = first_request(&svc, id).await;
         turns_ended(&svc, id, 1).await;
         let asked = events(&svc, id, "permission.requested").await;
@@ -2346,8 +2310,8 @@ async fn a_target_that_is_not_utf8_is_never_bound() {
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["write"], Some(gate.clone()))),
     );
-    let id = svc.create_session(&env.ws, None, false).await.unwrap();
-    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let id = svc.open(&env.ws).await;
+    svc.say(id, "go").await;
     turns_ended(&svc, id, 1).await;
     let admitted: Vec<_> = gate
         .targets

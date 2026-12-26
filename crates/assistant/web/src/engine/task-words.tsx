@@ -22,7 +22,7 @@ export const STATE_HINT: Record<string, string> = {
   running: "Une conversation d’un persona la tient.",
   waiting: "Mise en attente par vous, ou en attente d’un événement.",
   blocked: "La raison dit ce qui manque et qui doit agir.",
-  failure: "N’a pas abouti : vous pouvez la remettre à faire ou la fermer.",
+  failure: "N’a pas abouti : elle attend votre décision.",
   done: "Terminée.",
   cancelled: "Annulée.",
 }
@@ -104,6 +104,17 @@ export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandi
 export const canRelaunch = (t: EngineTaskDetail, personas: string[]) => startEligible(t, personas)
   && t.state === "failure" && t.required_rights.length === 0
 
+/** Why a failed persona task cannot be relaunched now, from what the caller knows of it, or
+ * null when nothing blocks it (or it is not a persona task). The board list lacks required_rights
+ * and learns of a right at the dialog. */
+export const relaunchRefusal = (t: EngineTask & { required_rights?: string[] }, personas: string[]): string | null => {
+  if (t.kind !== "task" || t.assignee.kind !== "persona" || !t.assignee.id) return null
+  if (!personas.includes(t.assignee.id)) return `Le persona ${nameOf(t.assignee.id)} n’est pas servi par cette instance.`
+  if (pendingAfter(t).length) return "Une tâche précédente n’est pas encore terminée."
+  if (t.required_rights?.length) return "Cette tâche exige des droits : elle ne peut pas être relancée en arrière-plan."
+  return null
+}
+
 /** The interruption words of a failed or cancelled persona task, with what the owner must know before relaunching. */
 export const interruptionWords = (t: EngineTaskDetail) => {
   const i = t.interruption
@@ -143,6 +154,7 @@ export const autoHoldWords = (t: EngineTaskDetail) =>
 export function nextMove(t: EngineTask): { rank: number; who: string } {
   if (t.state === "done" || t.state === "cancelled") return { rank: 6, who: "—" }
   if (t.state === "failure" && t.agent) return { rank: 1, who: "Vous : la redemander ou la fermer" }
+  if (t.state === "failure" && t.assignee.kind === "persona") return { rank: 1, who: "Vous : la relancer ou la fermer" }
   if (t.state === "failure") return { rank: 1, who: "Vous : la remettre à faire ou la fermer" }
   if (t.state === "blocked") return { rank: 1, who: t.assignee.kind === "owner" ? "Vous" : "Quelqu’un doit agir" }
   if (manualWait(t)) return { rank: 0, who: "Vous : décider quand reprendre" }

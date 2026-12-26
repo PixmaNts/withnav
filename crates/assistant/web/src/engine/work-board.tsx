@@ -5,7 +5,7 @@ import { EngineError, editTask, editable, getTask, reasonOf, type EngineTask, ty
 import { colorOf, nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
-import { KIND_FR, StateBadge, afterWords, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, startedByWords, startCandidate, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
+import { KIND_FR, StateBadge, afterWords, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, relaunchRefusal, startedByWords, startCandidate, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
 
 /**
  * Travail as a board: four columns read from the engine's seven
@@ -73,8 +73,10 @@ function movesFor(t: EngineTask): Move[] {
   const moves: Move[] = []
   if (canStartWait(t)) moves.push({ to: "waiting", state: "waiting", label: "En attente : saisir un motif" })
   if (t.state === "todo" || t.state === "blocked" || manualWait(t) || workflowWait) moves.push({ to: "closed", state: "done", label: "Fait : terminer" })
-  // Work given to an outside agent is never asked of it again.
-  if (t.state !== "todo" && !t.agent) moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
+  // Work given to an outside agent is never asked of it again. A failed persona task is
+  // relaunched through its confirmation, never reopened to todo first.
+  const failedPersona = t.state === "failure" && personaTask(t)
+  if (t.state !== "todo" && !t.agent && !failedPersona) moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
   if (t.state !== "cancelled" && t.state !== "done") moves.push({ to: "closed", state: "cancelled", label: "Fait : annuler la tâche" })
   return moves
 }
@@ -257,6 +259,9 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
                         onDragEnd={() => { setDrag(null); setOver(null) }}
                          onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} onEditWait={() => { setNotice(null); setWait(t) }}
                          onStart={("required_rights" in t ? canLaunch(t, personas) : startCandidate(t, personas))
+                           ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined}
+                         relaunchWhy={t.state === "failure" && !t.agent && personaTask(t) ? relaunchRefusal(t, personas) : null}
+                         onRelaunch={t.state === "failure" && !t.agent && personaTask(t) && !relaunchRefusal(t, personas)
                            ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined} />
                     </li>
                   ))}
@@ -345,15 +350,16 @@ function Chip({ on, onClick, label, n, color, filter }: { on: boolean; onClick: 
   )
 }
 
-function Card({ task, asking, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove, onEditWait, onStart }: {
+function Card({ task, asking, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove, onEditWait, onStart, onRelaunch, relaunchWhy }: {
   task: EngineTask; asking?: boolean; busy: boolean; unavailable: boolean; needsRead: boolean; dragging: boolean
   onDragStart: (e: DragEvent) => void; onDragEnd: () => void; onReread: () => void; onMove: (m: Move) => void; onEditWait: () => void
-  onStart?: () => void
+  onStart?: () => void; onRelaunch?: () => void; relaunchWhy?: string | null
 }) {
   const [menu, setMenu] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
   const menuId = useId()
   const moves = movesFor(task)
+  const menuable = moves.length > 0 || !!onRelaunch
   const key = actorOf(task)
   const assignee = partyKey(task.assignee)
   const due = dateFr(task.due_at)
@@ -399,12 +405,13 @@ function Card({ task, asking, busy, unavailable, needsRead, dragging, onDragStar
         <span className="font-medium text-foreground">En attente de :</span> {waitingPairsLine(pairs)}
       </p>}
       {locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{locked}</p>}
+      {relaunchWhy && <p data-section="relaunch-refusal" className="m-0 text-xs leading-snug text-muted-foreground">{relaunchWhy}</p>}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
         <span className="min-w-0 flex-[1_1_5rem] [overflow-wrap:anywhere]">{[task.kind !== "task" && KIND_FR[task.kind], task.category, task.creator.kind === "workflow" && partyFr(task.creator), task.source_label].filter(Boolean).join(" · ") || "Sans catégorie"}</span>
         {onStart && !needsRead && <button type="button" disabled={unavailable} data-action="board-start" aria-label={`Lancer « ${task.title} »`}
           className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-[5px] border bg-tint px-1.5 font-medium text-accent-text hover:border-input disabled:opacity-60 @max-[40rem]:min-h-11 @max-[40rem]:px-2.5 [@media(pointer:coarse)]:min-h-11"
           onClick={(e) => { e.currentTarget.focus(); setMenu(false); onStart() }}><PlayIcon aria-hidden className="size-3" />Lancer</button>}
-        {needsRead ? <button type="button" data-action="board-card-reread" aria-disabled={unavailable} onClick={onReread} className="min-h-8 underline underline-offset-4">Relire</button> : moves.length > 0 && (
+        {needsRead ? <button type="button" data-action="board-card-reread" aria-disabled={unavailable} onClick={onReread} className="min-h-8 underline underline-offset-4">Relire</button> : menuable && (
           <button ref={toggle} type="button" aria-expanded={menu} aria-controls={menuId} aria-disabled={unavailable} data-action="board-move" onClick={() => { if (!unavailable) setMenu((v) => !v) }}
             aria-label={`Déplacer… « ${task.title} »`}
             className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-[5px] border bg-card px-1.5 text-[11px] text-muted-foreground hover:text-foreground aria-disabled:opacity-60 @max-[40rem]:min-h-11 @max-[40rem]:px-2.5 [@media(pointer:coarse)]:min-h-11">
@@ -412,7 +419,11 @@ function Card({ task, asking, busy, unavailable, needsRead, dragging, onDragStar
           </button>
         )}
       </div>
-      <div id={menuId} role="group" aria-label={`Déplacer « ${task.title} » vers`} hidden={!menu || needsRead || !moves.length} className="flex flex-col gap-1 border-t pt-1.5 [&[hidden]]:hidden">
+      <div id={menuId} role="group" aria-label={`Déplacer « ${task.title} » vers`} hidden={!menu || needsRead || !menuable} className="flex flex-col gap-1 border-t pt-1.5 [&[hidden]]:hidden">
+          {onRelaunch && (
+            <button type="button" data-action="board-relaunch" aria-disabled={unavailable} onClick={() => { if (unavailable) return; toggle.current?.focus(); setMenu(false); onRelaunch() }}
+              className="min-h-8 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted focus-visible:bg-muted @max-[40rem]:min-h-11">Relancer</button>
+          )}
           {moves.map((m) => (
             <button key={m.state} type="button" data-move={m.state} aria-disabled={unavailable} onClick={() => { if (unavailable) return; toggle.current?.focus(); setMenu(false); onMove(m) }}
               className="min-h-8 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted focus-visible:bg-muted @max-[40rem]:min-h-11">{m.label}</button>

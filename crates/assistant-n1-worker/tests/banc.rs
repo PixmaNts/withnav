@@ -55,6 +55,14 @@ fn walks_a_list_and_maps_each_item() {
 }
 
 #[test]
+fn a_program_ending_in_none_succeeds_with_a_null_result() {
+    let reply = run(json!(null), "None");
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.result, Some(Value::Null));
+    assert_eq!(reply, Reply::result(Value::Null));
+}
+
+#[test]
 fn extracts_fields_from_a_nested_record() {
     let program = "\
 invoice = source['invoice']

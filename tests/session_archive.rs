@@ -12,16 +12,15 @@ use withnav::server::routes::app as router;
 use withnav::session::store::HistoryStore;
 
 mod common;
-use common::server::{TestServerConfig, captain_command, request_json};
+use common::server::{TestServerConfig, captain_command, request_json, temp_workspace};
+use common::talk::Talk;
 
 const REASON: &str = "Historic model identity has no proven resolution";
 
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn pending_fresh_root_cannot_be_archived_before_publication() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
     let barrier = withnav::session::ChildPreparationBarrier::default();
     state.pause_root_publication(barrier.clone());
@@ -68,7 +67,7 @@ async fn pending_fresh_root_cannot_be_archived_before_publication() {
             .envelopes
             .is_empty()
     );
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     state.mark_archive(id, REASON).await.unwrap();
 }
 
@@ -76,9 +75,7 @@ async fn pending_fresh_root_cannot_be_archived_before_publication() {
 #[tokio::test]
 async fn failed_or_cancelled_fresh_root_publication_releases_pending_ownership() {
     for cancel in [false, true] {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
         let state = TestServerConfig::unreachable(tmp.path()).state();
         let barrier = withnav::session::ChildPreparationBarrier::default();
         state.pause_root_publication(barrier.clone());
@@ -122,11 +119,9 @@ async fn failed_or_cancelled_fresh_root_publication_releases_pending_ownership()
 
 #[tokio::test]
 async fn service_marking_requires_offline_and_raw_live_marker_refuses_all_admissions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     let store = state.history();
     let before = store.load(id).await.unwrap().unwrap();
     assert!(state.mark_archive(id, REASON).await.is_err());
@@ -229,8 +224,8 @@ async fn service_marking_requires_offline_and_raw_live_marker_refuses_all_admiss
     state.delete(id).await.unwrap();
     assert!(!store.exists(id).await.unwrap());
 
-    let stopped = state.create_session(&ws, None, false).await.unwrap();
-    state.close_session(stopped).await.unwrap();
+    let stopped = state.open(&ws).await;
+    state.close(stopped).await;
     state.mark_archive(stopped, REASON).await.unwrap();
     assert!(store.meta(stopped).await.unwrap().unwrap().read_only());
     assert!(matches!(
@@ -370,9 +365,7 @@ async fn archive_marker_is_explicit_validated_and_preserves_store_history() {
 
 #[tokio::test]
 async fn archived_legacy_http_reads_work_and_resume_and_mutations_refuse() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let config = TestServerConfig::unreachable(tmp.path());
     let state = config.state();
     let store = state.history();
@@ -499,10 +492,7 @@ async fn archived_legacy_http_reads_work_and_resume_and_mutations_refuse() {
         serde_json::to_value(after.envelopes).unwrap(),
         json!([event])
     );
-    assert_eq!(
-        state.session_summary(id).await.unwrap().actor_state,
-        "stopped"
-    );
+    assert_eq!(state.summary(id).await.actor_state, "stopped");
     assert_eq!(
         state.session_count(),
         0,

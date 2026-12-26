@@ -1,8 +1,6 @@
 //! Primary agents through the session service and the HTTP surface: the role
 //! prompt on the wire, `/agent`, persistence, resume and `nav run --agent`.
 
-use std::path::Path;
-
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
@@ -10,58 +8,40 @@ use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::server::{AppState, app};
 
 mod common;
+use common::cli::{BUILD_AND_PLAN, Ran, run_withnav};
+use common::talk::Talk;
 
 #[tokio::test]
 async fn legacy_ids_resolve_at_creation_delegation_task_and_resume() {
     use withnav::tools::{Tool, ToolContext};
     let env = Env::new();
     let config = TestServerConfig::unreachable(&env.root).config();
-    let state = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config.clone(), clients()).unwrap();
     for old in ["review", "oracle"] {
         let id = state
             .create_session_as(&env.ws, None, false, Some(old))
             .await
             .unwrap();
-        assert_eq!(
-            state.session_summary(id).await.unwrap().agent.as_deref(),
-            Some("lux")
-        );
+        assert_eq!(state.summary(id).await.agent.as_deref(), Some("lux"));
         state
             .history()
             .set_primary_agent(id, Some(old))
             .await
             .unwrap();
-        state.close_session(id).await.unwrap();
-        let resumed = AppState::new(
-            config.clone(),
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .unwrap();
+        state.close(id).await;
+        let resumed = AppState::new(config.clone(), clients()).unwrap();
         resumed
             .create_or_resume_session(&env.ws, None, false, Some(id))
             .await
             .unwrap();
-        assert_eq!(
-            resumed.session_summary(id).await.unwrap().agent.as_deref(),
-            Some("lux")
-        );
-        resumed.close_session(id).await.unwrap();
+        assert_eq!(resumed.summary(id).await.agent.as_deref(), Some("lux"));
+        resumed.close(id).await;
     }
-    let parent = state.create_session(&env.ws, None, false).await.unwrap();
+    let parent = state.open(&env.ws).await;
     for (old, new) in withnav::agent::definitions::AGENT_ALIASES {
-        let child = state
-            .create_child_session(parent, old, "inspect")
-            .await
-            .unwrap();
-        assert_eq!(
-            state.session_summary(child).await.unwrap().agent.as_deref(),
-            Some(*new)
-        );
-        state.close_session(child).await.unwrap();
+        let child = state.child(parent, old, "inspect").await;
+        assert_eq!(state.summary(child).await.agent.as_deref(), Some(*new));
+        state.close(child).await;
     }
     let task = withnav::tools::task::TaskTool::new(state.service(), parent);
     let cx = ToolContext {
@@ -83,9 +63,8 @@ async fn legacy_ids_resolve_at_creation_delegation_task_and_resume() {
         let result: Value = serde_json::from_str(&result.output).unwrap();
         assert_eq!(result["agent"], *new);
         state
-            .close_session(result["child_id"].as_str().unwrap().parse().unwrap())
-            .await
-            .unwrap();
+            .close(result["child_id"].as_str().unwrap().parse().unwrap())
+            .await;
     }
 }
 
@@ -99,12 +78,8 @@ async fn successful_switch_fallback_warning_is_durable_and_replayed() {
             .to_string(),
     )
     .unwrap();
-    let state = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let state = AppState::new(config, clients()).unwrap();
+    let id = state.open(&env.ws).await;
     let result = state.run_command(id, "agent", "plan").await.unwrap();
     assert!(result.ok);
     assert!(
@@ -130,18 +105,14 @@ async fn creation_assignment_off_named_overrides_and_fallback_notice_are_durable
     let config = TestServerConfig::unreachable(&env.root)
         .variants(json!({"low":{"reasoning_effort":"low"}}), Some("low"))
         .config();
-    let state = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config, clients()).unwrap();
     for off in [json!(null), json!("off")] {
         std::fs::write(
             env.root.join("cfg/config.json"),
             json!({"agents":{"build":{"model":"mock/mock-model","variant":off}}}).to_string(),
         )
         .unwrap();
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
+        let id = state.open(&env.ws).await;
         assert_eq!(
             state.history().meta(id).await.unwrap().unwrap().variant,
             None
@@ -222,12 +193,8 @@ async fn live_agent_switch_restores_model_and_off_override_after_restart() {
             .to_string(),
     )
     .unwrap();
-    let state = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let state = AppState::new(config.clone(), clients()).unwrap();
+    let id = state.open(&env.ws).await;
     assert!(
         state
             .run_command(id, "model", "mock/plan-model")
@@ -237,25 +204,21 @@ async fn live_agent_switch_restores_model_and_off_override_after_restart() {
     );
     assert!(state.run_command(id, "variant", "off").await.unwrap().ok);
     assert!(state.run_command(id, "agent", "plan").await.unwrap().ok);
-    let plan = state.session_summary(id).await.unwrap();
+    let plan = state.summary(id).await;
     assert_eq!(plan.agent.as_deref(), Some("plan"));
     assert_eq!(plan.variant.as_deref(), Some("low"));
     assert!(state.run_command(id, "agent", "build").await.unwrap().ok);
-    let build = state.session_summary(id).await.unwrap();
+    let build = state.summary(id).await;
     assert_eq!(build.agent.as_deref(), Some("build"));
     assert_eq!(build.model, "mock/plan-model");
     assert_eq!(build.variant, None);
-    state.close_session(id).await.unwrap();
-    let reopened = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    state.close(id).await;
+    let reopened = AppState::new(config, clients()).unwrap();
     reopened
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
         .unwrap();
-    let restored = reopened.session_summary(id).await.unwrap();
+    let restored = reopened.summary(id).await;
     assert_eq!(restored.agent.as_deref(), Some("build"));
     assert_eq!(restored.model, "mock/plan-model");
     assert_eq!(restored.variant, None);
@@ -282,15 +245,7 @@ async fn live_agent_switch_restores_model_and_off_override_after_restart() {
             .unwrap()
             .ok
     );
-    assert_eq!(
-        reopened
-            .session_summary(id)
-            .await
-            .unwrap()
-            .variant
-            .as_deref(),
-        Some("low")
-    );
+    assert_eq!(reopened.summary(id).await.variant.as_deref(), Some("low"));
 }
 
 #[tokio::test]
@@ -306,11 +261,7 @@ async fn configured_agent_fallback_header_precedence_and_invalid_defaults() {
     );
     let settings = env.root.join("cfg/config.json");
     std::fs::write(&settings,json!({"agents":{"build":{"model":"mock/mock-model"},"custom":{"model":"mock/mock-model"},"plan":{"model":"mock/missing"}}}).to_string()).unwrap();
-    let state = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config.clone(), clients()).unwrap();
     for agent in ["custom", "plan"] {
         let id = state
             .create_session_with(
@@ -322,10 +273,7 @@ async fn configured_agent_fallback_header_precedence_and_invalid_defaults() {
             )
             .await
             .unwrap();
-        assert_eq!(
-            state.session_summary(id).await.unwrap().model,
-            "mock/mock-model"
-        );
+        assert_eq!(state.summary(id).await.model, "mock/mock-model");
     }
     std::fs::write(
         &settings,
@@ -342,10 +290,7 @@ async fn configured_agent_fallback_header_precedence_and_invalid_defaults() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        state.session_summary(header).await.unwrap().model,
-        "mock/second-model"
-    );
+    assert_eq!(state.summary(header).await.model, "mock/second-model");
     let fallback = state
         .create_session_with(
             &env.ws,
@@ -356,10 +301,7 @@ async fn configured_agent_fallback_header_precedence_and_invalid_defaults() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        state.session_summary(fallback).await.unwrap().model,
-        "mock/mock-model"
-    );
+    assert_eq!(state.summary(fallback).await.model, "mock/mock-model");
     for value in [
         json!({"default_agent":"missing","agents":{"build":{"model":"mock/mock-model"}}}),
         json!({"agents":{"build":{"model":"mock/missing"}}}),
@@ -397,30 +339,17 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
             .to_string(),
     )
     .unwrap();
-    let service = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
-    let build = service.create_session(&env.ws, None, false).await.unwrap();
-    assert_eq!(
-        service.session_summary(build).await.unwrap().model,
-        "mock/mock-model"
-    );
+    let service = AppState::new(config.clone(), clients()).unwrap();
+    let build = service.open(&env.ws).await;
+    assert_eq!(service.summary(build).await.model, "mock/mock-model");
     let plan = service
         .create_session_with(&env.ws, None, false, VariantChoice::Default, Some("plan"))
         .await
         .unwrap();
-    assert_eq!(
-        service.session_summary(plan).await.unwrap().model,
-        "mock/plan-model"
-    );
+    assert_eq!(service.summary(plan).await.model, "mock/plan-model");
     std::fs::write(env.root.join("cfg/config.json"),json!({"default_agent":"plan","agents":{"build":{"model":"mock/mock-model"},"plan":{"model":"mock/plan-model"}}}).to_string()).unwrap();
-    let default_plan = service.create_session(&env.ws, None, false).await.unwrap();
-    assert_eq!(
-        service.session_summary(default_plan).await.unwrap().model,
-        "mock/plan-model"
-    );
+    let default_plan = service.open(&env.ws).await;
+    assert_eq!(service.summary(default_plan).await.model, "mock/plan-model");
     std::fs::write(
         env.root.join("cfg/config.json"),
         json!({"agents":{"build":{"model":"mock/mock-model"},"plan":{"model":"mock/plan-model"}}})
@@ -448,39 +377,30 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
         AgentVariantOverride::Off
     );
     assert_eq!(meta.variant, None);
-    service.close_session(overridden).await.unwrap();
-    let reopened = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    service.close(overridden).await;
+    let reopened = AppState::new(config, clients()).unwrap();
     reopened
         .create_or_resume_session(&env.ws, None, false, Some(overridden))
         .await
         .unwrap();
-    assert_eq!(
-        reopened.session_summary(overridden).await.unwrap().model,
-        "mock/plan-model"
-    );
+    assert_eq!(reopened.summary(overridden).await.model, "mock/plan-model");
     assert_eq!(store.meta(overridden).await.unwrap().unwrap().variant, None);
     let child = reopened
         .service()
-        .create_child_session(overridden, "vigie", "inspect")
-        .await
-        .unwrap();
+        .child(overridden, "vigie", "inspect")
+        .await;
     let child_meta = store.meta(child).await.unwrap().unwrap();
     assert_eq!(child_meta.model, "mock/plan-model");
     assert_eq!(child_meta.variant, None);
     std::fs::write(env.root.join("cfg/config.json"),json!({"agents":{"build":{"model":"mock/mock-model"},"vigie":{"model":"mock/mock-model","variant":"low"}}}).to_string()).unwrap();
     let assigned_child = reopened
         .service()
-        .create_child_session(overridden, "vigie", "inspect own model")
-        .await
-        .unwrap();
+        .child(overridden, "vigie", "inspect own model")
+        .await;
     let own = store.meta(assigned_child).await.unwrap().unwrap();
     assert_eq!(own.model, "mock/mock-model");
     assert_eq!(own.variant.as_deref(), Some("low"));
-    reopened.close_session(overridden).await.unwrap();
+    reopened.close(overridden).await;
     let mut models: Value =
         serde_json::from_str(&std::fs::read_to_string(env.root.join("models.json")).unwrap())
             .unwrap();
@@ -494,7 +414,7 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
     );
 }
 use common::server::{
-    TestServerConfig, captain_command, collect_until, request_json, stored_events as events,
+    TestServerConfig, clients, collect_until_live, request_json, stored_events as events,
 };
 use common::sse::{CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk};
 
@@ -523,18 +443,6 @@ fn write_agent(env: &Env, name: &str, text: &str) {
     let dir = env.root.join("cfg/agents");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(name), text).unwrap();
-}
-
-async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
-    state
-        .send(captain_command(id, text.to_string()))
-        .await
-        .expect("send");
-    collect_until(sub, |e| {
-        e.kind == "turn.end" && e.payload["outcome"] == "done"
-    })
-    .await;
 }
 
 /// `(role, content)` of the messages of the `n`th captured request.
@@ -571,8 +479,8 @@ async fn a_session_runs_as_build_by_default() {
     let env = Env::new();
     let provider = provider(1).await;
     let state = state(&env, &provider);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    converse(&state, id, "hello").await;
+    let id = state.open(&env.ws).await;
+    state.converse(id, "hello").await;
 
     let roles: Vec<String> = sent(&provider, 0).into_iter().map(|(r, _)| r).collect();
     assert_eq!(
@@ -580,10 +488,7 @@ async fn a_session_runs_as_build_by_default() {
         ["system", "system", "user"],
         "Nav adds its build role"
     );
-    assert_eq!(
-        state.session_summary(id).await.unwrap().agent.as_deref(),
-        Some("build")
-    );
+    assert_eq!(state.summary(id).await.agent.as_deref(), Some("build"));
     assert_eq!(stored_agent(&state, id).await, None);
     let listed = state.list(&env.ws.display().to_string()).await.unwrap();
     assert_eq!(listed[0].agent, "build");
@@ -601,14 +506,14 @@ async fn a_plan_session_sends_its_role_and_keeps_it_across_a_resume() {
         .create_session_as(&env.ws, None, false, Some("plan"))
         .await
         .unwrap();
-    converse(&first, id, "one").await;
+    first.converse(id, "one").await;
     let request = sent(&provider, 0);
     assert_eq!(request[0].0, "system");
     assert_eq!(request[1].0, "system");
     assert!(request[1].1.contains("plan mode"), "{request:?}");
     assert!(request[1].1.contains("markdown"));
     assert_eq!(stored_agent(&first, id).await.as_deref(), Some("plan"));
-    first.close_session(id).await.unwrap();
+    first.close(id).await;
     drop(first);
 
     let second = state(&env, &provider);
@@ -616,16 +521,8 @@ async fn a_plan_session_sends_its_role_and_keeps_it_across_a_resume() {
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
         .unwrap();
-    assert_eq!(
-        second
-            .session_summary(resumed)
-            .await
-            .unwrap()
-            .agent
-            .as_deref(),
-        Some("plan")
-    );
-    converse(&second, id, "two").await;
+    assert_eq!(second.summary(resumed).await.agent.as_deref(), Some("plan"));
+    second.converse(id, "two").await;
     assert!(sent(&provider, 1)[1].1.contains("plan mode"));
 }
 
@@ -669,7 +566,7 @@ async fn only_primary_agents_can_start_a_session() {
         .create_session_as(&env.ws, None, false, Some("scribe"))
         .await
         .unwrap();
-    converse(&state, id, "hi").await;
+    state.converse(id, "hi").await;
     assert_eq!(sent(&provider, 0)[1].1, "You write documentation.");
 }
 
@@ -686,7 +583,7 @@ async fn a_saved_agent_that_vanished_is_an_error_not_build() {
         .create_session_as(&env.ws, None, false, Some("scribe"))
         .await
         .unwrap();
-    first.close_session(id).await.unwrap();
+    first.close(id).await;
     drop(first);
     std::fs::remove_file(env.root.join("cfg/agents/scribe.md")).unwrap();
 
@@ -736,15 +633,7 @@ async fn a_legacy_row_resumes_as_build() {
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
         .unwrap();
-    assert_eq!(
-        state
-            .session_summary(resumed)
-            .await
-            .unwrap()
-            .agent
-            .as_deref(),
-        Some("build")
-    );
+    assert_eq!(state.summary(resumed).await.agent.as_deref(), Some("build"));
 }
 
 // Given a conversation on build
@@ -757,8 +646,8 @@ async fn switching_changes_the_next_request_and_nothing_in_the_transcript() {
     let env = Env::new();
     let provider = provider(3).await;
     let state = state(&env, &provider);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    converse(&state, id, "first").await;
+    let id = state.open(&env.ws).await;
+    state.converse(id, "first").await;
     let system_as_build = state.context(id).await.unwrap().breakdown.system;
 
     let out = state.run_command(id, "agent", "plan").await.unwrap();
@@ -771,12 +660,9 @@ async fn switching_changes_the_next_request_and_nothing_in_the_transcript() {
         changed[0].payload,
         json!({ "agent": "plan", "previous": "build" })
     );
-    assert_eq!(
-        state.session_summary(id).await.unwrap().agent.as_deref(),
-        Some("plan")
-    );
+    assert_eq!(state.summary(id).await.agent.as_deref(), Some("plan"));
 
-    converse(&state, id, "second").await;
+    state.converse(id, "second").await;
     // The estimate counts the role message the request carries.
     let system_as_plan = state.context(id).await.unwrap().breakdown.system;
     assert!(
@@ -795,7 +681,7 @@ async fn switching_changes_the_next_request_and_nothing_in_the_transcript() {
     let out = state.run_command(id, "agent", "build").await.unwrap();
     assert!(out.ok);
     assert_eq!(stored_agent(&state, id).await.as_deref(), Some("build"));
-    converse(&state, id, "third").await;
+    state.converse(id, "third").await;
     let roles: Vec<String> = sent(&provider, 2).into_iter().map(|(r, _)| r).collect();
     assert_eq!(
         roles[1], "system",
@@ -812,7 +698,7 @@ async fn agent_lists_and_refuses_bad_choices() {
     let env = Env::new();
     let provider = provider(1).await;
     let state = state(&env, &provider);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     let out = state.run_command(id, "agent", "").await.unwrap();
     assert!(out.ok);
@@ -860,8 +746,8 @@ async fn a_switch_during_a_pending_ask_is_refused() {
     let provider = spawn_capturing_provider(vec![http_sse(&sse_body(&[ask]))]).await;
     let env = Env::new();
     let state = state(&env, &provider);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let id = state.open(&env.ws).await;
+    let sub = state.follow(id).await;
     state
         .send(Command {
             command_id: ulid::Ulid::generate(),
@@ -874,7 +760,7 @@ async fn a_switch_during_a_pending_ask_is_refused() {
         })
         .await
         .unwrap();
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
     })
     .await;
@@ -882,10 +768,7 @@ async fn a_switch_during_a_pending_ask_is_refused() {
     let out = state.run_command(id, "agent", "plan").await.unwrap();
     assert!(!out.ok);
     assert!(out.error.unwrap().contains("waiting for an answer"));
-    assert_eq!(
-        state.session_summary(id).await.unwrap().agent.as_deref(),
-        Some("build")
-    );
+    assert_eq!(state.summary(id).await.agent.as_deref(), Some("build"));
     assert_eq!(stored_agent(&state, id).await, None);
 }
 
@@ -968,34 +851,11 @@ async fn http_creates_with_an_agent_and_shows_it() {
     assert_eq!(body["data"]["previous"], "plan");
 }
 
-fn run_withnav(root: &Path, models: &Path, ws: &Path, extra: &[&str]) -> std::process::Output {
-    std::fs::create_dir_all(root.join("config/withnav")).unwrap();
-    std::fs::write(
-        root.join("config/withnav/config.json"),
-        r#"{"agents":{"build":{"model":"mock/mock-model"},"plan":{"model":"mock/mock-model"}}}"#,
-    )
-    .unwrap();
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nav"));
-    common::isolate(&mut command, root);
-    command
-        .args(["run", "--workspace"])
-        .arg(ws)
-        .arg("--models")
-        .arg(models)
-        .args(extra)
-        .env("WITHNAV_TEST_KEY", "test-key")
-        .env("HOME", root.join("home"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .output()
-        .expect("run the binary")
-}
-
 // Given `nav run --agent plan`
 // Then the request carries the plan role
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withnav_run_agent_selects_the_role() {
-    let (provider, ok) = run_agent_case("plan", 1).await;
+    let (_env, provider, ok) = run_agent_case("plan", 1).await;
     assert_eq!(ok.status.code(), Some(0), "{ok:?}");
     let request = sent(&provider, 0);
     assert!(request[1].1.contains("plan mode"), "{request:?}");
@@ -1003,34 +863,32 @@ async fn withnav_run_agent_selects_the_role() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withnav_run_agent_rejects_an_unknown_role() {
-    let (_provider, bad) = run_agent_case("wizard", 0).await;
+    let (_env, _provider, bad) = run_agent_case("wizard", 0).await;
     assert_eq!(bad.status.code(), Some(1), "{bad:?}");
     let stderr = String::from_utf8_lossy(&bad.stderr);
     assert!(stderr.contains("unknown agent 'wizard'"), "{stderr}");
 }
 
-async fn run_agent_case(
-    agent: &'static str,
-    responses: usize,
-) -> (CapturingProvider, std::process::Output) {
+/// The environment comes back too: [`Ran`] finds the owner to stop in its files.
+async fn run_agent_case(agent: &'static str, responses: usize) -> (Env, CapturingProvider, Ran) {
     let env = Env::new();
     let provider = provider(responses).await;
     let cfg = config(&env, &provider);
     cfg.config();
     let models = cfg.models_path();
     let (root, ws) = (env.root.clone(), env.ws.clone());
-    let _owner_guard = common::owner::OwnerGuard::new(&env.root.join("data/withnav"));
     let output = tokio::task::spawn_blocking(move || {
         run_withnav(
             &root,
-            &models,
             &ws,
+            &models,
+            BUILD_AND_PLAN,
             &["--agent", agent, "--prompt", "hello"],
         )
     })
     .await
     .unwrap();
-    (provider, output)
+    (env, provider, output)
 }
 
 // Given a session created as plan, with no message sent
@@ -1040,7 +898,7 @@ async fn a_fresh_plan_session_counts_its_role_before_any_turn() {
     let env = Env::new();
     let provider = provider(1).await;
     let state = state(&env, &provider);
-    let as_build = state.create_session(&env.ws, None, false).await.unwrap();
+    let as_build = state.open(&env.ws).await;
     let as_plan = state
         .create_session_as(&env.ws, None, false, Some("plan"))
         .await
@@ -1061,9 +919,9 @@ async fn switching_agents_moves_the_gauge_without_a_turn() {
     let env = Env::new();
     let provider = provider(1).await;
     let state = state(&env, &provider);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let before = state.context(id).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     assert!(state.run_command(id, "agent", "plan").await.unwrap().ok);
     let as_plan = state.context(id).await.unwrap();
@@ -1075,7 +933,7 @@ async fn switching_agents_moves_the_gauge_without_a_turn() {
     assert_eq!(back.breakdown.system, before.breakdown.system);
 
     // `context.updated` is live-only: read it from the subscription.
-    let live = collect_until(sub, |e| {
+    let live = collect_until_live(sub, |e| {
         e.kind == "session.agent_changed" && e.payload["agent"] == "build"
     })
     .await;

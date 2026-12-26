@@ -43,6 +43,7 @@ pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;
 mod migrations;
+pub use migrations::{migration_marker, pre_migration_copies};
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;

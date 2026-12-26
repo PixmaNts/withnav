@@ -181,10 +181,23 @@ pub struct Failure {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_result"
+    )]
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Failure>,
+}
+
+/// Reads `result` so that a present `null` is `Some(Value::Null)` and only an absent key is
+/// `None`; a program whose last expression is `None` did succeed.
+fn present_result<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
 }
 
 impl Reply {

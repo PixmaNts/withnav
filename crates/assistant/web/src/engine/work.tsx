@@ -27,7 +27,7 @@ import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, afterWords, partyInline, STATE_HINT, StateBadge, assigneeValue, autoHoldWords, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
+  canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, relaunchRefusal, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; at: Date; reread: () => void; onSignedOut: () => void }
@@ -330,7 +330,7 @@ function AddTask({ open, personas, categories, tasks, onClose, reread, onSignedO
           <Field data-invalid={!!errors.due_at || undefined}>
             <FieldLabel htmlFor="t-due">Échéance (facultative)</FieldLabel>
             <Input id="t-due" type="date" min={todayDay()} value={due} aria-invalid={!!errors.due_at || undefined} onChange={(e) => setDue(e.currentTarget.value)} />
-            <FieldDescription>Due à la fin de ce jour, heure de Paris.</FieldDescription>
+            <FieldDescription>Due à la fin de ce jour, votre heure.</FieldDescription>
             {errors.due_at && <FieldError>{errors.due_at}</FieldError>}
           </Field>
           <Field data-invalid={!!errors.description || undefined}>
@@ -541,7 +541,11 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   // claims it directly from failure. It is never reopened to todo first: the board dispatcher
   // could claim that todo before confirmation or after a cancel, and a failed attempt may
   // already have called an outside tool (owner decision, 2026-12-20).
-  const relaunchable = task.state === "failure" && !task.agent && canRelaunch(task, personas)
+  const failedPersona = task.state === "failure" && !task.agent && personaTask(task)
+  const relaunchable = failedPersona && canRelaunch(task, personas)
+  const relaunchBlocked = failedPersona && !relaunchable
+    ? relaunchRefusal(task, personas) ?? "Cette tâche ne peut pas être relancée."
+    : null
 
   return (
     <article aria-labelledby="task-title" data-task-id={task.id} className="@container mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 @3xl:p-6">
@@ -595,7 +599,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                   {ranIn?.kind === "conversation" && <>{" "}<a href={`#conversation/${encodeURIComponent(ranIn.persona)}/${encodeURIComponent(ranIn.conversation)}`} data-action="mission-conversation" className="text-info no-underline hover:underline">Ouvrir sa conversation</a></>}
                 </dd></>
               )}
-               {task.block_reason && task.state !== "cancelled" && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
+               {task.block_reason && (task.state === "blocked" || task.state === "failure") && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
               {interruption && (
                 <><dt className="text-muted-foreground">Interruption</dt><dd data-section="task-interruption" className="m-0 flex flex-col gap-1 [overflow-wrap:anywhere]">
                   <span className={cn("font-medium", interruption.unknown && "text-warn")}>{interruption.reason}</span>
@@ -622,7 +626,9 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 {(task.state === "todo" || task.state === "blocked" || held || !!pairs) && <Button disabled={unavailable} data-action="task-finish" onClick={() => void move("done")}><CheckIcon aria-hidden />Terminer</Button>}
                 {relaunchable
                   ? <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable || editing} data-action="task-relaunch" onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setStart(task) } }}><PlayIcon aria-hidden />Relancer</Button>
-                  : task.state !== "todo" && !task.agent && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
+                  : relaunchBlocked
+                    ? <p data-section="relaunch-refusal" className="m-0 self-center text-meta text-muted-foreground [overflow-wrap:anywhere]">{relaunchBlocked}</p>
+                    : task.state !== "todo" && !task.agent && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
                 {(canStartWait(task) || held) && <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable} data-action={held ? "task-wait-edit" : "task-wait"} onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setWait(task) } }}>{held ? <PencilSimpleIcon aria-hidden /> : <AlarmIcon aria-hidden />}{held ? "Modifier le motif" : "Mettre en attente"}</Button>}
                 {task.state !== "cancelled" && task.state !== "done" && <Button variant="ghost" disabled={unavailable} data-action="task-cancel" onClick={() => void move("cancelled")}><XIcon aria-hidden />Annuler la tâche</Button>}
                 {can && !editing && <Button variant="ghost" className="ml-auto" disabled={unavailable} data-action="task-edit" onClick={() => setEditing(true)}><PencilSimpleIcon aria-hidden />Modifier</Button>}
@@ -674,7 +680,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                   <Input id="te-due" type="date" className="w-auto min-w-44" value={value.due} aria-invalid={!!errors.due_at || undefined} onChange={(e) => set("due")(e.currentTarget.value)} />
                   <Button type="button" variant="ghost" disabled={value.due === ""} data-action="task-due-clear" onClick={() => set("due")("")}>Sans échéance</Button>
                 </div>
-                <FieldDescription>Due à la fin de ce jour, heure de Paris ; pas avant aujourd’hui.</FieldDescription>
+                <FieldDescription>Due à la fin de ce jour, votre heure ; pas avant aujourd’hui.</FieldDescription>
                 {errors.due_at && <FieldError>{errors.due_at}</FieldError>}
               </Field>
               <Field data-invalid={!!errors.description || undefined}>

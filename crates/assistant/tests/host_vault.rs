@@ -737,10 +737,26 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
         .arg("127.0.0.1:0")
         .env("BOSCO_TOKEN", TOKEN)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    let stderr = initial.stderr.take().unwrap();
+    let (sender, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut started = false;
+    while let Ok(line) = received.recv_timeout(Duration::from_secs(30)) {
+        if line.starts_with("Bosco listening on") {
+            started = true;
+            break;
+        }
+    }
+    assert!(started, "the initial serve did not listen");
     let _ = initial.kill();
     let _ = initial.wait();
 

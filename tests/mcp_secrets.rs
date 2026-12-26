@@ -6,8 +6,9 @@ use std::time::Duration;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, captain_command, stored_events, wait_for};
+use common::server::{TestServerConfig, clients, stored_events, wait_for};
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_response, tool_calls_chunk};
+use common::talk::Talk;
 
 /// A newline, a double quote and a backslash all change representation in JSON text.
 const SECRET: &str = "multi\nline\"quote\\back-mcp-sentinel";
@@ -31,11 +32,7 @@ async fn escaped_secrets_never_reach_provider_events_or_store() {
     settings.set_dotted("yolo", json!(true));
     withnav::settings::save(&cfg.config_dir, &settings).unwrap();
     let history_db = cfg.history_db.clone();
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     wait_for("MCP discovery", || {
         state
             .service()
@@ -53,11 +50,8 @@ async fn escaped_secrets_never_reach_provider_events_or_store() {
         "{:?}",
         status.skipped_tools
     );
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state
-        .send(captain_command(id, "leak".into()))
-        .await
-        .unwrap();
+    let id = state.open(&env.ws).await;
+    state.say(id, "leak").await;
     tokio::time::timeout(Duration::from_secs(20), async {
         while provider.bodies().len() < 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;

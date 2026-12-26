@@ -11,7 +11,8 @@ use withnav::error::ServerError;
 use withnav::session::Service;
 
 mod common;
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, clients, temp_workspace};
+use common::talk::Talk;
 
 fn models_body(window: u64) -> Value {
     json!({"data": [{
@@ -44,9 +45,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).expect("ws");
+        let (tmp, ws) = temp_workspace();
         Self { tmp, ws }
     }
 
@@ -58,11 +57,7 @@ impl Fixture {
             .without_window();
         let (mut session, _) = cfg.config().split();
         session.data_dir = self.tmp.path().join(data);
-        Service::new(
-            session,
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .expect("service")
+        Service::new(session, clients()).expect("service")
     }
 
     fn db(&self) -> rusqlite::Connection {
@@ -85,11 +80,8 @@ fn base(server: &MockServer) -> String {
 }
 
 async fn create_then_stop(service: &Service, fx: &Fixture) -> Ulid {
-    let id = service
-        .create_session(&fx.ws, None, false)
-        .await
-        .expect("create");
-    service.close_session(id).await.expect("close");
+    let id = service.open(&fx.ws).await;
+    service.close(id).await;
     id
 }
 
@@ -147,7 +139,7 @@ async fn resume_with_discovery_down_uses_the_saved_bound() {
         .await
         .expect("resume on the saved bound");
     assert_eq!(fx.saved(id), before, "the saved bound is not rewritten");
-    cold.close_session(id).await.expect("close");
+    cold.close(id).await;
 }
 
 // Given a saved resolution on one model
@@ -231,7 +223,7 @@ async fn a_resolution_without_an_endpoint_is_filled_on_resume() {
         .create_or_resume_session(&fx.ws, None, false, Some(id))
         .await
         .expect("a legacy resolution resumes");
-    service.close_session(id).await.expect("close");
+    service.close(id).await;
     let filled: Value = serde_json::from_str(&fx.saved(id).unwrap()).unwrap();
     assert_eq!(filled["endpoint"], base(&server));
 }
@@ -280,7 +272,7 @@ async fn a_legacy_row_gets_its_snapshot_at_activation() {
         .create_or_resume_session(&fx.ws, None, false, Some(legacy))
         .await
         .expect("resume");
-    service.close_session(legacy).await.expect("close");
+    service.close(legacy).await;
     let saved: Value = serde_json::from_str(&fx.saved(legacy).expect("snapshot")).unwrap();
     assert_eq!(saved["bounds"]["context_window"], 1_000_000);
 
@@ -291,7 +283,7 @@ async fn a_legacy_row_gets_its_snapshot_at_activation() {
         .create_or_resume_session(&fx.ws, None, false, Some(legacy))
         .await
         .expect("resume again");
-    fresh.close_session(legacy).await.expect("close");
+    fresh.close(legacy).await;
     let again: Value = serde_json::from_str(&fx.saved(legacy).expect("snapshot")).unwrap();
     assert_eq!(again, saved);
 }
@@ -305,10 +297,7 @@ async fn a_catalog_refresh_does_not_change_a_live_session() {
     let server = serve_models(1_000_000).await;
     let url = base(&server);
     let service = fx.service(&url, "mock-model", "data");
-    let id = service
-        .create_session(&fx.ws, None, false)
-        .await
-        .expect("create");
+    let id = service.open(&fx.ws).await;
     let before = fx.saved(id);
 
     mount_models(&server, 500_000).await;
@@ -320,12 +309,12 @@ async fn a_catalog_refresh_does_not_change_a_live_session() {
     assert_eq!(refreshed.window, 500_000, "the catalog did refresh");
     assert_eq!(fx.saved(id), before, "the live session keeps its bound");
 
-    service.close_session(id).await.expect("close");
+    service.close(id).await;
     service
         .create_or_resume_session(&fx.ws, None, false, Some(id))
         .await
         .expect("resume");
-    service.close_session(id).await.expect("close");
+    service.close(id).await;
     assert_eq!(fx.saved(id), before, "nor does the next activation");
 }
 
@@ -423,11 +412,7 @@ async fn a_zero_configured_input_limit_never_makes_a_session_unresumable() {
         serde_json::from_str(&std::fs::read_to_string(&models_path).unwrap()).unwrap();
     models["models"]["mock/mock-model"]["max_input_tokens"] = json!(0);
     std::fs::write(&models_path, models.to_string()).unwrap();
-    let service = Service::new(
-        session,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("service");
+    let service = Service::new(session, clients()).expect("service");
 
     let id = create_then_stop(&service, &fx).await;
     let saved: Value = serde_json::from_str(&fx.saved(id).unwrap()).unwrap();
@@ -436,5 +421,5 @@ async fn a_zero_configured_input_limit_never_makes_a_session_unresumable() {
         .create_or_resume_session(&fx.ws, None, false, Some(id))
         .await
         .expect("a session created with a zero setting resumes");
-    service.close_session(id).await.expect("close");
+    service.close(id).await;
 }

@@ -109,7 +109,8 @@ that could say afterwards whether it acted. A class like that needs a **reliable
 a mail found in the Sent folder proves it was sent; a mail not found proves nothing, since a copy can be
 missing, deleted or unreadable.
 
-Bosco's own Telegram messages are not effects of a run: the channel sends each at most once.
+Bosco's own Telegram messages are not effects of a run: the channel sends a notice at most once, and
+may send a permission or ask card again when it cannot tell whether the card arrived.
 
 ### 6.3 Restart rules by step
 

@@ -12,15 +12,13 @@ use crate::session::SessionConfig;
 /// Immutable server configuration, validated at bind time.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
-    /// Loopback-only by default; a non-loopback bind is refused unless
-    /// `allow_non_loopback` is set (and even then: NO TLS this slice).
+    /// Loopback-only: a non-loopback bind is always refused.
     pub bind: SocketAddr,
     /// Explicit models.json path; `None` resolves per-workspace then the
     /// config dir (same order as the CLI `run` path).
     pub models_path: Option<PathBuf>,
     /// Auth store directory for API-key resolution.
     pub config_dir: PathBuf,
-    pub allow_non_loopback: bool,
     /// When set, every route except health requires
     /// `Authorization: Bearer <token>` (the navigator's in-process server).
     pub bearer_token: Option<String>,
@@ -49,7 +47,6 @@ pub struct WebConfig {
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
     pub bind: SocketAddr,
-    pub allow_non_loopback: bool,
     pub bearer_token: Option<String>,
     pub web: Option<WebConfig>,
 }
@@ -75,7 +72,6 @@ impl ServerConfig {
             },
             HttpConfig {
                 bind: self.bind,
-                allow_non_loopback: self.allow_non_loopback,
                 bearer_token: self.bearer_token,
                 web: self.web,
             },
@@ -87,12 +83,11 @@ impl ServerConfig {
 mod tests {
     use super::*;
 
-    fn test_config(bind: &str, allow_non_loopback: bool) -> ServerConfig {
+    fn test_config(bind: &str) -> ServerConfig {
         ServerConfig {
             bind: bind.parse().expect("test bind addr"),
             models_path: None,
             config_dir: PathBuf::from("/tmp/withnav-test"),
-            allow_non_loopback,
             bearer_token: None,
             history_db: PathBuf::from("/tmp/withnav-test/history.db"),
             data_dir: PathBuf::from("/tmp/withnav-test/data"),
@@ -101,14 +96,14 @@ mod tests {
         }
     }
 
-    // Given the default loopback bind and a 0.0.0.0 bind without the flag
+    // Given the default loopback bind and a 0.0.0.0 bind
     // When ServerConfig::validate runs
     // Then loopback is accepted and 0.0.0.0 is refused with NonLoopbackBind
     #[test]
-    fn loopback_bind_is_accepted_and_wildcard_refused_without_flag() {
-        assert!(test_config("127.0.0.1:7310", false).validate().is_ok());
+    fn loopback_bind_is_accepted_and_wildcard_refused() {
+        assert!(test_config("127.0.0.1:7310").validate().is_ok());
         assert!(matches!(
-            test_config("0.0.0.0:7310", false).validate(),
+            test_config("0.0.0.0:7310").validate(),
             Err(ServerError::NonLoopbackBind(_))
         ));
     }
@@ -118,8 +113,8 @@ mod tests {
     // Then it is refused unconditionally
     #[test]
     fn non_loopback_bind_is_refused_unconditionally() {
-        assert!(test_config("0.0.0.0:7310", false).validate().is_err());
-        assert!(test_config("192.168.1.10:7310", false).validate().is_err());
+        assert!(test_config("0.0.0.0:7310").validate().is_err());
+        assert!(test_config("192.168.1.10:7310").validate().is_err());
     }
 
     // Given a full server config
@@ -127,7 +122,7 @@ mod tests {
     // Then each owner gets exactly its own fields
     #[test]
     fn split_gives_each_owner_its_fields() {
-        let mut config = test_config("127.0.0.1:7310", true);
+        let mut config = test_config("127.0.0.1:7310");
         config.bearer_token = Some("t".to_string());
         config.history_db = PathBuf::from("/tmp/h.db");
         config.models_path = Some(PathBuf::from("/tmp/m.json"));
@@ -136,7 +131,6 @@ mod tests {
         assert_eq!(session.models_path, Some(PathBuf::from("/tmp/m.json")));
         assert_eq!(session.config_dir, PathBuf::from("/tmp/withnav-test"));
         assert_eq!(http.bind, "127.0.0.1:7310".parse().unwrap());
-        assert!(http.allow_non_loopback);
         assert_eq!(http.bearer_token.as_deref(), Some("t"));
     }
 }

@@ -25,7 +25,7 @@ Download the VSIX for your platform from the
 [GitHub Releases page](https://github.com/PixmaNts/withnav/releases) and install it:
 
 ```sh
-code --install-extension withnav-linux-x64-0.15.0.vsix   # the version you downloaded
+code --install-extension withnav-linux-x64-0.16.0.vsix   # the version you downloaded
 ```
 
 - `linux-x64` and `linux-arm64` packages bundle `nav`. Nothing else to install.

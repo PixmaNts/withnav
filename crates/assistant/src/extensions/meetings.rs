@@ -6,6 +6,7 @@
 //! collection stays until `after` published it with a model that answered, so a silent source or a
 //! model out of reach loses nothing.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -178,11 +179,18 @@ impl Extensions {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(super) fn troubles(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
+        self.launch_troubles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn take(self: &Arc<Self>, id: &str, name: &str) -> Result<Busy, String> {
         let key = (id.to_owned(), name.to_owned());
         if !self.busy().insert(key.clone()) {
             return Err("Ce rendez-vous est déjà en cours.".to_owned());
         }
+        self.troubles().remove(&key);
         Ok(Busy {
             extensions: Arc::clone(self),
             key,
@@ -202,11 +210,18 @@ impl Extensions {
             return Err(format!("elle n’a pas de rendez-vous « {name} »"));
         }
         let busy = self.take(id, name)?;
+        let install = Data::existing(&self.data(id)).and_then(|mut data| data.install());
         let (this, id, name) = (Arc::clone(self), id.to_owned(), name.to_owned());
         tokio::spawn(async move {
             let _busy = busy;
             if let Err(why) = this.meet_taken(&id, &name, true).await {
                 tracing::warn!(id, name, why, "a rendez-vous did not run");
+                // In memory only: the meeting's own column is what its next run reads as its trouble.
+                // An installation made since the launch is told nothing.
+                let now = Data::existing(&this.data(&id)).and_then(|mut data| data.install());
+                if this.running(&id).is_ok() && (now.is_err() || now == install) {
+                    this.troubles().insert((id.clone(), name.clone()), why);
+                }
             }
         });
         Ok(())
@@ -841,7 +856,11 @@ impl Extensions {
                     .and_then(|data| data.meeting(&meeting.name).ok())
                     .unwrap_or_default();
                 let running = busy.contains(&(id.to_owned(), meeting.name.clone()));
-                let mut trouble = state.trouble;
+                let launched = self
+                    .troubles()
+                    .get(&(id.to_owned(), meeting.name.clone()))
+                    .cloned();
+                let mut trouble = launched.or(state.trouble);
                 if state.dropped > 0 {
                     let lost = format!(
                         "{} collecte(s) trop ancienne(s) ont été abandonnées.",

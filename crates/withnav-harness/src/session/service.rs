@@ -1255,6 +1255,7 @@ impl Service {
         let agent = agent.to_string();
         let goal = prompt.to_string();
         let cancel = parent_handle.session_cancel.clone();
+        let test_points = self.test_points.clone();
         if let Err(error) = parent_handle
             .sequencer
             .commit_acked(
@@ -1264,6 +1265,7 @@ impl Service {
                         if cancel.is_cancelled() {
                             return Err("parent cancelled before child commit".into());
                         }
+                        test_points.park(ParkPoint::ChildCommit).await;
                         history
                             .create_child_link(child, agent, goal, frozen, cap, envelope)
                             .await
@@ -1622,10 +1624,7 @@ impl Service {
         }
         if let Some(name) = names.first() {
             let agent = handle.status.selection.current();
-            if !command.from_captain()
-                || agent.tools.get("skill") == Some(&false)
-                || !self.host().permits("skill")
-            {
+            if !command.from_captain() || self.skill_refusal(&handle).is_some() {
                 return Err(ServerError::MalformedBody(
                     "this agent cannot use the skill tool".into(),
                 ));
@@ -1671,12 +1670,21 @@ impl Service {
         accept(&handle, command).await
     }
 
+    /// Why this conversation cannot select a skill, or `None` when the agent's
+    /// tool policy and the host both allow the skill tool. The listing and the
+    /// send check share it so an offered skill is never refused on selection.
+    fn skill_refusal(&self, handle: &SessionHandle) -> Option<String> {
+        let agent = handle.status.selection.current();
+        let allowed = agent.tools.get("skill") != Some(&false) && self.host().permits("skill");
+        (!allowed).then(|| "this agent cannot use the skill tool".into())
+    }
+
     /// Lists only the session snapshot's catalog-visible skills and current tool policy.
     pub async fn skills(&self, id: SessionId) -> Result<SkillsBody, ServerError> {
         let handle = self.routable_handle(id).await?;
-        let allowed = handle.status.selection.current().tools.get("skill") != Some(&false);
+        let disabled_reason = self.skill_refusal(&handle);
         Ok(SkillsBody {
-            skills: if allowed {
+            skills: if disabled_reason.is_none() {
                 handle
                     .skills
                     .listed()
@@ -1693,7 +1701,7 @@ impl Service {
             } else {
                 vec![]
             },
-            disabled_reason: (!allowed).then(|| "this agent cannot use the skill tool".into()),
+            disabled_reason,
         })
     }
 
@@ -2398,6 +2406,31 @@ impl Service {
             .map_err(ServerError::History)
     }
 
+    /// Simulates a killed process: runtime tasks are aborted at once and the
+    /// registry is emptied without a teardown fence, so pending requests stay
+    /// unresolved in the store for the next incarnation to expire.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn simulate_process_death(&self) {
+        let handles: Vec<SessionHandle> = self
+            .lock_sessions()
+            .drain()
+            .map(|(_, handle)| handle)
+            .collect();
+        for handle in handles {
+            if let Some(task) = handle
+                .runtime_task
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+            {
+                task.abort();
+                let _ = task.await;
+            }
+            handle.session_cancel.cancel();
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn pause_shutdown_snapshot(&self, barrier: ChildPreparationBarrier) {
@@ -2516,6 +2549,12 @@ impl Service {
     #[doc(hidden)]
     pub fn pause_child_publication(&self, barrier: ChildPreparationBarrier) {
         self.test_points.pause_child_publication(barrier)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn pause_child_commit(&self, barrier: ChildPreparationBarrier) {
+        self.test_points.pause_child_commit(barrier)
     }
 
     #[cfg(any(test, feature = "test-support"))]

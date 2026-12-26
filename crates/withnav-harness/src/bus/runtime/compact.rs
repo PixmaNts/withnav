@@ -596,12 +596,16 @@ pub(super) async fn run_automatic(
             Err(Failure::Compaction(
                 e @ (CompactionError::Capacity { .. }
                 | CompactionError::NothingToCompact
-                | CompactionError::SummaryInputTooLarge { .. }),
+                | CompactionError::SummaryInputTooLarge { .. }
+                | CompactionError::SummaryChunkTooLarge { .. }),
             )) => last = Some(e),
             Err(e) => return Err(Some(format!("automatic compaction failed: {e}"))),
         }
     }
     let Some(summarized) = summarized else {
+        if let Some(error @ CompactionError::SummaryChunkTooLarge { .. }) = &last {
+            return Err(Some(format!("automatic compaction failed: {error}")));
+        }
         return Err(capacity(match last {
             Some(CompactionError::NothingToCompact) | None => {
                 "nothing older than the latest exchange is left to summarize".to_string()

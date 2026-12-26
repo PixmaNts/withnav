@@ -116,6 +116,7 @@ pub(crate) async fn test_channel(
         io: Default::default(),
         busy: Default::default(),
         now,
+        retry: super::RETRY,
         download_timeout: Duration::from_secs(30),
         keep_free: crate::web::KEEP_FREE,
         before_submit: None,
@@ -159,6 +160,7 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
         io: Default::default(),
         busy: Default::default(),
         now: std::sync::Arc::new(SystemTime::now),
+        retry: super::RETRY,
         download_timeout: Duration::from_secs(30),
         keep_free: crate::web::KEEP_FREE,
         before_submit: None,
@@ -250,7 +252,11 @@ impl Inner {
             let came = match &sent {
                 Ok(true) => Sending::Sent,
                 Ok(false) => Sending::Dropped,
-                Err(ChannelError::Api(_) | ChannelError::RateLimited(_)) => Sending::Again,
+                Err(
+                    ChannelError::Api(_)
+                    | ChannelError::Unreachable(_)
+                    | ChannelError::RateLimited(_),
+                ) => Sending::Again,
                 Err(_) => Sending::Unknown,
             };
             let refused = matches!(came, Sending::Again | Sending::Dropped);

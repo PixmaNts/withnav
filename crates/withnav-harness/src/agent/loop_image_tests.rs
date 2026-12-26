@@ -632,6 +632,79 @@ async fn request_history_applies_the_count_budget() {
     assert_eq!(breakdown.messages, expected);
 }
 
+// Given a conversation over its budget with 22 images: two photos past the request limit, then
+//      twenty screenshots, two of them with a long output
+// When it is compacted to fit the budget, which cuts those two outputs and their images
+// Then the photos are sent again, and the request still fits
+#[tokio::test]
+async fn a_compacted_request_with_images_fits_the_budget_it_was_planned_for() {
+    use crate::agent::compaction::{Aim, Checkpoint, Compaction, plan};
+    use crate::provider::openai::{RequestFunction, RequestToolCall};
+    let mut actor = plain_actor().await;
+    actor.images = Some(true);
+    actor.attachment_loader = Some(Arc::new(FakeLoader { fail: vec![] }));
+    let shot = |id: String, bytes: usize| {
+        [
+            ChatMessage::Assistant {
+                content: None,
+                reasoning_content: None,
+                tool_calls: vec![RequestToolCall {
+                    id: id.clone(),
+                    kind: "function".into(),
+                    function: RequestFunction {
+                        name: "browser".into(),
+                        arguments: "{}".into(),
+                    },
+                }],
+                opaque: None,
+            },
+            ChatMessage::Tool {
+                tool_call_id: id.clone(),
+                content: "x".repeat(bytes),
+                answered_by: None,
+                images: vec![image(&id)],
+            },
+        ]
+    };
+    let done = || ChatMessage::Assistant {
+        content: Some("done".into()),
+        reasoning_content: None,
+        tool_calls: vec![],
+        opaque: None,
+    };
+    let mut transcript = vec![user_message("hello", vec![]), done()];
+    transcript.push(user_message("compare", vec![image("p1"), image("p2")]));
+    transcript.extend(shot("long-1".into(), 30_000));
+    transcript.extend(shot("long-2".into(), 30_000));
+    transcript.push(done());
+    for turn in 0..2 {
+        transcript.push(user_message("again", vec![]));
+        for n in 0..9 {
+            transcript.extend(shot(format!("s{turn}-{n}"), 4_100));
+        }
+        transcript.push(done());
+    }
+    transcript.push(user_message("go on", vec![]));
+    actor.transcript = transcript;
+
+    let budget = 52_000;
+    assert!(actor.context_breakdown().total() > budget);
+    let seen = actor.planning_transcript(actor.reasoning_floor, &actor.producer());
+    let tools = actor.effective_tool_schemas();
+    let components = actor.components(None, None, &tools);
+    let planned = plan(&seen, None, &components, budget, Aim::Fit).unwrap();
+    actor.compaction = Some(Compaction {
+        checkpoint: Checkpoint {
+            through_message: planned.through_message,
+            summary: "s".repeat(6_000),
+            generation: 1,
+        },
+        pruned_message_indices: planned.kept_pruned(),
+    });
+    let total = actor.context_breakdown().total();
+    assert!(total <= budget, "{total} tokens for a budget of {budget}");
+}
+
 // Given 21 occurrences of ONE attachment id (the same image sent 21 times)
 // When the model accepts images and a loader exists
 // Then the newest 20 occurrences are sent and the oldest becomes a size-limit

@@ -10,8 +10,11 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, post_message, post_message_ok, spawn_server};
+use common::server::{
+    TestServerConfig, post_message, post_message_ok, spawn_server, temp_workspace,
+};
 use common::sse::{SseEnd, SseFrame, http_sse, read_sse, spawn_mock_provider, sse_body};
+use common::talk::Talk;
 
 /// One finished conversation on a first server, then a second, fresh server
 /// on the same database file. Returns the second server's base URL, the
@@ -29,9 +32,7 @@ struct Restarted {
 async fn restarted_after_one_turn() -> Restarted {
     let done = r#"{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
     let mock = spawn_mock_provider(vec![http_sse(&sse_body(&[done]))]).await;
-    let root = tempfile::tempdir().expect("tempdir");
-    let ws = root.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (root, ws) = temp_workspace();
     let config = TestServerConfig::mock(root.path(), &mock.url);
 
     let first = config.state();
@@ -73,7 +74,7 @@ async fn restarted_after_one_turn() -> Restarted {
 }
 
 async fn stored_events(state: &AppState, id: ulid::Ulid) -> Vec<EventEnvelope> {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     match sub.replay {
         withnav::bus::ResumeOutcome::Replay(events) => events,
         other => panic!("expected a replay: {other:?}"),
@@ -100,9 +101,7 @@ fn seqs(frames: &[SseFrame]) -> Vec<u64> {
 async fn closed_history_survives_registry_removal() {
     let done = r#"{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
     let mock = spawn_mock_provider(vec![http_sse(&sse_body(&[done]))]).await;
-    let root = tempfile::tempdir().expect("tempdir");
-    let ws = root.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (root, ws) = temp_workspace();
     let state = TestServerConfig::mock(root.path(), &mock.url).state();
     let (addr, task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -117,7 +116,7 @@ async fn closed_history_survives_registry_removal() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    state.close_session(parsed).await.expect("close");
+    state.close(parsed).await;
 
     assert_eq!(state.session_count(), 0, "the registry holds no entry");
     let stored = stored_events(&state, parsed).await;
@@ -136,7 +135,7 @@ async fn closed_history_survives_registry_removal() {
     let frames = sse_frames(&base, &id, None).await;
     let all: Vec<u64> = stored.iter().map(|e| e.seq).collect();
     assert_eq!(seqs(&frames), all, "the stored history replays, then ends");
-    let sub = state.subscribe(parsed, None).await.expect("subscribe");
+    let sub = state.follow(parsed).await;
     assert!(sub.live.is_none(), "no live stream after the stop");
 
     let post = post_message(&base, &id, "late").await;

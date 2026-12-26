@@ -40,7 +40,7 @@ pub(crate) const ALLOW: &str = "extension_allow";
 pub(crate) const TOOLS: [&str; 8] = [SOURCES, LOOK, READ, WRITE, TRY, PROPOSE, USE, ALLOW];
 /// The one that needs the owner's answer each time: it lets a trial reach his home network or
 /// carry a secret before any card. The others only read, or write a draft nobody runs.
-pub(crate) const OWNER_ASKED: [&str; 1] = [ALLOW];
+pub const OWNER_ASKED: [&str; 1] = [ALLOW];
 
 pub(crate) fn install(extensions: &Arc<Extensions>, conversation: &str, actor: &mut AgentActor) {
     for name in TOOLS {
@@ -682,7 +682,10 @@ impl ExtensionTool {
                     "--- {}, {}:\n{}",
                     show.view,
                     show.label,
-                    cut(&as_text(&show.display), SHOWN)
+                    cut(
+                        &as_text(&show.display, self.extensions.engine.owner_zone().1),
+                        SHOWN
+                    )
                 )
             })
             .collect();
@@ -750,7 +753,7 @@ impl ExtensionTool {
             );
         }
         let takes = !draft.manifest.reach.files.is_empty();
-        let (with, held) = extensions.given_files(&inputs, &given, From::Conversation, takes)?;
+        let (with, held, _) = extensions.given_files(&inputs, &given, From::Conversation, takes)?;
         let with =
             arguments(&inputs, &with).map_err(|faults| format!("args: {}", faults.join("; ")))?;
         let had = drafts::trial(&extensions.dirs, id);
@@ -814,7 +817,9 @@ impl ExtensionTool {
                 &draft.manifest,
             )
             .map_err(|why| format!("{why}\n{log}"))?
-            .map_or_else(String::new, |display| as_text(&display)),
+            .map_or_else(String::new, |display| {
+                as_text(&display, extensions.engine.owner_zone().1)
+            }),
             Value::Null => "None: a card with nothing to say disappears.".to_owned(),
             other => listing(other),
         };
@@ -996,7 +1001,7 @@ impl ExtensionTool {
             });
             let text = shown.display.map_or_else(
                 || "Nothing to show now.".to_owned(),
-                |display| as_text(&display),
+                |display| as_text(&display, extensions.engine.owner_zone().1),
             );
             let at = shown.at.unwrap_or_else(|| "never".to_owned());
             return Ok(format!("{failed}Read at {at}:\n{}", cut(&text, 8_000)));
@@ -1023,7 +1028,7 @@ impl ExtensionTool {
             } else {
                 text
             }),
-            Pressed::Shown(display) => Ok(as_text(&display)),
+            Pressed::Shown(display) => Ok(as_text(&display, extensions.engine.owner_zone().1)),
             // Neither happens: a conversation sends nothing outside.
             Pressed::Ask(_) | Pressed::Sent { .. } => {
                 Err("only the owner's press sends it".to_owned())
@@ -1265,5 +1270,53 @@ mod tests {
                 .iter()
                 .all(|item| item.card_id.is_none())
         );
+    }
+
+    // Given an owner in Tokyo and an extension whose page and button show an instant
+    // When the Coordinator writes it, tries it, puts it on a card with its figure, then uses it
+    // Then each tells the hour of his zone
+    #[tokio::test]
+    async fn an_instant_is_told_in_the_owners_zone_wherever_it_is_read() {
+        const INSTANT: &str = "2026-03-02T23:30:00Z";
+        const HIS: &str = "3 mars 2026 à 08:30";
+        let home = Home::new();
+        home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+        let files = json!({
+            "extension.toml": "id = \"garden\"\ntitle = \"Relevés\"\napi = 1\n[views.page]\nplace = \"bar\"\n[tools.last]\ndescription = \"Le dernier.\"\nlabel = \"Dernier\"\n",
+            "main.py": format!("def page():\n    return {{\"title\": \"Relevés\", \"summary\": \"Un relevé.\", \"blocks\": [{{\"type\": \"list\", \"items\": [{{\"title\": \"{INSTANT}\", \"value\": 42}}]}}]}}\n\ndef last():\n    return page()\n"),
+            "tests/page.json": r#"{"title": "Un relevé", "steps": [{"call": "page", "expect": {"shows": [42]}}]}"#,
+        });
+        let written = tool(&home, "extension_write")
+            .write(&json!({"id": "garden", "files": files}))
+            .await
+            .unwrap();
+        assert!(written.contains(HIS), "{written}");
+        let tried = attempted(&home.extensions, json!({"id": "garden", "call": "page"}))
+            .await
+            .unwrap();
+        assert!(tried.contains(HIS), "{tried}");
+        let known_total = json!({"view": "page", "item": INSTANT, "value": 42});
+        let by = By::Conversation {
+            id: "c1",
+            known_total: &known_total,
+        };
+        let proposed = home
+            .extensions
+            .propose_draft("garden", "Vos relevés.", by)
+            .await
+            .unwrap();
+        let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
+        let totals = card.evidence.totals.join("\n");
+        assert!(totals.contains(HIS), "{totals}");
+        let card = home.engine.card(&proposed.card_id).unwrap().unwrap();
+        home.answer(&card, APPROVE).await;
+        let used = tool(&home, "extension_use");
+        for call in ["page", "last"] {
+            let said = used
+                .use_it(&json!({"id": "garden", "call": call}))
+                .await
+                .unwrap();
+            assert!(said.contains(HIS), "{call}: {said}");
+        }
     }
 }

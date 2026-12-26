@@ -2225,6 +2225,134 @@ mod tests {
         );
         assert_eq!(records.scores().unwrap()[0].projection, None);
     }
+    /// A provider that is over its quota answers 429: it did not decide anything, so it is not
+    /// asked again for the next call.
+    #[tokio::test]
+    async fn a_429_opens_the_outage_window_and_says_instinct_did_not_answer() {
+        struct Said(std::sync::Mutex<Vec<String>>);
+        impl FlowEffects for Said {
+            fn effect<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: &'a ProposedAction,
+                _: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<(), ApplyError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn audience(&self) -> Option<ulid::Ulid> {
+                Some(ulid::Ulid::nil())
+            }
+            fn instinct_unavailable(&self, message: &str) {
+                self.0.lock().unwrap().push(message.into());
+            }
+        }
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let client = instinct_flow::SystemOneClient::new(
+            format!("{}/systemone", server.uri()).parse().unwrap(),
+            "model".into(),
+            "secret".into(),
+            Duration::from_secs(2),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let said = Arc::new(Said(std::sync::Mutex::new(vec![])));
+        let runtime = decision_only_runtime(dir.path(), Arc::new(client), said.clone());
+        for _ in 0..2 {
+            runtime
+                .permission_pre_call(
+                    permission_call(dir.path().into(), false),
+                    RuleResult::Allow,
+                    CancellationToken::new(),
+                )
+                .await;
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let said = said.0.lock().unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Instinct did not answer: "), "{said:?}");
+    }
+    /// The built-in permission flow falls back to the rule when Instinct fails: nothing is
+    /// applied, so the Studio must not count a fallback.
+    #[tokio::test]
+    async fn a_failed_permission_flow_that_leaves_the_rule_counts_no_applied_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Arc::new(crate::flows::records::Records::new(dir.path(), dir.path()));
+        let store = Arc::new(FlowStore::new(dir.path().into(), dir.path().join("config")));
+        let runtime = FlowRuntime::new(
+            store,
+            Arc::new(Unreachable {
+                calls: Arc::default(),
+                delay: Duration::ZERO,
+            }),
+            Arc::new(NoEffects),
+        )
+        .with_records(records.clone());
+        runtime
+            .permission_pre_call(
+                permission_call(dir.path().into(), false),
+                RuleResult::Allow,
+                CancellationToken::new(),
+            )
+            .await;
+        records.shutdown(Duration::from_secs(2));
+        let captured = records.read().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert!(!captured[0].fallback_actions.is_empty());
+        assert_eq!(captured[0].application.status, "not_applied");
+        let health = records.health().unwrap();
+        let flows = health["flows"].as_array().unwrap();
+        assert_eq!(flows[0]["failures"], 1, "{health}");
+        assert_eq!(flows[0]["fallbacks_applied"], 0, "{health}");
+    }
+    /// A flow that denies a call acted, by its own decision or by its fallback: the Studio shows
+    /// it as applied and counts the fallback, the main sign of a badly tuned flow.
+    #[tokio::test]
+    async fn a_verdict_a_flow_decided_is_recorded_as_applied() {
+        const DENY: &str = "start=['a']\n[[node]]\nid='a'\ntype='action'\naction='deny'\n[node.params]\nnote='no'\n";
+        const DENY_WITHOUT_INSTINCT: &str = "start=['a']\n[fallback]\non_failure={ action='deny', params={ note='no judge' } }\n[[node]]\nid='a'\ntype='noul'\ninstructions='ok?'\nthreshold=0.5\n[node.inputs]\ntool='event.tool'\n[node.next]\nyes=['b']\nno=['b']\n[[node]]\nid='b'\ntype='action'\naction='allow'\n[node.params]\n";
+        for (body, fallbacks) in [(DENY, 0), (DENY_WITHOUT_INSTINCT, 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = Arc::new(crate::flows::records::Records::new(dir.path(), dir.path()));
+            let store = Arc::new(FlowStore::new(dir.path().into(), dir.path().join("config")));
+            without_builtin(&store);
+            let toml = format!(
+                "[flow]\nversion=1\nname='guard'\non='tool.pre_call'\nblocking=true\nbudget_ms=500\n{body}"
+            );
+            let content = super::super::store::Content::Toml {
+                toml,
+                templates: BTreeMap::new(),
+            };
+            store
+                .save("guard", Location::Global, None, content)
+                .unwrap();
+            store.validate_test_documents();
+            store.reload().unwrap();
+            let client = Arc::new(Unreachable {
+                calls: Arc::default(),
+                delay: Duration::ZERO,
+            });
+            let runtime =
+                FlowRuntime::new(store, client, Arc::new(NoEffects)).with_records(records.clone());
+            let decided = runtime
+                .permission_pre_call(
+                    permission_call(dir.path().into(), false),
+                    RuleResult::Allow,
+                    CancellationToken::new(),
+                )
+                .await;
+            assert!(matches!(decided.verdict, FlowVerdict::Deny { .. }));
+            records.shutdown(Duration::from_secs(2));
+            assert_eq!(records.read().unwrap()[0].application.status, "applied");
+            let health = records.health().unwrap();
+            assert_eq!(health["flows"][0]["fallbacks_applied"], fallbacks);
+        }
+    }
     #[tokio::test]
     async fn a_local_deny_flow_still_decides_during_an_outage() {
         let dir = tempfile::tempdir().unwrap();
@@ -3623,12 +3751,7 @@ impl FlowRuntime {
                             message,
                         });
                     }
-                    report.status = if report.actions.is_empty() {
-                        "not_applied"
-                    } else {
-                        aggregate_application_status(&report.actions)
-                    }
-                    .into();
+                    report.status = aggregate_application_status(&report.actions).into();
                     outcome.trace.application = report;
                 }
                 if let Some(records) = records.filter(|_| !is_blocking) {
@@ -3789,7 +3912,17 @@ impl FlowRuntime {
                         message,
                     });
                 }
-                report.status = aggregate_application_status(&report.actions).into();
+                // The verdict was part of the decision above; `apply_rule` left the rule alone.
+                let decided = actions.iter().any(|action| {
+                    FlowAction::parse(&action.action)
+                        .is_some_and(|verdict| verdict != FlowAction::ApplyRule)
+                });
+                report.status = if report.actions.is_empty() && decided {
+                    "applied"
+                } else {
+                    aggregate_application_status(&report.actions)
+                }
+                .into();
                 outcome.trace.application = report;
             }
             if let Some(records) = &self.records {
@@ -4160,9 +4293,11 @@ impl crate::agent::flow_hook::ToolCallFlows for SessionToolFlows {
 }
 
 fn aggregate_application_status(actions: &[AppliedAction]) -> &'static str {
-    if actions.iter().any(|action| action.status == "failed") {
+    if actions.is_empty() {
+        "not_applied"
+    } else if actions.iter().any(|action| action.status == "failed") {
         "failed"
-    } else if !actions.is_empty() && actions.iter().all(|action| action.status == "suppressed") {
+    } else if actions.iter().all(|action| action.status == "suppressed") {
         "suppressed"
     } else {
         "applied"
@@ -4192,7 +4327,7 @@ mod application_status_tests {
     #[test]
     fn aggregate_application_follows_action_statuses() {
         for (statuses, expected) in [
-            (vec![], "applied"),
+            (vec![], "not_applied"),
             (vec!["applied"], "applied"),
             (vec!["suppressed"], "suppressed"),
             (vec!["suppressed", "suppressed"], "suppressed"),

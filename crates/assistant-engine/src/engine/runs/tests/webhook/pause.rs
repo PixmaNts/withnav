@@ -255,26 +255,15 @@ async fn the_paused_backlog_admits_at_most_one_hundred_runs() {
         .await;
     assert_eq!(text(&engine, NONTERMINAL), "99");
 
-    let (started, held) = tokio::sync::oneshot::channel();
-    let (release, gate) = std::sync::mpsc::channel();
-    let store = engine.store.clone();
-    let hold = tokio::spawn(async move { store.hold_writer_for_test(started, gate).await });
-    held.await.unwrap();
-    let seen = engine.store.enqueued_for_test();
-    let (a, b) = (engine.clone(), engine.clone());
-    let first =
-        tokio::spawn(
-            async move { send(&a, VERIFIER, &event("e-a", "2026-12-09T09:00:00Z")).await },
-        );
-    let second =
-        tokio::spawn(
-            async move { send(&b, VERIFIER, &event("e-b", "2026-12-09T09:00:00Z")).await },
-        );
     // Both admissions wait in the writer's queue behind the held job.
-    engine.store.wait_enqueued_for_test(seen + 1).await;
-    release.send(()).unwrap();
-    hold.await.unwrap();
-    let outcomes = [first.await.unwrap(), second.await.unwrap()];
+    let (a, b) = (engine.clone(), engine.clone());
+    let (first, second) = transitions::in_writer_order(
+        &engine,
+        async move { send(&a, VERIFIER, &event("e-a", "2026-12-09T09:00:00Z")).await },
+        async move { send(&b, VERIFIER, &event("e-b", "2026-12-09T09:00:00Z")).await },
+    )
+    .await;
+    let outcomes = [first, second];
     let admitted_ids: Vec<i64> = outcomes
         .iter()
         .filter_map(|o| match o {

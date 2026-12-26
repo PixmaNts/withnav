@@ -286,9 +286,12 @@ impl Store {
             if kind != "task" || locked || state == "running" || edit.state == TaskState::Running {
                 return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
+            // A failed task of a persona is relaunched, which warns that it may have acted: to do,
+            // automatic tasks would start it without a word.
             if matches!(edit.state, TaskState::Todo | TaskState::Waiting)
                 && state_name(edit.state) != state
-                && delegation::entrusted(tx, &edit.id)?
+                && (delegation::entrusted(tx, &edit.id)?
+                    || (state == "failure" && matches!(edit.assignee, Assignee::Persona(_))))
             {
                 return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
@@ -352,6 +355,7 @@ impl Store {
                 "UPDATE task SET title=?1, description=?2, category=?3, due_at=?4,
                     assignee_kind=?5, assignee_id=?6, state=?7, revision=?8,
                     waiting_for=CASE WHEN ?11 THEN ?12 ELSE waiting_for END,
+                    block_reason=CASE WHEN ?7 NOT IN ('blocked','failure') THEN NULL ELSE block_reason END,
                     ever_terminal=CASE WHEN ?7 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END
                  WHERE id=?9 AND revision=?10",
                 params![
@@ -442,6 +446,7 @@ pub(super) fn apply_state_update_inner(
     }
     let changed = tx.execute(
                 "UPDATE task SET state=?1, revision=?4,
+                    block_reason=CASE WHEN ?1 NOT IN ('blocked','failure') THEN NULL ELSE block_reason END,
                     ever_terminal=CASE WHEN ?1 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END,
                     lock_owner=CASE WHEN state='running' THEN NULL ELSE lock_owner END,
                     lock_expiry=CASE WHEN state='running' THEN NULL ELSE lock_expiry END

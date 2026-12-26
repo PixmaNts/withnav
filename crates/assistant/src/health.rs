@@ -317,50 +317,6 @@ pub fn now_ms() -> i64 {
     }
 }
 
-/// Finds `(config_dir, data_dir)` for a host state that carries only the browser database path:
-/// the standard home layout keeps `browser.db`, `telegram-state.json` under `data/` and
-/// `telegram.json` under `config/` beside it; test hosts also place them at the home root.
-pub fn layout_from_browser_db(browser_db: &Path) -> (PathBuf, PathBuf) {
-    let data = browser_db
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    let root = if data.file_name().and_then(|name| name.to_str()) == Some("data") {
-        data.parent().map(Path::to_path_buf)
-    } else {
-        Some(data.clone())
-    };
-    let mut config_candidates = Vec::new();
-    if let Some(root) = &root {
-        config_candidates.push(root.join("config"));
-    }
-    if let Some(parent) = data.parent()
-        && !config_candidates
-            .iter()
-            .any(|candidate| candidate == &parent.join("config"))
-    {
-        config_candidates.push(parent.join("config"));
-    }
-    let config_dir = config_candidates
-        .iter()
-        .find(|candidate| candidate.join(telegram::CONFIG_FILE).is_file())
-        .cloned()
-        .or_else(|| config_candidates.into_iter().next())
-        .unwrap_or_else(|| data.join("config"));
-
-    let mut state_candidates = vec![data.join("telegram-state.json")];
-    if let Some(root) = &root {
-        state_candidates.push(root.join("data/telegram-state.json"));
-    }
-    let data_dir = state_candidates
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-        .and_then(|candidate| candidate.parent().map(Path::to_path_buf))
-        .unwrap_or(data);
-    (config_dir, data_dir)
-}
-
 /// Opens the engine database without writing: `immutable=1` when its WAL sidecars are absent
 /// and no engine writer holds the lock file, otherwise the ordinary read-only connection.
 fn open_engine_read_only(engine_db: &Path) -> rusqlite::Result<Connection> {

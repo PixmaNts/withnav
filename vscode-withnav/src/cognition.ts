@@ -602,7 +602,9 @@ export class CognitionBackend implements ChatBackend {
       const summary = this.conversations.find((c) => c.id === id);
       const before = await this.reconcileSession(id, generation);
       this.checkGeneration(generation);
-      if (before?.parent_session_id || before?.promptable === false) throw new Error("Open subagents from their parent; they cannot be resumed.");
+      // The server reports promptable false for both a child and an archived conversation: only
+      // the parent link tells a subagent apart, since a read-only archive opens in its own tab.
+      if (before?.parent_session_id) throw new Error("Open subagents from their parent; they cannot be resumed.");
       if (before?.read_only === true) {
         this.state.session = id; this.state.readOnly = true; this.state.starting = false;
         this.emit({ type: "conversationOpened", id, title: `${before.title ?? id} · archive` });
@@ -708,17 +710,33 @@ export class CognitionBackend implements ChatBackend {
     if (this.isReadOnly()) throw new Error("Subagent transcripts are read-only. Return to the parent.");
     // The Captain's message arrives as `message.received` on the stream; do
     // NOT emit an optimistic copy here (that duplicated it).
-    const { session, generation } = await this.ensureSession(operation);
-    this.checkGeneration(generation);
-    const stored = await this.storeImages(session, images);
     const body = context ? `${text}\n\n${context}` : text;
-    await this.request(`/v1/sessions/${encodeURIComponent(session)}/messages`, {
-      method: "POST",
-      body: JSON.stringify({
-        target_actor_id: ROOT_ACTOR,
-        content: [...(body.trim() ? [{ type: "text", text: body }] : []), ...stored],
-      }),
-    });
+    let session: string | undefined;
+    const deliver = async (): Promise<void> => {
+      const ensured = await this.ensureSession(operation);
+      this.checkGeneration(ensured.generation);
+      session = ensured.session;
+      const stored = await this.storeImages(session, images);
+      await this.request(`/v1/sessions/${encodeURIComponent(session)}/messages`, {
+        method: "POST",
+        body: JSON.stringify({
+          target_actor_id: ROOT_ACTOR,
+          content: [...(body.trim() ? [{ type: "text", text: body }] : []), ...stored],
+        }),
+      });
+    };
+    try {
+      await deliver();
+    } catch (error) {
+      // The conversation was stopped while the message was on its way: it resumes by the path Stop
+      // already uses, once. The server refuses only after it has ended the stream, so the end may
+      // have been handled already and the id be the one to resume.
+      if (!(error instanceof HttpError && error.status === 409 && error.reason === "resume_required") ||
+          this.state.readOnly || !session || this.currentConversationId() !== session) throw error;
+      this.state.session = undefined;
+      this.state.resumeId = session;
+      await deliver();
+    }
   }
 
   /**
@@ -1138,7 +1156,8 @@ export class CognitionBackend implements ChatBackend {
     const session = this.currentConversationId();
     const generation = origin.streamGeneration;
     ++origin.contextEpoch;
-    if (!session) return;
+    // The server refuses the context of an archive, and the refusal would show as the tab's error.
+    if (!session || origin.archiveReason) return;
     const active = origin.contextRefresh;
     if (active?.session === session && active.generation === generation) {
       active.pending = true;
@@ -1675,6 +1694,14 @@ export class CognitionBackend implements ChatBackend {
         this.emit({ type: "turnEnd", id: turn, outcome: "stopped" });
       }
       this.state.currentTurn = undefined;
+      // A conversation stopped elsewhere (another client, a finished run) ends its stream too:
+      // keep the id so the next message resumes it, as Stop does, instead of reconnecting to a
+      // stopped session that only replays its history and closes again.
+      if (!this.state.readOnly && this.state.session !== undefined &&
+          (payload.child_session_id === undefined || payload.child_session_id === this.state.session)) {
+        this.state.resumeId = this.state.session;
+        this.state.session = undefined;
+      }
       this.emit({ type: "status", state: "ready" });
     }
     // A watchdog notice is not a command's result: `eventView` shows its message.

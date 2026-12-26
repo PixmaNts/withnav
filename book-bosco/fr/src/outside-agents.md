@@ -51,7 +51,7 @@ Déclarer un agent ne suffit pas.
 2. Dans « Droits (outils) », sous « Agents extérieurs », cochez l’agent.
 3. Cliquez sur « Enregistrer ».
 
-Seul le Coordinateur peut avoir ce droit. Si « N’utiliser que ce modèle » est coché pour lui, rien n’est confié : l’agent appelle son propre modèle.
+Le Coordinateur le voit dans les conversations ouvertes ensuite, pas dans celles déjà ouvertes. Lui seul peut avoir ce droit. Si « N’utiliser que ce modèle » est coché pour lui, rien n’est confié : l’agent appelle son propre modèle.
 
 ## Confier un travail et le suivre
 

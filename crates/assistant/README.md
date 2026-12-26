@@ -104,7 +104,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   has a vault. `vault status` prints the vault state and where its key is looked for, never a
   value.
 - `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
-  exists; every directory 0700 and every file 0600, whatever the source's mode): every SQLite
+  exists; every directory 0700 and every file 0600, or 0700 when its owner may run it): every SQLite
   database, wherever it lives in the home (recognised by its header, persona folders included),
   with `VACUUM INTO` and never its `-wal`/`-shm` files, the
   config (secrets and `auth.json` included), the Telegram state, the workspace and the persona
@@ -566,18 +566,18 @@ when the board changes and at least every 30 seconds, under three bounds read fr
 those defaults when absent): automatic tasks running per persona, in total, and automatic starts
 per persona per UTC hour; a committed start counts even if its conversation then fails to open.
 
-A failed persona task is never retried automatically. Its detail offers « Relancer » only when it
-is an ordinary persona task with no required rights, its persona is served, and every predecessor
-is `done`; otherwise « Rouvrir » stays the regular action (and incidents are not relaunched here).
+A failed persona task is never retried automatically. The board and its detail offer « Relancer »
+only when it is an ordinary persona task with no required rights, its persona is served, and every
+predecessor is `done`; otherwise they say why (incidents are not relaunched here). It is never put
+back to `todo`, where automatic tasks could start it without a warning, not even when the owner gives
+it to another persona. A failed task of the owner's own keeps « Rouvrir ».
 « Relancer » opens the same confirmation dialog as « Lancer »: cancelling writes nothing and leaves
 the failed card, its result/reason and revision unchanged. Confirming makes one owner request
 (`POST /api/v1/tasks/{id}/relaunch`) that atomically checks identity, failure state, revision,
 rights, predecessors and persona eligibility and claims the task directly as `running` under a
 manual owner turn — no `PATCH` to `todo` before or after confirmation, so the automatic-task loop
 cannot claim it before confirmation or after a cancel. The failed attempt's result and reason stay
-until the new turn settles; a new failure is not retried. `POST .../start` still claims only `todo`
-tasks, and reopening a failed task to `todo` (the previous « Rouvrir » path) followed by `/start`
-still works for existing clients.
+until the new turn settles; a new failure is not retried. `POST .../start` claims only `todo` tasks.
 
 In the persona editor, set « Tâches simultanées » or « Tâches par heure » to override either
 default for that persona (1 to 100). Leave a field blank to inherit its default. For example,
@@ -1230,9 +1230,10 @@ The helper installs only a stable release strictly newer than its own, and downl
 only. If the restart fails or the new release never answers, the helper stops the unit, points
 `bin/current` back, and restores `engine.db` from the copy the engine took before migrating it, only
 when the new release did migrate and the unit is confirmed stopped. The copy is written beside the
-database first (`engine.db.restoring`, synced) and renamed in after the migrated database and its
-WAL are moved aside as `engine.db.failed-update-<version>-<time>`, so a failed copy leaves the
-migrated database in place. It then starts the previous release, renames the failed release folder
+database first (`engine.db.restoring`, synced) and renamed over it, so there is an `engine.db` at
+every instant. The migrated database takes its write-ahead log in first, so it is whole until it is
+replaced; it is kept as `engine.db.failed-update-<version>-<time>`, and a failure leaves it in
+place. It then starts the previous release, renames the failed release folder
 to `bin/<version>.failed-<time>` (so the same version can be retried) and reports what it put back
 and where `bin/current` points. Previous release folders are kept; removing old ones is left to the
 owner. A host that starts while the status shows a step but no helper runs (a reboot, a killed
@@ -1506,8 +1507,9 @@ permission card or a question, the chat says to open it in the web app and appro
 there (no Telegram text answers a card); while its earlier turn still runs, the chat says so. A
 turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
 answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
-sent again after the wait the API names, three attempts at most; a wait over 30 seconds, or the
-third refusal, drops the answer (logged, without its text) and never runs the turn again.
+sent again after the wait the API names, and when no connection can be made, after 5 seconds; three
+attempts at most. A wait over 30 seconds, the third failure, or a connection cut once the request
+left drops the answer (logged, without its text) and never runs the turn again.
 
 With `notify` on, the owner's private chat is told about problems, one line per problem rather
 than per run. Failed and timed-out runs are grouped per workflow and cause into episodes, read in
@@ -1550,7 +1552,9 @@ and nothing else from the task. The events found at a poll go in one message of 
 (more are counted in one more line, `and <n> more: see the web app.`, and not sent again: Aujourd'hui
 lists every workflow and source that is down now); once `max_per_hour` messages went out within the hour, new
 events wait and go together in the next one allowed, but for a source that works again meanwhile. Delivery is best effort and at most once: an
-event is marked announced before the message is sent, so a failed send loses it; what had already
+event is marked announced before the message is sent, and unmarked only when the message never
+left (no connection, or a 429), so that a send cut midway or refused loses it; while Telegram
+cannot be reached nothing is announced; what had already
 failed or ended when notifications were first switched on is never announced; an ended task
 beyond its scan window (the last 50 board-started tasks) may be missed.
 

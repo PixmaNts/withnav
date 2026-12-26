@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { applyLoad, applySave, applyValidation, documentKey, editorRequest, fromDoc } from "./editorState";
-import { GUARD_MUTATIONS_TOML } from "./mock/fixtures";
-import { parseFlowToml } from "./mock/toml";
+import { GUARD_MUTATIONS } from "./fixtures";
 import type { FlowDocument, ValidateResult } from "./types";
 
 const doc: FlowDocument = {
   name: "guard-mutations", location: "workspace", path: "/one/.withnav/flows/guard-mutations.toml",
-  revision: "r1", toml: GUARD_MUTATIONS_TOML, definition: parseFlowToml(GUARD_MUTATIONS_TOML).definition,
+  revision: "r1", toml: '[flow]\nname = "guard-mutations"\n', definition: GUARD_MUTATIONS,
   templates: {}, errors: [], saved_since_reload: false, read_only: false,
 };
 const key = documentKey({ workspace: "/one", name: doc.name, location: doc.location });

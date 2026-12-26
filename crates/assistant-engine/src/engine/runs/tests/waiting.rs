@@ -1205,47 +1205,24 @@ async fn a_wait_closed_by_the_owner_is_not_found_by_a_closing_run() {
 }
 
 // The workflow-tasks skill documents these two definitions under "Open a wait in one run, close
-// it in another"; the JSON here and the two blocks in
-// crates/assistant/assets/skills/workflow-tasks/SKILL.md must be changed together.
+// it in another"; the test reads the skill's own JSON blocks.
 // When the opening note creates the wait and the closing note repeats its reference
 // Then both runs succeed and the waiting task ends done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_documented_open_and_close_wait_workflows_close_the_wait() {
-    const OPEN: &str = r#"{
-  "lang": 1, "kind": "workflow", "id": "ouvre-attente", "persona": "coordinator",
-  "mode": "parallel", "sensitivity": "private", "inputs": [],
-  "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
-  "steps": [{"id": "wait", "task": {"create": {
-    "assignee": "owner", "title": "event.payload.text", "category": "attentes",
-    "data": {"reference": "event.payload.reference"},
-    "waiting_for": {"reference": "event.payload.reference"}
-  }}}]
-}"#;
-    const CLOSE: &str = r#"{
-  "lang": 1, "kind": "workflow", "id": "cloture-attente", "persona": "coordinator",
-  "mode": "parallel", "sensitivity": "private", "inputs": [],
-  "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
-  "outputs": {"resultat": {"type": "string"}},
-  "steps": [{"id": "match", "find_tasks": {
-    "category": "'attentes'", "waiting_for": {"reference": "event.payload.reference"},
-    "none": [{"id": "none_out", "output": {"resultat": "'aucune tâche en attente'"}}],
-    "one": [
-      {"id": "close", "task": {"update": "match.task_id", "state": "'done'", "revision": "match.revision", "result": "'réglée'"}},
-      {"id": "one_out", "output": {"resultat": "'tâche close'"}}
-    ],
-    "several": [{"id": "choose", "ask": {
-      "context": "event.payload.reference", "options": ["attendre", "ignorer"],
-      "on_answer": {
-        "attendre": [{"id": "kept", "output": {"resultat": "'plusieurs tâches : attente conservée'"}}],
-        "ignorer": [{"id": "ignored", "output": {"resultat": "'plusieurs tâches : ignoré'"}}]
-      },
-      "on_refused": [{"id": "refused", "output": {"resultat": "'plusieurs tâches : refusé'"}}]
-    }}]
-  }}]
-}"#;
+    let skill = include_str!("../../../../../assistant/assets/skills/workflow-tasks/SKILL.md");
+    let section = &skill[skill
+        .find("## Open a wait in one run, close it in another")
+        .expect("the skill documents opening and closing a wait")..];
+    let mut blocks = section.split("```json\n").skip(1).map(|rest| {
+        let end = rest.find("```").expect("the definition ends");
+        &rest[..end]
+    });
+    let open = blocks.next().expect("the skill documents opening a wait");
+    let close = blocks.next().expect("the skill documents closing a wait");
     let (_dir, _clock, engine) = fresh();
-    for definition in [OPEN, CLOSE] {
-        let value: Value = serde_json::from_str(definition).unwrap();
+    for definition in [open, close] {
+        let value: Value = serde_json::from_str(definition).expect("documented JSON parses");
         propose(&engine, &value, true).await;
     }
     let opened = started(

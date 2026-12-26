@@ -326,7 +326,7 @@ export function TimingFields({ idPrefix, value, onChange, allowFirst }: { idPref
 function ExactInstant({ id, iso }: { id: string; iso: string }) {
   return (
     <FieldDescription id={id} data-section="timing-exact">
-      Instant exact proposé : <span className="font-mono [overflow-wrap:anywhere]">{iso}</span> ({atFr(iso)}, heure de Paris). Envoyé tel quel tant que vous ne changez pas la date.
+      Instant exact proposé : <span className="font-mono [overflow-wrap:anywhere]">{iso}</span> ({atFr(iso)}, votre heure). Envoyé tel quel tant que vous ne changez pas la date.
     </FieldDescription>
   )
 }

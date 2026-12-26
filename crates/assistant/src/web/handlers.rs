@@ -49,21 +49,16 @@ pub(super) async fn health() -> Response {
 
 pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
     let engine = state.engine.clone();
-    let config_dir = state.config_dir.clone();
-    let data_dir = state.data_dir.clone();
-    let browser_db = state.browser_db.clone();
+    let (Some(config_dir), Some(data_dir)) = (state.config_dir.clone(), state.data_dir.clone())
+    else {
+        return problem::internal();
+    };
     let health_now = engine.current_time_ms();
     // What this host does, whatever the file says since it started.
     let authentication = crate::health::authentication(state.open_as.is_some());
-    match tokio::task::spawn_blocking(move || {
-        let (config_dir, data_dir) = match (config_dir, data_dir) {
-            (Some(config_dir), Some(data_dir)) => (config_dir, data_dir),
-            _ => crate::health::layout_from_browser_db(&browser_db),
-        };
-        crate::health::HealthDetail {
-            authentication,
-            ..crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
-        }
+    match tokio::task::spawn_blocking(move || crate::health::HealthDetail {
+        authentication,
+        ..crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
     })
     .await
     {

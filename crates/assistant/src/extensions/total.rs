@@ -6,6 +6,7 @@
 use assistant_api::display::{Block, Display, Scalar};
 use assistant_api::extension::Shown;
 use assistant_core::display::{dated, number, words};
+use assistant_core::time::zone::Zone;
 use serde_json::Value;
 
 use super::check::{cut, folded};
@@ -24,9 +25,7 @@ struct Figure {
 }
 
 /// A text as the page writes it: « 2026-11 » is « novembre 2026 » there.
-fn written(text: &str) -> String {
-    let zone = assistant_core::time::zone::named_zone("Europe/Paris");
-    let (_, zone) = zone.expect("a zone Bosco always knows");
+fn written(text: &str, zone: &dyn Zone) -> String {
     dated(&words(text, zone))
 }
 
@@ -101,7 +100,7 @@ pub(super) fn checkable(shows: &[Shown]) -> bool {
 }
 
 /// The sentence of the figure `said` names among `shows`, or why it is not there.
-pub(super) fn sentence(shows: &[Shown], said: &Value) -> Result<String, String> {
+pub(super) fn sentence(shows: &[Shown], said: &Value, zone: &dyn Zone) -> Result<String, String> {
     // Some models send an object as its JSON text.
     let read = said
         .as_str()
@@ -127,7 +126,7 @@ pub(super) fn sentence(shows: &[Shown], said: &Value) -> Result<String, String> 
         .iter()
         .filter(|figure| {
             same(Some(&figure.item), item)
-                || folded(&written(&figure.item)) == folded(&written(item))
+                || folded(&written(&figure.item, zone)) == folded(&written(item, zone))
         })
         .filter(|figure| word("block").is_none_or(|block| same(figure.block.as_deref(), block)))
         .filter(|figure| word("series").is_none_or(|name| same(figure.series.as_deref(), name)))
@@ -170,7 +169,7 @@ pub(super) fn sentence(shows: &[Shown], said: &Value) -> Result<String, String> 
     let about = about.map_or_else(String::new, |about| format!(", {}", cut(about, 120)));
     Ok(format!(
         "« {} »{about} ({}) : {}",
-        written(&figure.item),
+        written(&figure.item, zone),
         place.join(" › "),
         number(figure.value, figure.unit.as_deref())
     ))
@@ -195,9 +194,20 @@ fn describe(figure: &Figure) -> String {
 
 #[cfg(test)]
 mod tests {
+    use assistant_core::time::zone::{DEFAULT_ZONE, named_zone};
     use serde_json::json;
 
     use super::*;
+
+    // Given an instant late in the evening at UTC and an owner in Tokyo
+    // When a card names it
+    // Then it is written as his day and hour, those his page shows
+    #[test]
+    fn a_figure_of_a_card_is_dated_in_the_owners_zone() {
+        let tokyo = named_zone("Asia/Tokyo").unwrap().1;
+        let said = written("2026-03-02T23:30:00Z", tokyo);
+        assert!(said.contains("3 mars") && said.contains("08:30"), "{said}");
+    }
 
     fn shows() -> Vec<Shown> {
         let display = json!({"title": "Budget", "summary": "Le 12 novembre : 42 achats.", "blocks": [
@@ -223,7 +233,8 @@ mod tests {
     #[test]
     fn a_figure_is_vouched_for_only_where_it_is() {
         let said = |value: Value| {
-            sentence(&shows(), &value).map(|s| s.replace(['\u{a0}', '\u{202f}'], " "))
+            let zone = named_zone(DEFAULT_ZONE).unwrap().1;
+            sentence(&shows(), &value, zone).map(|s| s.replace(['\u{a0}', '\u{202f}'], " "))
         };
         assert_eq!(
             said(json!({"view": "page", "item": "Solde", "value": -42.5, "unit": "€"})).unwrap(),

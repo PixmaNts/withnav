@@ -62,7 +62,7 @@ answer only recorded the option without resuming the run. The `waiting` run stat
   compare-and-swap as the web app (one answer across surfaces) and triggers the event-run drain,
   and the keyboard is cleared after answering or expiry. `telegram-state.json` records the ids of
   cards already sent (`asks_sent`, old state files still load); the set is pruned to still-pending
-  cards, a failed send is retried on the next sweep, and a card answered on the web is never sent.
+  cards, a failed send is retried on the next sweep unless Telegram refused the card, which then waits on the web app, and a card answered on the web is never sent.
   A click on an expired card marks it expired, requeues its waiting run and resumes into
   `on_refused`; Telegram does not accept free text as an answer and still refers the owner to the
   web app for permission cards.

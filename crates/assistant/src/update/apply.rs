@@ -16,6 +16,7 @@
 //! migrate, since the old release cannot open a newer schema), and the previous release started
 //! again. Every previous release folder is kept.
 
+use assistant_engine::{migration_marker, pre_migration_copies};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -184,7 +185,7 @@ async fn steps(
     if let Err(reason) = install(&archive, plan, &layout.bin_dir, &release_dir) {
         return fail(Step::Install, reason, Restored::default());
     }
-    let sidecars_before = migration_backups(&layout.engine_db);
+    let sidecars_before = pre_migration_copies(&layout.engine_db);
     if let Err(error) = switch_pointer(&layout.bin_dir, Path::new(&plan.version)) {
         return fail(
             Step::Install,
@@ -257,7 +258,7 @@ async fn roll_back(
         Ok(()) => restored.pointer = true,
         Err(error) => tracing::error!(%error, "restoring the launch pointer failed"),
     }
-    let after = migration_backups(&layout.engine_db);
+    let after = pre_migration_copies(&layout.engine_db);
     if let Some(backup) = after.difference(sidecars_before).next()
         && stopped
     {
@@ -504,32 +505,13 @@ fn link_pointer(_target: &Path, _link: &Path) -> io::Result<()> {
     Err(io::Error::other("the launch pointer needs a Unix symlink"))
 }
 
-/// The engine's pre-migration copies of `engine_db` (`engine.db.pre-migration-<from>-to-<to>.db`):
-/// one that appears during an update is the copy the new release took before migrating.
-fn migration_backups(engine_db: &Path) -> BTreeSet<OsString> {
-    let (Some(parent), Some(name)) = (engine_db.parent(), engine_db.file_name()) else {
-        return BTreeSet::new();
-    };
-    let mut prefix = name.to_owned();
-    prefix.push(".pre-migration-");
-    let prefix = prefix.to_string_lossy().into_owned();
-    fs::read_dir(parent)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.file_name())
-        .filter(|file| {
-            let file = file.to_string_lossy();
-            file.starts_with(&prefix) && file.ends_with(".db")
-        })
-        .collect()
-}
-
-/// Copies the pre-migration backup beside engine.db first (`engine.db.restoring`, synced), and only
-/// then moves the migrated database (with its WAL, shared memory and migration marker) aside and
-/// renames the copy in: a failed copy leaves the migrated database where it was, so the home always
-/// has an engine.db. The backup is renamed so the next migration can take a new one. Nothing is
-/// deleted.
+/// Puts the pre-migration backup back as engine.db, which exists at every instant: the engine
+/// starts an empty database when it finds none. The backup is copied beside it
+/// (`engine.db.restoring`, synced), the migrated database takes its WAL in and is kept under a
+/// second name, its WAL and shared memory are moved aside, and the copy is renamed over it. A
+/// failure leaves the migrated database where it was. The migration marker goes last, so it still
+/// refuses a start until the copy is in. The backup is renamed so the next migration can take a new
+/// one. Nothing is deleted.
 fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Result<()> {
     let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
     let with = |path: &Path, suffix: &str| {
@@ -537,6 +519,7 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
         name.push(suffix);
         PathBuf::from(name)
     };
+    let failed = |path: &Path| with(path, &format!(".failed-update-{version}-{stamp}"));
     let restoring = with(engine_db, ".restoring");
     if let Err(error) =
         fs::copy(backup, &restoring).and_then(|_| fs::File::open(&restoring)?.sync_all())
@@ -547,21 +530,58 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
         }
         return Err(error);
     }
-    for suffix in ["", "-wal", "-shm", ".migration-in-progress"] {
-        let file = with(engine_db, suffix);
-        if fs::symlink_metadata(&file).is_ok() {
-            fs::rename(
-                &file,
-                with(&file, &format!(".failed-update-{version}-{stamp}")),
-            )?;
-        }
+    // Without it, a cut once the WAL is aside would start the previous release on a database that
+    // misses its last writes, without a word.
+    if let Err(error) = fold_log(engine_db) {
+        tracing::warn!(%error, "engine.db could not take its log in; both are moved aside as they are");
     }
-    fs::rename(&restoring, engine_db)?;
+    if fs::symlink_metadata(engine_db).is_ok() {
+        fs::hard_link(engine_db, failed(engine_db))?;
+    }
+    let mut aside = Vec::new();
+    let replaced = ["-wal", "-shm"]
+        .into_iter()
+        .map(|suffix| with(engine_db, suffix))
+        .filter(|file| fs::symlink_metadata(file).is_ok())
+        .try_for_each(|file| {
+            fs::rename(&file, failed(&file))?;
+            aside.push(file);
+            Ok::<_, io::Error>(())
+        })
+        .and_then(|()| fs::rename(&restoring, engine_db));
+    if let Err(error) = replaced {
+        // The migrated database stays in use: give it its log back.
+        for file in aside {
+            if let Err(error) = fs::rename(failed(&file), &file) {
+                tracing::error!(%error, file = %file.display(), "putting a database file back failed");
+            }
+        }
+        // It keeps one name: SQLite looks for another log under the second one, and a backup the
+        // running host takes then fails on it.
+        let _ = fs::remove_file(failed(engine_db));
+        return Err(error);
+    }
+    let marker = migration_marker(engine_db);
+    if fs::symlink_metadata(&marker).is_ok() {
+        fs::rename(&marker, failed(&marker))?;
+    }
     fs::rename(backup, with(backup, ".restored"))?;
     match engine_db.parent() {
         Some(parent) => sync_dir(parent),
         None => Ok(()),
     }
+}
+
+/// Copies the write-ahead log of the stopped database at `path` into it, so that the file alone
+/// holds everything.
+fn fold_log(path: &Path) -> rusqlite::Result<()> {
+    use rusqlite::{Connection, OpenFlags, config::DbConfig};
+    let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // Alone on it, SQLite lays down no shared memory; and closing it must not delete a log it
+    // could not read.
+    database.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    database.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    database.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
 /// The real world: HTTP downloads, `systemctl --user` on the assistant's unit, and the health

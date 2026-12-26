@@ -22,6 +22,9 @@ const COORDINATOR: &str = "coordinator";
 /// What the owner reads when he tries to start again work given to an outside agent.
 pub const ASK_AGAIN: &str =
     "Bosco ne relance jamais un travail confié à un agent : redemandez-le dans la conversation.";
+/// What the owner reads when a failed persona task is put back to todo instead of being
+/// relaunched: it may already have called an outside tool.
+const RELAUNCH_NOT_REOPEN: &str = "une tâche échouée d’un persona se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
 
 use assistant_core::kanban::fits;
 pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE};
@@ -568,6 +571,12 @@ impl Engine {
                 && self.task(id)?.is_some_and(|task| task.item.agent.is_some())
             {
                 return Ok(Edit::Refused(ASK_AGAIN.to_owned()));
+            }
+            if target == TaskState::Todo
+                && task.state == TaskState::Failure
+                && matches!(task.assignee, Assignee::Persona(_))
+            {
+                return Ok(Edit::Refused(RELAUNCH_NOT_REOPEN.to_owned()));
             }
             if (target == TaskState::Waiting && task.state != TaskState::Todo)
                 || !assistant_core::kanban::may_transition(Actor::Owner, task.state, target)

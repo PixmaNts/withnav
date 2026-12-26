@@ -1,7 +1,8 @@
 import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
-import { extensionOf, agentAsks, agentToolActsOutside, agentToolWords, allSteps, callableContract, decisions, sourceCard, taskWaits, type AgentAsk, type CardChange } from "./api"
+import { extensionOf, agentAsks, agentToolActsOutside, agentToolWords, callableContract, decisions, sourceCard, taskWaits, type AgentAsk } from "./api"
 import { typo, words } from "../display/values"
+import type { CardReading } from "./definition"
 import { loopTotals } from "./loop-words"
 import { nameOf } from "./persona-names"
 import { objectValue, type ObjectValue } from "./workflow-graph"
@@ -35,23 +36,23 @@ function wait(schedule: ObjectValue): string {
 const ceilings = (ask: AgentAsk) =>
   `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s${ask.result ? ", réponse redemandée deux fois au plus" : ""}`
 
-function abilities(change: CardChange): Ability[] {
+function abilities(reading: CardReading): Ability[] {
+  const change = reading.card.change!, definition = reading.proposed
   if (change.target_kind === "source") {
-    const source = sourceCard(change)
+    const source = sourceCard(reading)
     return source ? [
       { key: "read", icon: BookOpenIcon, text: <>Lit <B>{source.url}</B>, sans rien y envoyer.</> },
       { key: "program", icon: CalculatorIcon, text: "Trie la réponse avec un petit programme, sans fichier ni réseau." },
       { key: "event", icon: LightningIcon, text: <>Prévient les workflows qui attendent <B>{source.eventKind}</B>.</> },
     ] : []
   }
-  let root: ObjectValue | undefined
-  try { root = objectValue(JSON.parse(change.definition)) } catch { return [] }
-  if (!root) return []
-  const persona = nameOf(typeof root.persona === "string" ? root.persona : "")
-  const steps = allSteps(root.steps).map(objectValue).filter((step) => step !== undefined)
-  const asks = new Map((agentAsks(change.definition)?.asks ?? []).map((ask) => [ask.step, ask]))
-  const models = new Map((decisions(change.definition) ?? []).map((decision) => [decision.step, decision]))
-  const waits = taskWaits(change.definition)
+  if (!definition) return []
+  const { root } = definition
+  const persona = nameOf(definition.persona ?? "")
+  const steps = definition.steps.map(objectValue).filter((step) => step !== undefined)
+  const asks = new Map((agentAsks(definition)?.asks ?? []).map((ask) => [ask.step, ask]))
+  const models = new Map((decisions(definition) ?? []).map((decision) => [decision.step, decision]))
+  const waits = taskWaits(definition)
   const several = steps.some((step) => "loop" in step)
   const often = (has: (step: ObjectValue) => boolean) => (several ? 2 : steps.filter(has).length)
   const found = new Map<string, Ability>()
@@ -104,7 +105,7 @@ function abilities(change: CardChange): Ability[] {
   if (asks.size || models.size) add("cost", GaugeIcon, "Ses appels à un modèle peuvent être facturés.")
   const acts = steps.some((step) => "tool" in step || "agent" in step || "decide" in step || "call" in step) || !!waits?.autoStarts.length
   if (!acts && steps.length) add("none", ProhibitIcon, "N’appelle aucun outil et n’interroge aucun modèle.")
-  const contract = callableContract(change.definition), before = change.base_definition ? callableContract(change.base_definition) : undefined
+  const contract = callableContract(definition), before = change.base_definition ? callableContract(reading.base) : undefined
   if (contract) add("callable", LightningIcon, `Peut être lancé par ${list(contract.allow.map(nameOf), "ou")}${contract.pin.length ? ` ; ${list(contract.pin.map(nameOf))} ${contract.pin.length > 1 ? "l’ont" : "l’a"} comme outil direct` : ""}.`)
   else if (contract === undefined && before) add("callable", ProhibitIcon, "Plus aucun persona ne pourra le lancer.")
   const cap = objectValue(root.limits)?.runs_per_day
@@ -112,10 +113,10 @@ function abilities(change: CardChange): Ability[] {
   return [...found.values()]
 }
 
-export function CardAbilities({ change }: { change: CardChange }) {
-  const found = abilities(change)
+export function CardAbilities({ reading }: { reading: CardReading }) {
+  const found = abilities(reading)
   if (!found.length) return null
-  const title = change.target_kind === "source" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"
+  const title = reading.card.change!.target_kind === "source" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"
   return (
     <section aria-label={title} className="flex flex-col gap-1.5">
       <p className="m-0 font-medium">{title}</p>

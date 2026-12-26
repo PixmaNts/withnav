@@ -4,10 +4,11 @@ import { folderUse, getDefinition, removeStoredFile, type DefinitionView, type F
 import { otherReaders, readsAsGiven, readsAsIs } from "./file-reading"
 import { looksLikeImage, redraw, type Redrawn } from "./image-reduce"
 import { nameOf } from "./persona"
+import { megabytesFr } from "./sizes"
 
 /** 1 000 octets to the kilo-octet, as file managers show sizes. */
 const sizeFr = (bytes: number) =>
-  bytes < 1000 ? `${bytes} o` : bytes < 1_000_000 ? `${Math.ceil(bytes / 1000)} ko` : `${(bytes / 1_000_000).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`
+  bytes < 1000 ? `${bytes} o` : bytes < 1_000_000 ? `${Math.ceil(bytes / 1000)} ko` : megabytesFr(bytes)
 
 /** The chat's words around images and files. */
 export const ATTACHMENTS_FR: AttachmentLabels = {

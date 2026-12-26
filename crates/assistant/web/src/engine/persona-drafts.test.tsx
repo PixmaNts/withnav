@@ -175,6 +175,15 @@ describe("persona drafts in their conversation", () => {
     expect(context().querySelector('[data-draft-call="k-create"]')?.textContent).toMatch(/écarté/)
   })
 
+  it("does not offer again a draft an earlier build of the page recorded as decided", async () => {
+    // The stored name must not change: drafts already saved or dismissed would be offered again.
+    localStorage.setItem("assistant.persona-drafts", JSON.stringify({ "c1:k-create": "dismissed" }))
+    host()
+    await open("conversation/coordinator/c1")
+    await waitFor(() => expect(within(context()).getByRole("heading", { name: /En attente de vous/ }).textContent).toBe("En attente de vous1"))
+    expect(context().querySelector('[data-draft-call="k-create"]')?.textContent).toMatch(/écarté/)
+  })
+
   it("refuses to offer a draft made on a revision the file has left", async () => {
     host({ results: [{ id: "k-edit", output: editResult() }], revision: () => "sha256:budget-9" })
     await open("conversation/coordinator/c1")

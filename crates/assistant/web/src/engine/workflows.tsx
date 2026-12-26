@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { ownerZone, dateTimeFr } from "./owner-zone"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, CheckSquareIcon, ClockIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -12,6 +12,7 @@ import { Facts, Loading, Observed, Pill } from "../ui"
 import { EngineError, INVOICE_KIND, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
+import { RUN_STATE, unfinished } from "./run-states"
 import { RunNow } from "./run-now"
 import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, EXTENSION_LIMITS, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
 import { loopLimits } from "./loop-words"
@@ -274,13 +275,8 @@ function WorkflowList({ load, retry, cards, selected, onNavigate }: {
   )
 }
 
-const RUN_STATE: Record<string, string> = {
-  held: "Retenue", queued: "En file", running: "En cours", waiting: "En attente", succeeded: "Réussie", failed: "Échouée",
-  timed_out: "Délai dépassé", stopped: "Arrêtée", cancelled: "Annulée",
-}
 /** A clock workflow is read again at the page's usual pace until its one run has ended (app.tsx POLL_MS). */
 const CLOCK_POLL_MS = 30_000
-const UNFINISHED = ["held", "queued", "running", "waiting"]
 
 /** Where a clock workflow's one start stands, with its run when it exists. */
 export function ClockStatus({ workflow: w, show }: { workflow: WorkflowItem; show: (run: string) => void }) {
@@ -358,15 +354,10 @@ export function OwnerDoneStatus({ workflow: w, show }: { workflow: WorkflowItem;
 
 const runTone = (s: string) => (s === "succeeded" ? "ok" : s === "failed" || s === "timed_out" ? "bad" : "muted")
 
-const dateFr = (iso: string | undefined) => {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
 
 type Tab = "canvas" | "steps" | "runs" | "versions" | "file"
 const INITIAL_ZOOM = 0.85
-const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateFr(run.occurred_at)}` : ` · ${run.id}`}`
+const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateTimeFr(run.occurred_at)}` : ` · ${run.id}`}`
 const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
 
 /** A workflow's last seen key as its page shows it: at most 80 characters, then an ellipsis. */
@@ -450,7 +441,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
   // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
   // A workflow waiting for the owner to finish a task changes the same way, until it is stale or its run has ended.
   const wake = w.clock ?? (w.owner_done?.state === "stale" ? undefined : w.owner_done)
-  const live = !retired && !!w.cron || !retired && !!wake && (wake.state !== "started" || !wake.run_state || UNFINISHED.includes(wake.run_state))
+  const live = !retired && !!w.cron || !retired && !!wake && (wake.state !== "started" || !wake.run_state || unfinished(wake.run_state))
   // The tick reads the latest callbacks through a ref: the parent re-renders this page with new closures on its own
   // 30 s poll, and an interval restarted on each of those renders never fired (seen live on 2026-12-12).
   const reread = useRef(() => {})
@@ -839,7 +830,7 @@ function RunRow({ run, workflow, onSignedOut, onRunChanged, show }: { run: RunIt
         {run.cancel_requested && <Pill tone="warn">arrêt demandé</Pill>}
         {run.stalled && <Pill tone="warn">n'avance plus</Pill>}
         <ErasedPill run={run} />
-        <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.by_hand ? "lancée à la main" : run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateFr(run.occurred_at)}</>}</span>
+        <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.by_hand ? "lancée à la main" : run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateTimeFr(run.occurred_at)}</>}</span>
         {run.definition_version !== undefined && <span className="font-mono text-[11px] text-muted-foreground">v{run.definition_version}</span>}
       </button>
       {open && (

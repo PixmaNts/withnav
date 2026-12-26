@@ -1,4 +1,3 @@
-import { ownerZone } from "../owner-zone"
 import { plural } from "../../ui"
 import { EngineError, reasonOf } from "../api"
 import { CAPABILITIES } from "../admin-api"
@@ -297,11 +296,6 @@ export function consumerOf(entry: string): Consumer {
   if (entry.startsWith("persona ")) return { kind: "persona", name: entry.slice("persona ".length), label: entry.slice("persona ".length) }
   if (entry.startsWith("workflow ")) return { kind: "workflow", name: entry.slice("workflow ".length), label: entry.slice("workflow ".length) }
   return { kind: "role", name: entry, label: roleLabel(entry) }
-}
-
-export const dateLabel = (raw: string) => {
-  const date = new Date(raw)
-  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /**

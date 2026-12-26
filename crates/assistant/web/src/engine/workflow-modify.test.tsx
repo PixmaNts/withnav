@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, rightsCheck, type EngineCard } from "./api"
+import { cardDefinitions } from "./definition"
 import { CardView, definitionDiff } from "./cards"
 
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" } } } }
@@ -32,11 +33,11 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 describe("a modification card", () => {
   it("verifies removed rights against the base definition and allows activation", () => {
     const card = modificationCard()
-    const check = rightsCheck(card)
+    const check = rightsCheck(cardDefinitions(card))
     expect(check.kind).toBe("tools")
     expect(check.kind === "tools" && [check.persona, check.calls.length, check.removed]).toEqual(["coordinator", 0, ["mcp:fixture/lookup"]])
-    expect(activatable(card)).toBe(true)
-    expect(activatable(modificationCard(newDefinition, { added: [], removed: [] }))).toBe(false)
+    expect(activatable(cardDefinitions(card))).toBe(true)
+    expect(activatable(cardDefinitions(modificationCard(newDefinition, { added: [], removed: [] })))).toBe(false)
   })
 
   it("shows the base version, a line diff and the removed right before activation", () => {

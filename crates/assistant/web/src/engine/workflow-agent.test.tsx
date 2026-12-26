@@ -3,6 +3,7 @@ import { createRef } from "react"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, agentAsk, agentAsks, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { cardDefinitions, parseDefinition } from "./definition"
 import { AgentAskFacts, CardView } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, takenBranch, type WorkflowGraph } from "./workflow-graph"
@@ -37,7 +38,7 @@ afterEach(cleanup)
 
 describe("a change card with persona steps", () => {
   it("reads every agent step, nested ones included, under the workflow's persona", () => {
-    const read = agentAsks(JSON.stringify(definition))!
+    const read = agentAsks(parseDefinition(JSON.stringify(definition)))!
     expect(read.persona).toBe("shopper")
     expect(read.asks.map((ask) => [ask.step, ask.arguments, ask.maxOutputTokens, ask.timeoutS])).toEqual([
       ["classify", [["text", "event.payload.text"]], 64, 15],
@@ -48,7 +49,7 @@ describe("a change card with persona steps", () => {
   it("shows the persona, goal, data sent, ceilings and answer of an agent-only card that asks for no right, and activates it", () => {
     const answer = vi.fn(async () => {})
     const card = cardOf(definition)
-    expect(activatable(card)).toBe(true)
+    expect(activatable(cardDefinitions(card))).toBe(true)
     render(<CardView card={card} onAnswer={answer} />)
     expect(screen.getByText("Droits demandés : aucun")).toBeTruthy()
     const section = screen.getByRole("region", { name: "Questions posées au persona" })
@@ -70,11 +71,11 @@ describe("a change card with persona steps", () => {
 
   it("keeps a mixed card's exact MCP right and shows both its call and its persona step", () => {
     const card = cardOf({ ...definition, steps: [lookup, ...definition.steps] }, ["mcp:fixture/lookup"])
-    expect(activatable(card)).toBe(true)
+    expect(activatable(cardDefinitions(card))).toBe(true)
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-section="card-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
     expect(document.querySelectorAll('[data-section="card-agent-steps"] [data-agent-step]')).toHaveLength(2)
-    expect(activatable(cardOf({ ...definition, steps: [lookup, ...definition.steps] }))).toBe(false)
+    expect(activatable(cardDefinitions(cardOf({ ...definition, steps: [lookup, ...definition.steps] })))).toBe(false)
   })
 
   it.each([
@@ -87,7 +88,7 @@ describe("a change card with persona steps", () => {
     ["no output ceiling", { ...classify, agent: { ...classify.agent, max_output_tokens: undefined } }],
   ])("refuses to activate a persona step with %s it cannot show as the engine runs it", (_, step) => {
     const card = cardOf({ ...definition, steps: [{ ...definition.steps[1], then: [step] }] })
-    expect(activatable(card)).toBe(false)
+    expect(activatable(cardDefinitions(card))).toBe(false)
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-agent-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
@@ -97,7 +98,7 @@ describe("a change card with persona steps", () => {
     const research = { id: "research", agent: { ...classify.agent, tools: ["read", "grep", "bash", "write", "edit", "fetch", "workflow:send-report"], max_turns: 8,
       result: { type: "object", properties: { priority: { type: "string" }, count: { type: "integer" } }, required: ["priority"] } } }
     const card = cardOf({ ...definition, steps: [research, ...definition.steps.slice(1)] })
-    expect(activatable(card)).toBe(true)
+    expect(activatable(cardDefinitions(card))).toBe(true)
     render(<CardView card={card} onAnswer={async () => {}} />)
     const step = document.querySelector<HTMLElement>('[data-agent-step="research"]')!
     expect([...step.querySelectorAll("[data-agent-tool]")].map((el) => [el.getAttribute("data-agent-tool"), !!el.querySelector("[data-agent-outside]")])).toEqual([
@@ -120,14 +121,14 @@ describe("a change card with persona steps", () => {
   })
 
   it("reads the tools, turns and result of an agent step", () => {
-    const read = agentAsks(JSON.stringify({ ...definition, steps: [{ id: "s", agent: { ...classify.agent, tools: ["read", "workflow:w"], max_turns: 3, result: { type: "object", properties: { a: { type: "boolean" } } } } }] }))!
+    const read = agentAsks(parseDefinition(JSON.stringify({ ...definition, steps: [{ id: "s", agent: { ...classify.agent, tools: ["read", "workflow:w"], max_turns: 3, result: { type: "object", properties: { a: { type: "boolean" } } } } }] })))!
     expect(read.asks[0]).toMatchObject({ tools: ["read", "workflow:w"], maxTurns: 3, result: [["a", "boolean, facultatif"]] })
-    expect(agentAsks(JSON.stringify(definition))!.asks[0]).toMatchObject({ tools: [], maxTurns: 1, result: null })
+    expect(agentAsks(parseDefinition(JSON.stringify(definition)))!.asks[0]).toMatchObject({ tools: [], maxTurns: 1, result: null })
   })
 
   it("refuses a persona step with no workflow persona to show", () => {
     const { persona: _, ...anonymous } = definition
-    expect(activatable(cardOf(anonymous))).toBe(false)
+    expect(activatable(cardDefinitions(cardOf(anonymous)))).toBe(false)
   })
 })
 

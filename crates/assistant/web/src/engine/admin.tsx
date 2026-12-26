@@ -25,9 +25,10 @@ import { SignInScreen } from "./admin/sign-in"
 import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
-  aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, lacksKey, modelDraftOf, modelProblem,
+  aliasFor, assignmentsOf, catalogueOf, catalogueProblems, describe, draftOf, explain, hasProblems, lacksKey, modelDraftOf, modelProblem,
   type Screen as ModelScreen,
 } from "./admin/shared"
+import { momentFr } from "./owner-zone"
 
 type Screen = ModelScreen | "mcp" | "acp"
 
@@ -617,7 +618,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
 
           {state.last_change && screen !== "aside" && (
             <p className="m-0 text-meta text-muted-foreground" data-section="admin-last-change">
-              Dernière écriture : révision {state.last_change.revision}, {dateLabel(state.last_change.at)}.
+              Dernière écriture : révision {state.last_change.revision}, {momentFr(state.last_change.at)}.
             </p>
           )}
         </div>

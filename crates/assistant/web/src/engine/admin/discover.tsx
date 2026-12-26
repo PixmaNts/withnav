@@ -1,4 +1,4 @@
-import { ownerZone } from "../owner-zone"
+import { hourFr, shortDateFr } from "../owner-zone"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, CubeIcon, KeyIcon, MagnifyingGlassIcon, SpinnerGapIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -38,7 +38,7 @@ export type DiscoverProps = {
 const when = (raw: string | undefined) => {
   const date = raw ? new Date(raw) : null
   if (!date || Number.isNaN(date.getTime())) return null
-  return `${date.toLocaleDateString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium" })} à ${date.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), timeStyle: "short" })}`
+  return `${shortDateFr(date)} à ${hourFr(date)}`
 }
 
 function rowsOf(data: AdminDiscovery): Row[] {

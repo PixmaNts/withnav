@@ -3,6 +3,7 @@ import { toolWords } from "./workflow-tool-text"
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { activatable, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { cardDefinitions } from "./definition"
 import { CardView } from "./cards"
 import { kindOf, nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { runTrace, type WorkflowGraph } from "./workflow-graph"
@@ -45,13 +46,13 @@ describe("a tool step that keeps a text", () => {
 
   it("is approvable only with exactly the rights of its text calls", () => {
     const card = cardOf(["mcp:docs/get", "native:read"])
-    expect(rightsCheck(card).kind).toBe("tools")
-    expect(activatable(card)).toBe(true)
+    expect(rightsCheck(cardDefinitions(card)).kind).toBe("tools")
+    expect(activatable(cardDefinitions(card))).toBe(true)
     for (const added of [[], ["native:read"], ["mcp:docs/get"], ["mcp:docs/get", "native:glob"], ["native:read", "mcp:docs/get"], ["mcp:docs/get", "native:bash"]])
-      expect(activatable(cardOf(added))).toBe(false)
+      expect(activatable(cardDefinitions(cardOf(added)))).toBe(false)
     const wrong = cardOf(["mcp:docs/get", "native:read"])
     wrong.change!.definition = wrong.change!.definition.replace('"truncate"', '"ask"')
-    expect(activatable(wrong)).toBe(false)
+    expect(activatable(cardDefinitions(wrong))).toBe(false)
   })
 
   it("offers Activer and names the persona, without an empty MCP list", () => {
@@ -69,7 +70,7 @@ describe("a tool step that keeps a text", () => {
     change.definition = JSON.stringify({ lang: 1, kind: "workflow", id: "lire", persona: "budget", steps: [] })
     change.rights_delta = { added: [], removed: ["mcp:docs/get", "native:read"] }
     card.request = { rights_delta: change.rights_delta }
-    expect(activatable(card)).toBe(true)
+    expect(activatable(cardDefinitions(card))).toBe(true)
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector("[data-rights-removed]")?.textContent).toBe("Retire : docs/get, l’outil natif read")
   })

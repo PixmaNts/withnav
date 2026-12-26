@@ -3,6 +3,7 @@ import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { askSteps, type EngineCard, type WorkflowDetail } from "./api"
+import { parseDefinition } from "./definition"
 import { CardView } from "./cards"
 import { LOOP_LIMITS, loopLimits } from "./loop-words"
 import { WorkflowCanvas } from "./workflow-canvas"
@@ -121,7 +122,7 @@ describe("the approval card loop section", () => {
       steps: [{ id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [lookup, pick, shape, question] } }],
     }
     const card = cardWith(definition, ["mcp:fixture/lookup"])
-    expect(askSteps(JSON.stringify(definition))?.asks.map((ask) => ask.step)).toEqual(["question"])
+    expect(askSteps(parseDefinition(JSON.stringify(definition)))?.asks.map((ask) => ask.step)).toEqual(["question"])
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-section="card-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
     expect(document.querySelector('[data-section="card-decision"] [data-decision-step="pick"]')).toBeTruthy()

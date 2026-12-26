@@ -24,6 +24,7 @@ function serve(oidc: () => AdminOidc, route: (call: Call) => Reply | undefined =
     const call: Call = { method: init?.method ?? "GET", path: new URL(String(input), "http://127.0.0.1:8711").pathname.replace("/api/v1/admin/sign-in", ""), body: init?.body ? JSON.parse(String(init.body)) : undefined }
     calls.push(call)
     const reply = route(call) ?? (call.method === "GET" ? { status: 200, body: { password, oidc: oidc() } } : { status: 404, code: "not_found" })
+    if (reply.status === 0) throw new TypeError("connection lost")
     if (reply.status === 204) return new Response(null, { status: 204 })
     return new Response(JSON.stringify(reply.code ? { code: reply.code, errors: reply.errors ?? [] } : reply.body), { status: reply.status, headers: { "content-type": reply.code ? "application/problem+json" : "application/json" } })
   }))
@@ -182,5 +183,31 @@ describe("Administration › Connexion, the identity provider", () => {
     // Beside the button that was pressed, not at the top of a long screen.
     expect((await part.findByText(/Le fournisseur ne répond pas/)).getAttribute("role")).toBe("alert")
     expect(leave).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["account_changed", 409, "Les réglages ou le mot de passe ont changé ailleurs entre-temps. Rien n’a été enregistré : vérifiez l’état ci-dessous.", 2],
+    ["plain_http", 403, "Refusé : Bosco ne prend pas de secret à cette adresse. Rien n’a changé.", 1],
+    ["brand_new", 409, /^Refusé : /, 1],
+    [undefined, 0, "Issue inconnue : la réponse s’est perdue. Vérifiez l’état ci-dessous avant de recommencer.", 2],
+  ])("says what became of a refused save: %s", async (code, status, said, reads) => {
+    serve(() => SAVED, (call) => (call.method === "PUT" ? { status, code } : undefined))
+    const part = await open()
+    click(part, "Enregistrer")
+    const alert = (await screen.findByRole("alert")).textContent!
+    if (typeof said === "string") expect(alert).toBe(said)
+    else expect(alert).toMatch(said)
+    expect(calls.filter((call) => call.method === "GET")).toHaveLength(reads)
+  })
+
+  it("reads again when the server asks for the current password first, so that its field shows", async () => {
+    let password = PASSWORD_OFF
+    serve(() => SAVED, (call) => {
+      if (call.method === "PUT") { password = PASSWORD_ON; return { status: 422, code: "invalid", errors: [{ path: "/current_password", code: "required", message: "x" }] } }
+      return call.method === "GET" ? { status: 200, body: { password, oidc: SAVED } } : undefined
+    })
+    const part = await open()
+    click(part, "Enregistrer")
+    await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2))
   })
 })

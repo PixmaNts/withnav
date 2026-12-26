@@ -28,11 +28,8 @@ export function textCall(step: ObjectValue | undefined): TextCall | null {
 }
 
 /** The text calls of a definition's steps, at any depth. */
-export function textCalls(definition: string): TextCall[] {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return [] }
-  return [...definitionSteps(objectValue(parsed)).values()].map(textCall).filter((call) => call !== null)
-}
+export const textCalls = (definition: ObjectValue | undefined): TextCall[] =>
+  [...definitionSteps(definition).values()].map(textCall).filter((call) => call !== null)
 
 /** Whether `step` calls one of the host's native tools rather than an MCP server's. */
 export const callsNative = (step: ObjectValue | undefined) => typeof objectValue(step?.tool)?.native === "string"

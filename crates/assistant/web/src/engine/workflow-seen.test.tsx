@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, seenSteps, type EngineCard, type WorkflowDetail } from "./api"
+import { cardDefinitions, parseDefinition } from "./definition"
 import { CardView } from "./cards"
 import { EngineWorkflows } from "./workflows"
 
@@ -31,21 +32,21 @@ describe("mémoire entre exécutions sur la carte d’approbation", () => {
         seenStep("remember", "offers", "item.url", "add"),
       ] },
     }])
-    expect(seenSteps(JSON.stringify(nested))?.steps).toEqual([
+    expect(seenSteps(parseDefinition(JSON.stringify(nested)))?.steps).toEqual([
       { step: "known", set: "offers", key: "item.url", mode: "check" },
       { step: "remember", set: "offers", key: "item.url", mode: "add" },
     ])
-    expect(activatable(card(nested))).toBe(true)
+    expect(activatable(cardDefinitions(card(nested)))).toBe(true)
     for (const bad of [
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "Offers", key: "'u'", mode: "check" } },
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "delete" } },
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "check", extra: 1 } },
     ]) {
-      expect(seenSteps(JSON.stringify(definition([bad])))).toBeNull()
-      expect(activatable(card(definition([bad])))).toBe(false)
+      expect(seenSteps(parseDefinition(JSON.stringify(definition([bad]))))).toBeNull()
+      expect(activatable(cardDefinitions(card(definition([bad]))))).toBe(false)
     }
-    expect(seenSteps("not json")).toBeNull()
-    expect(seenSteps(JSON.stringify(definition([{ id: "out", output: { x: "True" } }])))).toEqual({ steps: [] })
+    expect(seenSteps(parseDefinition("not json"))).toBeNull()
+    expect(seenSteps(parseDefinition(JSON.stringify(definition([{ id: "out", output: { x: "True" } }]))))).toEqual({ steps: [] })
   })
 
   it("montre les ensembles lus, ajoutés ou les deux, y compris dans une boucle", () => {

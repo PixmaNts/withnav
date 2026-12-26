@@ -6,7 +6,7 @@ import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/comp
 import { typo } from "../display/values"
 import { acpRequest, AcpError, type AcpDeclared } from "./admin/acp-api"
 import { acpRefusal, AgentForm, LIMITS } from "./admin/acp-form"
-import { outcomeOf, record, useDraftOutcomes, type DraftOutcome } from "./persona-drafts"
+import { outcomeOf, proposedBy, record, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 
 /**
  * The agent the Coordinator prepared in a conversation with its `acp_agent_draft` tool
@@ -19,15 +19,10 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 /** The drafts of a conversation's successful `acp_agent_draft` calls, oldest first. */
 export function acpDraftsIn(view: SessionView): AcpDraft[] {
   const out: AcpDraft[] = []
-  for (const call of Object.values(view.tools)) {
-    if (call.name !== "acp_agent_draft" || call.status !== "ok" || !call.output) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(call.output) } catch { continue }
-    if (!isObject(parsed) || parsed.saved !== false || !isObject(parsed.draft)) continue
-    const d = parsed.draft
+  for (const { call, draft: d } of proposedBy(view, "acp_agent_draft")) {
     if (typeof d.id !== "string" || typeof d.name !== "string" || typeof d.folder !== "string" || typeof d.mode !== "string" || typeof d.base_revision !== "string" || !isObject(d.env) || !Array.isArray(d.command) || !d.command.every((a) => typeof a === "string")) continue
     out.push({
-      call: call.id, id: d.id, name: d.name, command: d.command as string[], folder: d.folder, mode: d.mode, baseRevision: d.base_revision,
+      call, id: d.id, name: d.name, command: d.command as string[], folder: d.folder, mode: d.mode, baseRevision: d.base_revision,
       env: Object.fromEntries(Object.entries(d.env).map(([name, value]) => [name, String(value)])),
     })
   }

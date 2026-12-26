@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { hourFr } from "./owner-zone"
 import { RestartNote } from "./restart"
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { BrainIcon, ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
@@ -597,7 +597,6 @@ function diagnosticPath(body: unknown): string {
   return typeof path === "string" ? path : ""
 }
 
-const time = (d: Date) => d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
 const basename = (p: string) => p.split("/").pop() ?? p
 
 function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: string; onReread: () => void }) {
@@ -611,7 +610,7 @@ function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: s
     return (
       <p role="status" className="m-0 flex items-start gap-2 rounded-lg bg-tint px-3 py-2 text-meta text-accent-text">
         <CheckCircleIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
-        <span>Enregistré à {time(notice.at)} dans {basename(file)}. {parts.length ? parts.join(" ") : "Aucun champ n’a changé."}</span>
+        <span>Enregistré à {hourFr(notice.at)} dans {basename(file)}. {parts.length ? parts.join(" ") : "Aucun champ n’a changé."}</span>
       </p>
     )
   }

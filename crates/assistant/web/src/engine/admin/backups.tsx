@@ -9,7 +9,9 @@ import {
   type AdminBackups, type AutomaticBackups, type AutomaticBackupsWrite, type NotIncluded,
 } from "../admin-api"
 import { FieldError, FoldSummary, Group } from "./parts"
-import { dateLabel, describe, explain } from "./shared"
+import { describe, explain } from "./shared"
+import { megabytesFr } from "../sizes"
+import { momentFr } from "../owner-zone"
 
 const REFUSED: Record<string, string> = {
   backup_running: "Une sauvegarde est déjà en cours : attendez qu’elle se termine.",
@@ -19,7 +21,7 @@ const REFUSED: Record<string, string> = {
 
 const sizeLabel = (bytes: number) => bytes >= 1e9
   ? `${(bytes / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go`
-  : `${(bytes / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`
+  : megabytesFr(bytes)
 
 const WHY: Record<string, string> = {
   persona_root: "dossier de persona placé ailleurs",
@@ -101,11 +103,11 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
   return (
     <div data-section="automatic-backups" className="flex flex-col gap-3 rounded-lg border p-3">
       <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
-        <li>{state.last_success ? `Dernière réussie : ${dateLabel(state.last_success)}.` : "Aucune n’a encore réussi."}</li>
-        <li>{state.next ? `Prochaine : ${dateLabel(state.next)}.` : "Désactivées : aucune n’est prévue."}</li>
+        <li>{state.last_success ? `Dernière réussie : ${momentFr(state.last_success)}.` : "Aucune n’a encore réussi."}</li>
+        <li>{state.next ? `Prochaine : ${momentFr(state.next)}.` : "Désactivées : aucune n’est prévue."}</li>
         {state.running && <li>Une sauvegarde automatique est en cours d’écriture.</li>}
         {state.last_failure && (
-          <li className="text-warn">Dernier échec : {dateLabel(state.last_failure.at)}, {FAILED[state.last_failure.reason] ?? `erreur pendant la copie (${state.last_failure.message})`}.</li>
+          <li className="text-warn">Dernier échec : {momentFr(state.last_failure.at)}, {FAILED[state.last_failure.reason] ?? `erreur pendant la copie (${state.last_failure.message})`}.</li>
         )}
       </ul>
       <label className="flex items-center gap-2 text-sm pointer-coarse:min-h-11">
@@ -240,7 +242,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
               {state.backups.map((backup) => (
                 <li key={backup.name} data-backup={backup.name} className="flex flex-col gap-2 rounded-lg border p-3">
                   <p className="m-0 [overflow-wrap:anywhere]">
-                    {backup.created_at ? dateLabel(backup.created_at) : "Date inconnue"}, {sizeLabel(backup.size_bytes)}
+                    {backup.created_at ? momentFr(backup.created_at) : "Date inconnue"}, {sizeLabel(backup.size_bytes)}
                     {backup.automatic && ", automatique"}
                     {!backup.complete && " : incomplète, ne peut pas être restaurée"}
                     <span className="block font-mono text-meta text-muted-foreground">{backup.name}</span>

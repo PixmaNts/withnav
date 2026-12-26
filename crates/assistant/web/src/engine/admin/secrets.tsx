@@ -7,7 +7,8 @@ import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import { deleteAdminSecret, listAdminSecrets, secretUsers, storeAdminSecret, type AdminSecretItem } from "../admin-api"
 import { Banner, EmptyState, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
-import { dateLabel, describe, explain } from "./shared"
+import { describe, explain } from "./shared"
+import { momentFr } from "../owner-zone"
 
 const VAULT: Record<string, { tone: "ok" | "warn" | "bad"; title: string }> = {
   unlocked: { tone: "ok", title: "Coffre déverrouillé." },
@@ -142,7 +143,7 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
                   <li key={item.name} data-secret={item.name} className="flex flex-col gap-2 px-4 py-2.5">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                       <code className="min-w-0 flex-1 basis-48 font-mono font-medium [overflow-wrap:anywhere]">{item.name}</code>
-                      <span className="text-meta text-muted-foreground">défini le {dateLabel(item.set_at)}</span>
+                      <span className="text-meta text-muted-foreground">défini le {momentFr(item.set_at)}</span>
                       <Button size="sm" variant="outline" disabled={busy || locked} aria-label={`Remplacer le secret ${item.name}`} data-action="replace-secret"
                         onClick={() => replace(item.name)}>Remplacer</Button>
                       <Button size="sm" variant="ghost" disabled={busy || locked}

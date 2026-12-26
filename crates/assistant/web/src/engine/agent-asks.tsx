@@ -3,7 +3,7 @@ import { ShieldCheckIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Observed } from "../ui"
 import { EngineError, answerAgentAsk, listAgentAsks, reasonOf, type AgentQuestion, type AgentAsks, type AgentDecision, type EngineTaskDetail } from "./api"
-import { dateTimeFr } from "./task-words"
+import { dateTimeFr } from "./owner-zone"
 
 /** A question appears on the page this soon after the agent asks it. */
 const POLL_MS = 4_000

@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { ownerZone, dateTimeFr, hourFr } from "./owner-zone"
 import { useEffect, useState, type ReactNode } from "react"
 import { ArrowRightIcon, CheckCircleIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -19,11 +19,6 @@ import { PersonaOffers } from "./persona-offers"
 import { NoticeCard } from "./reminder-views"
 
 const describe = (e: unknown) => reasonOf(e)
-const dateTimeFr = (iso: string | undefined) => {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
 
 /**
  * What needs the owner: the cards and agents' questions waiting on an answer, and the owner's own ordinary tasks to do. The navigation's badge
@@ -120,7 +115,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   return (
     <div className="mx-auto flex w-full max-w-[112rem] flex-col gap-7 p-4 @3xl:p-6 @5xl:p-8">
       <header className="flex flex-col gap-1">
-        <p className="m-0 text-meta text-muted-foreground first-letter:uppercase">{day} · lu dans le moteur à {data.at.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}</p>
+        <p className="m-0 text-meta text-muted-foreground first-letter:uppercase">{day} · lu dans le moteur à {hourFr(data.at)}</p>
         <h1 className="m-0 font-heading text-title font-semibold tracking-tight">{count === 0 ? (kept ? "Aucune décision ne vous attend." : "Rien ne vous attend.") : `${plural(count, "chose")} ${count === 1 ? "vous attend" : "vous attendent"}.`}</h1>
         <p className="m-0 text-muted-foreground">
           {[stuck.length > 0 && `${plural(stuck.length, "tâche")} à débloquer`, `${plural(others, "tâche")} avec l’équipe ou en attente`].filter(Boolean).join(" ; ")}.

@@ -2,7 +2,7 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import type { EngineTask, EngineTaskDetail, Party } from "./api"
 import { PersonaAvatar, nameOf } from "./persona"
-import { ownerZone } from "./owner-zone"
+import { ownerZone, weekdayFr } from "./owner-zone"
 
 /**
  * The words and small pieces every task screen shares (Travail, its detail, Aujourd'hui, the conversation's context):
@@ -168,12 +168,7 @@ export function nextMove(t: EngineTask): { rank: number; who: string } {
 export function dateFr(iso: string | undefined): string | null {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), weekday: "short", day: "numeric", month: "short" })
-}
-export function dateTimeFr(iso: string | undefined): string | null {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : weekdayFr(d)
 }
 
 /** `YYYY-MM-DD` of an instant in the owner's zone, as a date field holds it; "" without one. */

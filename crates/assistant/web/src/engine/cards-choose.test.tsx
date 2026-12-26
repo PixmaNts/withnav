@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { askSteps, type EngineCard } from "./api"
+import { parseDefinition } from "./definition"
 import { answerAndDescribe, CardView } from "./cards"
 import { branchWords, definitionSteps, portsOf } from "./workflow-graph"
 
@@ -53,7 +54,7 @@ describe("a list to choose from", () => {
   })
 
   it("is read on the approval of its workflow, with both arms drawn", () => {
-    expect(askSteps(definition)?.asks).toEqual([{ step: "which", context: "'?'", options: [], from: "tri.cars", urgent: false }])
+    expect(askSteps(parseDefinition(definition))?.asks).toEqual([{ step: "which", context: "'?'", options: [], from: "tri.cars", urgent: false }])
     const step = definitionSteps(JSON.parse(definition)).get("which")!
     expect(portsOf({ id: "which", kind: "ask", label: "which" }, [], step).map((port) => port.label)).toEqual(["chosen", "on_refused"])
     expect([branchWords("ask", "chosen", step), branchWords("ask", "on_refused", step), branchWords("ask", "oui")]).toEqual(["un choisi", "aucun", "oui"])

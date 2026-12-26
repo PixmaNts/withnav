@@ -8,14 +8,10 @@ import { EngineError } from "../api"
 import { checkOidc, linkOidc, saveOidc, turnOidcOff, type AdminOidc } from "../admin-api"
 import { Below, PasswordField, described, type TextFieldProps } from "../password-field"
 import { Group } from "./parts"
+import { answerRefusedChange, type Note } from "./refused-change"
 import { describe } from "./shared"
 
-export type Note = { bad: boolean; text: string }
-
 const REFUSED: Record<string, string> = {
-  wrong_current_password: "Mot de passe actuel incorrect. Rien n’a changé.",
-  rate_limited: "Trop d’essais à la suite. Attendez quelques secondes, puis réessayez.",
-  busy: "Le serveur est occupé. Réessayez dans un instant.",
   account_changed: "Les réglages ou le mot de passe ont changé ailleurs entre-temps. Rien n’a été enregistré : vérifiez l’état ci-dessous.",
   plain_http: "Refusé : Bosco ne prend pas de secret à cette adresse. Rien n’a changé.",
   provider_unreachable: "Le fournisseur ne répond pas. Rien n’a changé. « Vérifier » dit pourquoi.",
@@ -143,25 +139,7 @@ export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, onSignedOut,
       setTyped({}); setSecret(""); setErrors({}); setAsked(false)
       if (await read()) say({ bad: false, text: done })
     } catch (error) {
-      if (!(error instanceof EngineError)) return say({ bad: true, text: `Refusé : ${describe(error)}` })
-      if (error.status === 401) return onSignedOut()
-      const placed: Record<string, string> = {}
-      for (const field of error.fields) {
-        // `message` starts with the problem's code.
-        const text = FIELD[`${field.path} ${field.message.split(" ")[0]}`]
-        if (text) placed[field.path] = text
-      }
-      if (Object.keys(placed).length > 0) {
-        // The right to go without the current password ended first: read again, so that its field shows.
-        if (placed["/current_password"] && !currentNeeded) await read()
-        refuse(placed)
-      } else if (error.unknown) {
-        await read()
-        say({ bad: true, text: "Issue inconnue : la réponse s’est perdue. Vérifiez l’état ci-dessous avant de recommencer." })
-      } else {
-        if (error.code === "account_changed") await read()
-        say({ bad: true, text: REFUSED[error.code ?? ""] ?? `Refusé : ${describe(error)}` })
-      }
+      await answerRefusedChange(error, { fields: FIELD, refused: REFUSED, currentNeeded, read, place: refuse, say, onSignedOut })
     } finally {
       sending.current = false
       setBusy(false)

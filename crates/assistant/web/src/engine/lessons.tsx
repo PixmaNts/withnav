@@ -7,7 +7,7 @@ import { Pill } from "../ui"
 import { SELECT } from "./admin/parts"
 import { threadHref } from "./chat-route"
 import { correctEntry, forgetEntry, type KnownEntry } from "./conversation-client"
-import { ownerZone } from "./owner-zone"
+import { shortDateFr } from "./owner-zone"
 import { nameOf } from "./persona-names"
 
 /** The longest entry the server takes. */
@@ -15,7 +15,7 @@ export const MAX_ENTRY_CHARS = 1000
 
 const dateFr = (iso: string) => {
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short", year: "numeric" })
+  return Number.isNaN(d.getTime()) ? iso : shortDateFr(d)
 }
 
 /** Why the server did not take a change, in the owner's words. */

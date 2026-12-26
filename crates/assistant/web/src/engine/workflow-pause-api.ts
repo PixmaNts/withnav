@@ -2,6 +2,7 @@
 // confirmed once with POST; a confirmation whose answer is lost or unclear is never sent again: the page reads the
 // preview again and the owner decides again.
 import { EngineError } from "./api"
+import { BLOCKER, WARNING } from "./workflow-pause-words"
 
 export type PauseAction = "pause" | "resume"
 /** The acknowledgement each confirmation must carry, as the server names it. */
@@ -9,15 +10,6 @@ export const ACKNOWLEDGE: Record<PauseAction, string> = {
   pause: "pause_does_not_stop_started_runs",
   resume: "resume_may_start_calls_and_costs",
 }
-export const BLOCKERS = [
-  "workflow_not_enabled", "no_active_version", "version_drift", "already_paused",
-  "not_paused", "persona_unavailable", "backlog_over_limit", "revision_exhausted",
-] as const
-export const WARNINGS = [
-  "started_may_continue", "legacy_held_not_delivered", "queued_runs", "cancel_requested", "source_stopped",
-  "source_not_bound", "persona_unavailable", "runtime_checks_apply",
-] as const
-
 export type PauseNotice = { code: string; runs: number | null }
 export type PauseRun = { id: string; sequence: string; version: string | null; class: "legacy_held" | "queued" | "started"; cancel_requested: boolean; claim_generation: string }
 export type PauseCounts = { total: number; legacy_held: number; queued: number; started: number; cancel_requested: number }
@@ -115,8 +107,8 @@ export function parsePausePreview(body: unknown, action: PauseAction, id: string
   const cron_occurrences = strings(body.cron_occurrences)
   if (!sentences || !cron_occurrences || !(body.clock_once === null || typeof body.clock_once === "string")) return null
   const unknown = [
-    ...blockers.filter((b) => !(BLOCKERS as readonly string[]).includes(b.code)),
-    ...warnings.filter((x) => !(WARNINGS as readonly string[]).includes(x.code)),
+    ...blockers.filter((b) => !Object.hasOwn(BLOCKER, b.code)),
+    ...warnings.filter((x) => !Object.hasOwn(WARNING, x.code)),
   ].map((x) => x.code)
   return {
     action, workflow: { id: w.id, state: w.state, mode: w.mode, active_version: w.active_version },

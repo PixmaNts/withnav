@@ -6,7 +6,8 @@ import { FoldSummary, Group, Hint, PageHead, ReadError, type Notify } from "./pa
 import { getRights, withdrawRule, withdrawWaiver, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
 import { toolWords } from "../workflow-tool-text"
 import { agentToolWords } from "../api"
-import { dateLabel, describe } from "./shared"
+import { describe } from "./shared"
+import { momentFr } from "../owner-zone"
 
 const ORIGIN: Record<string, string> = {
   always: "par « Toujours » sur une carte",
@@ -14,7 +15,7 @@ const ORIGIN: Record<string, string> = {
   flow: "par un flux de décision",
 }
 
-const when = (at: number) => dateLabel(new Date(at).toISOString())
+const when = (at: number) => momentFr(new Date(at).toISOString())
 const ruleKey = (rule: RuleGrant) => `rule-${rule.id}`
 const rightKey = (right: WorkflowRight) => `${right.kind}-${right.workflow}-${right.target}`
 const named = (names: string[]) => names.map((name) => `« ${name} »`).join(", ")
@@ -182,8 +183,8 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
       "Règle retirée. Une autre règle peut encore autoriser l’appel ; sinon le contrôle des permissions le juge de nouveau et peut vous demander une carte.")}
       label={`Retirer la règle ${item.action} ${item.pattern}`}
       title={<><code className="font-mono">{item.action}</code> : <code className="font-mono">{item.pattern}</code>{item.pattern === "*" && " (tous les usages)"}</>}
-      facts={<>Portée : {ruleScope(item)}. Accordé le {dateLabel(item.created_at)} {ORIGIN[item.origin] ?? item.origin}.{" "}
-        {item.last_used_at ? `Dernier usage enregistré : ${dateLabel(item.last_used_at)}.` : "Aucun usage enregistré."}</>}
+      facts={<>Portée : {ruleScope(item)}. Accordé le {momentFr(item.created_at)} {ORIGIN[item.origin] ?? item.origin}.{" "}
+        {item.last_used_at ? `Dernier usage enregistré : ${momentFr(item.last_used_at)}.` : "Aucun usage enregistré."}</>}
       warning={ruleConsequence(item, rights?.rules ?? [])} />
   )
 

@@ -1,4 +1,4 @@
-import { ownerZone } from "./owner-zone"
+import { dateTimeFr } from "./owner-zone"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowClockwiseIcon, ArrowRightIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
@@ -15,11 +15,6 @@ const CARD_TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = { pending: "w
 
 const describe = (e: unknown) => reasonOf(e)
 
-const dateFr = (iso: string | undefined) => {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
-}
 
 /** What a refused or unclear proposal of a return means to the owner; nothing is ever sent again on its own. */
 function refusal(e: unknown, version: number): string {
@@ -107,7 +102,7 @@ export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: strin
                       {v.state && <Pill tone={CARD_TONE[v.state] ?? "muted"}>{CARD_STATE[v.state] ?? v.state}</Pill>}
                       <code className="font-mono text-meta text-muted-foreground" title={v.hash}>{v.hash.slice(0, 8)}</code>
                       {v.base_version !== undefined && <span className="text-meta text-muted-foreground">sur la v{v.base_version}</span>}
-                      {v.created_at && <time dateTime={v.created_at} className="text-meta text-muted-foreground">{dateFr(v.created_at)}</time>}
+                      {v.created_at && <time dateTime={v.created_at} className="text-meta text-muted-foreground">{dateTimeFr(v.created_at)}</time>}
                       {!v.active && <Button size="sm" variant="outline" className="ml-auto" data-rollback-version={v.version} disabled={busy !== null} onClick={() => void rollBack(v.version)}>
                         <ClockCounterClockwiseIcon aria-hidden />{busy === v.version ? "Proposition…" : "Revenir à cette version"}{" "}<span className="sr-only">(version {v.version})</span>
                       </Button>}

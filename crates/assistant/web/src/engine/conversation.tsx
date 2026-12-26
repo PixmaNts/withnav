@@ -1,4 +1,4 @@
-import { ownerZone, dayOf } from "./owner-zone"
+import { ownerZone, dayOf, hourFr } from "./owner-zone"
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
@@ -29,7 +29,8 @@ import { MissionDraftItem, MissionDraftSheet, isOpenDraft, missionDraftsIn, miss
 import { AcpDraftItem, AcpDraftSheet, acpDraftsIn, type AcpDraft } from "./acp-drafts"
 import { McpDraftItem, McpDraftSheet, mcpDraftsIn, type McpDraft } from "./mcp-drafts"
 import { SettingsDraftItem, SettingsDraftSheet, settingsDraftsIn, type SettingsDraft } from "./settings-drafts"
-import { DraftItem, DraftSheet, draftsIn, outcomeOf, useDraftOutcomes, type DraftOutcome, type PersonaDraft } from "./persona-drafts"
+import { DraftItem, DraftSheet, draftsIn, type PersonaDraft } from "./persona-drafts"
+import { outcomeOf, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import { modelHref } from "./admin/shared"
@@ -562,7 +563,7 @@ const timeFr = (iso: string | undefined) => {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ""
   return dayOf(d) === dayOf(new Date())
-    ? d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
+    ? hourFr(d)
     : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short" })
 }
 

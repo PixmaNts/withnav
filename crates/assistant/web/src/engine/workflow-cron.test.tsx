@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, cronSchedule, listWorkflows, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
+import { cardDefinitions, parseDefinition } from "./definition"
 import { answerAndDescribe, CardView } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { CronStatus, inZone } from "./workflows"
@@ -32,17 +33,17 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a recurring workflow, before activation", () => {
   it("reads the schedule as written, and says when it cannot", () => {
-    expect(cronSchedule(JSON.stringify(definition))).toEqual({ expression: "0 14 * * *", timezone: "Europe/Paris", catch_up: "all" })
-    expect(cronSchedule(JSON.stringify({ ...definition, subscribe: [{ ...schedule, catch_up: undefined }] }))?.catch_up).toBe("once")
-    expect(cronSchedule(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] }))).toBeUndefined()
-    expect(cronSchedule(JSON.stringify({ ...definition, subscribe: [{ event: "clock.cron@1" }] }))).toBeNull()
-    expect(cronSchedule(JSON.stringify({ ...definition, subscribe: [schedule, { event: "owner.note@1" }] }))).toBeNull()
+    expect(cronSchedule(parseDefinition(JSON.stringify(definition)))).toEqual({ expression: "0 14 * * *", timezone: "Europe/Paris", catch_up: "all" })
+    expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ ...schedule, catch_up: undefined }] })))?.catch_up).toBe("once")
+    expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] })))).toBeUndefined()
+    expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "clock.cron@1" }] })))).toBeNull()
+    expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [schedule, { event: "owner.note@1" }] })))).toBeNull()
   })
 
   it("shows the schedule, the zone and the catch-up on the card, and activates it", () => {
     const answer = vi.fn(async () => {})
     const card = cardOf(definition)
-    expect(activatable(card)).toBe(true)
+    expect(activatable(cardDefinitions(card))).toBe(true)
     render(<CardView card={card} onAnswer={answer} />)
     const section = screen.getByRole("region", { name: "Départ récurrent" })
     expect(section.querySelector("[data-cron-expression]")!.textContent).toBe("0 14 * * *")
@@ -55,7 +56,7 @@ describe("a recurring workflow, before activation", () => {
 
   it("never activates a schedule it cannot read", () => {
     const card = cardOf({ ...definition, subscribe: [{ event: "clock.cron@1", expression: "" }] })
-    expect(activatable(card)).toBe(false)
+    expect(activatable(cardDefinitions(card))).toBe(false)
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-cron-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()

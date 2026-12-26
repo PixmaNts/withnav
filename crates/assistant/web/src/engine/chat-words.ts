@@ -129,6 +129,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     hold: "Me laisser décider",
     sending: "Envoi…",
     inParent: "En attente d’une réponse dans la conversation d’origine.",
+    ignored: "Sans réponse : l’appel n’a pas été exécuté.",
     reviewCancelled: "Relecture annulée : vous avez répondu avant.",
     reliedOn: (basis) => `Sur la base de : ${basis}`,
     consequence: (consequence) => `Conséquence : ${consequence}`,

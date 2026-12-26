@@ -151,6 +151,7 @@ export const NAV_WORDS = {
     denied: "Denied.",
     cancelled: "Cancelled: the turn stopped before an answer.",
     expired: "Expired: the session restarted.",
+    ignored: "Not answered: the call did not run.",
     stale: "This request is no longer waiting: it was answered, cancelled or expired.",
   },
   question: {

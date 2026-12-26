@@ -17,6 +17,10 @@ use crate::provider::openai::ChatMessage;
 pub(crate) const UNFINISHED: &str =
     "interrupted: the session ended before this call finished; it may not have run";
 
+/// What the model reads for a question the owner ignored.
+pub(crate) const NO_ANSWER: &str = "no answer: this is neither a yes nor a no, and nothing was \
+                                    done. Ask again if you still need it.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Question {
     /// A written message or a choice is the result of the `ask` call `tool_call_id`.
@@ -61,30 +65,44 @@ impl Question {
 }
 
 impl AgentActor {
-    /// Settles every call a pending permission holds as not run. For a stop; a pending `ask` is
+    /// Settles every call a pending permission holds as not run. For a stop; another question is
     /// left as it is.
     pub fn interrupt_pending_permission(&mut self) {
         self.end_skill_turn();
-        self.close_unrun(crate::agent::run_loop::NOT_RUN);
+        if matches!(self.pending, Some(Question::Permission { .. })) {
+            self.close_unrun(crate::agent::run_loop::NOT_RUN);
+        }
     }
 
-    /// Ends a permission request without running anything: the model reads `said` for each call
-    /// it held. Any other question is left as it is.
+    /// The owner ignores a permission or secret request. An `ask` is left: a text answers it.
+    pub(crate) fn ignore_question(&mut self) {
+        self.close_unrun(NO_ANSWER);
+    }
+
+    /// Ends a permission or secret request without running anything: the model reads `said` for
+    /// each call it held.
     pub(super) fn close_unrun(&mut self, said: &str) {
-        let Some(Question::Permission {
-            request,
-            call,
-            remaining_calls,
-            ..
-        }) = self
-            .pending
-            .take_if(|question| matches!(question, Question::Permission { .. }))
-        else {
-            return;
+        let held: Vec<String> = match self.pending.take() {
+            Some(Question::Permission {
+                request,
+                call,
+                remaining_calls,
+                ..
+            }) => {
+                self.cancel_pending_decision(&request);
+                std::iter::once(call)
+                    .chain(remaining_calls)
+                    .map(|call| call.id)
+                    .collect()
+            }
+            Some(Question::Secret { tool_call_id }) => vec![tool_call_id],
+            other => {
+                self.pending = other;
+                return;
+            }
         };
-        self.cancel_pending_decision(&request);
-        for call in std::iter::once(call).chain(remaining_calls) {
-            self.push_result(call.id, said);
+        for id in held {
+            self.push_result(id, said);
         }
     }
 

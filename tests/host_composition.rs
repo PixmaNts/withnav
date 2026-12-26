@@ -74,6 +74,7 @@ fn gated(ceiling: &[&str], gate: Option<Arc<dyn ToolGate>>) -> Arc<HostCompositi
         tool_change_note: false,
         only_model: None,
         gate,
+        keeps_questions: false,
     })
 }
 

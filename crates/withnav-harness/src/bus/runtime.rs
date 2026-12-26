@@ -2019,7 +2019,7 @@ async fn runtime_loop(
                 if active_task_id.is_none() {
                     active_task_id = Some(first);
                 }
-                // Text never answers a request: it settles it as cancelled.
+                // Text never answers a request: it settles it unrun.
                 if let Some(request) = held
                     && actor.pending_permission().is_none()
                 {
@@ -2027,7 +2027,11 @@ async fn runtime_loop(
                         &sequencer,
                         active_task_id,
                         &request,
-                        PermissionResolution::Cancelled,
+                        if actor.host.keeps_questions {
+                            PermissionResolution::Ignored
+                        } else {
+                            PermissionResolution::Cancelled
+                        },
                     );
                 }
                 None

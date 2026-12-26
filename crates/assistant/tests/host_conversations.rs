@@ -6509,6 +6509,27 @@ async fn the_coordinator_creates_a_task_waiting_for_an_earlier_task() {
     host.personas.close().await;
 }
 
+// Given a permission card waiting in a conversation
+// When the owner writes something else instead of answering it
+// Then the card ends as ignored, nothing was created, and the model reads that it got no answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_written_past_a_permission_card_ignores_it() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    let request = payloads(&frames, "permission.requested")[0]["request_id"].clone();
+    let after = host.turn("coordinator", &id, "Laisse, plus tard.").await;
+    let resolved = payloads(&after, "permission.resolved");
+    assert_eq!(resolved[0]["request_id"], request, "{after:?}");
+    assert_eq!(resolved[0]["resolution"], "ignored", "{after:?}");
+    assert_eq!(task_rows(&host).len(), 3);
+    host.personas.close().await;
+}
+
 // Given a permission flow whose judge finds a task creation neither requested nor harmless
 // When the Coordinator's model calls task_create, the owner rejects the card, and then allows
 //   the next one

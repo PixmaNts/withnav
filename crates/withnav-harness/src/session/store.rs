@@ -2140,18 +2140,21 @@ impl Emitter for PersistingEmitter {
                 if !EventKind::from_wire(kind).is_none_or(EventKind::is_durable) {
                     continue; // live-only: never stored
                 }
-                // The first captain message with the Captain's own words becomes the
-                // title (the store guards: only when there is no title yet). A title
-                // write failure is ignored: the event write below is authoritative.
+                // The first message with words of its own becomes the title (the store
+                // guards: only when there is no title yet). A subagent's result and a
+                // navigator wake never open a conversation, so they never name one; a
+                // parent's brief, a mission or a task does. A title write failure is
+                // ignored: the event write below is authoritative.
                 if kind == "message.received"
-                    && envelope.payload["source"]
-                        .as_str()
-                        .is_some_and(crate::bus::command::is_captain_source)
+                    && !matches!(
+                        envelope.payload["source"].as_str(),
+                        Some("subagent" | "navigator")
+                    )
                     && let Some(content) = envelope.payload["content"].as_str()
                 {
-                    let prose = crate::mcp::captain_prose(content);
-                    if !prose.trim().is_empty() {
-                        let _ = store.set_title(session_id, title_from_message(prose)).await;
+                    let title = title_from_message(crate::mcp::captain_prose(content));
+                    if !title.is_empty() {
+                        let _ = store.set_title(session_id, title).await;
                     }
                 }
                 store.append_event_acked(session_id, envelope).await?;
@@ -3011,6 +3014,64 @@ mod tests {
             .unwrap();
         let loaded = poll_title(&store, id).await;
         assert_eq!(loaded.meta.title.as_deref(), Some("fais ceci"));
+    }
+
+    // Given conversations opened by a parent agent, a delegation, a mission or a task
+    // When their first message is stored
+    // Then each is named after that message, as one the Captain opens
+    #[tokio::test]
+    async fn a_conversation_the_captain_did_not_open_is_named_after_its_brief() {
+        for source in [
+            "parent:agent",
+            "delegation:coordinator",
+            "schedule:owner",
+            "task:owner",
+            "task:auto",
+        ] {
+            let (_dir, store) = temp_store();
+            let id = Ulid::generate();
+            store
+                .record_session(id, "/w", "m", false)
+                .await
+                .expect("record");
+            let mut emitter =
+                PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
+            let mut message = captain_message(id, 0, "inspect the parser");
+            message.payload["source"] = serde_json::json!(source);
+            emitter.store(&[message]).await.unwrap();
+            let title = store.meta(id).await.unwrap().unwrap().title;
+            assert_eq!(title.as_deref(), Some("inspect the parser"), "{source}");
+        }
+    }
+
+    // Given a first message that holds only an image and the editor's context, then a
+    //       navigator wake
+    // When a message with text follows
+    // Then neither of the first two wrote a title, and the text is it
+    #[tokio::test]
+    async fn an_image_with_the_editors_context_and_a_wake_name_nothing() {
+        let (_dir, store) = temp_store();
+        let id = Ulid::generate();
+        store
+            .record_session(id, "/w", "m", false)
+            .await
+            .expect("record");
+        let mut emitter =
+            PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
+        let image = "\n\n<editor-context>\nfile: a.rs\n</editor-context>";
+        let mut wake = captain_message(id, 1, "wake: drift");
+        wake.payload["source"] = serde_json::json!("navigator");
+        emitter
+            .store(&[captain_message(id, 0, image), wake])
+            .await
+            .unwrap();
+        assert_eq!(store.meta(id).await.unwrap().unwrap().title, None);
+        emitter
+            .store(&[captain_message(id, 2, "look at this")])
+            .await
+            .unwrap();
+        let title = store.meta(id).await.unwrap().unwrap().title;
+        assert_eq!(title.as_deref(), Some("look at this"));
     }
 
     // Given a store with a session

@@ -195,7 +195,10 @@ async fn rg_search_command_with_hook(
 ) -> Result<ToolResult, ToolError> {
     compile_pattern(pattern)?;
     // The count walks the tree independently of the search, so start it now and wait for both
-    // together at the end: the caller waits for the longer of the two instead of their sum.
+    // together at the end: the caller waits for the longer of the two instead of their sum. It
+    // keeps one thread: past its entry limit, several count another part of the tree at each call
+    // (25 to 76 sensitive files for one search repeated 9 times, 2026-12-26), so the same search
+    // would read as a new result, and beside rg they save no time.
     let pending = start_count(root, cancel, Limits::default(), count_hook);
     command
         .stdout(std::process::Stdio::piped())
@@ -365,7 +368,8 @@ fn builder(root: &Path, hidden: bool, depth: usize) -> ignore::WalkBuilder {
     builder
         .hidden(hidden)
         .max_depth(Some(depth))
-        .follow_links(false);
+        .follow_links(false)
+        .threads(1);
     builder.add_custom_ignore_filename(".rgignore");
     builder
 }
@@ -459,14 +463,76 @@ fn walk_with(
     // keeps consuming rejected sensitive entries. One worker keeps budgets exact.
     use ignore::WalkState::{Continue, Quit, Skip};
     let state = Mutex::new((String::new(), 0usize, 0u64, 0usize, 0usize, None));
-    builder(root, true, limits.depth)
-        .threads(1)
-        .build_parallel()
-        .run(|| {
-            Box::new(|entry| {
-                visit_hook();
-                let mut state = state.lock().expect("grep state");
-                let (text, visited, bytes_read, matches, skipped, partial) = &mut *state;
+    builder(root, true, limits.depth).build_parallel().run(|| {
+        Box::new(|entry| {
+            visit_hook();
+            let mut state = state.lock().expect("grep state");
+            let (text, visited, bytes_read, matches, skipped, partial) = &mut *state;
+            if cancel.is_cancelled() {
+                return Quit;
+            }
+            if started.elapsed() >= limits.duration {
+                *partial = Some("timeout");
+                return Quit;
+            }
+            if *visited >= limits.entries {
+                *partial = Some("entry limit");
+                return Quit;
+            }
+            *visited += 1;
+            let Ok(entry) = entry else {
+                return Continue;
+            };
+            let below_root = if limits.trusted_root {
+                entry.path().strip_prefix(root).unwrap_or(entry.path())
+            } else {
+                entry.path()
+            };
+            if sensitive_read(below_root) {
+                *skipped += 1;
+                return Skip;
+            }
+            if entry.depth() == limits.depth && entry.file_type().is_some_and(|kind| kind.is_dir())
+            {
+                *partial = Some("depth limit");
+            }
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                return Continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                return Continue;
+            };
+            if metadata.len() > limits.file_bytes {
+                *partial = Some("file size limit");
+                return Continue;
+            }
+            let remaining = limits.total_bytes.saturating_sub(*bytes_read);
+            if remaining == 0 || metadata.len() > remaining {
+                *partial = Some("total byte limit");
+                return Quit;
+            }
+            read_hook(entry.path());
+            let Ok(file) = std::fs::File::open(entry.path()) else {
+                return Continue;
+            };
+            let cap = limits.file_bytes.min(remaining);
+            let mut bytes = Vec::new();
+            let read = file.take(cap).read_to_end(&mut bytes);
+            *bytes_read += bytes.len() as u64;
+            // At the cap, conservatively report partial rather than read another
+            // probe byte outside the total budget. Error reads are charged too.
+            if bytes.len() as u64 == cap {
+                *partial = Some(if cap == remaining {
+                    "total byte limit"
+                } else {
+                    "file size limit"
+                });
+                return if cap == remaining { Quit } else { Continue };
+            }
+            if read.is_err() {
+                return Continue;
+            }
+            for (line, content) in String::from_utf8_lossy(&bytes).lines().enumerate() {
                 if cancel.is_cancelled() {
                     return Quit;
                 }
@@ -474,93 +540,27 @@ fn walk_with(
                     *partial = Some("timeout");
                     return Quit;
                 }
-                if *visited >= limits.entries {
-                    *partial = Some("entry limit");
-                    return Quit;
-                }
-                *visited += 1;
-                let Ok(entry) = entry else {
-                    return Continue;
-                };
-                let below_root = if limits.trusted_root {
-                    entry.path().strip_prefix(root).unwrap_or(entry.path())
-                } else {
-                    entry.path()
-                };
-                if sensitive_read(below_root) {
-                    *skipped += 1;
-                    return Skip;
-                }
-                if entry.depth() == limits.depth
-                    && entry.file_type().is_some_and(|kind| kind.is_dir())
-                {
-                    *partial = Some("depth limit");
-                }
-                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                    return Continue;
-                }
-                let Ok(metadata) = entry.metadata() else {
-                    return Continue;
-                };
-                if metadata.len() > limits.file_bytes {
-                    *partial = Some("file size limit");
-                    return Continue;
-                }
-                let remaining = limits.total_bytes.saturating_sub(*bytes_read);
-                if remaining == 0 || metadata.len() > remaining {
-                    *partial = Some("total byte limit");
-                    return Quit;
-                }
-                read_hook(entry.path());
-                let Ok(file) = std::fs::File::open(entry.path()) else {
-                    return Continue;
-                };
-                let cap = limits.file_bytes.min(remaining);
-                let mut bytes = Vec::new();
-                let read = file.take(cap).read_to_end(&mut bytes);
-                *bytes_read += bytes.len() as u64;
-                // At the cap, conservatively report partial rather than read another
-                // probe byte outside the total budget. Error reads are charged too.
-                if bytes.len() as u64 == cap {
-                    *partial = Some(if cap == remaining {
-                        "total byte limit"
-                    } else {
-                        "file size limit"
-                    });
-                    return if cap == remaining { Quit } else { Continue };
-                }
-                if read.is_err() {
-                    return Continue;
-                }
-                for (line, content) in String::from_utf8_lossy(&bytes).lines().enumerate() {
-                    if cancel.is_cancelled() {
+                if regex.is_match(content) {
+                    text.push_str(&format!(
+                        "{}:{}:{}\n",
+                        entry.path().display(),
+                        line + 1,
+                        content
+                    ));
+                    *matches += 1;
+                    if *matches >= limits.matches {
+                        *partial = Some("match limit");
                         return Quit;
                     }
-                    if started.elapsed() >= limits.duration {
-                        *partial = Some("timeout");
+                    if text.len() >= DEFAULT_MAX_OUTPUT_BYTES {
+                        *partial = Some("output limit");
                         return Quit;
                     }
-                    if regex.is_match(content) {
-                        text.push_str(&format!(
-                            "{}:{}:{}\n",
-                            entry.path().display(),
-                            line + 1,
-                            content
-                        ));
-                        *matches += 1;
-                        if *matches >= limits.matches {
-                            *partial = Some("match limit");
-                            return Quit;
-                        }
-                        if text.len() >= DEFAULT_MAX_OUTPUT_BYTES {
-                            *partial = Some("output limit");
-                            return Quit;
-                        }
-                    }
                 }
-                Continue
-            })
-        });
+            }
+            Continue
+        })
+    });
     if cancel.is_cancelled() {
         return Ok(ToolResult::interrupted());
     }
@@ -660,6 +660,32 @@ mod tests {
         std::fs::write(&gate, "go").unwrap();
         let result = search.await.unwrap().unwrap();
         assert!(result.output.contains("f.txt:1:x"), "{:?}", result.output);
+    }
+
+    // Given a tree larger than the count's entry limit, with a sensitive file in each directory
+    // When the same count runs again and again
+    // Then it reports the same numbers each time
+    #[test]
+    fn a_count_cut_at_its_entry_limit_is_the_same_at_each_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in 0..40 {
+            let dir = tmp.path().join(format!("d{dir}"));
+            std::fs::create_dir(&dir).unwrap();
+            for file in 0..6 {
+                std::fs::write(dir.join(format!("{file}.txt")), "").unwrap();
+            }
+            std::fs::write(dir.join("a.key"), "").unwrap();
+        }
+        let limits = Limits {
+            entries: 120,
+            ..Default::default()
+        };
+        let count = || count_sensitive_with(tmp.path(), &CancellationToken::new(), limits, &|| {});
+        let first = count();
+        assert!(!first.1, "the limit cut the count");
+        for _ in 0..50 {
+            assert_eq!(count(), first);
+        }
     }
 
     #[tokio::test]

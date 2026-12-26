@@ -20,7 +20,7 @@ use withnav_harness::permission::decisions;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::session::SessionId;
 
-use super::{CHUNK, ChannelError, Claim, Inner, Place, RETRY, TURN, Target, deadline_text};
+use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target, deadline_text};
 use crate::agent_asks::{Asks, Untold, part};
 use crate::host::{HostError, PermissionAsk};
 use crate::persona_host::PersonaHost;
@@ -436,8 +436,9 @@ impl Inner {
                             | ChannelError::RateLimited(_)
                     ) {
                         let asks = Arc::clone(&host.agent_runs.asks);
+                        let pause = self.retry;
                         tokio::spawn(async move {
-                            tokio::time::sleep(RETRY).await;
+                            tokio::time::sleep(pause).await;
                             asks.send_again(&id);
                         });
                     }

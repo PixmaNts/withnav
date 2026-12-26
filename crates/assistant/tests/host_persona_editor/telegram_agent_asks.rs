@@ -320,20 +320,26 @@ async fn a_card_the_network_lost_is_sent_again_and_a_refused_one_is_not() {
         } else {
             bot.refuses_send("L’agent").await;
         }
+        let channel = channel.with_retry_pause(Duration::from_millis(50));
         ask_now(&host);
-        for _ in 0..400 {
-            channel.poll_once().await.unwrap();
-            if !agent_cards(&bot).await.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        // Past the pause before another try.
-        tokio::time::sleep(Duration::from_secs(6)).await;
-        channel.poll_once().await.unwrap();
-        channel.poll_once().await.unwrap();
+        polled(&bot, &channel, cards_expected).await;
         assert_eq!(agent_cards(&bot).await.len(), cards_expected, "cut: {cut}");
         host.personas.close().await;
+    }
+}
+
+/// Polls until `count` agent's cards were tried, then for several pauses more.
+async fn polled(bot: &FakeBot, channel: &assistant::telegram::TelegramChannel, count: usize) {
+    for _ in 0..400 {
+        channel.poll_once().await.unwrap();
+        if agent_cards(bot).await.len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        channel.poll_once().await.unwrap();
     }
 }
 

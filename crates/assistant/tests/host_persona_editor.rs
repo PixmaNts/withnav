@@ -4705,6 +4705,15 @@ impl FakeBot {
         *self.throttled.lock().unwrap() = waits.iter().copied().collect();
     }
 
+    /// How many `getUpdates` it received.
+    async fn reads(&self) -> usize {
+        let received = self.server.received_requests().await.unwrap();
+        let reads = received.iter();
+        reads
+            .filter(|r| r.url.path().ends_with("/getUpdates"))
+            .count()
+    }
+
     /// Every `sendMessage` body, in order, the throttled ones too.
     async fn send_bodies(&self) -> Vec<Value> {
         self.server
@@ -6596,11 +6605,20 @@ async fn a_result_ready_while_telegram_is_unreachable_arrives_later() {
                                "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
     let offline = bot.offline().await;
-    let running = tokio::spawn(host.notifying_channel(&bot).run());
+    let channel = host.notifying_channel(&bot);
+    let channel = channel.with_retry_pause(Duration::from_millis(50));
+    let reads = bot.reads().await;
+    let running = tokio::spawn(channel.run());
     let id = host.budget_todo_marked("Compte", true).await;
     host.finish_manual_task_with(&id, 0, "TOUT-EST-LA").await;
-    // One failed read and the pause after it.
-    tokio::time::sleep(Duration::from_secs(7)).await;
+    // A second read is made: what follows a failed one is over.
+    for _ in 0..400 {
+        if bot.reads().await >= reads + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(bot.reads().await >= reads + 2, "no second read");
     let before = bot.send_bodies().await.len();
     offline.store(false, std::sync::atomic::Ordering::SeqCst);
     for _ in 0..400 {

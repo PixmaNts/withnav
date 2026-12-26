@@ -806,6 +806,8 @@ struct Inner {
     busy: Arc<Mutex<HashSet<String>>>,
     /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    /// The pause before another try after a failure; [`RETRY`] unless a test shortens it.
+    retry: Duration,
     /// How long one file may take to arrive.
     download_timeout: Duration,
     /// The free space a received file leaves on the disk.
@@ -985,6 +987,7 @@ impl PersonaHost {
                 io: Arc::default(),
                 busy: Arc::default(),
                 now: Arc::new(SystemTime::now),
+                retry: RETRY,
                 download_timeout: Duration::from_secs(30),
                 keep_free: crate::web::KEEP_FREE,
                 before_submit: None,
@@ -1026,6 +1029,15 @@ impl TelegramChannel {
     }
 
     /// Shortens how long one file may take to arrive (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_retry_pause(mut self, pause: Duration) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.retry = pause;
+        }
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_download_timeout(mut self, timeout: Duration) -> Self {
@@ -1152,7 +1164,7 @@ impl TelegramChannel {
                 Err(ChannelError::RateLimited(wait)) => Some(wait.clamp(RETRY, MAX_RETRY_WAIT)),
                 Err(error) => {
                     tracing::warn!(%error, "Telegram channel");
-                    Some(RETRY)
+                    Some(self.inner.retry)
                 }
             };
             if let Some(wait) = wait {
@@ -2114,7 +2126,7 @@ impl Inner {
             match self.call("sendMessage", body).await {
                 Err(ChannelError::Unreachable(_)) if attempt < SEND_ATTEMPTS => {
                     attempt += 1;
-                    tokio::time::sleep(RETRY).await;
+                    tokio::time::sleep(self.retry).await;
                 }
                 Err(ChannelError::RateLimited(wait))
                     if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
@@ -4042,6 +4054,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
@@ -4226,6 +4239,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
@@ -4553,6 +4567,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
@@ -4765,6 +4780,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,

@@ -106,7 +106,19 @@ async fn hidden_paths_fold_survive_restart_and_reopen_explicitly_or_on_creation(
         );
     }
     assert_eq!(listed(&restarted).await[0]["session_count"], 2);
-    request(&restarted, "DELETE", &uri(&alias), Value::Null, true).await;
+    assert_eq!(
+        request(&restarted, "DELETE", &uri(&alias), Value::Null, true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        listed(&restarted)
+            .await
+            .iter()
+            .all(|entry| entry["path"].as_str() != alias.to_str()),
+        "the hidden alias is gone from the list"
+    );
     create(&restarted, &alias).await;
     assert_eq!(listed(&restarted).await[0]["session_count"], 3);
     restarted.close_all().await;

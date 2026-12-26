@@ -12,13 +12,11 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FinishOutcome {
     Succeeded,
-    FailureBranch,
     Failed,
     InvalidModelResponse,
     TimedOut,
     Cancelled,
     Revoked,
-    RevokedFailureBranch,
     OutsideServiceUnavailable,
     AgentEffectUnknown(i64),
 }
@@ -26,7 +24,7 @@ pub(crate) enum FinishOutcome {
 impl FinishOutcome {
     fn state(self) -> &'static str {
         match self {
-            Self::Succeeded | Self::FailureBranch | Self::RevokedFailureBranch => "succeeded",
+            Self::Succeeded => "succeeded",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
             Self::Failed
@@ -39,13 +37,12 @@ impl FinishOutcome {
     fn category(self) -> CompletedRun {
         match self {
             Self::Succeeded => CompletedRun::Succeeded,
-            Self::FailureBranch => CompletedRun::FailureBranch,
             Self::Failed | Self::InvalidModelResponse | Self::AgentEffectUnknown(_) => {
                 CompletedRun::Failed
             }
             Self::TimedOut => CompletedRun::TimedOut,
             Self::Cancelled => CompletedRun::Cancelled,
-            Self::Revoked | Self::RevokedFailureBranch => CompletedRun::Revoked,
+            Self::Revoked => CompletedRun::Revoked,
             Self::OutsideServiceUnavailable => CompletedRun::OutsideServiceUnavailable,
         }
     }

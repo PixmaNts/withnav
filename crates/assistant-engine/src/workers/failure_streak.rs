@@ -7,7 +7,6 @@ pub enum CompletedRun {
     Failed,
     TimedOut,
     Succeeded,
-    FailureBranch,
     Cancelled,
     Revoked,
     OutsideServiceUnavailable,
@@ -47,7 +46,7 @@ pub fn finish(streak: Streak, run: CompletedRun) -> Decision {
                 Streak::Two => Streak::Invalid,
                 Streak::Invalid => Streak::Invalid,
             },
-            CompletedRun::Succeeded | CompletedRun::FailureBranch => Streak::Zero,
+            CompletedRun::Succeeded => Streak::Zero,
             CompletedRun::Cancelled
             | CompletedRun::Revoked
             | CompletedRun::OutsideServiceUnavailable => streak,
@@ -92,9 +91,10 @@ mod tests {
                 invalidate_and_create_incident: false
             }
         );
-        for outcome in [CompletedRun::Succeeded, CompletedRun::FailureBranch] {
-            assert_eq!(finish(Streak::Two, outcome).streak, Streak::Zero);
-        }
+        assert_eq!(
+            finish(Streak::Two, CompletedRun::Succeeded).streak,
+            Streak::Zero
+        );
     }
 
     #[test]
@@ -142,7 +142,6 @@ mod tests {
             CompletedRun::Failed,
             CompletedRun::TimedOut,
             CompletedRun::Succeeded,
-            CompletedRun::FailureBranch,
             CompletedRun::Cancelled,
             CompletedRun::Revoked,
             CompletedRun::OutsideServiceUnavailable,

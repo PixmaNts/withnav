@@ -1554,8 +1554,9 @@ async fn a_prompt_already_started_with_another_message_is_not_said_cancelled() {
 /// Stands between `nav acp` and the server, to fail the event stream on demand.
 struct Proxy {
     /// 0 forwards; 1 closes every event stream at once; 2 refuses it for good;
-    /// 3 lets a permission answer settle the permission and tells the client it
-    /// was stale; 4 refuses a cancel request.
+    /// 3 and 5 let a permission answer settle the permission and tell the client
+    /// it was stale, or already started; 4 refuses a cancel request; 6 refuses a
+    /// permission answer.
     mode: std::sync::Arc<tokio::sync::watch::Sender<u8>>,
     task: tokio::task::JoinHandle<()>,
     real: Vec<u8>,
@@ -1592,7 +1593,15 @@ impl Proxy {
                     let request = head.lines().next().unwrap_or_default().to_string();
                     let events = request.contains("/events");
                     let mut mode_now = *mode.borrow();
-                    if !events && mode_now == 3 && request.contains("/permissions/") {
+                    if !events
+                        && (mode_now == 4 && request.contains("/cancel")
+                            || mode_now == 6 && request.contains("/permissions/"))
+                    {
+                        let text = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+                        let _ = inbound.write_all(text.as_bytes()).await;
+                        return;
+                    }
+                    if !events && matches!(mode_now, 3 | 5) && request.contains("/permissions/") {
                         let length = head
                             .lines()
                             .find_map(|line| {
@@ -1615,17 +1624,15 @@ impl Proxy {
                         outbound.write_all(&body).await.unwrap();
                         let mut settled = Vec::new();
                         let _ = outbound.read_to_end(&mut settled).await;
-                        let reply =
-                            "{\"reason\":\"permission_stale\"}";
+                        let reply = if mode_now == 3 {
+                            r#"{"reason":"permission_stale"}"#
+                        } else {
+                            r#"{"reason":"permission_already_started"}"#
+                        };
                         let text = format!(
                             "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{reply}",
                             reply.len()
                         );
-                        let _ = inbound.write_all(text.as_bytes()).await;
-                        return;
-                    }
-                    if !events && mode_now == 4 && request.contains("/cancel") {
-                        let text = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
                         let _ = inbound.write_all(text.as_bytes()).await;
                         return;
                     }
@@ -1723,15 +1730,49 @@ async fn a_refused_stream_makes_the_next_request_look_for_the_server_again() {
     client.leave().await;
 }
 
-/// Another client settled the permission just before this answer reached nav:
-/// the editor is told so instead of silence.
+/// Another client, or the review, settled the permission just before this answer reached nav: the
+/// editor is told so, and its prompt still ends with the turn, after the agent's answer.
 #[tokio::test]
-async fn a_permission_settled_elsewhere_is_told_to_the_editor() {
+async fn a_permission_settled_elsewhere_is_told_and_the_prompt_ends_with_its_turn() {
+    for (mode, told) in [(3, "settled elsewhere"), (5, "already allowed")] {
+        let home = Home::scripted(vec![bash("touch ran"), text_response("all done")]).await;
+        let (first, _) = home.session(json!({})).await;
+        first.leave().await;
+        let proxy = Proxy::install(&home).await;
+        proxy.mode.send_replace(mode);
+        let (mut client, session) = home.session(json!({})).await;
+        let id = client
+            .request("session/prompt", prompt(&session, "go"))
+            .await;
+        let ask = client
+            .requested("session/request_permission")
+            .await
+            .pop()
+            .unwrap();
+        client.send(allow(&ask["id"])).await;
+        let seen = client.response(id).await;
+        let text = said(&seen, "agent_message_chunk");
+        assert!(text.contains(told), "{text}");
+        assert!(
+            text.ends_with("all done"),
+            "the prompt ended before its turn: {text:?}"
+        );
+        assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+        assert!(home.ws().join("ran").exists());
+        client.leave().await;
+        proxy.remove(&home);
+    }
+}
+
+/// An answer nav could not take: the editor is told that the permission still waits, and its
+/// prompt ends instead of waiting for an answer nobody can give there any more.
+#[tokio::test]
+async fn a_permission_answer_that_fails_ends_the_prompt_and_the_call_does_not_run() {
     let home = Home::scripted(vec![bash("touch ran"), text_response("ok")]).await;
     let (first, _) = home.session(json!({})).await;
     first.leave().await;
     let proxy = Proxy::install(&home).await;
-    proxy.mode.send_replace(3);
+    proxy.mode.send_replace(6);
     let (mut client, session) = home.session(json!({})).await;
     let id = client
         .request("session/prompt", prompt(&session, "go"))
@@ -1744,12 +1785,9 @@ async fn a_permission_settled_elsewhere_is_told_to_the_editor() {
     client.send(allow(&ask["id"])).await;
     let seen = client.response(id).await;
     let text = said(&seen, "agent_message_chunk");
-    assert!(text.contains("settled elsewhere"), "{text}");
+    assert!(text.contains("still waits in nav"), "{text}");
     assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
-    common::server::wait_for("the other answer ran the call", || {
-        home.ws().join("ran").exists()
-    })
-    .await;
+    assert!(!home.ws().join("ran").exists());
     client.leave().await;
     proxy.remove(&home);
 }

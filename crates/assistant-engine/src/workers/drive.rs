@@ -3195,4 +3195,182 @@ mod tests {
             }
         }
     }
+
+    // Given one claimed run per code a step can end its run with, and the detail that goes with it
+    // When each run is ended under that code
+    // Then the run is failed, and its cause, its path's record and what it counts towards the
+    //   workflow's failure streak are exactly what the owner read before
+    #[tokio::test]
+    async fn each_failure_code_writes_its_cause_record_and_streak() {
+        use crate::test_support::clock::ControlledClock;
+
+        // (code, detail, record, cause, streak): the cause `failure` and the streak 1 are those
+        // of a plain failure, the streak 0 that of a run not counted against its workflow.
+        let mut rows: Vec<(&str, Value, String, String, i64)> = Vec::new();
+        let mut row = |code, detail, record: &str, cause: &str, streak| {
+            rows.push((code, detail, record.to_owned(), cause.to_owned(), streak));
+        };
+        row(
+            "extension_unfit",
+            json!({"reason": "Le courrier n'offre plus « lire »."}),
+            r#"{"error":"extension_unfit","reason":"Le courrier n'offre plus « lire »."}"#,
+            "Le courrier n'offre plus « lire ».",
+            0,
+        );
+        // The code is its own reason and cause.
+        for code in [
+            "tool_text_missing",
+            "tool_text_too_long",
+            "agent_result_mismatch",
+            "agent_turn_limit",
+            "agent_output_limit",
+            "choose_unshowable",
+            "choose_too_many",
+            "choose_no_title",
+            "choose_too_large",
+            "choose_fixture_unlisted",
+        ] {
+            let record = format!(r#"{{"error":"{code}","reason":"{code}"}}"#);
+            row(code, json!({"reason": code}), &record, code, 1);
+        }
+        row(
+            "agent_result_mismatch",
+            json!({"reason": "agent_result_mismatch", "fault": "no object"}),
+            r#"{"error":"agent_result_mismatch","fault":"no object","reason":"agent_result_mismatch"}"#,
+            "agent_result_mismatch: no object",
+            1,
+        );
+        for code in ["schedule_too_far", "schedule_at_invalid"] {
+            row(
+                code,
+                json!({}),
+                &format!(r#"{{"error":"{code}"}}"#),
+                code,
+                1,
+            );
+        }
+        row(
+            "workflow_call_wait_expired",
+            json!({"run_id": "c1"}),
+            r#"{"error":"workflow_call_wait_expired","run_id":"c1"}"#,
+            "workflow_call_wait_expired: child workflow run c1",
+            1,
+        );
+        row(
+            "workflow_call_child_failed",
+            json!({"run_id": "c1", "state": "timed_out", "cause": "timeout"}),
+            r#"{"cause":"timeout","error":"workflow_call_child_failed","run_id":"c1","state":"timed_out"}"#,
+            "child workflow run c1 ended timed_out",
+            1,
+        );
+        row(
+            "workflow_call_output_mismatch",
+            json!({"run_id": "c1"}),
+            r#"{"error":"workflow_call_output_mismatch","run_id":"c1"}"#,
+            "workflow_call_output_mismatch",
+            1,
+        );
+        // A refused call: the code is the reason's first word, and so is the cause.
+        for (code, reason) in [
+            ("invalid_request", "invalid_request"),
+            ("unavailable", "unavailable"),
+            ("workflow_call_cycle", "workflow_call_cycle"),
+            (
+                "workflow_call_depth_exceeded",
+                "workflow_call_depth_exceeded",
+            ),
+            ("invalid_input", "invalid_input: arguments"),
+            ("invalid_input", "invalid_input: arguments too large"),
+            (
+                "invalid_input",
+                "invalid_input: input at `/a`: unknown field",
+            ),
+            ("unknown_workflow", "unknown_workflow"),
+            ("no_active_version", "no_active_version"),
+            ("workflow_not_enabled", "workflow_not_enabled"),
+            ("workflow_paused", "workflow_paused"),
+            ("persona_paused", "persona_paused"),
+            ("persona_unavailable", "persona_unavailable"),
+            ("not_callable", "not_callable"),
+            ("unauthorized", "unauthorized"),
+            ("runs_per_day_reached", "runs_per_day_reached"),
+        ] {
+            let record = format!(r#"{{"error":"{code}","reason":"{reason}"}}"#);
+            row(code, json!({"reason": reason}), &record, code, 1);
+        }
+        // Named in the path only: the run's cause stays a plain failure.
+        for code in [
+            "invalid_workflow_call_arguments",
+            "workflow_call_missing",
+            "workflow_call_conflict",
+            "transform_unavailable",
+            "transform_invalid_task",
+            "transform_error",
+            "transform_time_limit",
+            "transform_memory_limit",
+            "transform_output_limit",
+            "transform_worker_crashed",
+            "transform_result_invalid",
+            "task_waiting_for_invalid",
+            "task_after_invalid",
+            "task_not_found",
+            "seen_key_invalid",
+            "task_revision_changed",
+            "task_revision_exhausted",
+            "task_transition_refused",
+        ] {
+            let record = format!(r#"{{"error":"{code}"}}"#);
+            row(code, json!({}), &record, "failure", 1);
+        }
+        row(
+            "task_ambiguous",
+            json!({"candidates": ["t1", "t2"], "matches": 2}),
+            r#"{"candidates":["t1","t2"],"error":"task_ambiguous","matches":2}"#,
+            "failure",
+            1,
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codes.db");
+        let store = Store::open(&path).unwrap();
+        for index in 0..rows.len() {
+            store
+                .execute_batch_for_test(format!(
+                    "INSERT INTO definition_version VALUES ('workflow','w{index}',1,'fixture','{{}}');
+                     INSERT INTO workflow(id,mode,state,active_version) VALUES ('w{index}','parallel','enabled',1);
+                     INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,
+                         claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms)
+                     VALUES ('r{index}','w{index}',1,'running',{index}+1,'o',1,100000,'s',50);"
+                ))
+                .await;
+        }
+        let clock = Arc::new(ControlledClock::new(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(10),
+        ));
+        let at = RunPosition {
+            next_node: "s".into(),
+            iteration: 0,
+            remaining_ms: 50,
+        };
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        for (index, (code, detail, record, cause, streak)) in rows.into_iter().enumerate() {
+            let token = ClaimToken::new(format!("r{index}"), "o".into(), 1).unwrap();
+            let started = clock.monotonic_now();
+            let driven =
+                finish_with_code(&store, &token, &at, started, clock.clone(), code, detail)
+                    .await
+                    .unwrap();
+            assert!(matches!(driven, Driven::Finished), "{code}");
+            let written: (String, String, String, i64) = reader
+                .query_row(
+                    "SELECT r.state, r.failure_cause, n.result, w.failure_streak FROM run r
+                     JOIN node_result n ON n.run_id=r.id JOIN workflow w ON w.id=r.workflow_id
+                     WHERE r.id=?1",
+                    [format!("r{index}")],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(written, ("failed".into(), cause, record, streak), "{code}");
+        }
+    }
 }

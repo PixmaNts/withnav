@@ -3,20 +3,17 @@
 //! least one criterion, one bounded call to the metacognition model, logged to
 //! `<data dir>/goal-checks.jsonl` and delivered nowhere.
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::time::Instant;
-use wiremock::matchers::{body_partial_json, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 use withnav::server::AppState;
 use withnav::session::goal_check::{
-    CHECK_DEADLINE, LOG_FILE, MAX_CHECKS_PER_WINDOW, MAX_EVIDENCE_CHARS, MAX_INPUT_BYTES,
-    MAX_OUTPUT_TOKENS,
+    CHECK_DEADLINE, MAX_CHECKS_PER_WINDOW, MAX_EVIDENCE_CHARS, MAX_INPUT_BYTES, MAX_OUTPUT_TOKENS,
 };
 use withnav::session::subagents::watchdog::Clock;
 use withnav_client_api::goal::{MAX_CRITERIA, MAX_CRITERION_CHARS, MAX_OBJECTIVE_CHARS};
@@ -26,70 +23,18 @@ use withnav_client_api::ledger::{
 };
 
 mod common;
-use common::server::{TestServerConfig, collect_until_live, send_text, temp_workspace, wait_for};
-use common::sse::{sse_response, text_chunk, tool_calls_chunk};
+use common::goal::{
+    self, Env, bash_calls, goal, lines, meta_requests, published, scripted_env, turn, wait_lines,
+    wait_published,
+};
+use common::server::collect_until_live;
+use common::sse::{sse_response, text_chunk};
 use common::talk::Talk;
-
-/// The upstream id of the metacognition model; the cognition runs `mock-model`.
-const META: &str = "meta-model";
-
-struct Env {
-    _tmp: tempfile::TempDir,
-    state: AppState,
-    ws: PathBuf,
-    server: MockServer,
-    log: PathBuf,
-}
 
 /// A server whose cognition answers "done" and whose metacognition answers `meta` (when
 /// `layer` assigns it).
 async fn env(meta: ResponseTemplate, layer: bool) -> Env {
-    scripted_env(meta, layer, Vec::new()).await
-}
-
-/// [`env`] whose cognition first gives the `script` answers, one per request, in order, with
-/// every tool call allowed; "done" after them.
-async fn scripted_env(meta: ResponseTemplate, layer: bool, script: Vec<ResponseTemplate>) -> Env {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .and(body_partial_json(json!({ "model": META })))
-        .respond_with(meta)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    let scripted = !script.is_empty();
-    for answer in script {
-        Mock::given(method("POST"))
-            .and(path("/chat/completions"))
-            .respond_with(answer)
-            .up_to_n_times(1)
-            .with_priority(2)
-            .mount(&server)
-            .await;
-    }
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(sse_response(&[&text_chunk("done: all tests pass")]))
-        .mount(&server)
-        .await;
-    let (tmp, ws) = temp_workspace();
-    let mut config = TestServerConfig::mock(tmp.path(), &server.uri());
-    if scripted {
-        config = config.allow_everything();
-    }
-    if layer {
-        config = config.extra_alias("metacognition", META);
-    }
-    let state = config.state();
-    let log = tmp.path().join("data").join(LOG_FILE);
-    Env {
-        _tmp: tmp,
-        state,
-        ws,
-        server,
-        log,
-    }
+    goal::scripted_env(meta, layer, Vec::new()).await
 }
 
 /// A metacognition answer: `text`, then a usage frame.
@@ -99,45 +44,6 @@ fn meta_answer(text: &str) -> ResponseTemplate {
         &json!({"choices": [], "usage": {"prompt_tokens": 812, "completion_tokens": 41, "total_tokens": 853}})
             .to_string(),
     ])
-}
-
-async fn goal(state: &AppState, id: ulid::Ulid, arguments: &str) {
-    let out = state.run_command(id, "goal", arguments).await.unwrap();
-    assert!(out.ok, "/goal {arguments}: {out:?}");
-}
-
-/// Runs one turn to its end and returns the `turn_id` of its `turn.end`.
-async fn turn(state: &AppState, id: ulid::Ulid, text: &str) -> String {
-    let sub = state.follow(id).await;
-    send_text(state, id, text).await;
-    let events = collect_until_live(sub, |e| e.kind == "turn.end").await;
-    let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
-    end.payload["turn_id"].as_str().unwrap().to_string()
-}
-
-fn lines(log: &std::path::Path) -> Vec<Value> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
-        .collect()
-}
-
-async fn wait_lines(log: &std::path::Path, n: usize) -> Vec<Value> {
-    wait_for(&format!("{n} goal check lines"), || lines(log).len() >= n).await;
-    lines(log)
-}
-
-/// The bodies of the requests sent to the metacognition model.
-async fn meta_requests(server: &MockServer) -> Vec<Value> {
-    server
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
-        .filter(|body| body["model"] == META)
-        .collect()
 }
 
 /// Time for a check that should not happen to show up, had it been spawned.
@@ -464,20 +370,6 @@ async fn a_session_without_a_goal_sends_the_same_requests_as_before() {
     assert_eq!(seen[0], vec![json!("mock-model"), json!("mock-model")]);
 }
 
-/// One assistant message calling `bash` once per command, in order.
-fn bash_calls(commands: &[String]) -> ResponseTemplate {
-    let calls: Vec<(String, Value)> = commands
-        .iter()
-        .enumerate()
-        .map(|(n, command)| (format!("call{n}"), json!({ "command": command })))
-        .collect();
-    let calls: Vec<(&str, &str, Value)> = calls
-        .iter()
-        .map(|(id, args)| (id.as_str(), "bash", args.clone()))
-        .collect();
-    sse_response(&[&tool_calls_chunk(&calls)])
-}
-
 /// The ledger digest the metacognition request carried.
 async fn sent_digest(server: &MockServer) -> String {
     meta_requests(server).await[0]["messages"][1]["content"]
@@ -735,29 +627,6 @@ async fn concurrent_sessions_keep_log_lines_whole() {
     .expect("all goal checks finished");
     let logged = wait_lines(&env.log, 8).await;
     assert_eq!(logged.len(), 8);
-}
-
-/// The `goal_check` results a session published, oldest first.
-async fn published(state: &AppState, id: ulid::Ulid) -> Vec<Value> {
-    common::server::stored_events(state, id, "command.result")
-        .await
-        .into_iter()
-        .map(|e| e.payload)
-        .filter(|payload| payload["name"] == "goal_check")
-        .collect()
-}
-
-/// Waits until `n` results are published.
-async fn wait_published(state: &AppState, id: ulid::Ulid, n: usize) -> Vec<Value> {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let results = published(state, id).await;
-        if results.len() >= n {
-            return results;
-        }
-        assert!(Instant::now() < deadline, "no {n} published goal checks");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 /// A goal of revision 2 with one criterion, as most of these checks need.

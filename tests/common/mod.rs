@@ -10,6 +10,8 @@ pub use python::python;
 
 pub mod deadline;
 
+pub mod goal;
+
 pub mod long;
 
 pub mod lsp;

@@ -183,7 +183,27 @@ async fn rg_search_command(
     cancel: &CancellationToken,
     command: &mut tokio::process::Command,
 ) -> Result<ToolResult, ToolError> {
+    rg_search_command_with_hook(
+        pattern,
+        root,
+        cancel,
+        command,
+        std::sync::Arc::new(|| {}),
+    )
+    .await
+}
+
+async fn rg_search_command_with_hook(
+    pattern: &str,
+    root: &Path,
+    cancel: &CancellationToken,
+    command: &mut tokio::process::Command,
+    count_hook: std::sync::Arc<dyn Fn() + Send + Sync>,
+) -> Result<ToolResult, ToolError> {
     compile_pattern(pattern)?;
+    // The count walks the tree independently of the search, so start it now and wait for both
+    // together at the end: the caller waits for the longer of the two instead of their sum.
+    let pending = start_count(root, cancel, Limits::default(), count_hook);
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -256,9 +276,10 @@ async fn rg_search_command(
     }
     matches.truncate(MAX_MATCHES);
     let text = matches.join("\n");
-    count_after_rg(text, partial, root.to_path_buf(), cancel, Limits::default()).await
+    finish_count(pending, text, partial, cancel).await
 }
 
+#[cfg(test)]
 async fn count_after_rg(
     text: String,
     partial: Option<&str>,
@@ -277,22 +298,46 @@ async fn count_after_rg(
     .await
 }
 
-async fn count_after_rg_with(
-    text: String,
-    partial: Option<&str>,
-    root: PathBuf,
+/// A sensitive-file count walking in its own blocking task; dropping it cancels the walk.
+struct PendingCount {
+    _guard: tokio_util::sync::DropGuard,
+    task: tokio::task::JoinHandle<(usize, bool, usize)>,
+    limits: Limits,
+}
+
+fn start_count(
+    root: &Path,
     cancel: &CancellationToken,
     limits: Limits,
     hook: std::sync::Arc<dyn Fn() + Send + Sync>,
-) -> Result<ToolResult, ToolError> {
+) -> PendingCount {
     let token = cancel.child_token();
-    let _count_guard = token.clone().drop_guard();
-    let counted = tokio::task::spawn_blocking(move || {
+    let guard = token.clone().drop_guard();
+    let root = root.to_path_buf();
+    let task = tokio::task::spawn_blocking(move || {
         count_sensitive_with(&root, &token, limits, hook.as_ref())
     });
+    PendingCount {
+        _guard: guard,
+        task,
+        limits,
+    }
+}
+
+async fn finish_count(
+    pending: PendingCount,
+    text: String,
+    partial: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<ToolResult, ToolError> {
+    let PendingCount {
+        _guard,
+        mut task,
+        limits,
+    } = pending;
     let count = tokio::select! { biased;
         _ = cancel.cancelled() => return Ok(ToolResult::interrupted()),
-        counted = tokio::time::timeout(limits.duration + Duration::from_millis(500), counted) => counted,
+        counted = tokio::time::timeout(limits.duration + Duration::from_millis(500), &mut task) => counted,
     };
     let (skipped, complete, visited) = match count {
         Ok(Ok(count)) => count,
@@ -309,13 +354,25 @@ async fn count_after_rg_with(
     Ok(result)
 }
 
+#[cfg(test)]
+async fn count_after_rg_with(
+    text: String,
+    partial: Option<&str>,
+    root: PathBuf,
+    cancel: &CancellationToken,
+    limits: Limits,
+    hook: std::sync::Arc<dyn Fn() + Send + Sync>,
+) -> Result<ToolResult, ToolError> {
+    let pending = start_count(&root, cancel, limits, hook);
+    finish_count(pending, text, partial, cancel).await
+}
+
 fn builder(root: &Path, hidden: bool, depth: usize) -> ignore::WalkBuilder {
     let mut builder = ignore::WalkBuilder::new(root);
     builder
         .hidden(hidden)
         .max_depth(Some(depth))
-        .follow_links(false)
-        .threads(1);
+        .follow_links(false);
     builder.add_custom_ignore_filename(".rgignore");
     builder
 }
@@ -409,7 +466,10 @@ fn walk_with(
     // keeps consuming rejected sensitive entries. One worker keeps budgets exact.
     use ignore::WalkState::{Continue, Quit, Skip};
     let state = Mutex::new((String::new(), 0usize, 0u64, 0usize, 0usize, None));
-    builder(root, true, limits.depth).build_parallel().run(|| {
+    builder(root, true, limits.depth)
+        .threads(1)
+        .build_parallel()
+        .run(|| {
         Box::new(|entry| {
             visit_hook();
             let mut state = state.lock().expect("grep state");
@@ -573,6 +633,39 @@ mod tests {
                 .count(),
             MAX_MATCHES
         );
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn sensitive_count_runs_while_the_search_is_still_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("f.txt"), "x\n").unwrap();
+        let gate = tmp.path().join("gate");
+        let script = format!(
+            "echo f.txt:1:x; while [ ! -f '{}' ]; do sleep 0.05; done",
+            gate.display()
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let tx = std::sync::Mutex::new(Some(tx));
+        let hook: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        });
+        let root = tmp.path().to_path_buf();
+        let cancel = CancellationToken::new();
+        let search = tokio::spawn(async move {
+            let mut command = tokio::process::Command::new("sh");
+            command.kill_on_drop(true).arg("-c").arg(script);
+            rg_search_command_with_hook("x", &root, &cancel, &mut command, hook).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("the count did not start before the search finished")
+            .expect("count hook channel closed");
+        std::fs::write(&gate, "go").unwrap();
+        let result = search.await.unwrap().unwrap();
+        assert!(result.output.contains("f.txt:1:x"), "{:?}", result.output);
     }
 
     #[tokio::test]

@@ -42,7 +42,7 @@ mod tool;
 pub mod validation;
 
 pub use catalog::{MAX_DESCRIPTION_CHARS, MAX_TOKENS};
-pub use tool::{MAX_BODY_BYTES, MAX_RESOURCES, SkillTool};
+pub use tool::{MAX_BODY_BYTES, SkillTool};
 
 /// The deepest level, below a skill root, a `SKILL.md` may sit at.
 pub const MAX_DEPTH: usize = 8;

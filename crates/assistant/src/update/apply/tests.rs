@@ -799,6 +799,59 @@ async fn a_restore_cut_halfway_leaves_an_engine_database() {
     );
 }
 
+// Given a new release killed after it migrated engine.db, what it last wrote in the log alone
+// When the update is rolled back
+// Then the file set aside holds it without the log. That file is what engine.db was until the
+//   instant it was replaced: a cut before that never leaves a database short of its last writes
+#[tokio::test]
+async fn the_migrated_database_takes_its_log_in_before_anything_moves() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    let db = home.layout.engine_db.clone();
+    ops.on_restart = Some(Box::new(move || {
+        let backup = db.with_file_name("engine.db.pre-migration-31-to-32.db");
+        fs::copy(&db, backup).unwrap();
+        // Copied while it is open: closing it would empty the log, which a killed process does not.
+        let folder = tempfile::tempdir().unwrap();
+        let live = folder.path().join("live.db");
+        let writer = rusqlite::Connection::open(&live).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE last(x); INSERT INTO last VALUES (1);",
+            )
+            .unwrap();
+        fs::copy(&live, &db).unwrap();
+        let log = folder.path().join("live.db-wal");
+        fs::copy(log, db.with_file_name("engine.db-wal")).unwrap();
+    }));
+
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
+
+    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(true));
+    let aside = fs::read_dir(home.layout.engine_db.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("engine.db.failed-update-")
+        })
+        .unwrap();
+    let last: i64 = rusqlite::Connection::open(aside)
+        .unwrap()
+        .query_row("SELECT x FROM last", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(last, 1);
+}
+
 #[tokio::test]
 async fn a_failing_restore_copy_leaves_the_migrated_database_in_place() {
     let home = Home::new();

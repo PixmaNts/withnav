@@ -507,10 +507,11 @@ fn link_pointer(_target: &Path, _link: &Path) -> io::Result<()> {
 
 /// Puts the pre-migration backup back as engine.db, which exists at every instant: the engine
 /// starts an empty database when it finds none. The backup is copied beside it
-/// (`engine.db.restoring`, synced), the migrated database is kept under a second name, its WAL and
-/// shared memory are moved aside, and the copy is renamed over it. A failure leaves the migrated
-/// database where it was. The migration marker goes last, so it still refuses a start until the
-/// copy is in. The backup is renamed so the next migration can take a new one. Nothing is deleted.
+/// (`engine.db.restoring`, synced), the migrated database takes its WAL in and is kept under a
+/// second name, its WAL and shared memory are moved aside, and the copy is renamed over it. A
+/// failure leaves the migrated database where it was. The migration marker goes last, so it still
+/// refuses a start until the copy is in. The backup is renamed so the next migration can take a new
+/// one. Nothing is deleted.
 fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Result<()> {
     let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
     let with = |path: &Path, suffix: &str| {
@@ -528,6 +529,11 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
             let _ = fs::remove_file(&restoring);
         }
         return Err(error);
+    }
+    // Without it, a cut once the WAL is aside would start the previous release on a database that
+    // misses its last writes, without a word.
+    if let Err(error) = fold_log(engine_db) {
+        tracing::warn!(%error, "engine.db could not take its log in; both are moved aside as they are");
     }
     if fs::symlink_metadata(engine_db).is_ok() {
         fs::hard_link(engine_db, failed(engine_db))?;
@@ -561,6 +567,18 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
         Some(parent) => sync_dir(parent),
         None => Ok(()),
     }
+}
+
+/// Copies the write-ahead log of the stopped database at `path` into it, so that the file alone
+/// holds everything.
+fn fold_log(path: &Path) -> rusqlite::Result<()> {
+    use rusqlite::{Connection, OpenFlags, config::DbConfig};
+    let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // Alone on it, SQLite lays down no shared memory; and closing it must not delete a log it
+    // could not read.
+    database.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    database.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    database.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
 /// The real world: HTTP downloads, `systemctl --user` on the assistant's unit, and the health

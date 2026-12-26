@@ -5,6 +5,12 @@
 //! The ways in differ in one guarantee. Once the new file has the name, its folder is synced so
 //! that the name survives a crash. [`write_atomically`] and [`replace_unchanged`] report a failure
 //! of that sync, although the file has already changed; [`write_private`] does not.
+//!
+//! Not every file Bosco rewrites goes through here. `extensions/approval.rs` syncs like this module
+//! but keeps the default file mode. `update/status.rs`, `extensions/given.rs`, `keep_shown`, the
+//! inbox answers of `extensions/drafts.rs` and the shipped skills of `persona_host.rs` rename a
+//! fixed sibling without syncing anything, also at the default mode. Moving one of them here would
+//! change the mode, the durability or the errors of that file.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

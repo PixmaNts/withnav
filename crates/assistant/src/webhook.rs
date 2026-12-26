@@ -110,7 +110,7 @@ fn refusal(refused: WebhookProvisioned, workflow: &str) -> anyhow::Error {
 }
 
 /// Writes `token` to `file`, which must not exist, readable by the user alone, and syncs it.
-fn write_private(file: &Path, token: &str) -> std::io::Result<()> {
+fn write_new_token(file: &Path, token: &str) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -167,7 +167,7 @@ pub async fn provision(
     // The token goes to a private file beside the final one, which appears only once the source
     // is stored: a refusal or a failure never leaves a token behind.
     let pending = pending_path(&file, &bytes);
-    write_private(&pending, &token)
+    write_new_token(&pending, &token)
         .with_context(|| format!("writing the token beside {}", file.display()))?;
     drop(token);
     let outcome = engine.provision_webhook(workflow, &verifier, replace).await;

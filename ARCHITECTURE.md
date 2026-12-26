@@ -1394,7 +1394,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `SecretSubmission` (whose `Debug` hides it), from the client to `session/secrets.rs`.
 - A file Bosco replaces for its owner alone goes through `crates/assistant/src/private_file.rs`
   (`write_private`, `write_atomically`, `replace_unchanged`); its header says which failure each
-  one reports.
+  one reports, and lists the files that are still replaced elsewhere with weaker guarantees. Use
+  this module for a new one.
 - A helper you need probably exists. Look first in: `withnav-provider`'s `client.rs` (any HTTP call to a
   model) and `config.rs` (`load_models`), `navigator/log.rs` (`excerpt`, `new_ulid_string`),
   `bus/event.rs` (`now_rfc3339`), `navigator/lsp/uri.rs`, `navigator/document.rs` (diffs and

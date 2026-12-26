@@ -2207,7 +2207,7 @@ impl Inner {
         let answerable = matches!(card.subject, CardSubject::Step { .. }) || of_extension(&card);
         if card.state != "pending" || !answerable {
             self.clear_keyboard(message).await;
-            self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+            self.answer_callback(&query_id, Some(settled_card_fr(&card)))
                 .await;
             return Ok(());
         }
@@ -2247,9 +2247,9 @@ impl Inner {
                 self.answer_callback(&query_id, None).await;
                 self.clear_keyboard(message).await;
             }
-            CardAnswered::NotPending(_) => {
+            CardAnswered::NotPending(card) => {
                 self.clear_keyboard(message).await;
-                self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+                self.answer_callback(&query_id, Some(settled_card_fr(&card)))
                     .await;
             }
             CardAnswered::UnknownOption | CardAnswered::Missing => {
@@ -3555,6 +3555,18 @@ pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
     format_extension(engine, card, zone)
         .map(|message| message.text)
         .unwrap_or_default()
+}
+
+/// What a press on a card that no longer waits is answered with: a card someone answered, one
+/// whose deadline passed, and one a newer proposal replaced are three different things, and a
+/// press on a settled card used to be told "this question already got an answer" for all three.
+/// The page already names each state its own way (`cards.tsx:45`).
+fn settled_card_fr(card: &CardItem) -> &'static str {
+    match card.state.as_str() {
+        "expired" => "Trop tard, cette question a expiré.",
+        "withdrawn" => "Cette question a été retirée.",
+        _ => "Cette question a déjà reçu une réponse.",
+    }
 }
 
 /// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
@@ -5375,6 +5387,33 @@ mod tests {
             error.contains("640") && !error.contains("FAKE_SENTINEL_930"),
             "{error}"
         );
+    }
+
+    // Given a card answered, one whose deadline passed and one a newer proposal replaced
+    // When the owner presses a button of each
+    // Then each is answered with what happened to it, and none is told it got an answer it
+    //   never got
+    #[test]
+    fn a_press_on_a_settled_card_names_what_became_of_it() {
+        let mut card = ask_card();
+        assert_eq!(card.state, "pending");
+        card.state = "approved".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Cette question a déjà reçu une réponse."
+        );
+        card.state = "refused".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Cette question a déjà reçu une réponse."
+        );
+        card.state = "expired".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Trop tard, cette question a expiré."
+        );
+        card.state = "withdrawn".into();
+        assert_eq!(settled_card_fr(&card), "Cette question a été retirée.");
     }
 
     // Given a state file already saved, and two sweeps that change nothing

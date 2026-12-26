@@ -231,11 +231,16 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     ] {
         assert_eq!(
             store
-                .update_task_state(StateUpdate {
-                    task_id: "task".into(),
-                    expected_revision: 0,
-                    target,
-                    actor
+                .write(move |tx| {
+                    apply_state_update(
+                        tx,
+                        StateUpdate {
+                            task_id: "task".into(),
+                            expected_revision: 0,
+                            target,
+                            actor,
+                        },
+                    )
                 })
                 .await
                 .unwrap(),
@@ -258,8 +263,11 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
         actor: Actor::Owner,
     };
     let (first, second) = tokio::join!(
-        store.update_task_state(update.clone()),
-        store.update_task_state(update)
+        store.write({
+            let update = update.clone();
+            move |tx| apply_state_update(tx, update)
+        }),
+        store.write(move |tx| apply_state_update(tx, update))
     );
     let outcomes = [first.unwrap(), second.unwrap()];
     assert_eq!(
@@ -281,11 +289,16 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     assert_eq!(row, ("failure".into(), 1, 1, 7, None, None));
     assert_eq!(
         store
-            .update_task_state(StateUpdate {
-                task_id: "task".into(),
-                expected_revision: 1,
-                target: TaskState::Todo,
-                actor: Actor::Owner
+            .write(|tx| {
+                apply_state_update(
+                    tx,
+                    StateUpdate {
+                        task_id: "task".into(),
+                        expected_revision: 1,
+                        target: TaskState::Todo,
+                        actor: Actor::Owner,
+                    },
+                )
             })
             .await
             .unwrap(),
@@ -293,11 +306,16 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     );
     assert_eq!(
         store
-            .update_task_state(StateUpdate {
-                task_id: "task".into(),
-                expected_revision: 2,
-                target: TaskState::Blocked,
-                actor: Actor::Owner
+            .write(|tx| {
+                apply_state_update(
+                    tx,
+                    StateUpdate {
+                        task_id: "task".into(),
+                        expected_revision: 2,
+                        target: TaskState::Blocked,
+                        actor: Actor::Owner,
+                    },
+                )
             })
             .await
             .unwrap(),
@@ -305,11 +323,16 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     );
     assert_eq!(
         store
-            .update_task_state(StateUpdate {
-                task_id: "missing".into(),
-                expected_revision: 0,
-                target: TaskState::Done,
-                actor: Actor::Owner
+            .write(|tx| {
+                apply_state_update(
+                    tx,
+                    StateUpdate {
+                        task_id: "missing".into(),
+                        expected_revision: 0,
+                        target: TaskState::Done,
+                        actor: Actor::Owner,
+                    },
+                )
             })
             .await
             .unwrap(),
@@ -317,11 +340,16 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     );
     assert_eq!(
         store
-            .update_task_state(StateUpdate {
-                task_id: "task".into(),
-                expected_revision: 2,
-                target: TaskState::Done,
-                actor: Actor::Workflow
+            .write(|tx| {
+                apply_state_update(
+                    tx,
+                    StateUpdate {
+                        task_id: "task".into(),
+                        expected_revision: 2,
+                        target: TaskState::Done,
+                        actor: Actor::Workflow,
+                    },
+                )
             })
             .await
             .unwrap(),
@@ -337,11 +365,16 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     );
     assert_eq!(
         store
-            .update_task_state(StateUpdate {
-                task_id: "task".into(),
-                expected_revision: i64::MAX as u64,
-                target: TaskState::Todo,
-                actor: Actor::Owner
+            .write(|tx| {
+                apply_state_update(
+                    tx,
+                    StateUpdate {
+                        task_id: "task".into(),
+                        expected_revision: i64::MAX as u64,
+                        target: TaskState::Todo,
+                        actor: Actor::Owner,
+                    },
+                )
             })
             .await
             .unwrap(),
@@ -349,11 +382,16 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     );
     assert_eq!(
         store
-            .update_task_state(StateUpdate {
-                task_id: "task".into(),
-                expected_revision: 2,
-                target: TaskState::Running,
-                actor: Actor::Dispatcher
+            .write(|tx| {
+                apply_state_update(
+                    tx,
+                    StateUpdate {
+                        task_id: "task".into(),
+                        expected_revision: 2,
+                        target: TaskState::Running,
+                        actor: Actor::Dispatcher,
+                    },
+                )
             })
             .await
             .unwrap(),
@@ -471,9 +509,23 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
         target: TaskState::Done,
         actor: Actor::Workflow,
     };
+    // The workflow's close: the shared transition write, then the receipt in the same
+    // transaction, so the loser of the race writes neither.
+    let close = |update: StateUpdate, receipt: &'static str| {
+        store.write(move |tx| {
+            let applied = apply_state_update(tx, update)?;
+            if matches!(applied, UpdateResult::Applied { .. }) {
+                tx.execute(
+                    "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
+                    rusqlite::params!["invoice", receipt],
+                )?;
+            }
+            Ok(applied)
+        })
+    };
     let (a, b) = tokio::join!(
-        store.close_with_receipt(update.clone(), "receipt-1".into()),
-        store.close_with_receipt(update, "receipt-2".into())
+        close(update.clone(), "receipt-1"),
+        close(update, "receipt-2")
     );
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
@@ -528,15 +580,22 @@ async fn receipt_insert_failure_rolls_back_close_and_index() {
         .unwrap();
     db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,waiting_for) VALUES ('t','t','d','task','invoice','waiting','owner','owner','[]','[]','{\"reference\":\"F1\"}'); INSERT INTO waiting_task_key VALUES ('t','reference','F1'); CREATE TRIGGER reject_receipt BEFORE INSERT ON task_receipt BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
     let store = Store::start_writer(dir.path().join("engine.db"), db, 4).unwrap();
-    let invalid = StateUpdate {
-        task_id: "t".into(),
-        expected_revision: 0,
-        target: TaskState::Done,
-        actor: Actor::Workflow,
-    };
+    // A workflow may not move a task to waiting: the shared write owns that matrix.
     assert_eq!(
         store
-            .enter_waiting(invalid, serde_json::json!({"reference":"other"}))
+            .write(|tx| {
+                apply_state_update_inner(
+                    tx,
+                    StateUpdate {
+                        task_id: "t".into(),
+                        expected_revision: 0,
+                        target: TaskState::Waiting,
+                        actor: Actor::Workflow,
+                    },
+                    Some(&serde_json::json!({"reference": "other"})),
+                    None,
+                )
+            })
             .await
             .unwrap(),
         UpdateResult::Refused
@@ -549,7 +608,16 @@ async fn receipt_insert_failure_rolls_back_close_and_index() {
     };
     assert!(
         store
-            .close_with_receipt(update, "receipt".into())
+            .write(move |tx| {
+                let applied = apply_state_update(tx, update)?;
+                if matches!(applied, UpdateResult::Applied { .. }) {
+                    tx.execute(
+                        "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
+                        rusqlite::params!["t", "receipt"],
+                    )?;
+                }
+                Ok(applied)
+            })
             .await
             .is_err()
     );

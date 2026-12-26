@@ -1,16 +1,21 @@
-//! Store-owned effect transitions. Production permit issuance remains unavailable.
+//! Store-owned effect transitions. A permit is issued only by the transaction that records
+//! the call it authorizes: `store/effects/tool.rs` for a tool call.
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, claim::map_store_error};
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+use crate::Permit;
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+use crate::run::ClaimToken;
 use crate::{
-    Permit,
     ports::clock::Clock,
-    run::{ClaimToken, RunError, clock_ms},
+    run::{RunError, clock_ms},
 };
 use assistant_core::execution::EffectClass;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) struct EffectCheckpoint {
     pub(crate) result: String,
     pub(crate) next_node: String,
@@ -18,6 +23,7 @@ pub(crate) struct EffectCheckpoint {
     pub(crate) remaining_ms: i64,
 }
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) struct BeginEffect {
     pub(crate) token: ClaimToken,
     pub(crate) id: String,
@@ -52,6 +58,7 @@ pub(super) fn class_named(word: &str) -> Option<EffectClass> {
     })
 }
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 type ExistingEffect = (
     String,
     String,
@@ -112,6 +119,8 @@ pub(super) fn insert_unknown_incident(
 
 impl Store {
     /// Pilot timeout ruling: audit a verifiable effect without resuming its timed-out run.
+    /// Test-only: reached by the crash and journey fixtures, which drive the pilot path.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn resolve_timed_out_verification(
         &self,
         run_id: String,
@@ -139,8 +148,9 @@ impl Store {
             Ok(Ok(()))
         }).await.map_err(map_store_error)?
     }
-    /// Consumes a caller's permit only after checking that it names this exact effect.
-    /// No production issuer exists until the authoritative guard is wired.
+    /// Consumes a caller's permit only after checking that it names this exact effect. Test-only:
+    /// the product records a call through `begin_tool_effect`, which issues the permit itself.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn begin_effect(
         &self,
         request: BeginEffect,
@@ -170,6 +180,8 @@ impl Store {
     }
 
     /// Record a successful effect and its saved node result and next position together.
+    /// Test-only, with [`Self::begin_effect`].
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn settle_sent(
         &self,
         token: ClaimToken,
@@ -191,22 +203,6 @@ impl Store {
             tx.execute("INSERT INTO node_result(run_id,node_id,iteration,result) VALUES (?1,?2,?3,?4)", params![token.run_id(),node,iteration,result])?;
             tx.execute("DELETE FROM effect_checkpoint WHERE effect_id=?1", [&effect_id])?;
             Ok(Ok(()))
-        }).await.map_err(map_store_error)?
-    }
-
-    /// A definite failure can be retried only after a new authorization decision.
-    pub(crate) async fn settle_failed(
-        &self,
-        token: ClaimToken,
-        effect_id: String,
-        outcome: String,
-        clock: Arc<dyn Clock>,
-    ) -> Result<(), RunError> {
-        let generation = token.stored_generation()?;
-        self.write(move |tx| {
-            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let changed = tx.execute("UPDATE effect SET state='failed',outcome=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching' AND EXISTS(SELECT 1 FROM run WHERE id=?3 AND state='running' AND claim_owner=?4 AND claim_generation=?5 AND claim_expiry>?6)", params![outcome,effect_id,token.run_id(),token.owner(),generation,now])?;
-            Ok(if changed == 1 { Ok(()) } else { Err(RunError::StaleClaim) })
         }).await.map_err(map_store_error)?
     }
 

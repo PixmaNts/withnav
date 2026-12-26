@@ -1285,10 +1285,11 @@ async fn published_notice_is_consumed_after_crash_and_never_consumed_twice() {
         images: Vec::new(),
     }];
     assert!(
-        within(store.consume_completions(
+        within(store.consume_completions_committed(
             parent,
             vec![child, ulid::Ulid::generate()],
-            transcript.clone()
+            transcript.clone(),
+            None
         ))
         .await
         .is_err()
@@ -1301,12 +1302,12 @@ async fn published_notice_is_consumed_after_crash_and_never_consumed_twice() {
             .transcript
             .is_empty()
     );
-    soon(store.consume_completions(parent, vec![child], transcript.clone())).await;
+    soon(store.consume_completions_committed(parent, vec![child], transcript.clone(), None)).await;
     drop(store);
     let store = withnav::session::store::HistoryStore::open(&path).unwrap();
     assert!(soon(store.unconsumed_completions(parent)).await.is_empty());
     assert!(
-        within(store.consume_completions(parent, vec![child], vec![]))
+        within(store.consume_completions_committed(parent, vec![child], vec![], None))
             .await
             .is_err()
     );

@@ -161,13 +161,11 @@ async fn terminal_refusals_leave_the_run_unchanged() {
 fn the_sql_lists_of_run_states_are_the_ones_the_states_give() {
     for outcome in [
         FinishOutcome::Succeeded,
-        FinishOutcome::FailureBranch,
         FinishOutcome::Failed,
         FinishOutcome::InvalidModelResponse,
         FinishOutcome::TimedOut,
         FinishOutcome::Cancelled,
         FinishOutcome::Revoked,
-        FinishOutcome::RevokedFailureBranch,
         FinishOutcome::OutsideServiceUnavailable,
         FinishOutcome::AgentEffectUnknown(1),
     ] {

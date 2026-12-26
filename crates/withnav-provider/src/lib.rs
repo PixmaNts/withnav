@@ -161,23 +161,10 @@ where
         .map(|turn| turn.message)
 }
 
-/// [`consume_event_stream`] keeping the opaque reasoning next to the message.
-pub async fn consume_turn<S>(
+async fn consume_turn<S>(
     events: S,
     cancel: &CancellationToken,
     on_delta: &mut (dyn FnMut(StreamDelta) + Send),
-) -> Result<ChatTurn, ProviderError>
-where
-    S: Stream<Item = Result<String, SseError>> + Unpin,
-{
-    consume_turn_bounded(events, cancel, on_delta, None).await
-}
-
-async fn consume_turn_bounded<S>(
-    events: S,
-    cancel: &CancellationToken,
-    on_delta: &mut (dyn FnMut(StreamDelta) + Send),
-    limit: Option<usize>,
 ) -> Result<ChatTurn, ProviderError>
 where
     S: Stream<Item = Result<String, SseError>> + Unpin,
@@ -185,7 +172,6 @@ where
     let mut events = events;
     let mut acc = Accumulator::default();
     let mut saw_done = false;
-    let mut bytes = 0usize;
 
     loop {
         tokio::select! {
@@ -198,10 +184,6 @@ where
             item = events.next() => {
                 match item {
                     Some(Ok(payload)) => {
-                        bytes = bytes.saturating_add(payload.len());
-                        if limit.is_some_and(|limit| bytes > limit) {
-                            return Err(ProviderError::StreamLimitExceeded);
-                        }
                         if payload == DONE_SENTINEL {
                             saw_done = true;
                             break;
@@ -298,15 +280,6 @@ pub async fn start_and_consume_turn(
     cancel: &CancellationToken,
     on_delta: &mut (dyn FnMut(StreamDelta) + Send),
 ) -> Result<ChatTurn, ProviderError> {
-    start_and_consume_turn_bounded(response, cancel, on_delta, None).await
-}
-
-pub(crate) async fn start_and_consume_turn_bounded(
-    response: reqwest::Response,
-    cancel: &CancellationToken,
-    on_delta: &mut (dyn FnMut(StreamDelta) + Send),
-    limit: Option<usize>,
-) -> Result<ChatTurn, ProviderError> {
     let status = response.status();
     if !status.is_success() {
         let body = read_error_body(response, cancel).await?;
@@ -328,25 +301,11 @@ pub(crate) async fn start_and_consume_turn_bounded(
         return Err(ProviderError::WrongContentType(content_type));
     }
 
-    let mut total = 0usize;
-    let exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = exceeded.clone();
-    let bytes = response.bytes_stream().map(move |chunk| {
-        let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
-        total = total.saturating_add(chunk.len());
-        if limit.is_some_and(|cap| total > cap) {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
-            return Err(std::io::Error::other("model stream exceeds byte limit"));
-        }
-        Ok(chunk)
-    });
+    let bytes = response
+        .bytes_stream()
+        .map(|chunk| chunk.map_err(|e| std::io::Error::other(e.to_string())));
     let events = sse::decode_events(Box::pin(bytes));
-    let result = consume_turn_bounded(events, cancel, on_delta, limit).await;
-    if exceeded.load(std::sync::atomic::Ordering::Relaxed) {
-        Err(ProviderError::StreamLimitExceeded)
-    } else {
-        result
-    }
+    consume_turn(events, cancel, on_delta).await
 }
 
 /// Replaces the payload of every `data:<type>;base64,<run>` in `text` by `…[N chars]`.

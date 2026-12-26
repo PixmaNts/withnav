@@ -12,7 +12,6 @@
 
 use super::zone::{self, Resolved, Zone, ZoneError};
 use ::time::{Date, OffsetDateTime, Time};
-use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatchUp {
@@ -83,51 +82,6 @@ impl Daily {
     }
 }
 
-/// The runs to make at `now` for the firings that came due while the assistant was down.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CaughtUp {
-    /// The firing each run carries, oldest first.
-    pub runs: Vec<OffsetDateTime>,
-    /// Every firing missed, run or not.
-    pub missed: u64,
-}
-
-/// What to run at `now` when the assistant comes back, for `firings`, the firings after the last
-/// handled instant (from `Daily::firings_after`): those up to and including `now` count as
-/// missed. Only for resuming after downtime: on a live tick, a firing at `now` is simply due, and
-/// `Skip` would drop it. The caller then records `now` as handled. `Every` keeps at most
-/// `max_runs`, the most recent; `missed` still counts them all, so the caller can report what was
-/// dropped.
-pub fn catch_up(
-    firings: impl Iterator<Item = Result<OffsetDateTime, ZoneError>>,
-    now: OffsetDateTime,
-    policy: CatchUp,
-    max_runs: usize,
-) -> Result<CaughtUp, ZoneError> {
-    let keep = match policy {
-        CatchUp::One => 1,
-        CatchUp::Every => max_runs,
-        CatchUp::Skip => 0,
-    };
-    let mut runs = VecDeque::new();
-    let mut missed = 0u64;
-    for firing in firings {
-        let firing = firing?;
-        if firing > now {
-            break;
-        }
-        missed += 1;
-        runs.push_back(firing);
-        if runs.len() > keep {
-            runs.pop_front();
-        }
-    }
-    Ok(CaughtUp {
-        runs: runs.into(),
-        missed,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn time_rules_schedule_dst_and_catch_up() {
+    fn time_rules_schedule_dst_and_next_after() {
         let firings = |schedule: Daily, from: &str, to: &str| -> Vec<OffsetDateTime> {
             let to = at(to);
             schedule
@@ -186,84 +140,6 @@ mod tests {
             fired
         );
 
-        // The product example: the 08:00 digest, host off from 06:00 to 10:00, runs once at 10:00.
-        let last = at("2026-12-09T06:00:00+01:00");
-        let now = at("2026-12-09T10:00:00+01:00");
-        let run =
-            |policy, max| catch_up(digest.firings_after(last, &PARIS), now, policy, max).unwrap();
-        assert_eq!(
-            run(CatchUp::One, 10),
-            CaughtUp {
-                runs: vec![fired],
-                missed: 1
-            }
-        );
-        assert_eq!(
-            run(CatchUp::Skip, 10),
-            CaughtUp {
-                runs: vec![],
-                missed: 1
-            }
-        );
-        // Three days off across the autumn change: one run carrying the latest firing, every
-        // firing, or the most recent two when `Every` is capped.
-        let last = at("2026-10-23T09:00:00+02:00");
-        let now = at("2026-10-26T09:00:00+01:00");
-        let run =
-            |policy, max| catch_up(digest.firings_after(last, &PARIS), now, policy, max).unwrap();
-        let (sat, sun, mon) = (
-            at("2026-10-24T08:00:00+02:00"),
-            at("2026-10-25T08:00:00+01:00"),
-            at("2026-10-26T08:00:00+01:00"),
-        );
-        assert_eq!(
-            run(CatchUp::One, 10),
-            CaughtUp {
-                runs: vec![mon],
-                missed: 3
-            }
-        );
-        assert_eq!(
-            run(CatchUp::Every, 10),
-            CaughtUp {
-                runs: vec![sat, sun, mon],
-                missed: 3
-            }
-        );
-        assert_eq!(
-            run(CatchUp::Every, 2),
-            CaughtUp {
-                runs: vec![sun, mon],
-                missed: 3
-            }
-        );
-        assert!(run(CatchUp::Skip, 10).runs.is_empty());
-        // A firing at exactly `now` is included; `Every` with no room keeps none but counts them.
-        let resumed =
-            catch_up(digest.firings_after(last, &PARIS), mon, CatchUp::Every, 10).unwrap();
-        assert_eq!(
-            resumed,
-            CaughtUp {
-                runs: vec![sat, sun, mon],
-                missed: 3
-            }
-        );
-        assert_eq!(
-            run(CatchUp::Every, 0),
-            CaughtUp {
-                runs: vec![],
-                missed: 3
-            }
-        );
-        // Nothing missed.
-        let quiet = catch_up(digest.firings_after(now, &PARIS), now, CatchUp::Every, 10).unwrap();
-        assert_eq!(
-            quiet,
-            CaughtUp {
-                runs: vec![],
-                missed: 0
-            }
-        );
         // Before the zone's rules, nothing is guessed.
         let early = at("1995-06-01T12:00:00Z");
         assert_eq!(digest.next_after(early, &PARIS), Err(ZoneError::NoRule));

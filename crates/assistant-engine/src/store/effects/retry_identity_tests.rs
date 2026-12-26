@@ -51,10 +51,10 @@ async fn definite_retry_preserves_message_and_account_identity() {
             .unwrap(),
     );
     store
-        .settle_failed(
+        .settle_tool(
             token.clone(),
             "effect".into(),
-            "failure".into(),
+            crate::store::effects::tool::ToolSettlement::Failed("failure".into()),
             clock.clone(),
         )
         .await

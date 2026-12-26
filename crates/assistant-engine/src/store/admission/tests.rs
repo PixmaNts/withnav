@@ -45,7 +45,7 @@ async fn disk_floor_refuses_before_event_or_callback() {
                 move |_| flag.store(true, Ordering::SeqCst),
             )
             .await;
-        assert!(matches!(result, Err(BatchError::DiskFloor(_))));
+        assert!(matches!(result, Err(BatchError::DiskFloor)));
     }
     assert!(!called.load(Ordering::SeqCst));
     let db = open_reader(&store.path).unwrap();
@@ -225,10 +225,7 @@ async fn disk_floor_refuses_changed_open_writer_identity_and_counts_real_wal() {
             )
             .await;
         assert!(
-            matches!(
-                result,
-                Err(BatchError::DiskFloor(DiskFloor::Unavailable(_)))
-            ),
+            matches!(result, Err(BatchError::DiskFloor)),
             "{case}: {result:?}"
         );
         let marker: String = store
@@ -663,7 +660,7 @@ fn conflict_rolls_back_with_its_caller_transaction() {
 }
 
 #[tokio::test]
-async fn admission_fans_out_and_releases_held() {
+async fn admission_fans_out_and_holds_what_it_cannot_admit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
@@ -718,13 +715,14 @@ async fn admission_fans_out_and_releases_held() {
             ("paused".into(), "held".into(), None)
         ]
     );
+    // Enabling the workflow later does not release the run it held. Only resuming a persona
+    // releases held runs (`store/persona.rs`), those of its enabled workflows.
     store
         .write(|tx| {
             tx.execute(
                 "UPDATE workflow SET state='enabled' WHERE id='disabled'",
                 [],
             )?;
-            assert_eq!(release_held(tx, "disabled", 180_000)?, 1);
             Ok(())
         })
         .await
@@ -737,16 +735,8 @@ async fn admission_fans_out_and_releases_held() {
                 |r| r.get::<_, String>(0)
             )
             .unwrap(),
-        "queued"
+        "held"
     );
-    assert_eq!(reader.query_row("SELECT definition_version,remaining_allowance_ms FROM run WHERE workflow_id='disabled'", [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap(), (1,180_000));
-    store
-        .write(|tx| {
-            assert_eq!(release_held(tx, "paused", 100)?, 0);
-            Ok(())
-        })
-        .await
-        .unwrap();
 }
 
 #[tokio::test]

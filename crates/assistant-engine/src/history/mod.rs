@@ -2,5 +2,4 @@
 //!
 //! Storage, retention, redaction and integration with the worker are separate.
 
-pub mod metrics;
 pub mod projection;

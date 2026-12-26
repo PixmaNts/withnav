@@ -113,21 +113,6 @@ impl FloorContext {
             .chain(&self.writable_roots)
             .chain(&self.worktree_roots)
     }
-
-    /// The roots of a tool context with the configured config and data
-    /// directories of this machine.
-    pub fn from_environment(cx: &crate::tools::ToolContext) -> Self {
-        Self {
-            workspace: cx.workspace.clone(),
-            writable_roots: cx.writable_roots.clone(),
-            worktree_roots: Vec::new(),
-            readable_roots: cx.readable_roots.clone(),
-            temp_roots: system_temp_roots(),
-            config_dir: crate::provider::auth::default_config_dir(),
-            data_dir: crate::paths::data_dir(),
-            home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
-        }
-    }
 }
 
 /// What the floor says about a call.

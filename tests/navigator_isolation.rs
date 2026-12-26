@@ -352,7 +352,7 @@ async fn lsp_serve_detach_guard_cleans_up_on_eof_or_drop() {
     let feed = registry.get_or_create(tmp.path());
 
     let session_id = Ulid::generate();
-    feed.register_session(session_id, Arc::new(|_| Box::pin(async { Ok(()) })));
+    feed.register_session(session_id);
 
     let deps = NavigatorDeps::new(Arc::new(SilentMetacognition), tmp.path().join("log.jsonl"))
         .with_dirs(Some(tmp.path().to_path_buf()), None)
@@ -425,20 +425,10 @@ async fn delayed_flow_note_stays_pinned_to_session_target() {
         )
     };
 
-    feed.register_session_incarnation(
-        session_a,
-        inc_a,
-        Arc::new(|_| Box::pin(async { Ok(()) })),
-        true,
-    );
+    feed.register_session_incarnation(session_a, inc_a, true);
     feed.register_flow_poster_incarnation(session_a, inc_a, post_a);
 
-    feed.register_session_incarnation(
-        session_b,
-        inc_b,
-        Arc::new(|_| Box::pin(async { Ok(()) })),
-        true,
-    );
+    feed.register_session_incarnation(session_b, inc_b, true);
     feed.register_flow_poster_incarnation(session_b, inc_b, post_b);
 
     let target_a = ConversationTarget {
@@ -477,18 +467,8 @@ async fn targeted_snapshot_retains_target_digest_when_another_session_becomes_ac
     let session_b = Ulid::generate();
     let inc_b = Ulid::generate();
 
-    feed.register_session_incarnation(
-        session_a,
-        inc_a,
-        Arc::new(|_| Box::pin(async { Ok(()) })),
-        true,
-    );
-    feed.register_session_incarnation(
-        session_b,
-        inc_b,
-        Arc::new(|_| Box::pin(async { Ok(()) })),
-        true,
-    );
+    feed.register_session_incarnation(session_a, inc_a, true);
+    feed.register_session_incarnation(session_b, inc_b, true);
 
     // Make Session A active and observe message in A
     feed.observe_incarnation(
@@ -630,8 +610,8 @@ async fn cross_editor_bound_and_unbound_reflex_input_and_context_isolation() {
 
     let session_a = Ulid::generate();
     let session_b = Ulid::generate();
-    let inc_a = feed.register_session(session_a, Arc::new(|_| Box::pin(async { Ok(()) })));
-    let inc_b = feed.register_session(session_b, Arc::new(|_| Box::pin(async { Ok(()) })));
+    let inc_a = feed.register_session(session_a);
+    let inc_b = feed.register_session(session_b);
 
     // Session A has distinct captain message
     feed.observe_incarnation(

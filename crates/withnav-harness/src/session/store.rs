@@ -5,6 +5,13 @@
 //! fed by an `std::sync::mpsc` channel; read methods open their own
 //! connection in `tokio::task::spawn_blocking`. WAL mode.
 //!
+//! The subagent and permission-mirror writes bypass that thread and open their
+//! own connection: `create_child_link`, `claim_watchdog_stop`,
+//! `repair_permission_mirrors`, `drain_permission_mirrors`,
+//! `deliver_completion`, `enqueue_watchdog_if`, `consume_completions_shared`
+//! and `finish_child_link_sync`. Each commits a child's state and its notice
+//! together, as ADR 0009 requires.
+//!
 //! Writes: every write is ONE transaction (an event insert and the
 //! `last_seq` bump commit together or not at all), and every write is
 //! acknowledged through a oneshot: its caller gets that write's own outcome.
@@ -1099,17 +1106,6 @@ impl HistoryStore {
                 Ok((child.parse().map_err(|e| format!("child id: {e}"))?, parse_json_payload(&payload)?, result))
             }).collect()
         }).await.map_err(|e| e.to_string())?
-    }
-
-    /// Installs the transcript and consumes precisely its appended notices.
-    pub async fn consume_completions(
-        &self,
-        parent: Ulid,
-        children: Vec<Ulid>,
-        transcript: Vec<ChatMessage>,
-    ) -> Result<(), String> {
-        self.consume_completions_committed(parent, children, transcript, None)
-            .await
     }
 
     /// Transcript, consumption markers and the sequenced message commit together.
@@ -3469,12 +3465,12 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].2, "answer");
         store
-            .consume_completions(parent, vec![child], vec![])
+            .consume_completions_committed(parent, vec![child], vec![], None)
             .await
             .unwrap();
         assert!(
             store
-                .consume_completions(parent, vec![child], vec![])
+                .consume_completions_committed(parent, vec![child], vec![], None)
                 .await
                 .is_err()
         );

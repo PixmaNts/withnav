@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 
 mod common;
 use common::deadline::{soon, within};
+use common::secrets::{frames_until_turns, post_secret};
 use common::server::{TestServerConfig, create_session, post_message, spawn_server, stored_events};
 use common::sse::{
-    SseEnd, SseFrame, http_sse, read_sse, read_sse_when_connected, spawn_capturing_provider,
+    SseEnd, SseFrame, http_sse, read_sse_when_connected, spawn_capturing_provider,
     spawn_streaming_provider, sse_body, text_chunk, tool_call_chunk,
 };
 use withnav::provider::openai::ChatMessage;
@@ -24,15 +25,6 @@ fn text_turn(text: &str) -> Vec<u8> {
     http_sse(&sse_body(&[&text_chunk(text)]))
 }
 
-async fn post_secret(base: &str, id: &str, request: &str, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
-        .post(format!("{base}/v1/sessions/{id}/secrets/{request}"))
-        .json(body)
-        .send()
-        .await
-        .expect("post secret")
-}
-
 async fn secrets(base: &str, id: &str) -> Value {
     reqwest::get(format!("{base}/v1/sessions/{id}/secrets"))
         .await
@@ -40,26 +32,6 @@ async fn secrets(base: &str, id: &str) -> Value {
         .json()
         .await
         .expect("secrets json")
-}
-
-fn turn_ends(frames: &[SseFrame]) -> usize {
-    frames
-        .iter()
-        .filter(|f| f.kind().as_deref() == Some("turn.end"))
-        .count()
-}
-
-/// Reads the whole stream from the start until `turn.end` number `turns` arrived; panics
-/// when the stream stops first, so a missing turn never passes as an empty one.
-async fn frames_until_turns(base: &str, id: &str, turns: usize) -> Vec<SseFrame> {
-    let read = read_sse(base, id, None, |frames| turn_ends(frames) >= turns).await;
-    assert!(
-        turn_ends(&read.frames) >= turns,
-        "expected {turns} turn.end, the stream stopped ({:?}) after {}",
-        read.end,
-        turn_ends(&read.frames)
-    );
-    read.frames
 }
 
 fn payloads(frames: &[SseFrame], kind: &str) -> Vec<Value> {

@@ -8,10 +8,9 @@ use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
+use common::secrets::{frames_until_turns, post_secret};
 use common::server::{TestServerConfig, clients, create_session, post_message, spawn_server};
-use common::sse::{
-    http_sse, read_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk,
-};
+use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk};
 use common::talk::Talk;
 
 const VALUE: &str = "sk-live-7f3a9c2e1d0b4a68";
@@ -32,15 +31,6 @@ fn request_secret() -> Vec<u8> {
     )
 }
 
-async fn post_secret(base: &str, id: &str, request: &str, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
-        .post(format!("{base}/v1/sessions/{id}/secrets/{request}"))
-        .json(body)
-        .send()
-        .await
-        .expect("post secret")
-}
-
 async fn secrets(base: &str, id: &str) -> Value {
     reqwest::get(format!("{base}/v1/sessions/{id}/secrets"))
         .await
@@ -48,26 +38,6 @@ async fn secrets(base: &str, id: &str) -> Value {
         .json()
         .await
         .expect("secrets json")
-}
-
-fn turn_ends(frames: &[common::sse::SseFrame]) -> usize {
-    frames
-        .iter()
-        .filter(|f| f.kind().as_deref() == Some("turn.end"))
-        .count()
-}
-
-/// Reads the whole stream from the start until `turn.end` number `turns` arrived; panics
-/// when the stream stops first, so a missing turn never passes as an empty one.
-async fn frames_until_turns(base: &str, id: &str, turns: usize) -> Vec<common::sse::SseFrame> {
-    let read = read_sse(base, id, None, |frames| turn_ends(frames) >= turns).await;
-    assert!(
-        turn_ends(&read.frames) >= turns,
-        "expected {turns} turn.end, the stream stopped ({:?}) after {}",
-        read.end,
-        turn_ends(&read.frames)
-    );
-    read.frames
 }
 
 /// A running server over a test root, with one conversation in `<root>/ws`.

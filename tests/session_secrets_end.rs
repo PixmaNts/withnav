@@ -7,68 +7,15 @@ use std::time::Duration;
 use withnav::bus::ResumeOutcome;
 use withnav::error::ServerError;
 use withnav::secrets::{SecretScope, SecretSubmission, SecretTtl, SecretView};
-use withnav::session::{Service, SessionId};
+use withnav::session::Service;
 
 mod common;
+use common::secrets::store_secret;
 use common::server::{TestServerConfig, clients, temp_workspace};
 use common::talk::Talk;
 
-/// Submits a secret value to `session` with the chosen `scope` and `ttl`.
-async fn submit_secret(
-    service: &Service,
-    session: SessionId,
-    name: &str,
-    value: &str,
-    scope: SecretScope,
-    ttl: SecretTtl,
-) {
-    service
-        .submit_secret(
-            session,
-            &format!("req-{}", ulid::Ulid::generate()),
-            SecretSubmission {
-                name: Some(name.to_string()),
-                value: Some(value.to_string()),
-                ttl,
-                scope,
-                decline: false,
-            },
-        )
-        .await
-        .expect("submit_secret must succeed");
-}
-
 fn secret_names(views: &[SecretView]) -> Vec<&str> {
     views.iter().map(|v| v.name.as_str()).collect()
-}
-
-/// Stores `name`=`value` for `session`'s conversation tree, with the chosen
-/// scope and ttl, through the same entry point the Captain's "Provide anyway"
-/// uses (no request waits).
-async fn store_secret(
-    service: &Service,
-    session: SessionId,
-    name: &str,
-    value: &str,
-    scope: SecretScope,
-    ttl: SecretTtl,
-) -> SecretView {
-    service
-        .submit_secret(
-            session,
-            &format!("late-{}", ulid::Ulid::generate()),
-            SecretSubmission {
-                name: Some(name.to_string()),
-                value: Some(value.to_string()),
-                ttl,
-                scope,
-                decline: false,
-            },
-        )
-        .await
-        .expect("store secret")
-        .secret
-        .expect("stored view")
 }
 
 fn names(views: &[SecretView]) -> Vec<&str> {
@@ -96,7 +43,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
 
     // Session A stores both a session-scoped secret (lasts as long as the conversation)
     // and a workspace-scoped secret (persisted across conversations in the workspace).
-    submit_secret(
+    store_secret(
         &service,
         session_a,
         "A_SESSION_SECRET",
@@ -105,7 +52,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
         SecretTtl::Session,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         session_a,
         "SHARED_WS_SECRET",
@@ -116,7 +63,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
     .await;
 
     // Session B stores its own session-scoped secret in the same workspace.
-    submit_secret(
+    store_secret(
         &service,
         session_b,
         "B_SESSION_SECRET",
@@ -254,7 +201,7 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
     let session_c = service.open(&ws).await;
     let session_b = service.open(&ws).await;
 
-    submit_secret(
+    store_secret(
         &service,
         session_c,
         "C_SESSION_SECRET",
@@ -263,7 +210,7 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
         SecretTtl::Session,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         session_c,
         "SHARED_WS_SECRET_2",
@@ -272,7 +219,7 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
         SecretTtl::Day,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         session_b,
         "B_SESSION_SECRET",
@@ -340,7 +287,7 @@ async fn closing_child_session_does_not_purge_root_secrets() {
 
     let parent = service.open(&ws).await;
 
-    submit_secret(
+    store_secret(
         &service,
         parent,
         "PARENT_SESSION_SECRET",
@@ -349,7 +296,7 @@ async fn closing_child_session_does_not_purge_root_secrets() {
         SecretTtl::Session,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         parent,
         "PARENT_WS_SECRET",

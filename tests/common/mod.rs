@@ -23,6 +23,7 @@ pub mod uri;
 pub mod owner;
 
 pub mod navigator;
+pub mod secrets;
 pub mod server;
 pub mod sse;
 pub mod talk;

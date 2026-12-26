@@ -2277,6 +2277,39 @@ mod tests {
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("Instinct did not answer: "), "{said:?}");
     }
+    /// The built-in permission flow falls back to the rule when Instinct fails: nothing is
+    /// applied, so the Studio must not count a fallback.
+    #[tokio::test]
+    async fn a_failed_permission_flow_that_leaves_the_rule_counts_no_applied_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Arc::new(crate::flows::records::Records::new(dir.path(), dir.path()));
+        let store = Arc::new(FlowStore::new(dir.path().into(), dir.path().join("config")));
+        let runtime = FlowRuntime::new(
+            store,
+            Arc::new(Unreachable {
+                calls: Arc::default(),
+                delay: Duration::ZERO,
+            }),
+            Arc::new(NoEffects),
+        )
+        .with_records(records.clone());
+        runtime
+            .permission_pre_call(
+                permission_call(dir.path().into(), false),
+                RuleResult::Allow,
+                CancellationToken::new(),
+            )
+            .await;
+        records.shutdown(Duration::from_secs(2));
+        let captured = records.read().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert!(!captured[0].fallback_actions.is_empty());
+        assert_eq!(captured[0].application.status, "not_applied");
+        let health = records.health().unwrap();
+        let flows = health["flows"].as_array().unwrap();
+        assert_eq!(flows[0]["failures"], 1, "{health}");
+        assert_eq!(flows[0]["fallbacks_applied"], 0, "{health}");
+    }
     #[tokio::test]
     async fn a_local_deny_flow_still_decides_during_an_outage() {
         let dir = tempfile::tempdir().unwrap();
@@ -3675,12 +3708,7 @@ impl FlowRuntime {
                             message,
                         });
                     }
-                    report.status = if report.actions.is_empty() {
-                        "not_applied"
-                    } else {
-                        aggregate_application_status(&report.actions)
-                    }
-                    .into();
+                    report.status = aggregate_application_status(&report.actions).into();
                     outcome.trace.application = report;
                 }
                 if let Some(records) = records.filter(|_| !is_blocking) {
@@ -4212,9 +4240,11 @@ impl crate::agent::flow_hook::ToolCallFlows for SessionToolFlows {
 }
 
 fn aggregate_application_status(actions: &[AppliedAction]) -> &'static str {
-    if actions.iter().any(|action| action.status == "failed") {
+    if actions.is_empty() {
+        "not_applied"
+    } else if actions.iter().any(|action| action.status == "failed") {
         "failed"
-    } else if !actions.is_empty() && actions.iter().all(|action| action.status == "suppressed") {
+    } else if actions.iter().all(|action| action.status == "suppressed") {
         "suppressed"
     } else {
         "applied"
@@ -4244,7 +4274,7 @@ mod application_status_tests {
     #[test]
     fn aggregate_application_follows_action_statuses() {
         for (statuses, expected) in [
-            (vec![], "applied"),
+            (vec![], "not_applied"),
             (vec!["applied"], "applied"),
             (vec!["suppressed"], "suppressed"),
             (vec!["suppressed", "suppressed"], "suppressed"),

@@ -14,6 +14,21 @@ use std::{
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
+/// The states a run never leaves, as the SQL list the queries are built with: a new one is added
+/// here alone.
+macro_rules! sql_finished_run_states {
+    () => {
+        "'succeeded','failed','timed_out','stopped','cancelled'"
+    };
+}
+
+/// Whether a run in `state` never leaves it.
+pub(crate) fn run_finished(state: &str) -> bool {
+    sql_finished_run_states!()
+        .split(',')
+        .any(|word| word.trim_matches('\'') == state)
+}
+
 mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;

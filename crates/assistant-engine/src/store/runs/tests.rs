@@ -151,3 +151,28 @@ async fn terminal_refusals_leave_the_run_unchanged() {
         0
     );
 }
+
+// Given each way a run can end, and each state a run still leaves
+// When the states are asked against the list the purge, the grants and the call readback use
+// Then every ending's state is in it, `stopped` too, and no other state is
+#[test]
+fn every_ending_is_a_finished_state_and_no_open_one_is() {
+    for outcome in [
+        FinishOutcome::Succeeded,
+        FinishOutcome::FailureBranch,
+        FinishOutcome::Failed,
+        FinishOutcome::InvalidModelResponse,
+        FinishOutcome::TimedOut,
+        FinishOutcome::Cancelled,
+        FinishOutcome::Revoked,
+        FinishOutcome::RevokedFailureBranch,
+        FinishOutcome::OutsideServiceUnavailable,
+        FinishOutcome::AgentEffectUnknown(1),
+    ] {
+        assert!(crate::store::run_finished(outcome.state()), "{outcome:?}");
+    }
+    assert!(crate::store::run_finished("stopped"));
+    for open in ["held", "queued", "running", "waiting", "succeed"] {
+        assert!(!crate::store::run_finished(open), "{open}");
+    }
+}

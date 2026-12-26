@@ -396,13 +396,15 @@ impl Store {
                 cancel_linked_child(tx, parent, step)?;
             }
             let woken = tx.execute(
-                "UPDATE run SET state='queued', wait_reason=NULL
+                concat!("UPDATE run SET state='queued', wait_reason=NULL
                   WHERE state='waiting' AND wait_reason IS NOT 'schedule' AND ((cancel_requested<>0 AND (wait_reason='call' OR
                    EXISTS(SELECT 1 FROM nested_call n WHERE n.child_run_id=run.id))) OR
                   (wait_reason='call' AND EXISTS
                  (SELECT 1 FROM nested_call n JOIN run child ON child.id=n.child_run_id
                   WHERE n.parent_run_id=run.id AND n.step_id=run.next_node
-                  AND (n.created_at<=?1 OR child.state IN ('succeeded','failed','timed_out','stopped','cancelled')))))",
+                  AND (n.created_at<=?1 OR child.state IN (",
+                    sql_finished_run_states!(),
+                    ")))))"),
                 [deadline],
             )?;
             Ok(!cancel.is_empty() || woken > 0)
@@ -637,10 +639,7 @@ impl Store {
                 };
                 outputs.insert(name, value);
             }
-            let terminal = matches!(
-                state.as_str(),
-                "succeeded" | "failed" | "timed_out" | "stopped" | "cancelled"
-            );
+            let terminal = super::run_finished(&state);
             Ok(Some(CallSnapshot {
                 run_id,
                 state,

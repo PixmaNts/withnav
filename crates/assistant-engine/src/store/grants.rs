@@ -114,7 +114,7 @@ pub(super) fn journal_as(
 }
 
 /// The states a run never leaves; a run in any other still reads its own version's grants.
-const FINISHED: &str = "'succeeded','failed','timed_out','stopped','cancelled'";
+const FINISHED: &str = sql_finished_run_states!();
 
 /// One right of a workflow as stored, over the versions that matter: the active one and those of
 /// runs not finished.

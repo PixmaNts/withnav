@@ -68,7 +68,9 @@ pub(crate) enum RetentionWrite {
 const ELIGIBLE: &str = concat!(
     "COALESCE((SELECT s.seen_at FROM run_end_seen s WHERE s.run_id=r.id),
         r.finished_at) < ?1
-    AND r.state IN ('succeeded','failed','timed_out','stopped','cancelled')
+    AND r.state IN (",
+    sql_finished_run_states!(),
+    ")
     AND NOT EXISTS (SELECT 1 FROM run_erasure x WHERE x.run_id=r.id)
     AND NOT EXISTS (SELECT 1 FROM effect e WHERE e.run_id=r.id AND (e.state='dispatching'
         OR (e.state='unknown' AND NOT EXISTS (SELECT 1 FROM task t
@@ -88,7 +90,9 @@ const ELIGIBLE: &str = concat!(
     AND NOT EXISTS (SELECT 1 FROM card c WHERE c.run_id=r.id AND c.state='pending')
     AND NOT EXISTS (SELECT 1 FROM nested_call n JOIN run p ON p.id=n.parent_run_id
         WHERE n.child_run_id=r.id
-          AND p.state NOT IN ('succeeded','failed','timed_out','stopped','cancelled'))
+          AND p.state NOT IN (",
+    sql_finished_run_states!(),
+    "))
     AND NOT EXISTS (SELECT 1 FROM task t
         WHERE ",
     sql_step_task_of!("t.id", "r.id"),
@@ -351,11 +355,15 @@ impl Store {
             };
             if stored(tx)?.retention.enabled {
                 tx.execute(
-                    "INSERT INTO run_end_seen(run_id,seen_at)
+                    concat!(
+                        "INSERT INTO run_end_seen(run_id,seen_at)
                      SELECT id,?1 FROM run
-                     WHERE state IN ('succeeded','failed','timed_out','stopped','cancelled')
+                     WHERE state IN (",
+                        sql_finished_run_states!(),
+                        ")
                        AND finished_at IS NULL
-                     ON CONFLICT(run_id) DO NOTHING",
+                     ON CONFLICT(run_id) DO NOTHING"
+                    ),
                     [now],
                 )?;
             }

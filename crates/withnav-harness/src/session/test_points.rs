@@ -611,10 +611,8 @@ impl TestPoints {
         DeliverySeam {}
     }
 
-    // Mirrors the feature-on API so both builds expose the same call surface;
-    // the feature-off build never calls it, which is fine.
-    #[allow(dead_code)]
-    /// No-op: the feature is off, no failure is armed.
+    /// No-op: the feature is off, no failure is armed. Present in both builds so the call
+    /// surface does not depend on the feature.
     pub(super) fn budget_notice_failure_armed(&self) -> bool {
         false
     }
@@ -634,10 +632,8 @@ impl TestPoints {
         false
     }
 
-    // Mirrors the feature-on API so both builds expose the same call surface;
-    // the feature-off build never calls it, which is fine.
-    #[allow(dead_code)]
-    /// No-op: the feature is off, no failure is armed.
+    /// No-op: the feature is off, no failure is armed. Present in both builds so the call
+    /// surface does not depend on the feature.
     pub(super) fn child_start_publication_failure(&self) -> bool {
         false
     }

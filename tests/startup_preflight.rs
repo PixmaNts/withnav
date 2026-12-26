@@ -46,7 +46,7 @@ async fn captured(dir: &Path) -> Preflight {
         None,
         dir,
         &RulesRoots::default(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .await
     .unwrap()
@@ -709,7 +709,7 @@ async fn global_primary_default_and_invalid_runtime_variant_are_checked() {
         None,
         dir.path(),
         &RulesRoots { home: Some(home) },
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .await
     .unwrap();
@@ -749,6 +749,7 @@ async fn global_primary_default_and_invalid_runtime_variant_are_checked() {
     );
 }
 mod common;
+use common::server::clients;
 
 // A first run has no configuration at all: the message must name the file to create, at its
 // real path on this system, and where to read what goes in it.
@@ -763,7 +764,7 @@ async fn a_missing_catalogue_names_the_file_to_create_and_the_quick_start() {
         None,
         dir.path(),
         &RulesRoots::default(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .await
     .err()
@@ -784,7 +785,7 @@ async fn a_missing_catalogue_names_the_file_to_create_and_the_quick_start() {
         None,
         dir.path(),
         &RulesRoots::default(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .await
     .err()

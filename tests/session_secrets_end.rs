@@ -10,7 +10,7 @@ use withnav::secrets::{SecretScope, SecretSubmission, SecretTtl, SecretView};
 use withnav::session::{Service, SessionId};
 
 mod common;
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, clients, temp_workspace};
 use common::talk::Talk;
 
 /// Submits a secret value to `session` with the chosen `scope` and `ttl`.
@@ -83,13 +83,11 @@ fn names(views: &[SecretView]) -> Vec<&str> {
 //      and session B's own session secret is unaffected
 #[tokio::test]
 async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
@@ -245,13 +243,11 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
 //      the workspace-scoped secret and session B's session secret remain
 #[tokio::test]
 async fn delete_session_removes_session_and_preserves_workspace_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
@@ -334,13 +330,11 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
 //      secrets.end_session, preserving all root session secrets
 #[tokio::test]
 async fn closing_child_session_does_not_purge_root_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
@@ -462,13 +456,11 @@ async fn closing_child_session_does_not_purge_root_secrets() {
 //      workspace secret survives for B
 #[tokio::test]
 async fn delete_session_ends_conversation_secrets_and_keeps_timed_workspace_ones() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
@@ -566,13 +558,11 @@ async fn delete_session_ends_conversation_secrets_and_keeps_timed_workspace_ones
 //      the secret was given to, and a child owns none
 #[tokio::test]
 async fn deleting_a_child_keeps_the_roots_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 

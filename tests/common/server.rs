@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -47,6 +48,11 @@ pub fn temp_workspace() -> (tempfile::TempDir, PathBuf) {
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).expect("workspace dir");
     (tmp, ws)
+}
+
+/// The HTTP clients of a test server: none yet.
+pub fn clients() -> Arc<ClientCache> {
+    Arc::new(ClientCache::new())
 }
 
 /// Writes `auth.json` under `config_dir` with `api_key` for `provider`,

@@ -12,7 +12,7 @@ use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, collect_until_live, send_text, wait_for};
+use common::server::{TestServerConfig, clients, collect_until_live, send_text, wait_for};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body,
     text_chunk, tool_call_chunk,
@@ -108,11 +108,7 @@ fn state_at(
     )
     .expect("auth.json");
     std::fs::write(config.config_dir.join("config.json"),json!({"agents":{"build":{"model":"a/model-a"},"plan":{"model":"a/model-a"}},"permissions":{"scratch_dirs":[]}}).to_string()).unwrap();
-    AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("state")
+    AppState::new(config, clients()).expect("state")
 }
 
 fn history(turns: usize, reasoning: bool) -> Vec<ChatMessage> {

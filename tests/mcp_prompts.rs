@@ -13,7 +13,7 @@ use withnav::{
 };
 mod common;
 use common::TestEnv as Env;
-use common::server::{TestServerConfig, request_json, stored_events};
+use common::server::{TestServerConfig, clients, request_json, stored_events};
 use common::sse::{spawn_capturing_provider, text_response};
 use common::talk::Talk;
 
@@ -261,11 +261,7 @@ async fn a_prompt_runs_as_a_captain_command_through_the_session() {
     let mut settings = withnav::settings::load(&cfg.config_dir).unwrap();
     settings.set_dotted("mcp", json!({"fake":{"command":[common::python(),concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixtures/mcp_server.py")],"env":{"PROMPTS":"1","SECRET":SECRET}}}));
     withnav::settings::save(&cfg.config_dir, &settings).unwrap();
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     common::server::wait_for("MCP discovery", || {
         state
             .service()

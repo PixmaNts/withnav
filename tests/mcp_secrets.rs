@@ -6,7 +6,7 @@ use std::time::Duration;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, stored_events, wait_for};
+use common::server::{TestServerConfig, clients, stored_events, wait_for};
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_response, tool_calls_chunk};
 use common::talk::Talk;
 
@@ -32,11 +32,7 @@ async fn escaped_secrets_never_reach_provider_events_or_store() {
     settings.set_dotted("yolo", json!(true));
     withnav::settings::save(&cfg.config_dir, &settings).unwrap();
     let history_db = cfg.history_db.clone();
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     wait_for("MCP discovery", || {
         state
             .service()

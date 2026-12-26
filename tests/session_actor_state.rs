@@ -11,8 +11,8 @@ use withnav::server::AppState;
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until, post_message_body, send_text, spawn_server,
-    temp_workspace as tmp_ws, text_message,
+    TestServerConfig, collect_until, post_message_body, send_text, spawn_server, temp_workspace,
+    text_message,
 };
 use common::sse::{
     http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body, text_response as answer,
@@ -28,7 +28,7 @@ async fn summary_actor_state(state: &AppState, id: ulid::Ulid) -> String {
 // Then it reports running during execution and idle once the turn is over
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_turn_is_reported_running_and_an_ended_one_idle() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_gated_provider(vec![answer("the turn answer")], release.clone()).await;
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
@@ -59,7 +59,7 @@ async fn a_held_turn_is_reported_running_and_an_ended_one_idle() {
 //      every queued turn has ended
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_accepted_mid_turn_is_acked_running() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_gated_provider(
         vec![answer("the first answer"), answer("the second answer")],
@@ -125,7 +125,7 @@ async fn a_pending_ask_is_reported_waiting_until_it_is_answered() {
         http_sse(&sse_body(&[done])),
     ])
     .await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
     let id = state.open(&ws).await;
     let sub = state.follow(id).await;

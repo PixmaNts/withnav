@@ -11,7 +11,7 @@ use withnav::error::ServerError;
 use withnav::session::Service;
 
 mod common;
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, clients, temp_workspace};
 use common::talk::Talk;
 
 fn models_body(window: u64) -> Value {
@@ -45,9 +45,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).expect("ws");
+        let (tmp, ws) = temp_workspace();
         Self { tmp, ws }
     }
 
@@ -59,11 +57,7 @@ impl Fixture {
             .without_window();
         let (mut session, _) = cfg.config().split();
         session.data_dir = self.tmp.path().join(data);
-        Service::new(
-            session,
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .expect("service")
+        Service::new(session, clients()).expect("service")
     }
 
     fn db(&self) -> rusqlite::Connection {
@@ -418,11 +412,7 @@ async fn a_zero_configured_input_limit_never_makes_a_session_unresumable() {
         serde_json::from_str(&std::fs::read_to_string(&models_path).unwrap()).unwrap();
     models["models"]["mock/mock-model"]["max_input_tokens"] = json!(0);
     std::fs::write(&models_path, models.to_string()).unwrap();
-    let service = Service::new(
-        session,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("service");
+    let service = Service::new(session, clients()).expect("service");
 
     let id = create_then_stop(&service, &fx).await;
     let saved: Value = serde_json::from_str(&fx.saved(id).unwrap()).unwrap();

@@ -137,7 +137,7 @@ async fn child_lifecycle_during_publication(delete: bool, cleanup: bool) {
     within(fx.state.close_all()).await;
     provider.requests.close();
 }
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, clients};
 use common::sse::{
     http_sse, spawn_capturing_provider, spawn_gated_provider, spawn_holding_provider, sse_body,
     text_chunk, tool_call_chunk,
@@ -514,7 +514,7 @@ fn fixture_at(provider_url: &str) -> Fx {
         TestServerConfig::mock(&root, provider_url)
             .chat_tools(128_000)
             .config(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .unwrap();
     Fx {

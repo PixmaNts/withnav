@@ -22,13 +22,13 @@ use withnav::agent::prompt::SYSTEM_CONTRACT;
 use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::bus::event::EventEnvelope;
 use withnav::flows::profile::FlowProfile;
-use withnav::provider::openai::{ChatMessage, ClientCache};
+use withnav::provider::openai::ChatMessage;
 use withnav::server::ServerConfig;
 use withnav::session::{NoHooks, Service};
 
 mod common;
 use common::TestEnv;
-use common::server::{TestServerConfig, captain_command, collect_until, wait_for};
+use common::server::{TestServerConfig, captain_command, clients, collect_until, wait_for};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_calls_chunk,
 };
@@ -139,7 +139,7 @@ fn host_config(env: &TestEnv, provider: &str, personal: bool) -> ServerConfig {
 
 fn service(cfg: ServerConfig, host: Option<Arc<HostComposition>>) -> Service {
     let (session, _http) = cfg.split();
-    let cache = Arc::new(ClientCache::new());
+    let cache = clients();
     match host {
         Some(host) => Service::with_composition(session, Arc::new(NoHooks), host, cache),
         None => Service::with_hooks(session, Arc::new(NoHooks), cache),

@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use withnav::server::app;
 
 mod common;
-use common::server::{TestServerConfig, request_json};
+use common::server::{TestServerConfig, request_json, temp_workspace};
 use common::talk::Talk;
 
 /// A valid 1×1 RGBA PNG that satisfies full raster decoding.
@@ -84,9 +84,7 @@ fn attachment_count(db: &std::path::Path, session: &str) -> i64 {
 //      message route's error and stores nothing, and deleted is 404
 #[tokio::test]
 async fn uploads_follow_the_conversation_state() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let config = TestServerConfig::unreachable(tmp.path());
     let state = config.state();
     let router = app(state.clone());

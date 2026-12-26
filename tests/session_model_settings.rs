@@ -14,7 +14,7 @@ use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
     text_chunk, tool_call_chunk,
@@ -30,9 +30,7 @@ struct Env {
 
 /// A service on `mock/mock-model` at `provider`, with a window of `window`.
 fn env(provider: &CapturingProvider, window: u64) -> Env {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("ws");
+    let (tmp, ws) = temp_workspace();
     std::fs::write(ws.join("note.txt"), "a note").expect("note");
     let config = TestServerConfig::mock(tmp.path(), &provider.url).chat_tools(window);
     Env {

@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text, text_command};
+use common::server::{
+    TestServerConfig, clients, collect_until, send_text, temp_workspace, text_command,
+};
 use common::sse::{http_sse, spawn_mock_provider, sse_body, text_chunk, tool_call_chunk};
 use common::talk::Talk;
 use withnav::agent::actor::AgentActor;
@@ -79,9 +81,7 @@ impl SessionHooks for CaptureCancelHooks {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn root_session_access_vs_child_rejection() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
 
         let state = TestServerConfig::unreachable(tmp.path())
             .allow_everything()
@@ -156,9 +156,7 @@ async fn root_session_access_vs_child_rejection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_vs_workspace_scoped_revoke() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
 
         let state = TestServerConfig::unreachable(tmp.path())
             .allow_everything()
@@ -284,9 +282,7 @@ async fn first_answer_wins_race() {
         ])
         .await;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
 
         let state = TestServerConfig::mock(tmp.path(), &provider.url)
             .allow_everything()
@@ -356,9 +352,7 @@ async fn stale_decline_rejected() {
         ])
         .await;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
 
         let state = TestServerConfig::mock(tmp.path(), &provider.url)
             .allow_everything()
@@ -429,9 +423,7 @@ async fn late_provision_replaces_and_announces() {
         ])
         .await;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
 
         let state = TestServerConfig::mock(tmp.path(), &provider.url)
             .allow_everything()
@@ -553,9 +545,7 @@ async fn failed_routing_after_storage_preserves_secret() {
         ])
         .await;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
 
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
         let hooks = Arc::new(CaptureCancelHooks {
@@ -565,12 +555,7 @@ async fn failed_routing_after_storage_preserves_secret() {
         let config = TestServerConfig::mock(tmp.path(), &provider.url)
             .allow_everything()
             .config();
-        let state = AppState::with_hooks(
-            config,
-            hooks,
-            Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .unwrap();
+        let state = AppState::with_hooks(config, hooks, clients()).unwrap();
 
         let id = state.open(&ws).await;
         let session_cancel = cancel_rx.await.unwrap();
@@ -629,9 +614,7 @@ async fn failed_routing_after_storage_preserves_secret() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_sessions_sharing_workspace() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
 
         let state = TestServerConfig::unreachable(tmp.path())
             .allow_everything()

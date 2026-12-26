@@ -11,8 +11,7 @@ use withnav::server::{AppState, app};
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server,
-    temp_workspace as tmp_ws,
+    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server, temp_workspace,
 };
 use common::sse::{http_sse, spawn_capturing_provider, sse_body};
 use common::talk::Talk;
@@ -26,7 +25,7 @@ fn state(tmp: &std::path::Path) -> AppState {
 #[tokio::test]
 async fn bypass_is_ephemeral_isolated_and_idempotently_sequenced() {
     use withnav::bus::runtime::bypass::BypassOrigin;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let first = state.open(&ws).await;
     let second = state.open(&ws).await;
@@ -79,7 +78,7 @@ async fn bypass_is_ephemeral_isolated_and_idempotently_sequenced() {
 #[tokio::test]
 async fn resume_resets_bypass_off_with_an_event_first() {
     use withnav::bus::runtime::bypass::BypassOrigin;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let id = state.open(&ws).await;
     state
@@ -139,7 +138,7 @@ async fn results(state: &AppState, id: ulid::Ulid) -> Vec<EventEnvelope> {
 // Then it lists every registered command and publishes a durable command.result
 #[tokio::test]
 async fn help_lists_commands_and_publishes_a_result() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let id = state.open(&ws).await;
     let out = state.run_command(id, "help", "").await.expect("run");
@@ -174,7 +173,7 @@ async fn help_lists_commands_and_publishes_a_result() {
 // Then it names the alias, the window and where the window came from
 #[tokio::test]
 async fn model_reports_alias_window_and_source() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let id = state.open(&ws).await;
     let out = state.run_command(id, "/model", "").await.expect("run");
@@ -191,7 +190,7 @@ async fn model_reports_alias_window_and_source() {
 // Then a fresh session exists each time, the old one stays live, and the id returns
 #[tokio::test]
 async fn new_creates_a_fresh_session_and_keeps_the_old_one() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let id = state.open(&ws).await;
 
@@ -227,7 +226,7 @@ async fn new_creates_a_fresh_session_and_keeps_the_old_one() {
 // Then its command.result is stored before the session ends
 #[tokio::test]
 async fn stop_ends_the_session_after_publishing_its_result() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let id = state.open(&ws).await;
     let out = state.run_command(id, "stop", "").await.expect("run");
@@ -243,7 +242,7 @@ async fn stop_ends_the_session_after_publishing_its_result() {
 // Then the outcome is an error that lists close names
 #[tokio::test]
 async fn unknown_and_unbuilt_commands_answer_clear_errors() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let id = state.open(&ws).await;
 
@@ -261,7 +260,7 @@ async fn unknown_and_unbuilt_commands_answer_clear_errors() {
 // Then it is a session error, not a command outcome
 #[tokio::test]
 async fn a_session_that_cannot_take_commands_is_an_error() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let err = state
         .run_command(ulid::Ulid::generate(), "help", "")
@@ -289,7 +288,7 @@ async fn a_command_during_a_pending_ask_is_refused() {
         http_sse(&sse_body(&[done])),
     ])
     .await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
     let (addr, _task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -350,7 +349,7 @@ async fn a_command_during_a_pending_ask_is_refused() {
 // Then the bodies are {commands} and {operation_id, ok, data?, error?}
 #[tokio::test]
 async fn http_endpoints_list_and_run_commands() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let router = app(state.clone());
     let id = state.open(&ws).await;
@@ -407,7 +406,7 @@ async fn http_endpoints_list_and_run_commands() {
 
 #[tokio::test]
 async fn bypass_http_requires_configured_authentication() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let token = "test-owner-token";
     let state = TestServerConfig::unreachable(tmp.path())
         .bearer_token(token)
@@ -467,7 +466,7 @@ async fn bypass_http_requires_configured_authentication() {
 
 #[tokio::test]
 async fn bypass_http_is_strict_and_matches_slash_commands() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .bearer_token("test-token")
         .state();
@@ -551,7 +550,7 @@ async fn bypass_http_is_strict_and_matches_slash_commands() {
 //      are unknown commands that stop nothing
 #[tokio::test]
 async fn command_names_are_normalised_once() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let router = app(state.clone());
     let id = state.open(&ws).await;
@@ -594,7 +593,7 @@ async fn command_names_are_normalised_once() {
 // Then it fails with a usage error and does nothing
 #[tokio::test]
 async fn arguments_to_argument_free_commands_are_rejected() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = state(tmp.path());
     let id = state.open(&ws).await;
 
@@ -615,7 +614,7 @@ async fn arguments_to_argument_free_commands_are_rejected() {
 // Then it counts the chat aliases and lists their names, sorted
 #[tokio::test]
 async fn model_lists_a_bounded_alias_catalog() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(128_000)
         .extra_alias("other", "other-model")
@@ -638,7 +637,7 @@ async fn model_lists_a_bounded_alias_catalog() {
 async fn a_resumed_pending_ask_refuses_an_immediate_command() {
     let ask = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"ask_1","function":{"name":"ask","arguments":"{\"question\":\"which scope?\"}"}}]},"finish_reason":"tool_calls"}]}"#;
     let provider = spawn_capturing_provider(vec![http_sse(&sse_body(&[ask]))]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let config = TestServerConfig::mock(tmp.path(), &provider.url);
     let first = config.state();
     let (addr, task) = spawn_server(first.clone()).await;
@@ -708,7 +707,7 @@ fn run_withnav(
 //      unknown command prints an error and exits 1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withnav_run_executes_a_command() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::unreachable(tmp.path());
     cfg.config();
     let (root, models) = (tmp.path().to_path_buf(), cfg.models_path());
@@ -737,7 +736,7 @@ async fn withnav_run_executes_a_command() {
 async fn withnav_run_double_slash_sends_a_literal_message() {
     let done = r#"{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}"#;
     let provider = spawn_capturing_provider(vec![http_sse(&sse_body(&[done]))]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::mock(tmp.path(), &provider.url);
     cfg.config();
     let (root, models) = (tmp.path().to_path_buf(), cfg.models_path());

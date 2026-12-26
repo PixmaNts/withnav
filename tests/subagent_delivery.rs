@@ -4,7 +4,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
-use withnav_provider::openai::ClientCache;
 
 mod common;
 use common::deadline::{WAIT, soon, within};
@@ -82,9 +81,7 @@ fn is_child_turn(goal: &'static str) -> impl Fn(&str) -> bool {
 async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     use tower::ServiceExt;
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .allow_everything()
@@ -250,9 +247,7 @@ async fn exhaust_child_budget(
 #[tokio::test]
 async fn failed_budget_notice_write_is_retried_and_delivered_once() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .allow_everything()
@@ -319,9 +314,7 @@ async fn failed_budget_notice_write_is_retried_and_delivered_once() {
 #[tokio::test]
 async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_continues() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .allow_everything()
@@ -428,9 +421,7 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
 #[tokio::test]
 async fn topup_racing_the_budget_notice_never_delivers_a_stale_notice() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .allow_everything()
@@ -517,9 +508,7 @@ async fn topup_racing_the_budget_notice_never_delivers_a_stale_notice() {
 #[tokio::test]
 async fn owner_stop_on_a_budget_park_terminalizes_with_partial_output() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .allow_everything()
@@ -597,9 +586,7 @@ async fn owner_stop_on_a_budget_park_terminalizes_with_partial_output() {
 #[tokio::test]
 async fn queued_captain_correction_precedes_completion_only_wake() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
@@ -649,9 +636,7 @@ async fn queued_captain_correction_precedes_completion_only_wake() {
 #[tokio::test]
 async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::create_dir_all(ws.join(".withnav/agents")).unwrap();
     std::fs::write(
         ws.join(".withnav/agents/writer.md"),
@@ -701,9 +686,7 @@ async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
 
 #[tokio::test]
 async fn abandoned_mirrored_permission_is_expired_on_resume() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let config = TestServerConfig::unreachable(tmp.path())
         .chat_tools(128_000)
         .config();
@@ -740,7 +723,7 @@ async fn abandoned_mirrored_permission_is_expired_on_resume() {
         .await
         .unwrap();
     drop(store);
-    let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
+    let state = AppState::new(config, clients()).unwrap();
     soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
     let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay else {
         panic!("replay");
@@ -762,7 +745,7 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
     let config = TestServerConfig::unreachable(tmp.path())
         .chat_tools(128_000)
         .config();
-    let first = AppState::new(config.clone(), std::sync::Arc::new(ClientCache::new())).unwrap();
+    let first = AppState::new(config.clone(), clients()).unwrap();
     let parent = ulid::Ulid::generate();
     let child = ulid::Ulid::generate();
     soon(
@@ -800,7 +783,7 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
     #[cfg(windows)]
     let alias = config.history_db.clone();
     other_config.history_db = alias;
-    let second = AppState::new(other_config, std::sync::Arc::new(ClientCache::new())).unwrap();
+    let second = AppState::new(other_config, clients()).unwrap();
     assert_eq!(second.link(child).await.status, "running");
     assert!(
         soon(second.history().pending_completions(parent))
@@ -808,7 +791,7 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
             .is_empty()
     );
     drop(first);
-    let third = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
+    let third = AppState::new(config, clients()).unwrap();
     let link = third.link(child).await;
     assert_eq!(link.status, "stopped");
     assert_eq!(link.terminal_reason.as_deref(), Some("restart"));
@@ -820,7 +803,7 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
     );
     assert_eq!(third.reserved_child_count(parent), 0);
 }
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, clients, temp_workspace};
 use common::sse::{spawn_streaming_provider, text_chunk, tool_call_chunk};
 
 async fn notice_count(state: &AppState, parent: ulid::Ulid, count: usize) {
@@ -868,9 +851,7 @@ fn request_outputs(request: &str) -> Vec<Value> {
 #[tokio::test]
 async fn finished_child_wakes_idle_parent_and_consumes_once() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
@@ -912,9 +893,7 @@ async fn finished_child_wakes_idle_parent_and_consumes_once() {
 #[tokio::test]
 async fn busy_parent_consumes_several_notices_in_order_at_next_boundary() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
@@ -973,13 +952,11 @@ async fn busy_parent_consumes_several_notices_in_order_at_next_boundary() {
 #[tokio::test]
 async fn unconsumed_notice_survives_child_delete_and_service_recreation() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let config = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .config();
-    let state = AppState::new(config.clone(), std::sync::Arc::new(ClientCache::new())).unwrap();
+    let state = AppState::new(config.clone(), clients()).unwrap();
     let (parent, child) = spawn_linked_child(&state, &ws, "vigie", "inspect").await;
     let (_, stream) = provider.next().await;
     state.close(parent).await;
@@ -987,7 +964,7 @@ async fn unconsumed_notice_survives_child_delete_and_service_recreation() {
     drop(stream);
     within(notice_count(&state, parent, 1)).await;
     drop(state);
-    let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
+    let state = AppState::new(config, clients()).unwrap();
     soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
     let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
         .await
@@ -1002,9 +979,7 @@ async fn unconsumed_notice_survives_child_delete_and_service_recreation() {
 #[tokio::test]
 async fn parent_delete_removes_child_tree_and_notices() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
@@ -1027,9 +1002,7 @@ async fn parent_delete_removes_child_tree_and_notices() {
 #[tokio::test]
 async fn recovery_terminalizes_unfinished_child_without_tool_replay() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let config = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .config();
@@ -1053,7 +1026,7 @@ async fn recovery_terminalizes_unfinished_child_without_tool_replay() {
     ))
     .await;
     drop(history);
-    let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
+    let state = AppState::new(config, clients()).unwrap();
     let link = state.link(child).await;
     assert_eq!(link.status, "stopped");
     assert_eq!(link.terminal_reason.as_deref(), Some("restart"));
@@ -1071,9 +1044,7 @@ async fn recovery_terminalizes_unfinished_child_without_tool_replay() {
 #[tokio::test]
 async fn child_permission_is_answered_by_owner_without_parent_interaction() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::create_dir_all(ws.join(".withnav/agents")).unwrap();
     std::fs::write(
         ws.join(".withnav/agents/writer.md"),
@@ -1167,9 +1138,7 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
 #[tokio::test]
 async fn child_permission_and_result_do_not_answer_parent_ask() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::create_dir_all(ws.join(".withnav/agents")).unwrap();
     std::fs::write(
         ws.join(".withnav/agents/writer.md"),

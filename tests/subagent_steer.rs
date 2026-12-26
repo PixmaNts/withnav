@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use withnav::server::AppState;
 mod common;
 use common::deadline::{soon, within};
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, clients, temp_workspace};
 use common::sse::{request_matching, spawn_streaming_provider, text_chunk, tool_call_chunk};
 use common::talk::Talk;
 
@@ -46,9 +46,7 @@ async fn await_outbox_entry(state: &AppState, parent: ulid::Ulid, child: ulid::U
 #[tokio::test]
 async fn budget_parked_child_claims_interrupt_once_after_owner_continue() {
     let mut provider = spawn_streaming_provider().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .allow_everything()
@@ -109,9 +107,7 @@ async fn budget_parked_child_claims_interrupt_once_after_owner_continue() {
 #[tokio::test]
 async fn completion_after_negative_eligibility_cannot_overtake_queued_captain() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -162,9 +158,7 @@ async fn completion_after_negative_eligibility_cannot_overtake_queued_captain() 
 #[tokio::test]
 async fn two_interrupts_deliver_both_inputs_in_admission_order() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -217,9 +211,7 @@ async fn two_interrupts_deliver_both_inputs_in_admission_order() {
 #[tokio::test]
 async fn result_interrupt_replacement_uses_accepted_deferred_model() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let config = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .config();
@@ -228,11 +220,7 @@ async fn result_interrupt_replacement_uses_accepted_deferred_model() {
     models["models"]["mock/replacement-model"] = models["models"]["mock/mock-model"].clone();
     models["models"]["mock/replacement-model"]["model"] = json!("replacement-model");
     std::fs::write(path, models.to_string()).unwrap();
-    let state = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config, clients()).unwrap();
     let parent = state.open(&ws).await;
     state.say(parent, "captain").await;
     let (_, old) = provider.next().await;
@@ -278,9 +266,7 @@ async fn interrupt_held_automatic_summary_restores_valid_checkpoint_and_input_on
         },
     ))
     .await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::write(ws.join("big.txt"), "lorem ipsum ".repeat(2000)).unwrap();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(20000)
@@ -318,9 +304,7 @@ async fn interrupt_held_automatic_summary_restores_valid_checkpoint_and_input_on
 #[tokio::test]
 async fn queued_captain_without_result_preserves_running_turn_and_budget() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -359,9 +343,7 @@ async fn queued_captain_without_result_preserves_running_turn_and_budget() {
 #[tokio::test]
 async fn queued_captain_precedes_mid_turn_result_steer() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -406,9 +388,7 @@ async fn queued_captain_precedes_mid_turn_result_steer() {
 #[tokio::test]
 async fn accepted_guidance_prevents_obsolete_final_response_terminalization() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -441,9 +421,7 @@ async fn accepted_guidance_prevents_obsolete_final_response_terminalization() {
 #[tokio::test]
 async fn steer_during_provider_request_lands_after_the_complete_tool_batch() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -479,9 +457,7 @@ async fn steer_during_provider_request_lands_after_the_complete_tool_batch() {
 #[tokio::test]
 async fn interrupt_provider_request_keeps_child_session_and_starts_a_fresh_turn() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state: AppState = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -510,9 +486,7 @@ async fn replay(state: &AppState, id: ulid::Ulid) -> Vec<withnav::bus::event::Ev
 #[tokio::test]
 async fn parked_permission_queues_steer_and_interrupt_cancels_without_running_call() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::create_dir_all(ws.join(".withnav/agents")).unwrap();
     std::fs::write(
         ws.join(".withnav/agents/writer.md"),
@@ -601,9 +575,7 @@ async fn parked_permission_queues_steer_and_interrupt_cancels_without_running_ca
 async fn result_delivery_steer_is_mid_turn_and_interrupt_restarts_parent() {
     for mode in ["steer", "interrupt"] {
         let mut provider = within(spawn_streaming_provider()).await;
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
         let state = TestServerConfig::mock(tmp.path(), &provider.url)
             .chat_tools(128000)
             .state();
@@ -647,9 +619,7 @@ async fn result_delivery_steer_is_mid_turn_and_interrupt_restarts_parent() {
 #[tokio::test]
 async fn interrupt_result_waits_for_parent_permission_and_queued_captain_goes_first() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -718,9 +688,7 @@ async fn interrupt_result_waits_for_parent_permission_and_queued_captain_goes_fi
 #[tokio::test]
 async fn interrupt_during_running_tool_preserves_result_pairing_and_capability_ceiling() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::create_dir_all(ws.join(".withnav/agents")).unwrap();
     std::fs::write(
         ws.join(".withnav/agents/writer.md"),

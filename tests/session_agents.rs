@@ -17,11 +17,7 @@ async fn legacy_ids_resolve_at_creation_delegation_task_and_resume() {
     use withnav::tools::{Tool, ToolContext};
     let env = Env::new();
     let config = TestServerConfig::unreachable(&env.root).config();
-    let state = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config.clone(), clients()).unwrap();
     for old in ["review", "oracle"] {
         let id = state
             .create_session_as(&env.ws, None, false, Some(old))
@@ -34,11 +30,7 @@ async fn legacy_ids_resolve_at_creation_delegation_task_and_resume() {
             .await
             .unwrap();
         state.close(id).await;
-        let resumed = AppState::new(
-            config.clone(),
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .unwrap();
+        let resumed = AppState::new(config.clone(), clients()).unwrap();
         resumed
             .create_or_resume_session(&env.ws, None, false, Some(id))
             .await
@@ -87,11 +79,7 @@ async fn successful_switch_fallback_warning_is_durable_and_replayed() {
             .to_string(),
     )
     .unwrap();
-    let state = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config, clients()).unwrap();
     let id = state.open(&env.ws).await;
     let result = state.run_command(id, "agent", "plan").await.unwrap();
     assert!(result.ok);
@@ -118,11 +106,7 @@ async fn creation_assignment_off_named_overrides_and_fallback_notice_are_durable
     let config = TestServerConfig::unreachable(&env.root)
         .variants(json!({"low":{"reasoning_effort":"low"}}), Some("low"))
         .config();
-    let state = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config, clients()).unwrap();
     for off in [json!(null), json!("off")] {
         std::fs::write(
             env.root.join("cfg/config.json"),
@@ -210,11 +194,7 @@ async fn live_agent_switch_restores_model_and_off_override_after_restart() {
             .to_string(),
     )
     .unwrap();
-    let state = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config.clone(), clients()).unwrap();
     let id = state.open(&env.ws).await;
     assert!(
         state
@@ -234,11 +214,7 @@ async fn live_agent_switch_restores_model_and_off_override_after_restart() {
     assert_eq!(build.model, "mock/plan-model");
     assert_eq!(build.variant, None);
     state.close(id).await;
-    let reopened = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let reopened = AppState::new(config, clients()).unwrap();
     reopened
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
@@ -286,11 +262,7 @@ async fn configured_agent_fallback_header_precedence_and_invalid_defaults() {
     );
     let settings = env.root.join("cfg/config.json");
     std::fs::write(&settings,json!({"agents":{"build":{"model":"mock/mock-model"},"custom":{"model":"mock/mock-model"},"plan":{"model":"mock/missing"}}}).to_string()).unwrap();
-    let state = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(config.clone(), clients()).unwrap();
     for agent in ["custom", "plan"] {
         let id = state
             .create_session_with(
@@ -368,11 +340,7 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
             .to_string(),
     )
     .unwrap();
-    let service = AppState::new(
-        config.clone(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let service = AppState::new(config.clone(), clients()).unwrap();
     let build = service.open(&env.ws).await;
     assert_eq!(service.summary(build).await.model, "mock/mock-model");
     let plan = service
@@ -411,11 +379,7 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
     );
     assert_eq!(meta.variant, None);
     service.close(overridden).await;
-    let reopened = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let reopened = AppState::new(config, clients()).unwrap();
     reopened
         .create_or_resume_session(&env.ws, None, false, Some(overridden))
         .await
@@ -451,7 +415,8 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
     );
 }
 use common::server::{
-    TestServerConfig, captain_command, collect_until_live, request_json, stored_events as events,
+    TestServerConfig, captain_command, clients, collect_until_live, request_json,
+    stored_events as events,
 };
 use common::sse::{CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk};
 

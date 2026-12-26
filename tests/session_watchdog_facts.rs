@@ -15,7 +15,7 @@ use withnav::provider::systemone::{Answer, Answers, DecisionError, DecisionModel
 use withnav::session::SessionId;
 mod common;
 use common::deadline::{soon, within};
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, temp_workspace};
 use common::sse::{spawn_streaming_provider, tool_call_chunk};
 use common::talk::Talk;
 use common::watchdog::FakeClock;
@@ -80,9 +80,7 @@ struct Fixture {
 impl Fixture {
     async fn new(answer: fn(&Value) -> (&'static str, f64, f64)) -> Self {
         let mut provider = within(spawn_streaming_provider()).await;
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir(&ws).unwrap();
+        let (tmp, ws) = temp_workspace();
         let service = TestServerConfig::mock(tmp.path(), &provider.url)
             .chat_tools(128000)
             .allow_everything()
@@ -287,9 +285,7 @@ async fn a_stuck_verdict_with_nothing_counted_does_not_stop_the_child() {
     use common::watchdog::ConstantJudge;
     use withnav::session::subagents::watchdog::Verdict;
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .allow_everything()

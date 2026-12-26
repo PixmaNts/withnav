@@ -27,7 +27,7 @@ use withnav_client_api::tools::ToolStatus;
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server,
+    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server, temp_workspace,
 };
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk};
 use common::talk::Talk;
@@ -867,9 +867,7 @@ fn untrusted_text_cannot_forge_or_close_a_section() {
 // Then it is the fold of its stored events; an unknown id answers like the context endpoint
 #[tokio::test]
 async fn the_http_endpoint_serves_the_ledger_of_a_live_and_a_stopped_session() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("ws");
+    let (tmp, ws) = temp_workspace();
     let failing = |id: &str| {
         http_sse(&sse_body(&[&tool_call_chunk(
             id,

@@ -8,7 +8,7 @@ use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, create_session, post_message, spawn_server};
+use common::server::{TestServerConfig, clients, create_session, post_message, spawn_server};
 use common::sse::{
     http_sse, read_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk,
 };
@@ -675,11 +675,7 @@ async fn serve_with(
     std::fs::create_dir_all(&ws).unwrap();
     let config = tune(TestServerConfig::mock(&root, provider).allow_everything()).config();
     prepare(&config);
-    let state = withnav::server::AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = withnav::server::AppState::new(config, clients()).unwrap();
     let (addr, task) = spawn_server(state.clone()).await;
     Served {
         _tmp: tmp,

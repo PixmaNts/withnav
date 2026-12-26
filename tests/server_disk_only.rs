@@ -10,7 +10,9 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, post_message, post_message_ok, spawn_server};
+use common::server::{
+    TestServerConfig, post_message, post_message_ok, spawn_server, temp_workspace,
+};
 use common::sse::{SseEnd, SseFrame, http_sse, read_sse, spawn_mock_provider, sse_body};
 use common::talk::Talk;
 
@@ -30,9 +32,7 @@ struct Restarted {
 async fn restarted_after_one_turn() -> Restarted {
     let done = r#"{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
     let mock = spawn_mock_provider(vec![http_sse(&sse_body(&[done]))]).await;
-    let root = tempfile::tempdir().expect("tempdir");
-    let ws = root.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (root, ws) = temp_workspace();
     let config = TestServerConfig::mock(root.path(), &mock.url);
 
     let first = config.state();
@@ -101,9 +101,7 @@ fn seqs(frames: &[SseFrame]) -> Vec<u64> {
 async fn closed_history_survives_registry_removal() {
     let done = r#"{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
     let mock = spawn_mock_provider(vec![http_sse(&sse_body(&[done]))]).await;
-    let root = tempfile::tempdir().expect("tempdir");
-    let ws = root.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (root, ws) = temp_workspace();
     let state = TestServerConfig::mock(root.path(), &mock.url).state();
     let (addr, task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");

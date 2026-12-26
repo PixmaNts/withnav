@@ -20,7 +20,7 @@ use withnav::server::AppState;
 use withnav::server::session::ServerConfig;
 
 mod common;
-use common::server::{spawn_server, write_auth_file};
+use common::server::{clients, spawn_server, write_auth_file};
 
 const OMNIROUTE: &str = "http://localhost:20128/v1";
 const MODEL: &str = "opencode-go/deepseek-v4-flash";
@@ -62,11 +62,7 @@ async fn live_server_edit_and_test_through_the_bus() {
         rules_roots: Default::default(),
         web: None,
     };
-    let state = AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("state");
+    let state = AppState::new(config, clients()).expect("state");
     let (addr, server_task) = spawn_server(state).await;
     let base = format!("http://{addr}");
 

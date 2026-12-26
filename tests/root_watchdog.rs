@@ -9,7 +9,7 @@ use withnav::session::subagents::root_watchdog::{
 use withnav::session::subagents::watchdog::Verdict;
 mod common;
 use common::deadline::{soon, within};
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
 use common::sse::{spawn_streaming_provider, text_chunk, tool_call_chunk};
 use common::talk::Talk;
 use common::watchdog::{ConstantJudge, FakeClock};
@@ -67,9 +67,7 @@ async fn skill_captain_message_supersedes_watchdog_pause_but_refused_skill_does_
 }
 
 async fn pause_lifecycle(mode: u8) {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     if mode == 3 {
         let skill = ws.join(".agents/skills/review");
         std::fs::create_dir_all(&skill).unwrap();
@@ -363,9 +361,7 @@ fn input_command(
 
 #[tokio::test]
 async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let provider = common::sse::spawn_responding_provider(1001, |_, request| {
         if request.contains("finish child now") {
             common::sse::http_sse(&common::sse::sse_body(&[&text_chunk("child finished")]))
@@ -457,9 +453,7 @@ async fn watchdog_off_uses_fallback_and_autonomous_results_cannot_renew_it() {
 // budget park says so when it is reached, with no watchdog notice before it.
 #[tokio::test]
 async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let provider = common::sse::spawn_responding_provider(501, |_, _| {
         common::sse::http_sse(&common::sse::sse_body(&[&tool_call_chunk(
             "glob",
@@ -503,9 +497,7 @@ async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
 
 #[tokio::test]
 async fn stuck_root_settles_tool_results_without_requesting_another_step() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let mut provider = spawn_streaming_provider().await;
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
@@ -582,9 +574,7 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
 
 #[tokio::test]
 async fn a_watchdog_judgement_is_recorded_with_its_latency() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let mut provider = spawn_streaming_provider().await;
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
@@ -659,9 +649,7 @@ async fn one_review(
     goal: Option<(&str, &str)>,
     outcome: ReviewOutcome,
 ) -> (ReviewRequest, Vec<withnav::bus::event::EventEnvelope>) {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let mut provider = spawn_streaming_provider().await;
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)

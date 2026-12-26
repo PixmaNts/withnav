@@ -14,7 +14,7 @@ use withnav::session::VariantChoice;
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until_live, request_json, send_text, temp_workspace as tmp_ws,
+    TestServerConfig, clients, collect_until_live, request_json, send_text, temp_workspace,
     wait_for,
 };
 use common::sse::{http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body};
@@ -42,7 +42,7 @@ fn done_body() -> Vec<u8> {
 
 #[tokio::test]
 async fn child_inherits_parent_variant_and_saved_resolution() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
     let parent = state
         .create_session_with_variant(
@@ -73,7 +73,7 @@ async fn child_inherits_parent_variant_and_saved_resolution() {
 // Then the default, the named one, none and an error are the outcomes, each saved
 #[tokio::test]
 async fn creation_picks_default_named_none_or_fails() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
 
     let id = state.open(&ws).await;
@@ -120,7 +120,7 @@ async fn creation_picks_default_named_none_or_fails() {
 // Then it has no variant
 #[tokio::test]
 async fn an_alias_without_default_starts_unvaried() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", None).state();
     let id = state.open(&ws).await;
     assert_eq!(saved(&state, id).await, None);
@@ -131,7 +131,7 @@ async fn an_alias_without_default_starts_unvaried() {
 // Then it comes back with the variant, or the resume is an explicit error
 #[tokio::test]
 async fn resume_keeps_the_variant_and_a_missing_one_is_an_error() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = config(tmp.path(), "http://127.0.0.1:1/v1", None);
     let state = cfg.state();
     let id = state
@@ -171,7 +171,7 @@ async fn resume_keeps_the_variant_and_a_missing_one_is_an_error() {
 // Then it lists, switches (saved before it answers), clears, and refuses
 #[tokio::test]
 async fn variant_command_lists_sets_clears_and_refuses() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
     let id = state.open(&ws).await;
 
@@ -237,7 +237,7 @@ async fn variant_command_lists_sets_clears_and_refuses() {
 // Then the gauge shows the selected variant, and context.updated carried it
 #[tokio::test]
 async fn context_shows_the_selected_variant() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("low")).state();
     let id = state.open(&ws).await;
     let context = |state: AppState| async move {
@@ -273,7 +273,7 @@ async fn context_shows_the_selected_variant() {
 //      (`none` included) is a 422; a resume with one is a 400
 #[tokio::test]
 async fn http_create_and_get_carry_the_variant() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
     let router = app(state.clone());
     let ws_str = ws.display().to_string();
@@ -352,7 +352,7 @@ async fn http_create_and_get_carry_the_variant() {
 async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_gated_provider(vec![done_body(), done_body()], Arc::clone(&release)).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), &provider.url, Some("high")).state();
     let id = state.open(&ws).await;
     let sub = state.follow(id).await;
@@ -401,7 +401,7 @@ async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cleared_variant_sends_no_override() {
     let provider = spawn_capturing_provider(vec![done_body()]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), &provider.url, Some("high")).state();
     let id = state.open(&ws).await;
     assert!(state.run_command(id, "variant", "off").await.unwrap().ok);
@@ -420,7 +420,7 @@ async fn a_cleared_variant_sends_no_override() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn withnav_run_variant_reaches_the_wire() {
     let provider = spawn_capturing_provider(vec![done_body(), done_body()]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = config(tmp.path(), &provider.url, None);
     cfg.config();
     std::fs::create_dir_all(tmp.path().join("config/withnav")).unwrap();
@@ -532,7 +532,7 @@ async fn stopped_generated(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_with_a_cold_cache_and_the_provider_down_keeps_the_variant() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     std::fs::remove_dir_all(tmp.path().join("data/model-catalog")).expect("cold cache");
     serve_down(&server).await;
@@ -551,7 +551,7 @@ async fn resume_with_a_cold_cache_and_the_provider_down_keeps_the_variant() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_with_a_stale_list_and_the_provider_down_keeps_the_variant() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     age_cache(tmp.path(), 3);
     serve_down(&server).await;
@@ -588,7 +588,7 @@ async fn resume_with_a_stale_list_and_the_provider_down_keeps_the_variant() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_after_the_provider_removed_the_tier_is_an_error() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     age_cache(tmp.path(), 3);
     serve_tiers(&server, &["low"]).await;
@@ -611,7 +611,7 @@ async fn resume_after_the_provider_removed_the_tier_is_an_error() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn choosing_a_variant_while_the_offer_is_unknown_is_retryable() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     serve_down(&server).await;
     let state = TestServerConfig::mock(tmp.path(), &format!("{}/v1", server.uri()))
         .omniroute()
@@ -650,7 +650,7 @@ fn with_none_tier() -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_none_tier_is_selected_by_name_and_off_clears() {
     let provider = spawn_capturing_provider(vec![done_body(), done_body()]).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .variants(with_none_tier(), Some("high"))
         .state();
@@ -694,7 +694,7 @@ async fn a_real_none_tier_is_selected_by_name_and_off_clears() {
 //      become "no variant"
 #[tokio::test]
 async fn new_starts_from_assignment_without_inheriting_variant_override() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::unreachable(tmp.path()).variants(with_none_tier(), None);
     let state = cfg.state();
     let id = state
@@ -729,16 +729,12 @@ async fn new_starts_from_assignment_without_inheriting_variant_override() {
 // Then the error names that workspace file, not the global one
 #[tokio::test]
 async fn variant_errors_name_the_models_file_that_was_loaded() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::unreachable(tmp.path()).variants(offer(), None);
     let mut session = cfg.config().split().0;
     std::fs::copy(cfg.models_path(), ws.join("models.json")).unwrap();
     session.models_path = None;
-    let service = withnav::session::Service::new(
-        session,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("service");
+    let service = withnav::session::Service::new(session, clients()).expect("service");
     let id = service
         .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
         .await
@@ -788,7 +784,7 @@ fn chat_bodies(requests: Vec<wiremock::Request>) -> Vec<Value> {
 async fn an_unknown_offer_resumes_with_the_saved_override() {
     let server = wiremock::MockServer::start().await;
     serve_chat(&server).await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let url = format!("{}/v1", server.uri());
     let explicit =
         json!({"deep": {"reasoning_effort": "high", "thinking": {"budget_tokens": 8000}}});
@@ -834,7 +830,7 @@ async fn an_unknown_offer_resumes_with_the_saved_override() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_row_without_an_override_waits_for_the_offer() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     rusqlite::Connection::open(tmp.path().join("history.db"))
         .unwrap()
@@ -862,7 +858,7 @@ async fn a_legacy_row_without_an_override_waits_for_the_offer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_known_offer_refreshes_the_saved_override() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id) = stopped_generated(&server, tmp.path(), &ws).await;
     rusqlite::Connection::open(tmp.path().join("history.db"))
         .unwrap()
@@ -888,7 +884,7 @@ async fn a_known_offer_refreshes_the_saved_override() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn variant_works_after_the_provider_recovers() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     serve_down(&server).await;
     let state = TestServerConfig::mock(tmp.path(), &format!("{}/v1", server.uri()))
         .omniroute()
@@ -932,7 +928,7 @@ async fn variant_works_after_the_provider_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reread_offer_of_a_retargeted_alias_is_refused() {
     let server = wiremock::MockServer::start().await;
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     serve_down(&server).await;
     let cfg = TestServerConfig::mock(tmp.path(), &format!("{}/v1", server.uri())).omniroute();
     let state = cfg.state();

@@ -5,7 +5,7 @@ use withnav::server::AppState;
 
 mod common;
 use common::deadline::{soon, within};
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, temp_workspace};
 use common::sse::{request_matching, spawn_streaming_provider, text_chunk, tool_call_chunk};
 use common::talk::Talk;
 
@@ -101,9 +101,7 @@ async fn exhaust_child_budget(
 #[tokio::test]
 async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .allow_everything()
@@ -183,9 +181,7 @@ async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
 #[tokio::test]
 async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .allow_everything()

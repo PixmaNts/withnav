@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, create_session, spawn_server};
+use common::server::{TestServerConfig, clients, create_session, spawn_server, temp_workspace};
 use common::talk::Talk;
 
 fn fixture_state(tmp: &Path, bearer_token: Option<&str>) -> AppState {
@@ -36,11 +36,7 @@ fn fixture_state(tmp: &Path, bearer_token: Option<&str>) -> AppState {
         }),
     );
     withnav::settings::save(&cfg.config_dir, &settings).expect("save settings");
-    AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("state")
+    AppState::new(cfg, clients()).expect("state")
 }
 
 async fn wait_for_mcp_ready(state: &AppState) {
@@ -65,9 +61,7 @@ async fn wait_for_mcp_ready(state: &AppState) {
 // Then resource read returns 200 with the HTML content and tool call returns 200 with the echoed JSON payload
 #[tokio::test]
 async fn valid_mcp_resource_read_and_tool_call_over_socket() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace directory");
+    let (tmp, ws) = temp_workspace();
     let state = fixture_state(tmp.path(), None);
     wait_for_mcp_ready(&state).await;
 

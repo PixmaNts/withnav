@@ -15,7 +15,7 @@ use withnav::server::AppState;
 
 mod common;
 use common::deadline::within;
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::server::{TestServerConfig, clients, collect_until, send_text};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
     text_chunk, tool_call_chunk,
@@ -412,11 +412,7 @@ fn two_models_both(
     )
     .expect("auth.json");
     std::fs::write(config.config_dir.join("config.json"),json!({"agents":{"build":{"model":"a/model-a"},"plan":{"model":"a/model-a"}},"permissions":{"scratch_dirs":[]}}).to_string()).unwrap();
-    AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("state")
+    AppState::new(config, clients()).expect("state")
 }
 
 // Given a long conversation on a large window

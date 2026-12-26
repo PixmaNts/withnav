@@ -6,16 +6,14 @@ use withnav::provider::openai::{ChatMessage, UserProvenance};
 use withnav::session::store::HistoryStore;
 mod common;
 use common::deadline::{soon, within};
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, temp_workspace};
 use common::sse::{spawn_streaming_provider, text_chunk};
 use common::talk::Talk;
 
 #[tokio::test]
 async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_restore() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -116,9 +114,7 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
 #[tokio::test]
 async fn delivered_result_is_live_and_replayed_once_before_the_woken_turn() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
@@ -242,9 +238,7 @@ async fn committed_transcript_message_replays_after_crash_before_live_publicatio
 #[tokio::test]
 async fn a_runtime_that_ends_on_its_own_is_closed_and_can_be_resumed() {
     let mut provider = within(spawn_streaming_provider()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();

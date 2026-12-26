@@ -9,17 +9,10 @@ use withnav::server::{AppState, app};
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server,
+    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server, temp_workspace,
 };
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk};
 use common::talk::Talk;
-
-fn tmp_ws() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("ws");
-    (tmp, ws)
-}
 
 fn usage_chunk(prompt: u64, completion: u64) -> String {
     json!({"choices": [], "usage": {
@@ -87,7 +80,7 @@ async fn scripted_turn(
 // Then it holds the fixed parts only and the budget of its window
 #[tokio::test]
 async fn a_fresh_session_has_a_snapshot_with_the_fixed_parts() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
@@ -115,7 +108,7 @@ async fn a_fresh_session_has_a_snapshot_with_the_fixed_parts() {
 // Then the snapshot has the grown history, the provider's last count and a higher revision
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_snapshot_after_a_scripted_turn_keeps_estimate_and_usage_apart() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let fresh = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
@@ -157,7 +150,7 @@ async fn the_snapshot_after_a_scripted_turn_keeps_estimate_and_usage_apart() {
 // Then every context.updated carries a snapshot, revisions rise, the last equals the endpoint, and none is stored
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_updated_is_emitted_at_boundaries_and_never_stored() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id, events) = scripted_turn(tmp.path(), &ws).await;
     let updates: Vec<&withnav::bus::event::EventEnvelope> = events
         .iter()
@@ -202,7 +195,7 @@ async fn context_updated_is_emitted_at_boundaries_and_never_stored() {
 // Then it is the snapshot; an unknown id is 404 and a stopped conversation 409
 #[tokio::test]
 async fn the_http_endpoint_serves_the_snapshot() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(200_000)
         .state();
@@ -237,7 +230,7 @@ async fn the_http_endpoint_serves_the_snapshot() {
 // Then it answers the snapshot and renders the gauge line and the breakdown
 #[tokio::test]
 async fn the_context_command_renders_the_gauge_and_the_breakdown() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
@@ -262,7 +255,7 @@ async fn the_context_command_renders_the_gauge_and_the_breakdown() {
 // Then its snapshot is a new incarnation with revisions starting again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resumed_session_has_a_new_incarnation() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id, _) = scripted_turn(tmp.path(), &ws).await;
     let before = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
     assert!(before["revision"].as_u64().unwrap() >= 3);
@@ -284,7 +277,7 @@ async fn a_resumed_session_has_a_new_incarnation() {
 // Then it is refused with its usage, like every argument-free command
 #[tokio::test]
 async fn the_context_command_takes_no_arguments() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
@@ -299,7 +292,7 @@ async fn the_context_command_takes_no_arguments() {
 // Then it is refused with a clear error naming models.json
 #[tokio::test]
 async fn an_impossible_budget_refuses_the_session() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(4096)
         .max_output(4096)

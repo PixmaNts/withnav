@@ -5,7 +5,7 @@
 use serde_json::json;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
 use common::sse::{http_sse, spawn_responding_provider, sse_body, text_chunk, tool_call_chunk};
 use common::talk::Talk;
 
@@ -21,9 +21,7 @@ async fn several_automatic_compactions_do_not_renew_the_step_budget() {
     // SAFETY: this binary holds this one test, and nothing that reads the environment has
     // started yet.
     unsafe { std::env::set_var("WITHNAV_MAX_STEPS", "6") };
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::write(ws.join("big.txt"), "lorem ipsum ".repeat(2_000)).unwrap();
     let read = http_sse(&sse_body(&[&tool_call_chunk(
         "r",

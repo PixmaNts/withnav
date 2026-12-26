@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use withnav::server::{AppState, ServerConfig, app};
 
 mod common;
-use common::server::{TestServerConfig, request_json, text_command};
+use common::server::{TestServerConfig, clients, request_json, temp_workspace, text_command};
 use common::talk::Talk;
 
 /// SIGTERM is PROCESS-GLOBAL: the real-signal test must not fire while
@@ -248,7 +248,7 @@ async fn real_socket_serve_answers_health_create_and_get() {
             ..config
         },
         listener,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     );
 
     let server = tokio::spawn(bound);
@@ -466,9 +466,7 @@ async fn assert_not_routable(state: &AppState, id: withnav::bus::command::Sessio
 //      resolved models.json; no session is created
 #[tokio::test]
 async fn create_session_without_a_known_window_is_422_no_context_window() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
     let cfg = TestServerConfig::unreachable(tmp.path()).without_window();
     let state = cfg.state();
     let (status, body) = request_json(

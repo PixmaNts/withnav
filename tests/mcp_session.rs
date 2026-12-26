@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 use withnav::server::{AppState, ServerConfig};
 
 mod common;
-use common::server::{TestServerConfig, wait_for};
+use common::server::{TestServerConfig, clients, wait_for};
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_response, tool_calls_chunk};
 use common::talk::Talk;
 
@@ -53,11 +53,7 @@ async fn shutdown_stops_sessions_before_mcp_so_a_queued_call_never_runs() {
         json!({"command":[common::python(),FIXTURE],"env":{"SLOW_SECONDS":"5"}}),
         true,
     );
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     ready(&state).await;
     let id = state.open(&env.ws).await;
     state.say(id, "slow then write").await;
@@ -121,11 +117,7 @@ async fn subagents_receive_mcp_tools_within_parent_and_definition_limits() {
             .rules_home(&env.home)
             .config();
         with_mcp(&cfg, json!({"command":[common::python(),FIXTURE]}), false);
-        let state = AppState::new(
-            cfg,
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .unwrap();
+        let state = AppState::new(cfg, clients()).unwrap();
         ready(&state).await;
         let parent = state
             .create_session_as(&env.ws, None, false, Some(parent_agent))
@@ -221,11 +213,7 @@ async fn a_child_keeps_the_tools_it_was_created_with_and_a_later_one_gets_the_pa
         json!({"command":[common::python(),FIXTURE],"env":{"INIT_GATE":gate},"startup_timeout_ms":30000}),
         false,
     );
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     // The parent starts before the server is ready, and so does the first child.
     let parent = state.open(&env.ws).await;
     let sub = state.follow(parent).await;
@@ -266,11 +254,7 @@ async fn the_mcp_app_call_route_refuses_oversized_and_deep_arguments() {
         .rules_home(&env.home)
         .config();
     with_mcp(&cfg, json!({"command":[common::python(),FIXTURE]}), false);
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     ready(&state).await;
     let session = state.open(&env.ws).await;
     let router = withnav::server::app(state.clone());
@@ -351,11 +335,7 @@ async fn tools_list_changed_reaches_an_idle_session_only_between_turns() {
         json!({"command":[common::python(),FIXTURE],"env":{"TOOLS_FILE":file}}),
         false,
     );
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     ready(&state).await;
     let id = state.open(&env.ws).await;
     state.say(id, "first").await;
@@ -428,11 +408,7 @@ async fn a_live_session_hears_the_mcp_status_and_the_route_returns_the_same_snap
         json!({"command":[common::python(),FIXTURE],"env":{"INIT_GATE":gate},"startup_timeout_ms":30000}),
         false,
     );
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     let id = state.open(&env.ws).await;
     let sub = state.follow(id).await;
     std::fs::write(&gate, "").unwrap();
@@ -512,11 +488,7 @@ async fn mcp_app_routes_map_each_failure_class_and_bound_server_errors() {
         }),
     );
     withnav::settings::save(&cfg.config_dir, &settings).unwrap();
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     wait_for("MCP discovery", || {
         let statuses = state.service().mcp_statuses();
         ["fake", "slow", "crashy"].iter().all(|id| {

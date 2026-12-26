@@ -34,11 +34,7 @@ impl ParsedEvent {
         let version = version.parse::<i64>().map_err(|_| {
             assistant_core::input::Error::Invalid("kind version exceeds storage range")
         })?;
-        let mut digest = String::with_capacity(64);
-        use std::fmt::Write;
-        for byte in canonical.sha256 {
-            write!(&mut digest, "{byte:02x}").expect("writing to a string cannot fail");
-        }
+        let digest = hex::encode(canonical.sha256);
         Ok(Self {
             kind_name: name.to_owned(),
             kind_version: version,

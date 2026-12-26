@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 use axum::extract::Path;
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 
 use super::problem;
@@ -34,33 +36,12 @@ fn inline_script_hashes(html: &str) -> Vec<String> {
         if !tag.contains(" src=") {
             hashes.push(format!(
                 "'sha256-{}'",
-                base64(&Sha256::digest(&body.as_bytes()[..close]))
+                STANDARD.encode(Sha256::digest(&body.as_bytes()[..close]))
             ));
         }
         rest = &body[close..];
     }
     hashes
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// The page's policy: its own inline scripts only, inline styles and data: fonts and images
@@ -144,7 +125,5 @@ mod tests {
                 "'sha256-PiPoFgA5WUoziU9lZOGxNIu9egCI1CxKy3PurtWcAJ0='"
             ]
         );
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64(b"a"), "YQ==");
     }
 }

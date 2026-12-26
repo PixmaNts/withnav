@@ -197,11 +197,7 @@ pub(crate) fn digest(bound: &Value) -> Result<String, &'static str> {
         .map_err(|_| "the request holds a number that cannot be bound exactly")?;
     let canonical =
         canonical::encode(&bound).map_err(|_| "the request cannot be written as canonical JSON")?;
-    Ok(canonical
-        .sha256
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex::encode(canonical.sha256))
 }
 
 /// The card's absolute deadline in Unix milliseconds, from the time rules.

@@ -19,9 +19,9 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::{HostState, problem};
+use crate::webhook::verifier;
 
 /// The largest body the endpoint reads: a data-free wake is far smaller.
 pub const MAX_EVENT_BODY: usize = 1024;
@@ -43,12 +43,7 @@ fn presented_verifier(headers: &HeaderMap) -> Option<String> {
     {
         return None;
     }
-    Some(
-        Sha256::digest(token.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    Some(verifier(token))
 }
 
 /// `application/json`, alone or with `charset=utf-8`, and no content encoding.

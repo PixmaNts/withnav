@@ -17,8 +17,18 @@ use sha2::{Digest, Sha256};
 
 use crate::AssistantDirs;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// A new source token, 256 random bits in lowercase hex, and its [`verifier`].
+pub(crate) fn mint() -> Result<(String, String), getrandom::Error> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes)?;
+    let token = hex::encode(bytes);
+    let verifier = verifier(&token);
+    Ok((token, verifier))
+}
+
+/// What the engine stores of a source token, and compares a presented one by.
+pub(crate) fn verifier(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
 }
 
 /// The folders a token file may not lie in: the assistant's own, WithNav's, every persona's
@@ -88,12 +98,12 @@ fn token_path(path: &Path, dirs: &AssistantDirs) -> anyhow::Result<PathBuf> {
 }
 
 /// A hidden file name beside `file`, unique to this token.
-fn pending_path(file: &Path, bytes: &[u8; 32]) -> PathBuf {
+fn pending_path(file: &Path, token: &str) -> PathBuf {
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    file.with_file_name(format!(".{name}.{}.pending", hex(&bytes[..4])))
+    file.with_file_name(format!(".{name}.{}.pending", &token[..8]))
 }
 
 /// What the command says when provisioning is refused.
@@ -160,13 +170,10 @@ pub async fn provision(
             return Err(anyhow!("{error}"));
         }
     }
-    let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|error| anyhow!("no randomness: {error}"))?;
-    let token = hex(&bytes);
-    let verifier = hex(&Sha256::digest(token.as_bytes()));
+    let (token, verifier) = mint().map_err(|error| anyhow!("no randomness: {error}"))?;
     // The token goes to a private file beside the final one, which appears only once the source
     // is stored: a refusal or a failure never leaves a token behind.
-    let pending = pending_path(&file, &bytes);
+    let pending = pending_path(&file, &token);
     write_new_token(&pending, &token)
         .with_context(|| format!("writing the token beside {}", file.display()))?;
     drop(token);

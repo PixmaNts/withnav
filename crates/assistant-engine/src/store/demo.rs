@@ -34,11 +34,7 @@ impl StoredDefinition {
         let canonical = assistant_core::canonical::encode(value).map_err(|e| e.to_string())?;
         Ok(Self {
             id: id.into(),
-            hash: canonical
-                .sha256
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
+            hash: hex::encode(canonical.sha256),
             text: String::from_utf8(canonical.bytes).map_err(|e| e.to_string())?,
         })
     }

@@ -92,10 +92,6 @@ fn valid_identity(text: &str) -> bool {
         && !text.chars().any(char::is_control)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn occurred_text(now: i64) -> rusqlite::Result<String> {
     time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000)
         .ok()
@@ -214,7 +210,7 @@ fn admit_call(
             "invalid_input: arguments too large".into(),
         ));
     }
-    let arguments_hash = hex(&canonical.sha256);
+    let arguments_hash = hex::encode(canonical.sha256);
     let existing: Option<(String, String, String)> = tx
         .query_row(
             "SELECT wc.run_id, r.workflow_id, wc.arguments_hash FROM workflow_call wc
@@ -322,7 +318,7 @@ fn admit_call(
     let allowance = pinned_allowance_ms(tx, workflow)?;
     let identity = serde_json::json!({"caller": caller, "request_id": request_id});
     let identity_hash = canonical::encode(&identity)
-        .map(|canonical| hex(&canonical.sha256))
+        .map(|canonical| hex::encode(canonical.sha256))
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
     let event_id = format!("call:{identity_hash}");
     let occurred = occurred_text(now)?;

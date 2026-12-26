@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::cards::{claim_application, create, record};
-use super::definitions::{Answered, ProposalIds, Proposed, hex, intact};
+use super::definitions::{Answered, ProposalIds, Proposed, intact};
 use super::views::card_record;
 use super::{Store, StoreError};
 use crate::cards::{Answering, CardRules, CreateOutcome, NewCard, Subject, deadline_ms};
@@ -32,7 +32,7 @@ fn abort(reason: &'static str) -> rusqlite::Error {
 }
 
 fn sha256(text: &str) -> String {
-    hex(&Sha256::digest(text.as_bytes()))
+    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 /// The version in service: `None` for an extension never approved, or removed.
@@ -144,7 +144,7 @@ fn propose(
     };
     let value = definition(proposed);
     let encoded = canonical::encode(&value).map_err(|_| abort("an extension is plain JSON"))?;
-    let hash = hex(&encoded.sha256);
+    let hash = hex::encode(encoded.sha256);
     let text = String::from_utf8(encoded.bytes).map_err(|_| abort("canonical JSON is UTF-8"))?;
     tx.execute(
         "UPDATE card SET state='expired' WHERE state='pending' AND expires_at<=?1

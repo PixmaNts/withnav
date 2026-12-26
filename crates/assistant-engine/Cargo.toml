@@ -23,6 +23,7 @@ time = { workspace = true, features = ["formatting", "parsing"] }
 hmac = "0.13"
 sha2.workspace = true
 getrandom = "0.2"
+hex.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", features = ["fs"] }

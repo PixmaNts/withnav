@@ -523,13 +523,7 @@ fn matches_content(row: &StoredInput, payload: &Value) -> bool {
         let bytes = serde_json::to_vec(&Value::Object(envelope)).ok()?;
         let value = assistant_core::canonical::parse(&bytes).ok()?;
         let canonical = assistant_core::canonical::encode(&value).ok()?;
-        Some(
-            canonical
-                .sha256
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        )
+        Some(hex::encode(canonical.sha256))
     };
     let matches =
         |candidate: Option<String>| candidate.as_deref() == Some(row.content_hash.as_str());

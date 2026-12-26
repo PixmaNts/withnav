@@ -121,15 +121,11 @@ pub(crate) enum Answered {
     Rejected(Vec<Diagnostic>),
 }
 
-pub(super) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// The stored definition `text`, when it is one in its canonical form and still hashes to `hash`:
 /// nothing is read from a row altered since its approval.
 pub(crate) fn intact(text: &str, hash: &str) -> Option<Value> {
     let (value, canonical) = definitions::parse(text.as_bytes()).ok()?;
-    (canonical.bytes == text.as_bytes() && hex(&canonical.sha256) == hash).then_some(value)
+    (canonical.bytes == text.as_bytes() && hex::encode(canonical.sha256) == hash).then_some(value)
 }
 
 fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
@@ -1064,7 +1060,7 @@ fn propose(
     let expires_ms =
         validator::clock_instant(&value).map_or(expires_ms, |(_, at_ms)| expires_ms.min(at_ms));
     let id = target_id.as_str();
-    let hash = hex(&canonical.sha256);
+    let hash = hex::encode(canonical.sha256);
     let base_version = base.as_ref().map(|base| base.version);
     // A pending card past its deadline is expired first, so it is neither reused nor replaced:
     // an expired card counts as a refusal.
@@ -1172,7 +1168,7 @@ fn propose_rollback(
     // another number (a modification once proposed unchanged): compared on the canonical hash,
     // as the proposal would store it.
     let hash = definitions::parse(text.as_bytes())
-        .map(|(_, canonical)| hex(&canonical.sha256))
+        .map(|(_, canonical)| hex::encode(canonical.sha256))
         .unwrap_or(stored_hash);
     if version == base.version || hash == base.hash {
         return Ok(RolledBack::AlreadyActive);
@@ -1309,7 +1305,7 @@ fn still_valid_with(
         &checked.value,
     );
     let stored_request: Option<Value> = serde_json::from_str(&change.request).ok();
-    let intact = hex(&checked.canonical.sha256) == change.proposed_hash
+    let intact = hex::encode(checked.canonical.sha256) == change.proposed_hash
         && checked.canonical.bytes == change.definition.as_bytes()
         && stored_request.as_ref() == Some(&request)
         && cards::digest(&request).ok().as_deref() == Some(change.binding.as_str());

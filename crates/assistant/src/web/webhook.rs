@@ -11,21 +11,12 @@ use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use sha2::{Digest, Sha256};
 
 use super::{HostState, problem};
+use crate::webhook::mint;
 
 /// A workflow id and two small fields; anything larger is not this body.
 const MAX_BODY_BYTES: usize = 1024;
-
-/// A 256-bit token in lowercase hex, the form [`super::events`] accepts, and its SHA-256.
-fn mint() -> Result<(String, String), getrandom::Error> {
-    let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes)?;
-    let token = hex::encode(bytes);
-    let verifier = hex::encode(Sha256::digest(token.as_bytes()));
-    Ok((token, verifier))
-}
 
 fn conflict(code: &str) -> Response {
     problem::problem(StatusCode::CONFLICT, code, vec![])

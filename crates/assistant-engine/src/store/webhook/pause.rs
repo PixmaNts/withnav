@@ -318,7 +318,7 @@ impl PauseKey {
     }
 
     fn sign(&self, snapshot: &PauseSnapshot) -> String {
-        hex(&self.mac(snapshot).finalize().into_bytes())
+        hex::encode(self.mac(snapshot).finalize().into_bytes())
     }
 
     /// Whether `tag` signs exactly these facts; compared in constant time by the `hmac` crate.
@@ -344,16 +344,6 @@ pub(crate) fn parse_token(token: &str) -> Option<[u8; TOKEN_BYTES]> {
         *out = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     Some(tag)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        text.push(char::from(DIGITS[usize::from(b >> 4)]));
-        text.push(char::from(DIGITS[usize::from(b & 0x0f)]));
-    }
-    text
 }
 
 /// Length-prefixed, tagged encoding of every fact the transition depends on, in a fixed order,

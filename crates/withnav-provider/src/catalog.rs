@@ -820,6 +820,16 @@ pub struct NoContextWindow {
     pub provider: String,
     pub model: String,
 }
+/// Whether the provider's model list has something to tell about this model: its window, or
+/// what models.json leaves to the provider (generated variants need its tiers even when the
+/// window is configured, and a chat model's image support is learned from the same list).
+pub fn needs_list(resolved: &ResolvedModel) -> bool {
+    let listed = resolved.provider.catalog_format.is_some();
+    resolved.model.context_window.filter(|n| *n > 0).is_none()
+        || (listed && resolved.model.variants.is_none())
+        || (listed && resolved.model.images.is_none() && resolved.model.api == ApiKind::Chat)
+}
+
 /// Resolves the context window of a model, in this order:
 /// 1. `context_window` in models.json (authoritative; no network call, the
 ///    cache is only read to report a [`Discrepancy`]);
@@ -835,18 +845,9 @@ pub async fn resolve_chat(
     key: &str,
     clients: &ClientCache,
 ) -> Result<ResolvedChat, NoContextWindow> {
-    let is_chat = resolved.model.api == ApiKind::Chat;
-    let explicit = resolved.model.context_window.filter(|n| *n > 0);
-    // Generated variants need the provider's tiers even when the window is
-    // configured.
-    let needs_tiers =
-        resolved.model.variants.is_none() && resolved.provider.catalog_format.is_some();
-    // Image support not pinned in models.json is learned from the same list.
-    let needs_vision =
-        resolved.model.images.is_none() && resolved.provider.catalog_format.is_some();
-    let data = if !is_chat {
+    let data = if resolved.model.api != ApiKind::Chat {
         None
-    } else if explicit.is_some() && !needs_tiers && !needs_vision {
+    } else if !needs_list(resolved) {
         Some(catalog.cached(resolved))
     } else {
         Some(catalog.lookup(resolved, key, clients).await)

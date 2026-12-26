@@ -183,8 +183,8 @@ impl From<AccessArgs> for PublicAccess {
 #[derive(Debug, Subcommand)]
 enum VaultCommand {
     /// Create a private 32-byte key file (at `BOSCO_VAULT_KEY_FILE` or the user's
-    /// `~/.config/bosco/vault.key`) and an empty vault, migrating
-    /// `config/secrets.json` if present. Refuses to overwrite an existing key or vault.
+    /// `~/.config/bosco/vault.key`) and an empty vault. Refuses to overwrite an existing key
+    /// or vault.
     Init,
     /// Print the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`) and where
     /// its key is looked for; never a value.
@@ -548,13 +548,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         report.key_source.as_str()
                     );
                     println!("state: {}", report.status.state.as_str());
-                    if report.migrated > 0 {
-                        println!(
-                            "migrated: {} secret(s) from {}",
-                            report.migrated,
-                            assistant::vault::LEGACY_FILE
-                        );
-                    }
                 }
                 VaultCommand::Status => {
                     let status = assistant::vault::status(&dirs.config_dir)?;

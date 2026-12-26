@@ -100,8 +100,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   liveness probe.
 - `vault init` creates a private 32-byte key file (`BOSCO_VAULT_KEY_FILE`, or the user's
   `~/.config/bosco/vault.key`; parent directory 0700, file 0600, never overwriting)
-  and an empty vault, or migrates `config/secrets.json` into it; it refuses a home that already
-  has a vault. `vault status` prints the vault state and where its key is looked for, never a
+  and an empty vault; it refuses a home that already has a vault. `vault status` prints the vault state and where its key is looked for, never a
   value.
 - `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
   exists; every directory 0700 and every file 0600, or 0700 when its owner may run it): every SQLite
@@ -115,7 +114,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   backing up. Locks, migration markers and pre-migration copies are left out. The
   encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
   key file is skipped even if one was misplaced in the home). **A backup holds the provider keys in
-  clear** (`config/auth.json`), and a `secrets.json` not moved into the vault yet: it is as private
+  clear** (`config/auth.json`): it is as private
   as the home. Whoever reads a copy, on another disk or a remote storage, has those keys.
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
@@ -1352,9 +1351,7 @@ bosco serve                 # adopts the files on the first start, then serves t
   (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside
   Bosco home backups copy (any other permission, owner or an in-home path is refused, naming
   the path, never the bytes). `bosco vault init` creates
-  that key (never overwriting) and an empty vault, or migrates an earlier `config/secrets.json`:
-  each value is encrypted, the vault is written atomically, re-read and every value decrypted and
-  compared, and only then is `secrets.json` deleted (a failure keeps it and is reported).
+  that key (never overwriting) and an empty vault.
   `bosco vault status` prints the state and key path. While the vault is locked the host
   still starts, reads and writes of values refuse, names and set times stay listed, the screen
   shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and

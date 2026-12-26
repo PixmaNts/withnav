@@ -2,9 +2,6 @@
 //! `<config>/secrets.vault` (see [`crate::vault`]). A value is written once and read by name:
 //! for the Telegram bot token when its environment variable is unset, and in `persona-mcp.json`
 //! as `{secret:NAME}`. No API answer, log line or error carries a value.
-//!
-//! The plaintext `secrets.json` of earlier homes is only read to migrate it into the vault at
-//! start or by `bosco vault init`; after migration no code path reads values from it.
 
 use assistant_core::time::instant;
 use std::collections::BTreeMap;

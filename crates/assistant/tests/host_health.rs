@@ -5,6 +5,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use assistant::vault;
+use assistant::AssistantDirs;
 use assistant::web::{HostConfig, HostState, router};
 use assistant_engine::Engine;
 use axum::body::Body;
@@ -89,7 +90,8 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
         TOKEN.into(),
         &config,
     )
-    .unwrap();
+    .unwrap()
+    .with_assistant_dirs(&AssistantDirs::under(&home).unwrap());
     let app = router(state);
 
     let probe = app

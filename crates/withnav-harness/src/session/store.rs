@@ -1860,7 +1860,7 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
         }
         Write::SetTitle { id, title } => {
             tx.execute(
-                "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NULL",
+                "UPDATE sessions SET title = ?2 WHERE id = ?1 AND (title IS NULL OR title = '')",
                 params![id.to_string(), title],
             )?;
         }
@@ -2140,16 +2140,21 @@ impl Emitter for PersistingEmitter {
                 if !EventKind::from_wire(kind).is_none_or(EventKind::is_durable) {
                     continue; // live-only: never stored
                 }
-                // The first captain message becomes the title (the store
-                // guards: only when the title is still NULL). A title write
-                // failure is ignored: the event write below is authoritative.
+                // The first captain message with the Captain's own words becomes the
+                // title (the store guards: only when there is no title yet). A title
+                // write failure is ignored: the event write below is authoritative.
                 if kind == "message.received"
-                    && envelope.payload["source"] != "subagent"
+                    && envelope.payload["source"]
+                        .as_str()
+                        .is_some_and(crate::bus::command::is_captain_source)
                     && let Some(content) = envelope.payload["content"].as_str()
                 {
-                    let _ = store
-                        .set_title(session_id, title_from_message(content))
-                        .await;
+                    let prose = crate::mcp::captain_prose(content);
+                    if !prose.trim().is_empty() {
+                        let _ = store
+                            .set_title(session_id, title_from_message(prose))
+                            .await;
+                    }
                 }
                 store.append_event_acked(session_id, envelope).await?;
             }
@@ -2931,6 +2936,84 @@ mod tests {
         store.set_title(id, "second".into()).await.unwrap();
         let loaded = poll_title(&store, id).await;
         assert_eq!(loaded.meta.title.as_deref(), Some("first"));
+    }
+
+    // Given a session whose stored title is empty
+    // When set_title runs with a real title
+    // Then the empty title counts as unset and is replaced
+    #[tokio::test]
+    async fn title_replaces_an_empty_stored_title() {
+        let (_dir, store) = temp_store();
+        let id = Ulid::generate();
+        store
+            .record_session(id, "/w", "m", false)
+            .await
+            .expect("record");
+        store.set_title(id, String::new()).await.unwrap();
+        store.set_title(id, "real".into()).await.unwrap();
+        let loaded = poll_title(&store, id).await;
+        assert_eq!(loaded.meta.title.as_deref(), Some("real"));
+    }
+
+    fn captain_message(id: Ulid, seq: u64, content: &str) -> EventEnvelope {
+        EventEnvelope::new(
+            id,
+            seq,
+            EventKind::MessageReceived,
+            serde_json::json!({
+                "command_id": Ulid::generate(),
+                "source": "captain",
+                "target": "agent",
+                "mode": "chat",
+                "content": content,
+                "images": [],
+            }),
+        )
+    }
+
+    // Given a session whose first captain message carries only an image
+    // When a captain message with text follows
+    // Then the text message becomes the title
+    #[tokio::test]
+    async fn title_skips_an_image_only_message_and_uses_the_next_one() {
+        let (_dir, store) = temp_store();
+        let id = Ulid::generate();
+        store
+            .record_session(id, "/w", "m", false)
+            .await
+            .expect("record");
+        let mut emitter = PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
+        emitter
+            .store(&[captain_message(id, 0, "")])
+            .await
+            .unwrap();
+        emitter
+            .store(&[captain_message(id, 1, "regarde ça")])
+            .await
+            .unwrap();
+        let loaded = poll_title(&store, id).await;
+        assert_eq!(loaded.meta.title.as_deref(), Some("regarde ça"));
+    }
+
+    // Given a session started by an MCP prompt command with the Captain's own words
+    // When its first message is stored
+    // Then the title is those words, not the server prompt block
+    #[tokio::test]
+    async fn title_uses_the_captains_words_of_an_mcp_prompt() {
+        let (_dir, store) = temp_store();
+        let id = Ulid::generate();
+        store
+            .record_session(id, "/w", "m", false)
+            .await
+            .expect("record");
+        let mut emitter = PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
+        let content = "fais ceci <mcp_prompt encoding=\"json\">{\"server\":\"s\",\"prompt\":\"p\"}</mcp_prompt>";
+        emitter
+            .store(&[captain_message(id, 0, content)])
+            .await
+            .unwrap();
+        let loaded = poll_title(&store, id).await;
+        assert_eq!(loaded.meta.title.as_deref(), Some("fais ceci"));
     }
 
     // Given a store with a session

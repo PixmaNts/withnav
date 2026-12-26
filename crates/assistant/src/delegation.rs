@@ -571,15 +571,6 @@ pub(crate) async fn run_owner_task(
             evidence: vec![],
         },
     };
-    let end = match end {
-        DelegationEnd::Done { answer, evidence } if answer.trim().is_empty() => {
-            DelegationEnd::Failed {
-                reason: "the persona ended the turn without an answer".into(),
-                evidence,
-            }
-        }
-        end => end,
-    };
     match engine
         .close_delegated_task(&task.id, &lock, started.generation, end)
         .await
@@ -721,10 +712,17 @@ async fn run_turn_inner(
             reason: "the call that started the turn was cancelled".into(),
             evidence,
         },
-        Some(Ok(end)) if end.outcome == "done" => DelegationEnd::Done {
-            answer: end.text.chars().take(MAX_ANSWER).collect(),
-            evidence,
-        },
+        Some(Ok(end)) if end.outcome == "done" => {
+            let answer: String = end.text.chars().take(MAX_ANSWER).collect();
+            if answer.trim().is_empty() {
+                DelegationEnd::Failed {
+                    reason: "the persona ended the turn without an answer".into(),
+                    evidence,
+                }
+            } else {
+                DelegationEnd::Done { answer, evidence }
+            }
+        }
         Some(Ok(end)) => match end.permission {
             Some(ask) => DelegationEnd::Blocked {
                 reason: format!(

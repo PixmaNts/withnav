@@ -1197,7 +1197,13 @@ fn for_page(subscription: Subscription) -> Subscription {
     let live = subscription.live.map(|mut live| {
         let (tx, rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
-            while let Some(event) = live.recv().await {
+            loop {
+                let event = tokio::select! {
+                    // The page left: a conversation at rest would keep this task until its next event.
+                    () = tx.closed() => break,
+                    event = live.recv() => event,
+                };
+                let Some(event) = event else { break };
                 if tx.send(page_event(event)).await.is_err() {
                     break;
                 }

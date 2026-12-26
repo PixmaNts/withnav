@@ -884,12 +884,17 @@ impl Roster {
             ),
         };
         let agents = Agents::from_definitions([agent]);
-        let whole = self.whole_servers(persona);
+        // The ceiling is what the same grants reader allows, so a tool it would refuse (an
+        // outside agent the owner switched off) is never offered either.
+        let (names, whole) = match (grants.granted(persona), grants.whole_servers(persona)) {
+            (Ok(names), Ok(whole)) => (names, whole),
+            _ => (BTreeSet::new(), BTreeSet::new()),
+        };
         let ceiling = if whole.is_empty() {
-            ToolCeiling::Only(self.granted(persona))
+            ToolCeiling::Only(names)
         } else {
             ToolCeiling::OnlyWithServers {
-                names: self.granted(persona),
+                names,
                 mcp_servers: whole,
             }
         };

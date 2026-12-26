@@ -416,6 +416,54 @@ async fn the_persona_draft_can_name_an_agent() {
     host.personas.close().await;
 }
 
+// Given the Coordinator holding an enabled outside agent and granted agent_delegate
+// When the owner turns the agent off in Admin without restarting, then restarts the host, and
+//   the Coordinator's model is asked in each state
+// Then agent_delegate is no longer offered to the model once the agent is off, live and after
+//   the restart
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disabled_agent_is_no_longer_offered_to_its_persona() {
+    let (host, _folder) = agent_host("bypass").await;
+    let id = host.create_for("coordinator").await;
+    let _ = host.turn("coordinator", &id, "Bonjour").await;
+    let before = host.provider.received_requests().await.unwrap();
+    let first: Value = serde_json::from_slice(&before.last().unwrap().body).unwrap();
+    assert!(
+        support::offered(&first).contains(&"agent_delegate".to_owned()),
+        "{:?}",
+        support::offered(&first)
+    );
+    let listed = json_body(host.read("/api/v1/admin/acp-agents").await).await;
+    let toggled = host
+        .owner(
+            "PATCH",
+            "/api/v1/admin/acp-agents/helper",
+            json!({"revision": listed["revision"], "enabled": false}),
+        )
+        .await;
+    assert_eq!(toggled.status(), StatusCode::OK);
+    let id = host.create_for("coordinator").await;
+    let _ = host.turn("coordinator", &id, "Bonjour").await;
+    let after = host.provider.received_requests().await.unwrap();
+    let second: Value = serde_json::from_slice(&after.last().unwrap().body).unwrap();
+    assert!(
+        !support::offered(&second).contains(&"agent_delegate".to_owned()),
+        "{:?}",
+        support::offered(&second)
+    );
+    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
+    let id = host.create_for("coordinator").await;
+    let _ = host.turn("coordinator", &id, "Bonjour").await;
+    let after_restart = host.provider.received_requests().await.unwrap();
+    let third: Value = serde_json::from_slice(&after_restart.last().unwrap().body).unwrap();
+    assert!(
+        !support::offered(&third).contains(&"agent_delegate".to_owned()),
+        "{:?}",
+        support::offered(&third)
+    );
+    host.personas.close().await;
+}
+
 // Given a task of the Coordinator's own, started by the owner: a turn nobody attends
 // When its model calls agent_delegate
 // Then nothing is entrusted

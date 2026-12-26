@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::engine::webhook::pause::PauseConfirmed;
+use crate::store::notes::NoteAdmission;
 use crate::store::webhook::pause::{
     Blocker, PauseAction, PausePreview, RunClass, TRANSITION_LIMIT, Warning,
 };
@@ -605,7 +606,9 @@ async fn admit_note(
         .await
         .unwrap()
     {
-        assistant_api::input::Admission::Admitted { admission_id } => admission_id,
+        NoteAdmission::Answered(assistant_api::input::Admission::Admitted { admission_id }) => {
+            admission_id
+        }
         other => panic!("not admitted: {other:?}"),
     }
 }
@@ -866,9 +869,7 @@ async fn a_paused_note_workflow_refuses_notes_until_resume() {
             )
             .await
             .unwrap(),
-        assistant_api::input::Admission::Invalid {
-            errors: vec!["workflow_paused".into()]
-        }
+        NoteAdmission::Refused(crate::Refusal::WorkflowPaused)
     );
     assert_eq!(
         text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),

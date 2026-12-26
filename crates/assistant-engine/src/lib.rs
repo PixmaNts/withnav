@@ -45,7 +45,7 @@ pub use engine::{
     WorkflowRetirementAction, WorkflowRetirementOutcome, local_today, restored_position,
 };
 pub use guard::Permit;
-pub use refusal::Refusal;
+pub use refusal::{NoteReason, Refusal};
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 pub use store::{Outgoing, Posted, Sending};
 pub use store::{

@@ -102,7 +102,9 @@ impl Tool for RunNote {
                 .refused_reader(crate::personas::Persona::Coordinator.id(), workflow)
             {
                 Ok(None) => {}
-                Ok(Some(refusal)) => return Ok(ToolResult::error("other_model", refusal)),
+                Ok(Some(words)) => {
+                    return Ok(note_refused(workflow, Refusal::OtherModel(words)));
+                }
                 Err(error) => return Ok(ToolResult::error("unavailable", error.to_string())),
             }
             let submitted = self
@@ -123,21 +125,7 @@ impl Tool for RunNote {
                          another reference"
                     ),
                 ),
-                Ok(NoteSubmitted::Refused(Refusal::WorkflowPaused)) => ToolResult::error(
-                    "workflow_paused",
-                    format!(
-                        "le workflow « {workflow} » est en pause ; reprenez-le depuis l'application"
-                    ),
-                ),
-                Ok(NoteSubmitted::Refused(Refusal::RunsPerDayReached)) => ToolResult::error(
-                    "runs_per_day_reached",
-                    format!(
-                        "le workflow « {workflow} » a atteint son plafond d'exécutions par jour ; réessayez demain"
-                    ),
-                ),
-                Ok(NoteSubmitted::Refused(refusal)) => {
-                    ToolResult::error(refusal.code(), refusal.to_string())
-                }
+                Ok(NoteSubmitted::Refused(refusal)) => note_refused(workflow, refusal),
                 Err(EngineError::Invalid(errors)) => ToolResult::error(
                     "invalid_note",
                     errors
@@ -150,4 +138,20 @@ impl Tool for RunNote {
             })
         })
     }
+}
+
+/// What the model reads when `workflow` takes no note.
+fn note_refused(workflow: &str, refusal: Refusal) -> ToolResult {
+    let message = match &refusal {
+        Refusal::WorkflowPaused => {
+            format!("le workflow « {workflow} » est en pause ; reprenez-le depuis l'application")
+        }
+        Refusal::RunsPerDayReached => format!(
+            "le workflow « {workflow} » a atteint son plafond d'exécutions par jour ; réessayez demain"
+        ),
+        // The owner's words alone: a note's message never starts with its code.
+        Refusal::OtherModel(words) => words.clone(),
+        other => other.to_string(),
+    };
+    ToolResult::error(refusal.code(), message)
 }

@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::notes::{KIND, KIND_VERSION};
 use crate::store::limits::RUNS_PER_DAY_REACHED;
 
 /// One refusal of a note or a call.
@@ -32,8 +33,27 @@ pub enum Refusal {
     /// The call would hand the caller's data to another model than the one it keeps to, in the
     /// owner's words.
     OtherModel(String),
-    /// The workflow takes no note now, in the owner's words.
-    NoteNotTaken(String),
+    /// The workflow takes no note now.
+    NoteNotTaken {
+        workflow: String,
+        why: NoteReason,
+    },
+}
+
+/// Why a workflow takes no note: what the words of [`Refusal::NoteNotTaken`] say.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NoteReason {
+    /// Unknown, or its card still waits for the owner.
+    NotApproved,
+    NoActiveVersion,
+    Retired,
+    /// In another state than enabled, under its stored word.
+    NotEnabled {
+        state: String,
+    },
+    PersonaPaused,
+    /// Not subscribed to the owner's notes.
+    NotSubscribed,
 }
 
 impl Refusal {
@@ -56,17 +76,8 @@ impl Refusal {
             Self::NotCallable => "not_callable",
             Self::Unauthorized => "unauthorized",
             Self::OtherModel(_) => "other_model",
-            Self::NoteNotTaken(_) => "workflow_unavailable",
+            Self::NoteNotTaken { .. } => "workflow_unavailable",
         }
-    }
-
-    /// The refusal of a note from what its admission answered: the admission carries its policy's
-    /// refusals as their words.
-    pub(crate) fn of_note(words: String) -> Self {
-        [Self::WorkflowPaused, Self::RunsPerDayReached]
-            .into_iter()
-            .find(|refusal| refusal.code() == words)
-            .unwrap_or(Self::NoteNotTaken(words))
     }
 }
 
@@ -78,7 +89,24 @@ impl fmt::Display for Refusal {
             Self::InvalidInput(detail) | Self::OtherModel(detail) => {
                 write!(out, "{}: {detail}", self.code())
             }
-            Self::NoteNotTaken(words) => out.write_str(words),
+            Self::NoteNotTaken { workflow, why } => match why {
+                NoteReason::NotApproved => write!(
+                    out,
+                    "no approved workflow {workflow}: it is unknown, or its card waits for the owner"
+                ),
+                NoteReason::NoActiveVersion => write!(out, "{workflow} has no active version"),
+                NoteReason::Retired => write!(out, "{workflow} is retired by its owner"),
+                NoteReason::NotEnabled { state } => {
+                    write!(out, "{workflow} is {state}, not enabled")
+                }
+                NoteReason::PersonaPaused => write!(out, "the persona of {workflow} is paused"),
+                NoteReason::NotSubscribed => {
+                    write!(
+                        out,
+                        "{workflow} does not subscribe to {KIND}@{KIND_VERSION}"
+                    )
+                }
+            },
             _ => out.write_str(self.code()),
         }
     }
@@ -90,8 +118,7 @@ mod tests {
 
     // Given each refusal of a note or a call
     // When the host reads its code and shows its words
-    // Then both are those the model read before, and a note's admission words read back as the
-    //   same refusal
+    // Then both are those the model read before
     #[test]
     fn each_refusal_keeps_its_code_and_words() {
         let plain = [
@@ -122,11 +149,31 @@ mod tests {
         let other = Refusal::OtherModel("« ops » lit avec autre".into());
         assert_eq!(other.code(), "other_model");
         assert_eq!(other.to_string(), "other_model: « ops » lit avec autre");
-        let note = Refusal::NoteNotTaken("tri is retired by its owner".into());
-        assert_eq!(note.code(), "workflow_unavailable");
-        assert_eq!(note.to_string(), "tri is retired by its owner");
-        for refusal in [Refusal::WorkflowPaused, Refusal::RunsPerDayReached, note] {
-            assert_eq!(Refusal::of_note(refusal.to_string()), refusal);
+        for (why, words) in [
+            (
+                NoteReason::NotApproved,
+                "no approved workflow tri: it is unknown, or its card waits for the owner",
+            ),
+            (NoteReason::NoActiveVersion, "tri has no active version"),
+            (NoteReason::Retired, "tri is retired by its owner"),
+            (
+                NoteReason::NotEnabled {
+                    state: "invalid".into(),
+                },
+                "tri is invalid, not enabled",
+            ),
+            (NoteReason::PersonaPaused, "the persona of tri is paused"),
+            (
+                NoteReason::NotSubscribed,
+                "tri does not subscribe to owner.note@1",
+            ),
+        ] {
+            let note = Refusal::NoteNotTaken {
+                workflow: "tri".into(),
+                why,
+            };
+            assert_eq!(note.code(), "workflow_unavailable");
+            assert_eq!(note.to_string(), words);
         }
     }
 }

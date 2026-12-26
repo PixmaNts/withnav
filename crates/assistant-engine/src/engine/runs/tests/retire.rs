@@ -92,9 +92,10 @@ async fn a_retired_workflow_takes_no_note_and_takes_one_again_once_back() {
         .unwrap();
     assert_eq!(
         refused,
-        NoteSubmitted::Refused(crate::Refusal::NoteNotTaken(
-            "tri is retired by its owner".into()
-        ))
+        NoteSubmitted::Refused(crate::Refusal::NoteNotTaken {
+            workflow: "tri".into(),
+            why: crate::NoteReason::Retired
+        })
     );
     assert!(states(&engine, "tri").is_empty());
     restore(&engine, "tri").await;

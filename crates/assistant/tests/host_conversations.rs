@@ -7495,6 +7495,33 @@ async fn the_page_never_receives_an_always_label_for_a_once_only_tool() {
     host.personas.close().await;
 }
 
+// Given the page already reading the Coordinator's conversation
+// When its model calls task_create
+// Then the card that arrives carries no always_label either
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_once_only_card_that_arrives_live_carries_no_always_label() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let events = host.open_events("coordinator", &id, None).await;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
+            json!({"content": [{"type": "text", "text": create_edf()}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let frames = read_frames(events, |f| f.kind() == Some("permission.requested")).await;
+    let asked = payloads(&frames, "permission.requested")[0];
+    assert_eq!(asked["tool"], "task_create");
+    assert!(asked["always_label"].is_null(), "{asked}");
+    host.personas.close().await;
+}
+
 /// Grants that the test revokes by exact name while a conversation runs.
 #[derive(Debug, Default)]
 struct Revocable(std::sync::Mutex<std::collections::BTreeSet<String>>);

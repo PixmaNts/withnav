@@ -5410,6 +5410,9 @@ mod tests {
         assert!(!digest.message.contains("retraite"), "{}", digest.message);
     }
 
+    // Given sixty problem lines longer than a screenful
+    // When the digest is rendered
+    // Then it fits in one Telegram message
     #[test]
     fn a_digest_with_many_problems_fits_in_one_message() {
         let rows = (0..60)

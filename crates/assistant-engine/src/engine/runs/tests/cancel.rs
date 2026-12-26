@@ -7,7 +7,7 @@ use super::ask::{approved, pending_card};
 use super::branch::{fresh, reopen, route, started};
 use super::callable::callable_definition;
 use super::*;
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::agents::{
     AgentFailure, AgentFuture, AgentRequest, BoundedAgentRequest, PersonaAgents,
 };
@@ -167,10 +167,6 @@ impl Actuator for Interrupted {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     fn perform(
         &self,

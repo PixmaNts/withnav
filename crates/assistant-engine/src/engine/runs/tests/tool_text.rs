@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use super::branch::{fresh, reopen, route, started};
 use super::*;
 use crate::Permit;
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::tools::{
     PersonaTools, TextAnswer, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
 };
@@ -21,10 +21,6 @@ impl Actuator for Pages {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     /// The structured reading of `both` and of a text-only answer.
     fn perform(
@@ -605,10 +601,6 @@ impl crate::ports::actuator::Actuator for Replaced {
     type Response = ToolAnswer;
     type Error = ToolFailure;
 
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::Idempotent
-    }
-
     fn perform(&self, _: Permit, _: ToolRequest) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async {
@@ -672,10 +664,6 @@ impl crate::ports::actuator::Actuator for Interrupted {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::Idempotent
-    }
 
     fn perform(
         &self,

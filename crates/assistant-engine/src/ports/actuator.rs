@@ -41,9 +41,6 @@ pub trait Actuator: Send + Sync {
     type Response: Send;
     type Error: Send;
 
-    /// Classify this request, including account-specific verification support.
-    fn effect_class(&self, request: &Self::Request) -> EffectClass;
-
     fn perform(
         &self,
         permit: Permit,

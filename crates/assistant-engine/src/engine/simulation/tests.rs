@@ -3,7 +3,7 @@ use crate::engine::simulation::{
     ReplayEventOutcome, ReplayInputUnavailable as ReplayOutcomeInputUnavailable, ReplayOutcome,
     ReplayPartialReason, ReplayReport, ReplayTaskEffectKind,
 };
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 use crate::store::seen::SeenMode;
@@ -1130,10 +1130,6 @@ impl Actuator for CountingTools {
     type Response = ToolAnswer;
     type Error = ToolFailure;
 
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
-
     fn perform(
         &self,
         _: Permit,
@@ -2039,10 +2035,6 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
         type Request = ToolRequest;
         type Response = ToolAnswer;
         type Error = ToolFailure;
-
-        fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-            panic!("a preview must never classify a tool call")
-        }
 
         fn perform(
             &self,

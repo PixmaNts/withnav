@@ -28,7 +28,7 @@ use assistant_core::extension::WORKFLOW_SERVER;
 
 use crate::extensions::Refused;
 use assistant_engine::Permit;
-use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use assistant_engine::ports::tools::{
     PersonaTools, TextAnswer, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
 };
@@ -778,16 +778,6 @@ impl Actuator for HostTools {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, request: &ToolRequest) -> EffectClass {
-        if request.server.starts_with(WORKFLOW_SERVER) {
-            EffectClass::Idempotent
-        } else if request.server == NATIVE_SERVER {
-            EffectClass::Read
-        } else {
-            EffectClass::NonIdempotent
-        }
-    }
 
     fn perform(
         &self,

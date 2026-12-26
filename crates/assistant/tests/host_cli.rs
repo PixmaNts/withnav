@@ -556,10 +556,6 @@ impl assistant_engine::ports::actuator::Actuator for FetchHeld {
     type Response = assistant_engine::ports::tools::ToolAnswer;
     type Error = assistant_engine::ports::tools::ToolFailure;
 
-    fn effect_class(&self, _: &Self::Request) -> assistant_engine::ports::actuator::EffectClass {
-        assistant_engine::ports::actuator::EffectClass::Read
-    }
-
     fn perform(
         &self,
         _: assistant_engine::Permit,

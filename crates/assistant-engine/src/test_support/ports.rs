@@ -53,10 +53,6 @@ impl Actuator for RestartReceiver {
     type Response = ();
     type Error = std::io::Error;
 
-    fn effect_class(&self, _: &String) -> EffectClass {
-        self.class
-    }
-
     fn perform(&self, permit: Permit, _: String) -> ActuatorFuture<'_, (), std::io::Error> {
         Box::pin(async move {
             let key = permit.effect_key();
@@ -313,10 +309,6 @@ impl Actuator for RecordingActuator {
     type Request = String;
     type Response = ();
     type Error = &'static str;
-
-    fn effect_class(&self, _: &String) -> EffectClass {
-        self.class
-    }
 
     fn perform(&self, permit: Permit, request: String) -> ActuatorFuture<'_, (), &'static str> {
         Box::pin(async move {

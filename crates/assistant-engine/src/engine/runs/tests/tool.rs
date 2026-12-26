@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use super::branch::{fresh, reopen, route, started};
 use super::*;
 use crate::Permit;
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 
 /// A host offering the Budget persona one tool, `catalogue/stock`, whose answer depends on the
@@ -24,10 +24,6 @@ impl Actuator for Catalogue {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     fn perform(
         &self,

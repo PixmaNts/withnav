@@ -411,10 +411,6 @@ impl crate::ports::actuator::Actuator for Search {
     type Response = crate::ports::tools::ToolAnswer;
     type Error = crate::ports::tools::ToolFailure;
 
-    fn effect_class(&self, _: &Self::Request) -> crate::ports::actuator::EffectClass {
-        crate::ports::actuator::EffectClass::NonIdempotent
-    }
-
     fn perform(
         &self,
         _permit: crate::Permit,

@@ -17,7 +17,7 @@ use assistant::persona_host::PersonaHost;
 use assistant::restored;
 use assistant_api::web::{CardQuery, RunQuery, TaskItem, TaskQuery};
 use assistant_engine::cards::Surface;
-use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use assistant_engine::ports::clock::Clock;
 use assistant_engine::ports::tools::{
     PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
@@ -63,10 +63,6 @@ impl Actuator for Outside {
     type Request = ToolRequest;
     type Response = ToolAnswer;
     type Error = ToolFailure;
-
-    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
-        EffectClass::NonIdempotent
-    }
 
     fn perform(
         &self,

@@ -6720,6 +6720,91 @@ async fn a_refused_ask_card_is_not_sent_again() {
     host.personas.close().await;
 }
 
+/// Pauses or resumes the failing workflow, or its persona.
+async fn hold_classify(host: &Host, persona: bool, pause: bool) {
+    use assistant_engine::WorkflowPauseAction::{Pause, Resume};
+    match (persona, pause) {
+        (false, true) => transition_pause(&host.engine, "classify", Pause).await,
+        (false, false) => transition_pause(&host.engine, "classify", Resume).await,
+        (true, true) => host.engine.pause_persona("budget").await.unwrap(),
+        (true, false) => {
+            host.engine.resume_persona("budget").await.unwrap();
+        }
+    }
+}
+
+// Given an announced failure, then a pause of the workflow or of its persona
+// When it is resumed and a run succeeds
+// Then he is told the workflow works again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_that_works_again_after_a_pause_is_told() {
+    for persona in [false, true] {
+        let bot = FakeBot::start().await;
+        let host = Host::with_provider(outage_model().await, None).await;
+        host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                                   "notify": {"enabled": true, "max_per_hour": 5}}));
+        host.activate(&agent_note_workflow("classify")).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        assert_eq!(host.note_state("classify", "A", "DOWN").await.1, "failed");
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        hold_classify(&host, persona, true).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        hold_classify(&host, persona, false).await;
+        assert_eq!(
+            host.note_state("classify", "B", "note").await.1,
+            "succeeded"
+        );
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let sent = bot.sent().await;
+        assert_eq!(sent.len(), 2, "persona {persona}: {sent:?}");
+        assert!(sent[1].contains("fonctionne de nouveau"), "{sent:?}");
+        host.personas.close().await;
+    }
+}
+
+// Given a run under way
+// When the workflow or its persona is paused and the run then fails
+// Then the failure is told
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_fails_after_a_pause_is_told() {
+    for persona in [false, true] {
+        let bot = FakeBot::start().await;
+        let model = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_secs(2)))
+            .mount(&model)
+            .await;
+        let host = Host::with_provider(model, None).await;
+        host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                                   "notify": {"enabled": true, "max_per_hour": 5}}));
+        host.activate(&agent_note_workflow("classify")).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let engine = host.engine.clone();
+        let run = tokio::spawn(async move {
+            engine
+                .run_owner_note("classify", "A", "DOWN", None)
+                .await
+                .unwrap()
+        });
+        for _ in 0..400 {
+            let received = host.provider.received_requests().await.unwrap();
+            if !received.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        hold_classify(&host, persona, true).await;
+        let assistant_engine::NoteSubmitted::Started(run) = run.await.unwrap() else {
+            panic!("not started");
+        };
+        assert_eq!(run.state.as_deref(), Some("failed"));
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let sent = bot.sent().await;
+        assert_eq!(sent.len(), 1, "persona {persona}: {sent:?}");
+        host.personas.close().await;
+    }
+}
+
 // Given notify on with one message an hour, the hour's slot already spent, and three failing
 //   workflows whose first one fails again while the budget is full
 // When the channel polls twice while the budget is full, then after the hour is free

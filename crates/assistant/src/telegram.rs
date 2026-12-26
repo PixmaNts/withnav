@@ -1696,9 +1696,6 @@ impl Inner {
                 state.finished_cursor = Some(last.finished_sequence);
             }
             apply_finished_runs(&runs, &mut state.episodes, &mut state.recoveries, now);
-            state
-                .episodes
-                .retain(|episode| !stopped.contains(&episode.workflow));
             // Keep one group per workflow with unresolved incidents, preserving the opening
             // time and announcement history across polls while any incident stays unresolved.
             let previous = std::mem::take(&mut state.unknown_incidents);
@@ -1743,9 +1740,10 @@ impl Inner {
                         line: episode_line(episode, zone),
                     });
                     due_episodes.push(index);
-                } else if episode
-                    .announced_at
-                    .is_some_and(|at| now.saturating_sub(at) >= EPISODE_REMINDER)
+                } else if !stopped.contains(&episode.workflow)
+                    && episode
+                        .announced_at
+                        .is_some_and(|at| now.saturating_sub(at) >= EPISODE_REMINDER)
                 {
                     owed.push(Alert {
                         key: reminder_key(episode),

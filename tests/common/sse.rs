@@ -395,12 +395,37 @@ pub async fn read_sse(
     last_event_id: Option<u64>,
     until: impl Fn(&[SseFrame]) -> bool,
 ) -> SseRead {
+    read_sse_inner(base, id, last_event_id, None, until).await
+}
+
+/// [`read_sse`] that reports through `connected` once the server accepted the
+/// subscription, so a test can let live events happen only after that point.
+pub async fn read_sse_when_connected(
+    base: &str,
+    id: &str,
+    last_event_id: Option<u64>,
+    connected: tokio::sync::oneshot::Sender<()>,
+    until: impl Fn(&[SseFrame]) -> bool,
+) -> SseRead {
+    read_sse_inner(base, id, last_event_id, Some(connected), until).await
+}
+
+async fn read_sse_inner(
+    base: &str,
+    id: &str,
+    last_event_id: Option<u64>,
+    connected: Option<tokio::sync::oneshot::Sender<()>>,
+    until: impl Fn(&[SseFrame]) -> bool,
+) -> SseRead {
     let mut req = super::server::http_client().get(format!("{base}/v1/sessions/{id}/events"));
     if let Some(k) = last_event_id {
         req = req.header("last-event-id", k.to_string());
     }
     let mut resp = req.send().await.expect("sse connect");
     assert_eq!(resp.status(), 200, "sse status");
+    if let Some(connected) = connected {
+        let _ = connected.send(());
+    }
     let mut buf = String::new();
     let mut frames = Vec::new();
     let deadline = tokio::time::Instant::now() + SSE_CEILING;

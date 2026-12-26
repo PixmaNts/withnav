@@ -642,7 +642,13 @@ async fn the_drain_waits_for_admitted_session_starts() {
         let service = service.clone();
         tokio::spawn(async move { service.close_all().await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(service.admit_work(), Err(ServerError::ShuttingDown)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the drain refuses new work while it waits");
     assert!(
         !draining.is_finished(),
         "the drain must wait for the admitted start"
@@ -726,13 +732,21 @@ async fn a_folder_moved_while_a_session_starts_takes_it_along() {
     )
     .await
     .expect("the start reaches its registration");
+    let move_barrier = ChildPreparationBarrier::default();
+    service.test_points.pause_workspace_move(move_barrier.clone());
     let moving = tokio::spawn({
         let (service, from, to) = (service.clone(), from.clone(), to.clone());
         async move { service.move_workspace(&from, &to).await }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        move_barrier.reached.notified(),
+    )
+    .await
+    .expect("the move starts while the start still holds its folder");
     barrier.release.notify_one();
     let during = starting.await.unwrap().expect("session");
+    move_barrier.release.notify_one();
     moving.await.unwrap().expect("moved");
     let after = service
         .create_session(&from, None, false)

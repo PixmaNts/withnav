@@ -11,6 +11,7 @@ pub(super) mod oidc;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use assistant_api::admin::{
     AdminPassword, AdminSignIn, DevicesDisconnected, PasswordOff, PasswordSet,
@@ -52,6 +53,7 @@ pub(super) struct PasswordGate {
     slowdown: Slowdown,
     places: Arc<Semaphore>,
     turn: Arc<Semaphore>,
+    verifications: Arc<AtomicUsize>,
 }
 
 impl Default for PasswordGate {
@@ -60,6 +62,7 @@ impl Default for PasswordGate {
             slowdown: Slowdown::default(),
             places: Arc::new(Semaphore::new(PLACES)),
             turn: Arc::new(Semaphore::new(1)),
+            verifications: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -105,7 +108,18 @@ impl PasswordGate {
             Err(retry_after) => return Err(Box::new(problem::rate_limited(retry_after))),
         }
         let (password, hash) = (Zeroizing::new(password), account.hash.clone());
-        self.hash(move || password::verify(&password, &hash)).await
+        let verifications = self.verifications.clone();
+        self.hash(move || {
+            verifications.fetch_add(1, Ordering::SeqCst);
+            password::verify(&password, &hash)
+        })
+        .await
+    }
+
+    /// How many password verifications this gate computed, for tests that
+    /// require both e-mail answers to cost one hash.
+    pub(super) fn verifications(&self) -> usize {
+        self.verifications.load(Ordering::SeqCst)
     }
 }
 

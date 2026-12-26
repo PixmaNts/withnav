@@ -724,6 +724,22 @@ impl HostState {
     }
 
     /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
+    /// How many password verifications this host computed, so tests can require
+    /// a wrong e-mail and a wrong password to cost the same hash.
+    #[doc(hidden)]
+    pub fn password_verifications(&self) -> usize {
+        self.passwords.verifications()
+    }
+
+    /// Holds the single preview slot as an offline preview in progress does, so the host's
+    /// tests can meet a busy preview without racing the real replay.
+    #[doc(hidden)]
+    pub fn hold_preview_slot(&self) -> tokio::sync::OwnedSemaphorePermit {
+        std::sync::Arc::clone(&self.previews)
+            .try_acquire_owned()
+            .expect("the preview slot is free")
+    }
+
     pub fn with_config_dir(mut self, config_dir: PathBuf) -> Self {
         self.config_dir = Some(config_dir);
         self

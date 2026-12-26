@@ -70,6 +70,7 @@ struct Home {
     dir: tempfile::TempDir,
     app: axum::Router,
     engine: Engine,
+    state: HostState,
     origin: String,
 }
 
@@ -91,8 +92,9 @@ impl Home {
         )
         .unwrap();
         Self {
-            app: router(state),
+            app: router(state.clone()),
             engine,
+            state,
             origin: config.allowed_origins()[0].clone(),
             dir,
         }
@@ -372,21 +374,21 @@ async fn a_password_session_is_disconnected_like_any_other() {
 
 // Given the password on
 // When a wrong e-mail and a wrong password are tried
-// Then nothing in the answers tells one from the other, and the wrong e-mail takes as long
+// Then nothing in the answers tells one from the other, and each attempt verifies one hash
 #[tokio::test(start_paused = true)]
 async fn a_wrong_email_and_a_wrong_password_answer_alike() {
     let (home, owner) = Home::with_password().await;
+    let before = home.state.password_verifications();
     let mut answers = Vec::new();
-    let mut fastest = [Duration::MAX; 2];
+    let mut attempts = 0;
     for round in 0..4 {
         for (which, (email, password)) in [("someone@example.org", PASSWORD), (EMAIL, OTHER)]
             .into_iter()
             .enumerate()
         {
             let from = [198, 51, 100, round * 2 + u8::try_from(which).unwrap()];
-            let start = std::time::Instant::now();
             let refused = home.sign_in_from(from, email, password).await;
-            fastest[which] = fastest[which].min(start.elapsed());
+            attempts += 1;
             let status = refused.status();
             let headers = format!("{:?}", refused.headers());
             answers.push((status, headers, text(refused).await));
@@ -395,10 +397,10 @@ async fn a_wrong_email_and_a_wrong_password_answer_alike() {
     assert_eq!(answers[0].0, StatusCode::UNAUTHORIZED);
     assert!(answers[0].2.contains("unauthenticated"));
     assert!(answers.iter().all(|answer| *answer == answers[0]));
-    let (email, password) = (fastest[0].as_secs_f64(), fastest[1].as_secs_f64());
-    assert!(
-        (0.6..1.7).contains(&(email / password)),
-        "wrong e-mail {email} s, wrong password {password} s"
+    assert_eq!(
+        home.state.password_verifications() - before,
+        attempts,
+        "a wrong e-mail computes a hash like a wrong password"
     );
     assert_eq!(home.devices(&owner).await.len(), 1);
 }
@@ -747,8 +749,9 @@ async fn password_tries_never_use_up_the_links_budget() {
     .unwrap()
     .with_public_budget(3, Duration::from_secs(60));
     let home = Home {
-        app: router(state),
+        app: router(state.clone()),
         engine,
+        state,
         origin: ORIGIN.into(),
         dir,
     };

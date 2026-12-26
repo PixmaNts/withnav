@@ -181,22 +181,6 @@ impl Store {
         }).await.map_err(map_store_error)?
     }
 
-    /// A definite failure can be retried only after a new authorization decision.
-    pub(crate) async fn settle_failed(
-        &self,
-        token: ClaimToken,
-        effect_id: String,
-        outcome: String,
-        clock: Arc<dyn Clock>,
-    ) -> Result<(), RunError> {
-        let generation = token.stored_generation()?;
-        self.write(move |tx| {
-            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let changed = tx.execute("UPDATE effect SET state='failed',outcome=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching' AND EXISTS(SELECT 1 FROM run WHERE id=?3 AND state='running' AND claim_owner=?4 AND claim_generation=?5 AND claim_expiry>?6)", params![outcome,effect_id,token.run_id(),token.owner(),generation,now])?;
-            Ok(if changed == 1 { Ok(()) } else { Err(RunError::StaleClaim) })
-        }).await.map_err(map_store_error)?
-    }
-
     /// A negative verification remains in doubt until process ownership is fenced.
     pub(crate) async fn resolve_verified(
         &self,

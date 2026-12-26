@@ -195,7 +195,12 @@ async fn verifiable_recovery_fences_old_worker_and_records_safe_outcomes() {
         let old = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
         assert_eq!(
             store
-                .settle_failed(old, "effect".into(), "failed".into(), clock.clone())
+                .settle_tool(
+                    old,
+                    "effect".into(),
+                    crate::store::effects::tool::ToolSettlement::Failed("failed".into()),
+                    clock.clone()
+                )
                 .await,
             Err(RunError::StaleClaim)
         );
@@ -236,6 +241,7 @@ async fn verifiable_recovery_fences_old_worker_and_records_safe_outcomes() {
 #[tokio::test]
 async fn idempotent_reclaim_reuses_effect_key_and_failure_is_fenced() {
     use crate::store::claim::{Limits, ReclaimOutcome};
+    use crate::store::effects::tool::ToolSettlement;
     struct Limit;
     impl Limits for Limit {
         fn parallel_limit(&self, _: &str) -> Option<u32> {
@@ -346,32 +352,33 @@ async fn idempotent_reclaim_reuses_effect_key_and_failure_is_fenced() {
             .await,
         Err(RunError::InvalidTransition)
     ));
+    // The failure settles through the path the driver uses, and only once.
     assert_eq!(
         store
-            .settle_failed(
+            .settle_tool(
                 ClaimToken::new("run".into(), "worker".into(), 1).unwrap(),
                 "effect".into(),
-                "error".into(),
+                ToolSettlement::Failed("error".into()),
                 clock.clone()
             )
             .await,
         Err(RunError::StaleClaim)
     );
     store
-        .settle_failed(
+        .settle_tool(
             token.clone(),
             "effect".into(),
-            "error".into(),
+            ToolSettlement::Failed("error".into()),
             clock.clone(),
         )
         .await
         .unwrap();
     assert_eq!(
         store
-            .settle_failed(
+            .settle_tool(
                 token.clone(),
                 "effect".into(),
-                "error".into(),
+                ToolSettlement::Failed("error".into()),
                 clock.clone()
             )
             .await,

@@ -1077,7 +1077,6 @@ pub(crate) fn resolve_root_for_uri(uri: &str, roots: &[PathBuf]) -> Option<PathB
 mod tests {
     use super::*;
     use crate::navigator::RemarkContext;
-    use crate::navigator::conversation::SessionPost;
     use crate::navigator::lsp::protocol::Remark;
     use crate::navigator::ports::{
         Metacognition, ModelError, ReflexContextModel, ReflexContextRequest,
@@ -1176,7 +1175,7 @@ mod tests {
         let root = dir.path().to_path_buf();
         let feed = ConversationFeed::with_workspace(root.clone());
         let session = Ulid::generate();
-        let incarnation = feed.register_session(session, Arc::new(|_| Box::pin(async { Ok(()) })));
+        let incarnation = feed.register_session(session);
         let target = ConversationTarget {
             workspace: root.clone(),
             session_id: session,
@@ -1238,8 +1237,7 @@ mod tests {
         let feed = registry.get_or_create(tmp.path());
 
         let session_id = Ulid::generate();
-        let post: SessionPost = Arc::new(|_| Box::pin(async { Ok(()) }));
-        feed.register_session(session_id, post);
+        feed.register_session(session_id);
 
         let deps_a = NavigatorDeps::new(Arc::new(SilentMetacognition), tmp.path().join("a.jsonl"))
             .with_dirs(Some(tmp.path().to_path_buf()), None)
@@ -1298,12 +1296,7 @@ mod tests {
 
         // Resuming session under a new incarnation requires re-validation
         let new_inc = Ulid::generate();
-        feed.register_session_incarnation(
-            session_id,
-            new_inc,
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-            false,
-        );
+        feed.register_session_incarnation(session_id, new_inc, false);
         // While rebuilding (available=false), binding fails
         assert_eq!(
             feed.bind_editor(session_id, editor_id_a),
@@ -1617,8 +1610,8 @@ mod tests {
 
         let session_1 = Ulid::generate();
         let session_2 = Ulid::generate();
-        feed_1.register_session(session_1, Arc::new(|_| Box::pin(async { Ok(()) })));
-        feed_2.register_session(session_2, Arc::new(|_| Box::pin(async { Ok(()) })));
+        feed_1.register_session(session_1);
+        feed_2.register_session(session_2);
 
         let deps = NavigatorDeps::new(Arc::new(SilentMetacognition), tmp.path().join("log.jsonl"))
             .with_registry(registry.clone());
@@ -1809,7 +1802,7 @@ mod tests {
 
         let feed = ConversationFeed::new();
         let session_id = Ulid::generate();
-        feed.register_session(session_id, Arc::new(|_| Box::pin(async { Ok(()) })));
+        feed.register_session(session_id);
 
         let deps = NavigatorDeps::new(Arc::new(SilentMetacognition), tmp.path().join("log.jsonl"))
             .with_dirs(Some(workspace.clone()), None)

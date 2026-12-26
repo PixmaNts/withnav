@@ -34,7 +34,7 @@ pub use config::NavigatorConfig;
 pub use conversation::{
     BindingError, ConversationEvent, ConversationFeed, ConversationTarget, DigestSnapshot,
     EditorId, EditorRegistration, EditorSelectionError, NAVIGATOR_ACTOR_ID, SelectedEditor,
-    SessionPost, WakeOutcome, WorkspaceFeedRegistry,
+    WorkspaceFeedRegistry,
 };
 pub use intent::{IntentRecord, read_intent};
 pub use log::new_ulid_string;

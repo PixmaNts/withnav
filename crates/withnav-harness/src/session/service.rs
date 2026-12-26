@@ -3893,7 +3893,7 @@ impl Service {
             parent_session_id: child_parent,
             mcp_tools,
         };
-        let sender = SessionSender::new(session_id, handle.clone());
+        let sender = SessionSender::new(handle.clone());
         super::flows::settled(handle.clone(), session_id.to_string()).await;
         // Children never hold a goal, so only a root gets the completion-check watcher.
         if child_parent.is_none() && self.preparation_snapshot.is_none() {

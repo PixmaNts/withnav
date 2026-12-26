@@ -416,50 +416,39 @@ async fn the_persona_draft_can_name_an_agent() {
     host.personas.close().await;
 }
 
-// Given the Coordinator holding an enabled outside agent and granted agent_delegate
-// When the owner turns the agent off in Admin without restarting, then restarts the host, and
-//   the Coordinator's model is asked in each state
-// Then agent_delegate is no longer offered to the model once the agent is off, live and after
-//   the restart
+/// Turns the agent `helper` on or off in Administration.
+async fn switch_agent(host: &Host, on: bool) {
+    let listed = json_body(host.read("/api/v1/admin/acp-agents").await).await;
+    let body = json!({"revision": listed["revision"], "enabled": on});
+    let switched = host
+        .owner("PATCH", "/api/v1/admin/acp-agents/helper", body)
+        .await;
+    assert_eq!(switched.status(), StatusCode::OK);
+}
+
+/// Whether the Coordinator's model is offered `agent_delegate` in a new conversation.
+async fn agent_offered(host: &Host) -> bool {
+    let id = host.create_for("coordinator").await;
+    host.turn("coordinator", &id, "Bonjour").await;
+    let requests = support::model_requests(&host.provider).await;
+    support::offered(requests.last().unwrap()).contains(&"agent_delegate".to_owned())
+}
+
+// Given the Coordinator holding an outside agent that is on
+// When the owner turns the agent off, restarts Bosco, then turns the agent on again
+// Then the model is offered agent_delegate only while the agent is on, each change at once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_disabled_agent_is_no_longer_offered_to_its_persona() {
     let (host, _folder) = agent_host("bypass").await;
-    let id = host.create_for("coordinator").await;
-    let _ = host.turn("coordinator", &id, "Bonjour").await;
-    let before = host.provider.received_requests().await.unwrap();
-    let first: Value = serde_json::from_slice(&before.last().unwrap().body).unwrap();
-    assert!(
-        support::offered(&first).contains(&"agent_delegate".to_owned()),
-        "{:?}",
-        support::offered(&first)
-    );
-    let listed = json_body(host.read("/api/v1/admin/acp-agents").await).await;
-    let toggled = host
-        .owner(
-            "PATCH",
-            "/api/v1/admin/acp-agents/helper",
-            json!({"revision": listed["revision"], "enabled": false}),
-        )
-        .await;
-    assert_eq!(toggled.status(), StatusCode::OK);
-    let id = host.create_for("coordinator").await;
-    let _ = host.turn("coordinator", &id, "Bonjour").await;
-    let after = host.provider.received_requests().await.unwrap();
-    let second: Value = serde_json::from_slice(&after.last().unwrap().body).unwrap();
-    assert!(
-        !support::offered(&second).contains(&"agent_delegate".to_owned()),
-        "{:?}",
-        support::offered(&second)
-    );
+    assert!(agent_offered(&host).await);
+    switch_agent(&host, false).await;
+    assert!(!agent_offered(&host).await);
     let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
-    let id = host.create_for("coordinator").await;
-    let _ = host.turn("coordinator", &id, "Bonjour").await;
-    let after_restart = host.provider.received_requests().await.unwrap();
-    let third: Value = serde_json::from_slice(&after_restart.last().unwrap().body).unwrap();
+    assert!(!agent_offered(&host).await);
+    switch_agent(&host, true).await;
     assert!(
-        !support::offered(&third).contains(&"agent_delegate".to_owned()),
-        "{:?}",
-        support::offered(&third)
+        agent_offered(&host).await,
+        "turned on again after a start with the agent off"
     );
     host.personas.close().await;
 }

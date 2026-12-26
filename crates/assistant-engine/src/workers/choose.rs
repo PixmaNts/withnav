@@ -6,6 +6,7 @@ use assistant_core::n0::eval;
 use serde_json::{Map, Value, json};
 
 use super::drive::{evaluate_value, value_to_json};
+use super::failure::FailureCode;
 
 /// The most items one question offers: what a phone message and its buttons still hold.
 pub(crate) const MAX_ITEMS: usize = 20;
@@ -24,13 +25,13 @@ pub(super) struct Listed {
 
 /// The items `choose` offers; or why the list cannot be
 /// offered. Nothing is cut: a question that shows less than what is chosen would mislead.
-pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, &'static str> {
+pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, FailureCode> {
     let list = evaluate_value(&choose["from"], env).and_then(|value| value_to_json(&value));
     let Some(Value::Array(items)) = list else {
-        return Err("choose_unshowable");
+        return Err(FailureCode::ChooseUnshowable);
     };
     if items.len() > MAX_ITEMS {
-        return Err("choose_too_many");
+        return Err(FailureCode::ChooseTooMany);
     }
     if items.is_empty() {
         return Ok(Listed {
@@ -55,7 +56,7 @@ pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, &'static
         let title = field(item, "title")
             .filter(|title| title.as_str().is_none_or(|text| text.chars().any(seen)))
             .map(one_line)
-            .ok_or("choose_no_title")?;
+            .ok_or(FailureCode::ChooseNoTitle)?;
         let mut entry = Map::from_iter([("title".to_owned(), title)]);
         for name in ["text", "value", "url"] {
             if let Some(value) = field(item, name) {
@@ -81,14 +82,14 @@ pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, &'static
         shown.push(Value::Object(entry));
     }
     if json!(items).to_string().len() > MAX_BYTES {
-        return Err("choose_too_large");
+        return Err(FailureCode::ChooseTooLarge);
     }
     // The bounds and the addresses a display accepts are the ones a card may show.
     let block = json!({"type": "list", "numbered": true, "items": shown});
     display::read(&json!({"title": "-", "summary": "-", "blocks": [block]}))
-        .map_err(|_| "choose_unshowable")?;
+        .map_err(|_| FailureCode::ChooseUnshowable)?;
     // A number too large to be bound exactly would leave the card without its binding.
-    crate::cards::digest(&json!(items)).map_err(|_| "choose_unshowable")?;
+    crate::cards::digest(&json!(items)).map_err(|_| FailureCode::ChooseUnshowable)?;
     Ok(Listed {
         items,
         shown,

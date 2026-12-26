@@ -44,6 +44,7 @@ use tokio::sync::Notify;
 
 use super::answer;
 use super::choose;
+use super::failure::{Failure, FailureCode};
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
 use crate::kanban::TaskUpdateRefusal;
@@ -52,7 +53,7 @@ use crate::ports::actuator::EffectOutcome;
 use crate::ports::agents::{AgentFailure, AgentRequest, BoundedAgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
 use crate::ports::tools::{PersonaTools, TextAnswer, ToolAnswer, ToolFailure, ToolRequest};
-use crate::ports::transform::{TransformReply, TransformRequest};
+use crate::ports::transform::{TransformError, TransformReply, TransformRequest};
 use crate::run::{ClaimToken, END_NODE, Run, RunError, RunPosition};
 use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
@@ -346,11 +347,7 @@ enum Ending {
     Outcome(FinishOutcome),
     /// The run fails at its step under a stable name, recorded in its path: an owner reads which
     /// rule stopped the step, not only that one did.
-    Coded {
-        code: String,
-        detail: Value,
-        started: Instant,
-    },
+    Coded { code: FailureCode, started: Instant },
     /// The decision model gave no answer: `record` holds what the call spent.
     NoDecision {
         outcome: FinishOutcome,
@@ -360,16 +357,9 @@ enum Ending {
 }
 
 impl Ending {
-    fn coded(code: &str, detail: Value, started: Instant) -> Self {
-        Self::Coded {
-            code: code.to_owned(),
-            detail,
-            started,
-        }
-    }
-
-    fn unfit(reason: &str, started: Instant) -> Self {
-        Self::coded(UNFIT, json!({"reason": reason}), started)
+    fn unfit(reason: String, started: Instant) -> Self {
+        let code = FailureCode::ExtensionUnfit(reason);
+        Self::Coded { code, started }
     }
 }
 
@@ -417,11 +407,11 @@ impl<'a> StepEnd<'a> {
         Self::Stop(Stop::End(Ending::Outcome(outcome)))
     }
 
-    fn coded(code: &str, detail: Value, started: Instant) -> Self {
-        Self::Stop(Stop::End(Ending::coded(code, detail, started)))
+    fn coded(code: FailureCode, started: Instant) -> Self {
+        Self::Stop(Stop::End(Ending::Coded { code, started }))
     }
 
-    fn unfit(reason: &str, started: Instant) -> Self {
+    fn unfit(reason: String, started: Instant) -> Self {
         Self::Stop(Stop::End(Ending::unfit(reason, started)))
     }
 
@@ -463,8 +453,8 @@ impl<'d> Step<'_, 'd> {
         StepEnd::result(result, next, self.iteration())
     }
 
-    fn coded(&self, code: &str, detail: Value) -> StepEnd<'d> {
-        StepEnd::coded(code, detail, self.started)
+    fn coded(&self, code: FailureCode) -> StepEnd<'d> {
+        StepEnd::coded(code, self.started)
     }
 
     /// Whether the run may still go on at this step, asked again before and after it reaches
@@ -723,7 +713,7 @@ const MAX_SEEN_KEY: usize = 200;
 /// A `seen` step: evaluate its key expression to text, trim it and check its bounds. The
 /// membership result is computed by the checkpoint transaction, so only the operation travels
 /// with the step's placeholder result.
-fn seen_step(step: &Value, reading: &Reading) -> Result<Option<StepDone>, &'static str> {
+fn seen_step(step: &Value, reading: &Reading) -> Result<Option<StepDone>, FailureCode> {
     let Some(seen) = step.get("seen").and_then(Value::as_object) else {
         return Ok(None);
     };
@@ -741,7 +731,7 @@ fn seen_step(step: &Value, reading: &Reading) -> Result<Option<StepDone>, &'stat
     };
     let key = text.trim().to_owned();
     if !fits(&key, MAX_SEEN_KEY) {
-        return Err("seen_key_invalid");
+        return Err(FailureCode::SeenKeyInvalid);
     }
     Ok(Some(StepDone {
         result: Value::Null,
@@ -804,7 +794,7 @@ fn create_step(
     reading: &Reading,
     origin: &Origin<'_>,
     iteration: i64,
-) -> Result<Option<StepDone>, &'static str> {
+) -> Result<Option<StepDone>, FailureCode> {
     let Some(create) = step.pointer("/task/create").and_then(Value::as_object) else {
         return Ok(None);
     };
@@ -825,22 +815,22 @@ fn create_step(
 /// The evaluated predecessors of a create step: each named expression gives one task id, and
 /// the 1 to 8 ids must be distinct, non-empty and free of surrounding whitespace. Any other
 /// value fails the step under `task_after_invalid` before a task is written.
-fn after_list(step: &Map<String, Value>, env: &eval::Env) -> Result<Vec<String>, &'static str> {
+fn after_list(step: &Map<String, Value>, env: &eval::Env) -> Result<Vec<String>, FailureCode> {
     let Some(value) = step.get("after") else {
         return Ok(Vec::new());
     };
-    let items = value.as_array().ok_or("task_after_invalid")?;
+    let items = value.as_array().ok_or(FailureCode::TaskAfterInvalid)?;
     let mut ids = Vec::with_capacity(items.len());
     for expression in items {
         let text = match evaluate(expression, env) {
             Some(Value::String(text)) => text,
-            _ => return Err("task_after_invalid"),
+            _ => return Err(FailureCode::TaskAfterInvalid),
         };
         ids.push(text);
     }
-    assistant_core::kanban::valid_dependencies(&ids).map_err(|_| "task_after_invalid")?;
+    assistant_core::kanban::valid_dependencies(&ids).map_err(|_| FailureCode::TaskAfterInvalid)?;
     if ids.is_empty() {
-        return Err("task_after_invalid");
+        return Err(FailureCode::TaskAfterInvalid);
     }
     Ok(ids)
 }
@@ -851,23 +841,25 @@ fn after_list(step: &Map<String, Value>, env: &eval::Env) -> Result<Vec<String>,
 fn waiting_for(
     step: &Map<String, Value>,
     env: &eval::Env,
-) -> Result<Option<Map<String, Value>>, &'static str> {
+) -> Result<Option<Map<String, Value>>, FailureCode> {
     let Some(value) = step.get("waiting_for") else {
         return Ok(None);
     };
-    let object = value.as_object().ok_or("task_waiting_for_invalid")?;
+    let object = value
+        .as_object()
+        .ok_or(FailureCode::TaskWaitingForInvalid)?;
     if object.is_empty() || object.len() > MAX_WAITING_FOR_KEYS {
-        return Err("task_waiting_for_invalid");
+        return Err(FailureCode::TaskWaitingForInvalid);
     }
     let mut pairs = Map::new();
     for (key, expression) in object {
         let text = match evaluate(expression, env) {
             Some(Value::String(text)) => text,
-            _ => return Err("task_waiting_for_invalid"),
+            _ => return Err(FailureCode::TaskWaitingForInvalid),
         };
         let text = text.trim().to_owned();
         if !fits(&text, MAX_WAITING_FOR_VALUE) {
-            return Err("task_waiting_for_invalid");
+            return Err(FailureCode::TaskWaitingForInvalid);
         }
         pairs.insert(key.clone(), Value::String(text));
     }
@@ -1152,7 +1144,7 @@ enum AskStep {
     /// The context could not be shown: the run fails without a card.
     Failed(FinishOutcome),
     /// The list could not be offered: the run fails without a card, saying why.
-    Code(&'static str),
+    Code(FailureCode),
     /// The claim was lost under the driver.
     Lost,
 }
@@ -1164,7 +1156,9 @@ fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
         let items = match prepare(ask, env) {
             Ok((_, Some(listed))) => listed.items,
             Ok((_, None)) => return AskStep::Failed(FinishOutcome::Failed),
-            Err(AskStep::Nothing) if choice.is_some() => return AskStep::Code(choose::UNLISTED),
+            Err(AskStep::Nothing) if choice.is_some() => {
+                return AskStep::Code(FailureCode::ChooseFixtureUnlisted);
+            }
             Err(step) => return step,
         };
         let item = choice
@@ -1173,7 +1167,7 @@ fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
             .and_then(|index| items.get(index));
         return match (choice, item) {
             (Some(number), Some(item)) => AskStep::Answered(number.to_owned(), Some(item.clone())),
-            (Some(_), None) => AskStep::Code(choose::UNLISTED),
+            (Some(_), None) => AskStep::Code(FailureCode::ChooseFixtureUnlisted),
             (None, _) => AskStep::Refused,
         };
     }
@@ -1556,7 +1550,7 @@ fn closed_before(
             .find_map(|tool| tools.unfit(tool))
     {
         let started = clock.monotonic_now();
-        return Ok(Some(Stop::End(Ending::unfit(&reason, started))));
+        return Ok(Some(Stop::End(Ending::unfit(reason, started))));
     }
     Ok(None)
 }
@@ -1667,7 +1661,10 @@ fn refused(token: &ClaimToken, at: &RunPosition, refusal: Refused, started: Inst
                 code = refusal.code(),
                 "a task step's update was refused; the task is unchanged and the run fails there"
             );
-            Ending::coded(refusal.code(), json!({}), started)
+            Ending::Coded {
+                code: FailureCode::TaskUpdateRefused(refusal),
+                started,
+            }
         }
     }
 }
@@ -1728,10 +1725,10 @@ fn found<'d>(
             tracing::warn!(
                 run_id = step.token.run_id(),
                 step = %step.at.next_node,
-                code = "task_waiting_for_invalid",
+                code = FailureCode::TaskWaitingForInvalid.name(),
                 "{kind}'s waiting_for is not usable text; nothing is read or chosen and the run fails there"
             );
-            Err(step.coded("task_waiting_for_invalid", json!({})))
+            Err(step.coded(FailureCode::TaskWaitingForInvalid))
         }
         Err(FindFailure::Unusable(reason)) => {
             tracing::warn!(
@@ -1787,7 +1784,7 @@ fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Value) -> StepEnd<'d> {
                 code = "task_not_found",
                 "no task matches the find step; nothing is created and the run fails there"
             );
-            step.coded("task_not_found", json!({}))
+            step.coded(FailureCode::TaskNotFound)
         }
         Some((task_id, revision)) if ids.len() == 1 => {
             step.done(json!({"task_id": task_id, "revision": revision}))
@@ -1802,10 +1799,10 @@ fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Value) -> StepEnd<'d> {
                 matches = ids.len(),
                 "several tasks match the find step; none is chosen and the run fails there"
             );
-            step.coded(
-                "task_ambiguous",
-                json!({"candidates": ids.iter().map(|(id, _)| id).take(10).collect::<Vec<_>>(), "matches": ids.len()}),
-            )
+            step.coded(FailureCode::TaskAmbiguous {
+                candidates: ids.iter().map(|(id, _)| id.clone()).take(10).collect(),
+                matches: ids.len(),
+            })
         }
     }
 }
@@ -1817,10 +1814,10 @@ fn create_task<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
             tracing::warn!(
                 run_id = step.token.run_id(),
                 step = %step.at.next_node,
-                code,
+                code = code.name(),
                 "a create step's field is not usable; nothing is created and the run fails there"
             );
-            step.coded(code, json!({}))
+            step.coded(code)
         }
     }
 }
@@ -1832,10 +1829,10 @@ fn remember_key<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
             tracing::warn!(
                 run_id = step.token.run_id(),
                 step = %step.at.next_node,
-                code,
+                code = code.name(),
                 "a seen step's key is empty or too long; nothing is remembered and the run fails there"
             );
-            step.coded(code, json!({}))
+            step.coded(code)
         }
     }
 }
@@ -1913,7 +1910,7 @@ async fn ask_step<'d>(
             step.goes(next, result)
         }
         AskStep::Nothing => step.goes(refused(), json!({"found": 0})),
-        AskStep::Code(code) => step.coded(code, json!({"reason": code})),
+        AskStep::Code(code) => step.coded(code),
         AskStep::Refused => step.goes(refused(), json!({})),
         AskStep::Cancelled => StepEnd::ended(FinishOutcome::Cancelled),
         AskStep::Lost => StepEnd::left(Driven::Lost),
@@ -1955,8 +1952,8 @@ async fn wait_until<'d>(step: &Step<'_, 'd>, schedule: &Value) -> Result<StepEnd
         Scheduled::Parked => StepEnd::left(Driven::Waited),
         Scheduled::Lost => StepEnd::left(Driven::Lost),
         Scheduled::Cancelled => StepEnd::ended(FinishOutcome::Cancelled),
-        Scheduled::TooFar => step.coded("schedule_too_far", json!({})),
-        Scheduled::Invalid => step.coded("schedule_at_invalid", json!({})),
+        Scheduled::TooFar => step.coded(FailureCode::ScheduleTooFar),
+        Scheduled::Invalid => step.coded(FailureCode::ScheduleAtInvalid),
     })
 }
 
@@ -1977,7 +1974,7 @@ async fn call_step<'d>(step: &Step<'_, 'd>, call: &Value) -> Result<StepEnd<'d>,
             .collect::<Option<serde_json::Map<_, _>>>()
     });
     let Some(arguments) = arguments else {
-        return Ok(step.coded("invalid_workflow_call_arguments", json!({})));
+        return Ok(step.coded(FailureCode::CallArgumentsInvalid));
     };
     let outcome = step
         .store
@@ -1993,20 +1990,15 @@ async fn call_step<'d>(step: &Step<'_, 'd>, call: &Value) -> Result<StepEnd<'d>,
     Ok(match outcome {
         CallOutcome::Parked => StepEnd::left(Driven::Waited),
         CallOutcome::CancelRequested => StepEnd::ended(FinishOutcome::Cancelled),
-        CallOutcome::WaitExpired { run_id } => {
-            step.coded("workflow_call_wait_expired", json!({"run_id":run_id}))
-        }
+        CallOutcome::WaitExpired { run_id } => step.coded(FailureCode::CallWaitExpired { run_id }),
         CallOutcome::Duplicate { .. } | CallOutcome::Admitted { .. } => {
             called_run_ended(step, workflow)?
         }
         CallOutcome::Refused(reason) if reason == "stale_parent_claim" => {
             StepEnd::left(Driven::Lost)
         }
-        CallOutcome::Refused(reason) => step.coded(
-            reason.split(':').next().unwrap_or("workflow_call_refused"),
-            json!({"reason": reason}),
-        ),
-        CallOutcome::Conflict => step.coded("workflow_call_conflict", json!({})),
+        CallOutcome::Refused(reason) => step.coded(FailureCode::CallRefused(reason)),
+        CallOutcome::Conflict => step.coded(FailureCode::CallConflict),
     })
 }
 
@@ -2017,23 +2009,22 @@ fn called_run_ended<'d>(step: &Step<'_, 'd>, workflow: &str) -> Result<StepEnd<'
         step.store
             .workflow_call_state(step.origin.persona.into(), request, workflow.into())?
     else {
-        return Ok(step.coded("workflow_call_missing", json!({})));
+        return Ok(step.coded(FailureCode::CallMissing));
     };
     if child.state != "succeeded" {
-        return Ok(step.coded(
-            "workflow_call_child_failed",
-            json!({"run_id": child.run_id, "state": child.state,
-                "cause": child.failure_cause}),
-        ));
+        return Ok(step.coded(FailureCode::CallChildFailed {
+            run_id: child.run_id,
+            state: child.state,
+            cause: child.failure_cause,
+        }));
     }
     if !step
         .store
         .nested_outputs_match(step.token.run_id(), &step.at.next_node, &child)?
     {
-        return Ok(step.coded(
-            "workflow_call_output_mismatch",
-            json!({"run_id": child.run_id}),
-        ));
+        return Ok(step.coded(FailureCode::CallOutputMismatch {
+            run_id: child.run_id,
+        }));
     }
     Ok(step.done(json!({"outputs": child.outputs})))
 }
@@ -2044,7 +2035,7 @@ fn called_run_ended<'d>(step: &Step<'_, 'd>, workflow: &str) -> Result<StepEnd<'
 /// its stable code; never a retry, never an in-process fallback.
 async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -> StepEnd<'d> {
     let Some(runner) = step.ports.transforms.clone() else {
-        return step.coded("transform_unavailable", json!({}));
+        return step.coded(FailureCode::Transform(TransformError::Unavailable));
     };
     let env = step.reading.env();
     let arguments = transform["arguments"].as_object().and_then(|arguments| {
@@ -2094,7 +2085,7 @@ async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -> StepEnd<'
                 error = %error,
                 "the transform runner panicked; the run fails as a crashed worker"
             );
-            return step.coded("transform_worker_crashed", json!({}));
+            return step.coded(FailureCode::Transform(TransformError::WorkerCrashed));
         }
     };
     match reply {
@@ -2103,7 +2094,7 @@ async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -> StepEnd<'
         TransformReply::Result(value) => {
             match declared_result(&value, &transform["result"], result_bound) {
                 Some(result) => step.done(result),
-                None => step.coded("transform_result_invalid", json!({})),
+                None => step.coded(FailureCode::TransformResultInvalid),
             }
         }
         TransformReply::Failed { code, message } => {
@@ -2114,7 +2105,7 @@ async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -> StepEnd<'
                 %message,
                 "the transform worker failed"
             );
-            step.coded(crate::ports::transform::failure_code(code), json!({}))
+            step.coded(FailureCode::Transform(code))
         }
     }
 }
@@ -2303,11 +2294,9 @@ async fn end(
             finish(store, token, succeeded, at, clock, before_finish).await
         }
         Ending::Outcome(outcome) => finish(store, token, outcome, at, clock, None).await,
-        Ending::Coded {
-            code,
-            detail,
-            started,
-        } => finish_with_code(store, token, at, started, clock, &code, detail).await,
+        Ending::Coded { code, started } => {
+            finish_with_code(store, token, at, started, clock, &code).await
+        }
         Ending::NoDecision {
             outcome,
             record,
@@ -2352,54 +2341,25 @@ async fn finish_without_decision(
     }
 }
 
-/// End the run at the step it could not finish, recording why under a stable name in the run's
-/// last node result: an owner reads which rule stopped the step, not only that one did.
+/// End the run at the step it could not finish, with `code` as the run's last node result.
 async fn finish_with_code(
     store: &Store,
     token: &ClaimToken,
     at: &RunPosition,
     started: Instant,
     clock: Arc<dyn Clock>,
-    code: &str,
-    detail: Value,
+    code: &FailureCode,
 ) -> Result<Driven, EngineError> {
     let elapsed = clock
         .monotonic_now()
         .checked_duration_since(started)
         .unwrap_or_default();
     let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-    let outcome = if code == UNFIT {
-        FinishOutcome::OutsideServiceUnavailable
-    } else {
-        FinishOutcome::Failed
-    };
-    let failure_cause = if code == UNFIT {
-        detail["reason"].as_str().map(str::to_owned)
-    } else if code == "workflow_call_child_failed" {
-        detail["run_id"].as_str().map(|run| {
-            let state = detail["state"].as_str().unwrap_or("unknown");
-            format!("child workflow run {run} ended {state}")
-        })
-    } else if code == "workflow_call_wait_expired" {
-        detail["run_id"]
-            .as_str()
-            .map(|run| format!("{code}: child workflow run {run}"))
-    } else if let Some(fault) = detail["fault"].as_str() {
-        Some(format!("{code}: {fault}"))
-    } else if detail.get("reason").is_some()
-        || matches!(
-            code,
-            "workflow_call_output_mismatch" | "schedule_too_far" | "schedule_at_invalid"
-        )
-    {
-        Some(code.to_owned())
-    } else {
-        None
-    };
-    let mut error = json!({"error": code});
-    if let (Some(fields), Some(detail)) = (error.as_object_mut(), detail.as_object()) {
-        fields.extend(detail.clone());
-    }
+    let Failure {
+        outcome,
+        cause,
+        record,
+    } = code.failure();
     match store
         .finish_run_with_result(
             token.clone(),
@@ -2408,10 +2368,10 @@ async fn finish_with_code(
             COORDINATOR.into(),
             clock,
             Some((
-                error.to_string(),
+                record.to_string(),
                 elapsed_ms,
                 at.remaining_ms.saturating_sub(elapsed_ms).max(0),
-                failure_cause,
+                cause,
             )),
         )
         .await
@@ -2529,11 +2489,6 @@ struct ToolCall<'a> {
     expires_at: i64,
 }
 
-/// The code of a run that ends because an extension no longer fits one of its steps: its cause
-/// is the sentence the owner reads. It does not count towards the failures that stop a workflow,
-/// which runs again once the extension fits, or once it is revised.
-const UNFIT: &str = "extension_unfit";
-
 /// Time kept between a call's deadline and the claim's expiry, so the second commit lands
 /// while the claim still holds.
 const LEASE_MARGIN_MS: i64 = 5_000;
@@ -2549,7 +2504,7 @@ const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;
 /// Why an answer that came back gives the step nothing: what is recorded on its call, and the
 /// code shown in the run's path, when there is one.
 struct Unusable {
-    code: Option<&'static str>,
+    code: Option<FailureCode>,
     reason: &'static str,
 }
 
@@ -2577,12 +2532,12 @@ fn text_answer(answer: TextAnswer, declared: &Value) -> Result<Value, Unusable> 
     }
     let Some(mut text) = answer.text else {
         return Err(Unusable {
-            code: Some("tool_text_missing"),
+            code: Some(FailureCode::ToolTextMissing),
             reason: "the answer holds no text",
         });
     };
     const TOO_LONG: Unusable = Unusable {
-        code: Some("tool_text_too_long"),
+        code: Some(FailureCode::ToolTextTooLong),
         reason: "the answer's text is longer than declared",
     };
     let max = declared["max_bytes"]
@@ -2626,7 +2581,7 @@ async fn take_step<'d>(
         return tool_step(step, tool, steps, loop_step, *expires_at).await;
     }
     if let Some(reason) = other_model(step)? {
-        return Ok(StepEnd::unfit(&reason, step.started));
+        return Ok(StepEnd::unfit(reason, step.started));
     }
     Ok(if let Some(agent) = value.get("agent") {
         agent_step(step, agent, expires_at).await?
@@ -2753,7 +2708,7 @@ async fn call_tool<'d>(
         return refuse(FinishOutcome::Failed, "an argument does not evaluate");
     };
     if let Some(reason) = tools.unfit(call.tool) {
-        return Ok(StepEnd::unfit(&reason, step.started));
+        return Ok(StepEnd::unfit(reason, step.started));
     }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
     let budget = at.remaining_ms.min(
@@ -2921,7 +2876,7 @@ async fn call_tool<'d>(
         Err(error) => return Err(run_error(error)),
     }
     if let Some(reason) = unfit {
-        return Ok(StepEnd::unfit(&reason, step.started));
+        return Ok(StepEnd::unfit(reason, step.started));
     }
     Ok(match committed {
         Some(result) => StepEnd::Recorded(result),
@@ -2934,7 +2889,7 @@ async fn call_tool<'d>(
                 "the tool call did not give a usable answer; the run fails at its step"
             );
             match code {
-                Some(code) => step.coded(code, json!({"reason": code})),
+                Some(code) => step.coded(code),
                 None => StepEnd::ended(failed),
             }
         }
@@ -3188,15 +3143,13 @@ async fn agent_step<'d>(
             return Ok(StepEnd::ended(FinishOutcome::Failed));
         }
     }
-    let refused = |code| step.coded(code, json!({"reason": code}));
     match (answer, result) {
         (Ok(answer), Some(schema)) => Ok(
             match answer::read(&answer, schema, MAX_AGENT_ANSWER_BYTES) {
                 Ok(result) => step.done(json!({"result":result})),
-                Err(fault) => {
-                    let code = "agent_result_mismatch";
-                    step.coded(code, json!({"reason": code, "fault": fault.words()}))
-                }
+                Err(fault) => step.coded(FailureCode::AgentResultMismatch {
+                    fault: Some(fault.words()),
+                }),
             },
         ),
         (Ok(answer), None)
@@ -3213,9 +3166,11 @@ async fn agent_step<'d>(
         (Err(AgentFailure::TimedOut), _) => {
             fail(FinishOutcome::TimedOut, "the step's deadline passed")
         }
-        (Err(AgentFailure::TurnLimitReached), _) => Ok(refused("agent_turn_limit")),
-        (Err(AgentFailure::OutputLimit), _) => Ok(refused("agent_output_limit")),
-        (Err(AgentFailure::AnswerOutOfBounds), Some(_)) => Ok(refused("agent_result_mismatch")),
+        (Err(AgentFailure::TurnLimitReached), _) => Ok(step.coded(FailureCode::AgentTurnLimit)),
+        (Err(AgentFailure::OutputLimit), _) => Ok(step.coded(FailureCode::AgentOutputLimit)),
+        (Err(AgentFailure::AnswerOutOfBounds), Some(_)) => {
+            Ok(step.coded(FailureCode::AgentResultMismatch { fault: None }))
+        }
         (Err(AgentFailure::AnswerOutOfBounds), None) => {
             fail(FinishOutcome::Failed, "the answer is blank or too long")
         }
@@ -3275,74 +3230,82 @@ mod tests {
     async fn each_failure_code_writes_its_cause_record_and_streak() {
         use crate::test_support::clock::ControlledClock;
 
-        // (code, detail, record, cause, streak): the cause `failure` and the streak 1 are those
-        // of a plain failure, the streak 0 that of a run not counted against its workflow.
-        let mut rows: Vec<(&str, Value, String, String, i64)> = Vec::new();
-        let mut row = |code, detail, record: &str, cause: &str, streak| {
-            rows.push((code, detail, record.to_owned(), cause.to_owned(), streak));
+        // (code, record, cause, streak): the cause `failure` and the streak 1 are those of a
+        // plain failure, the streak 0 that of a run not counted against its workflow.
+        let mut rows: Vec<(FailureCode, String, String, i64)> = Vec::new();
+        let mut row = |code, record: &str, cause: &str, streak| {
+            rows.push((code, record.to_owned(), cause.to_owned(), streak));
         };
         row(
-            "extension_unfit",
-            json!({"reason": "Le courrier n'offre plus « lire »."}),
+            FailureCode::ExtensionUnfit("Le courrier n'offre plus « lire ».".into()),
             r#"{"error":"extension_unfit","reason":"Le courrier n'offre plus « lire »."}"#,
             "Le courrier n'offre plus « lire ».",
             0,
         );
-        // The code is its own reason and cause.
-        for code in [
-            "tool_text_missing",
-            "tool_text_too_long",
-            "agent_result_mismatch",
-            "agent_turn_limit",
-            "agent_output_limit",
-            "choose_unshowable",
-            "choose_too_many",
-            "choose_no_title",
-            "choose_too_large",
-            "choose_fixture_unlisted",
+        // The name is its own reason and cause.
+        for (code, name) in [
+            (FailureCode::ToolTextMissing, "tool_text_missing"),
+            (FailureCode::ToolTextTooLong, "tool_text_too_long"),
+            (
+                FailureCode::AgentResultMismatch { fault: None },
+                "agent_result_mismatch",
+            ),
+            (FailureCode::AgentTurnLimit, "agent_turn_limit"),
+            (FailureCode::AgentOutputLimit, "agent_output_limit"),
+            (FailureCode::ChooseUnshowable, "choose_unshowable"),
+            (FailureCode::ChooseTooMany, "choose_too_many"),
+            (FailureCode::ChooseNoTitle, "choose_no_title"),
+            (FailureCode::ChooseTooLarge, "choose_too_large"),
+            (
+                FailureCode::ChooseFixtureUnlisted,
+                "choose_fixture_unlisted",
+            ),
         ] {
-            let record = format!(r#"{{"error":"{code}","reason":"{code}"}}"#);
-            row(code, json!({"reason": code}), &record, code, 1);
+            let record = format!(r#"{{"error":"{name}","reason":"{name}"}}"#);
+            row(code, &record, name, 1);
         }
         row(
-            "agent_result_mismatch",
-            json!({"reason": "agent_result_mismatch", "fault": "no object"}),
+            FailureCode::AgentResultMismatch {
+                fault: Some("no object".into()),
+            },
             r#"{"error":"agent_result_mismatch","fault":"no object","reason":"agent_result_mismatch"}"#,
             "agent_result_mismatch: no object",
             1,
         );
-        for code in ["schedule_too_far", "schedule_at_invalid"] {
-            row(
-                code,
-                json!({}),
-                &format!(r#"{{"error":"{code}"}}"#),
-                code,
-                1,
-            );
+        for (code, name) in [
+            (FailureCode::ScheduleTooFar, "schedule_too_far"),
+            (FailureCode::ScheduleAtInvalid, "schedule_at_invalid"),
+        ] {
+            row(code, &format!(r#"{{"error":"{name}"}}"#), name, 1);
         }
         row(
-            "workflow_call_wait_expired",
-            json!({"run_id": "c1"}),
+            FailureCode::CallWaitExpired {
+                run_id: "c1".into(),
+            },
             r#"{"error":"workflow_call_wait_expired","run_id":"c1"}"#,
             "workflow_call_wait_expired: child workflow run c1",
             1,
         );
         row(
-            "workflow_call_child_failed",
-            json!({"run_id": "c1", "state": "timed_out", "cause": "timeout"}),
+            FailureCode::CallChildFailed {
+                run_id: "c1".into(),
+                state: "timed_out".into(),
+                cause: Some("timeout".into()),
+            },
             r#"{"cause":"timeout","error":"workflow_call_child_failed","run_id":"c1","state":"timed_out"}"#,
             "child workflow run c1 ended timed_out",
             1,
         );
         row(
-            "workflow_call_output_mismatch",
-            json!({"run_id": "c1"}),
+            FailureCode::CallOutputMismatch {
+                run_id: "c1".into(),
+            },
             r#"{"error":"workflow_call_output_mismatch","run_id":"c1"}"#,
             "workflow_call_output_mismatch",
             1,
         );
-        // A refused call: the code is the reason's first word, and so is the cause.
-        for (code, reason) in [
+        // A refused call: the name is the reason's first word, and so is the cause.
+        for (name, reason) in [
             ("invalid_request", "invalid_request"),
             ("unavailable", "unavailable"),
             ("workflow_call_cycle", "workflow_call_cycle"),
@@ -3366,36 +3329,76 @@ mod tests {
             ("unauthorized", "unauthorized"),
             ("runs_per_day_reached", "runs_per_day_reached"),
         ] {
-            let record = format!(r#"{{"error":"{code}","reason":"{reason}"}}"#);
-            row(code, json!({"reason": reason}), &record, code, 1);
+            let record = format!(r#"{{"error":"{name}","reason":"{reason}"}}"#);
+            row(FailureCode::CallRefused(reason.into()), &record, name, 1);
         }
         // Named in the path only: the run's cause stays a plain failure.
-        for code in [
-            "invalid_workflow_call_arguments",
-            "workflow_call_missing",
-            "workflow_call_conflict",
-            "transform_unavailable",
-            "transform_invalid_task",
-            "transform_error",
-            "transform_time_limit",
-            "transform_memory_limit",
-            "transform_output_limit",
-            "transform_worker_crashed",
-            "transform_result_invalid",
-            "task_waiting_for_invalid",
-            "task_after_invalid",
-            "task_not_found",
-            "seen_key_invalid",
-            "task_revision_changed",
-            "task_revision_exhausted",
-            "task_transition_refused",
+        for (code, name) in [
+            (
+                FailureCode::CallArgumentsInvalid,
+                "invalid_workflow_call_arguments",
+            ),
+            (FailureCode::CallMissing, "workflow_call_missing"),
+            (FailureCode::CallConflict, "workflow_call_conflict"),
+            (
+                FailureCode::Transform(TransformError::Unavailable),
+                "transform_unavailable",
+            ),
+            (
+                FailureCode::Transform(TransformError::InvalidTask),
+                "transform_invalid_task",
+            ),
+            (
+                FailureCode::Transform(TransformError::SandboxError),
+                "transform_error",
+            ),
+            (
+                FailureCode::Transform(TransformError::TimeLimit),
+                "transform_time_limit",
+            ),
+            (
+                FailureCode::Transform(TransformError::MemoryLimit),
+                "transform_memory_limit",
+            ),
+            (
+                FailureCode::Transform(TransformError::OutputLimit),
+                "transform_output_limit",
+            ),
+            (
+                FailureCode::Transform(TransformError::WorkerCrashed),
+                "transform_worker_crashed",
+            ),
+            (
+                FailureCode::TransformResultInvalid,
+                "transform_result_invalid",
+            ),
+            (
+                FailureCode::TaskWaitingForInvalid,
+                "task_waiting_for_invalid",
+            ),
+            (FailureCode::TaskAfterInvalid, "task_after_invalid"),
+            (FailureCode::TaskNotFound, "task_not_found"),
+            (FailureCode::SeenKeyInvalid, "seen_key_invalid"),
+            (
+                FailureCode::TaskUpdateRefused(TaskUpdateRefusal::RevisionChanged),
+                "task_revision_changed",
+            ),
+            (
+                FailureCode::TaskUpdateRefused(TaskUpdateRefusal::RevisionExhausted),
+                "task_revision_exhausted",
+            ),
+            (
+                FailureCode::TaskUpdateRefused(TaskUpdateRefusal::TransitionRefused),
+                "task_transition_refused",
+            ),
         ] {
-            let record = format!(r#"{{"error":"{code}"}}"#);
-            row(code, json!({}), &record, "failure", 1);
+            row(code, &format!(r#"{{"error":"{name}"}}"#), "failure", 1);
         }
         row(
-            "task_ambiguous",
-            json!({"candidates": ["t1", "t2"], "matches": 2}),
+            FailureCode::TaskAmbiguous {
+                candidates: vec!["t1".into(), "t2".into()],
+                matches: 2,
+            },
             r#"{"candidates":["t1","t2"],"error":"task_ambiguous","matches":2}"#,
             "failure",
             1,
@@ -3424,14 +3427,14 @@ mod tests {
             remaining_ms: 50,
         };
         let reader = rusqlite::Connection::open(&path).unwrap();
-        for (index, (code, detail, record, cause, streak)) in rows.into_iter().enumerate() {
+        for (index, (code, record, cause, streak)) in rows.into_iter().enumerate() {
+            let name = code.name().to_owned();
             let token = ClaimToken::new(format!("r{index}"), "o".into(), 1).unwrap();
             let started = clock.monotonic_now();
-            let driven =
-                finish_with_code(&store, &token, &at, started, clock.clone(), code, detail)
-                    .await
-                    .unwrap();
-            assert!(matches!(driven, Driven::Finished), "{code}");
+            let driven = finish_with_code(&store, &token, &at, started, clock.clone(), &code)
+                .await
+                .unwrap();
+            assert!(matches!(driven, Driven::Finished), "{name}");
             let written: (String, String, String, i64) = reader
                 .query_row(
                     "SELECT r.state, r.failure_cause, n.result, w.failure_streak FROM run r
@@ -3441,7 +3444,7 @@ mod tests {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .unwrap();
-            assert_eq!(written, ("failed".into(), cause, record, streak), "{code}");
+            assert_eq!(written, ("failed".into(), cause, record, streak), "{name}");
         }
     }
 }

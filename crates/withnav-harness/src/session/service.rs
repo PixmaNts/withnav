@@ -2409,6 +2409,31 @@ impl Service {
             .map_err(ServerError::History)
     }
 
+    /// Simulates a killed process: runtime tasks are aborted at once and the
+    /// registry is emptied without a teardown fence, so pending requests stay
+    /// unresolved in the store for the next incarnation to expire.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn simulate_process_death(&self) {
+        let handles: Vec<SessionHandle> = self
+            .lock_sessions()
+            .drain()
+            .map(|(_, handle)| handle)
+            .collect();
+        for handle in handles {
+            if let Some(task) = handle
+                .runtime_task
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+            {
+                task.abort();
+                let _ = task.await;
+            }
+            handle.session_cancel.cancel();
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn pause_shutdown_snapshot(&self, barrier: ChildPreparationBarrier) {

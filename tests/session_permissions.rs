@@ -998,7 +998,10 @@ async fn a_restart_expires_the_pending_request_without_replaying_it() {
     wait_events(&first, id, "turn.end", 1).await;
     // The transcript snapshot of the yielded turn is stored.
     await_persisted_transcript(&first, id).await;
-    // The process "dies": no stop, no resolution.
+    // The old service dies without a teardown fence before the next one opens the same
+    // database; the pending request is still unresolved and expires when the conversation
+    // resumes.
+    first.service().simulate_process_death().await;
     let second = config(&env, &provider).state();
     let (resumed, _) = second
         .create_or_resume_session(&env.ws, None, false, Some(id))

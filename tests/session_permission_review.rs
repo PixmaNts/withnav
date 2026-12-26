@@ -816,6 +816,7 @@ async fn a_restart_expires_a_question_under_review() {
     )
     .await;
     let request = requested(&s).await;
+    s.state.service().simulate_process_death().await;
     let second = TestServerConfig::mock(&env.root, &s.provider.url)
         .rules_home(&env.home)
         .extra_alias("instinct", "instinct-test")
@@ -869,6 +870,7 @@ async fn a_review_allowed_call_interrupted_by_a_restart_is_not_run_again() {
     let resolved = wait_events(&s.state, s.id, "permission.resolved", 1).await;
     assert_eq!(resolved[0].payload["approved_by"], "metacognition");
     wait_events(&s.state, s.id, "tool.pre_call", 1).await;
+    s.state.service().simulate_process_death().await;
     let second = TestServerConfig::mock(&env.root, &s.provider.url)
         .rules_home(&env.home)
         .extra_alias("instinct", "instinct-test")

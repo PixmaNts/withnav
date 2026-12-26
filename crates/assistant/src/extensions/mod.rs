@@ -360,7 +360,9 @@ impl Extensions {
     }
 
     fn bench(&self) -> Result<check::Bench, String> {
-        check::Bench::new(&drafts::root(&self.dirs), self.worker()?)
+        let mut bench = check::Bench::new(&drafts::root(&self.dirs), self.worker()?)?;
+        bench.zone = self.engine.owner_zone().1;
+        Ok(bench)
     }
 
     /// Looks at every extension in service, once at the start of Bosco: a broken one is suspended

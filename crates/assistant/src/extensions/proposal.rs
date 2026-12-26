@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, Shown};
 use assistant_core::extension::{self as rules, Files, Kind, Manifest, ToolPin, Tools as Pins};
+use assistant_core::time::zone::Zone;
 use assistant_engine::Proposal;
 use assistant_engine::cards::APPROVE;
 use assistant_engine::extensions::{APPROVE_TRIED, NewExtension};
@@ -291,7 +292,8 @@ impl Extensions {
         }
         let totals = match by {
             By::Conversation { known_total, .. } => {
-                known(&draft.manifest, &real, known_total, tried)?
+                let zone = self.engine.owner_zone().1;
+                known(&draft.manifest, &real, known_total, tried, zone)?
             }
             By::Owner => Vec::new(),
         };
@@ -543,13 +545,14 @@ fn known(
     shows: &[Shown],
     said: &Value,
     tried: bool,
+    zone: &dyn Zone,
 ) -> Result<Vec<String>, String> {
     let reads_files = manifest
         .tools
         .iter()
         .any(|tool| tool.input.iter().any(|input| input.kind == Kind::File));
     if !said.is_null() {
-        return Ok(vec![total::sentence(shows, said)?]);
+        return Ok(vec![total::sentence(shows, said, zone)?]);
     }
     if reads_files && tried && total::checkable(shows) {
         return Err("known_total is missing: name one figure of its page that he can compare with what he already knows, such as the total of one month on one account".to_owned());

@@ -10,6 +10,7 @@ use assistant_core::display::{self, read_view};
 use assistant_core::extension::{
     Files, Kind, Manifest, Meeting, PROGRAM, SCHEMA, TESTS, View, arguments,
 };
+use assistant_core::time::zone::{DEFAULT_ZONE, Zone, named_zone};
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value, json};
 
@@ -41,15 +42,19 @@ pub(super) struct Checked {
 pub(super) struct Bench {
     dir: PathBuf,
     pub worker: PathBuf,
+    /// The owner's zone, in which a display is read.
+    pub zone: &'static dyn Zone,
 }
 
 impl Bench {
     pub(super) fn new(under: &Path, worker: &Path) -> Result<Self, String> {
         let dir = under.join(format!(".check-{}", super::token()));
         crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
+        let (_, zone) = named_zone(DEFAULT_ZONE).expect("a zone Bosco always knows");
         Ok(Self {
             dir,
             worker: worker.to_owned(),
+            zone,
         })
     }
 }
@@ -85,9 +90,7 @@ pub(super) fn cut(text: &str, most: usize) -> String {
 }
 
 /// A display as its author reads it: the text Telegram would show.
-pub(super) fn as_text(display: &Display) -> String {
-    let (_, zone) =
-        assistant_core::time::zone::named_zone("Europe/Paris").expect("a zone Bosco always knows");
+pub(super) fn as_text(display: &Display, zone: &dyn Zone) -> String {
     display::text(display, zone, 40_000)
 }
 
@@ -360,7 +363,7 @@ impl Version<'_> {
             }
             (Ok(value), None) => value,
         };
-        let faults = compared(expect, &value, None, &trace);
+        let faults = compared(expect, &value, None, &trace, self.bench.zone);
         if faults.is_empty() {
             Ok(None)
         } else {
@@ -464,7 +467,13 @@ impl Version<'_> {
                 )));
             }
         };
-        let faults = compared(&expect, &value, display.as_ref(), &done.trace);
+        let faults = compared(
+            &expect,
+            &value,
+            display.as_ref(),
+            &done.trace,
+            self.bench.zone,
+        );
         if faults.is_empty() {
             Ok(display)
         } else {
@@ -534,9 +543,13 @@ fn compared(
     value: &Value,
     display: Option<&Display>,
     trace: &[String],
+    zone: &dyn Zone,
 ) -> Vec<String> {
     let mut faults = Vec::new();
-    let text = display.map_or_else(|| value.as_str().unwrap_or_default().to_owned(), as_text);
+    let text = display.map_or_else(
+        || value.as_str().unwrap_or_default().to_owned(),
+        |display| as_text(display, zone),
+    );
     let mut all = Vec::new();
     leaves(value, &mut all);
     let mut numbers = Vec::new();

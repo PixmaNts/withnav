@@ -682,7 +682,10 @@ impl ExtensionTool {
                     "--- {}, {}:\n{}",
                     show.view,
                     show.label,
-                    cut(&as_text(&show.display), SHOWN)
+                    cut(
+                        &as_text(&show.display, self.extensions.engine.owner_zone().1),
+                        SHOWN
+                    )
                 )
             })
             .collect();
@@ -814,7 +817,9 @@ impl ExtensionTool {
                 &draft.manifest,
             )
             .map_err(|why| format!("{why}\n{log}"))?
-            .map_or_else(String::new, |display| as_text(&display)),
+            .map_or_else(String::new, |display| {
+                as_text(&display, extensions.engine.owner_zone().1)
+            }),
             Value::Null => "None: a card with nothing to say disappears.".to_owned(),
             other => listing(other),
         };
@@ -996,7 +1001,7 @@ impl ExtensionTool {
             });
             let text = shown.display.map_or_else(
                 || "Nothing to show now.".to_owned(),
-                |display| as_text(&display),
+                |display| as_text(&display, extensions.engine.owner_zone().1),
             );
             let at = shown.at.unwrap_or_else(|| "never".to_owned());
             return Ok(format!("{failed}Read at {at}:\n{}", cut(&text, 8_000)));
@@ -1023,7 +1028,7 @@ impl ExtensionTool {
             } else {
                 text
             }),
-            Pressed::Shown(display) => Ok(as_text(&display)),
+            Pressed::Shown(display) => Ok(as_text(&display, extensions.engine.owner_zone().1)),
             // Neither happens: a conversation sends nothing outside.
             Pressed::Ask(_) | Pressed::Sent { .. } => {
                 Err("only the owner's press sends it".to_owned())

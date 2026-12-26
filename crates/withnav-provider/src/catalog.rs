@@ -295,8 +295,9 @@ impl ModelCatalog {
         }
     }
     /// The model's limits, refreshing the endpoint's list when the cache is
-    /// missing or past the TTL. Concurrent callers share one request; a
-    /// failed refresh returns the last known values marked stale.
+    /// missing or past the TTL, or, at most once a minute, when it lacks the
+    /// model. Concurrent callers share one request; a failed refresh returns
+    /// the last known values marked stale.
     pub async fn lookup(
         &self,
         resolved: &ResolvedModel,

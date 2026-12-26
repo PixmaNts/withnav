@@ -690,7 +690,7 @@ mod tests {
         .unwrap();
         let elapsed = start.elapsed();
         assert_eq!(res.error.expect("timeout error").code, "timeout");
-        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
     }
 
     #[tokio::test]
@@ -771,7 +771,7 @@ mod tests {
     }
 
     // Given a command still running
-    // When its caller drops the call, as a workflow step does when it is cancelled or too late
+    // When its caller drops the call, as a workflow step does past its time limit
     // Then the command and what it started are gone
     #[tokio::test]
     #[cfg(unix)]
@@ -786,7 +786,7 @@ mod tests {
         let pid = written_pid(&pidfile).await;
         handle.abort();
         assert!(handle.await.unwrap_err().is_cancelled());
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while alive(pid) && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

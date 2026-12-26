@@ -44,8 +44,8 @@ pub use engine::{
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
-pub use store::latest_schema_version;
 pub use store::{Outgoing, Posted, Sending};
+pub use store::{latest_schema_version, migration_marker, pre_migration_copies};
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.

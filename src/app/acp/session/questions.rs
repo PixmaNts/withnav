@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use withnav_client::client::AnswerError;
 use withnav_client_api::command::ContentBlock;
 use withnav_client_api::protocol::{PermissionAnswer, SubmitRequest};
 use withnav_client_api::tools::AskAnswer;
@@ -106,7 +107,7 @@ impl Session {
                 binding,
                 always,
                 child,
-                ..
+                call,
             } => {
                 // Only an explicit selection of an option offered for this request grants.
                 // Anything else allows nothing: the question stays in nav.
@@ -128,16 +129,44 @@ impl Session {
                     decision: decision.into(),
                     message: None,
                 };
-                match self
+                let settled = match self
                     .client
                     .answer_permission_bound(&self.id, &request_id, answer, binding.as_ref())
                     .await
                 {
                     // A subagent's question suspends no turn of ours.
-                    Ok(()) if !child => self.await_next_turn(),
-                    Ok(()) => {}
-                    Err(error) => tracing::warn!(?error, "permission answer not taken"),
-                }
+                    Ok(()) if !child => return self.await_next_turn(),
+                    Ok(()) => return,
+                    Err(AnswerError::Stale) => "The permission was already settled elsewhere",
+                    Err(AnswerError::AlreadyStarted) => {
+                        "The permission was already allowed and the call ran"
+                    }
+                    Err(AnswerError::Other(error)) => {
+                        tracing::warn!(%error, "permission answer not taken");
+                        self.say(&format!(
+                            "The permission was not answered: {error}.\nThe permission still \
+                             waits in nav.\n"
+                        ));
+                        if !child {
+                            self.finish("end_turn");
+                        }
+                        return;
+                    }
+                };
+                self.say(&format!("{settled}; this answer changed nothing.\n"));
+                // The turn goes on in nav and ends the prompt. The question stays until its
+                // `permission.resolved`: the end of the turn that asked it may still be on its
+                // way, and would end the prompt if nothing waited.
+                self.questions.push((
+                    Some(request),
+                    Question::Permission {
+                        request_id,
+                        binding,
+                        always,
+                        child,
+                        call,
+                    },
+                ));
             }
             Question::Ask(ask) => {
                 if let Err(error) = self.answer_ask(&ask, &result).await {

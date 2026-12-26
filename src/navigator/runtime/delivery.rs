@@ -81,7 +81,7 @@ impl Runtime {
             },
             prompt: Some(prompt),
             workspace: Some(workspace_root.clone()),
-            extra_roots: Vec::new(),
+            extra_roots: self.extra_roots(&workspace_root).await,
             open_buffers: workspace_buffers,
             tool_rounds: if ctx.called_for_help {
                 HELP_TOOL_ROUNDS

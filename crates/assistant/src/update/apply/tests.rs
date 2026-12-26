@@ -757,6 +757,110 @@ async fn the_database_is_left_alone_while_the_unit_still_runs_after_stop() {
     );
 }
 
+// Given a new release that migrated engine.db, whose shared memory cannot be moved aside once its
+//   write-ahead log is
+// When the update is rolled back
+// Then the home still has its engine.db, under that name alone and with its log: the service never
+//   starts on a new, empty one
+#[tokio::test]
+async fn a_failed_restore_leaves_the_migrated_database_with_its_log() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    let db = home.layout.engine_db.clone();
+    ops.on_restart = Some(Box::new(move || {
+        fs::copy(
+            &db,
+            db.with_file_name("engine.db.pre-migration-31-to-32.db"),
+        )
+        .unwrap();
+        fs::write(&db, "schema 32").unwrap();
+        fs::write(db.with_file_name("engine.db-wal"), "wal").unwrap();
+        fs::write(db.with_file_name("engine.db-shm"), "shm").unwrap();
+        // Every name the shared memory could be moved to during this test is a folder.
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for stamp in now..now + 60 {
+            let taken = format!("engine.db-shm.failed-update-0.2.0-{stamp}");
+            fs::create_dir(db.with_file_name(taken)).unwrap();
+        }
+    }));
+
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
+
+    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(false));
+    let db = &home.layout.engine_db;
+    assert_eq!(fs::read_to_string(db).unwrap(), "schema 32");
+    let log = fs::read_to_string(db.with_file_name("engine.db-wal"));
+    assert_eq!(log.unwrap(), "wal");
+    let names = fs::read_dir(db.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("engine.db.failed-update-"))
+        .count();
+    assert_eq!(names, 0, "the database in use has one name");
+}
+
+// Given a new release killed after it migrated engine.db, what it last wrote in the log alone
+// When the update is rolled back
+// Then the file set aside holds it without the log. That file is what engine.db was until the
+//   instant it was replaced: a cut before that never leaves a database short of its last writes
+#[tokio::test]
+async fn the_migrated_database_takes_its_log_in_before_anything_moves() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    let db = home.layout.engine_db.clone();
+    ops.on_restart = Some(Box::new(move || {
+        let backup = db.with_file_name("engine.db.pre-migration-31-to-32.db");
+        fs::copy(&db, backup).unwrap();
+        // Copied while it is open: closing it would empty the log, which a killed process does not.
+        let folder = tempfile::tempdir().unwrap();
+        let live = folder.path().join("live.db");
+        let writer = rusqlite::Connection::open(&live).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE last(x); INSERT INTO last VALUES (1);",
+            )
+            .unwrap();
+        fs::copy(&live, &db).unwrap();
+        let log = folder.path().join("live.db-wal");
+        fs::copy(log, db.with_file_name("engine.db-wal")).unwrap();
+    }));
+
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
+
+    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(true));
+    let aside = fs::read_dir(home.layout.engine_db.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("engine.db.failed-update-")
+        })
+        .unwrap();
+    let last: i64 = rusqlite::Connection::open(aside)
+        .unwrap()
+        .query_row("SELECT x FROM last", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(last, 1);
+}
+
 #[tokio::test]
 async fn a_failing_restore_copy_leaves_the_migrated_database_in_place() {
     let home = Home::new();

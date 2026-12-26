@@ -309,7 +309,6 @@ impl TestServerConfig {
             bind: "127.0.0.1:0".parse().expect("loopback bind"),
             models_path: Some(models_path),
             config_dir,
-            allow_non_loopback: false,
             bearer_token: self.bearer_token.clone(),
             history_db: self
                 .history_db

@@ -544,22 +544,42 @@ impl AgentActor {
     /// history a switch to another model would send.
     pub fn effective_history_at(&self, floor: usize, destination: &Producer) -> Vec<ChatMessage> {
         effective_history(
-            &super::skills::validation::project_skill_history(
-                &project_reasoning(&self.transcript, floor, destination),
-                if self.skill_turn_open {
-                    Some(self.skill_turn_start)
-                } else {
-                    None
-                },
-            ),
+            &self.project_transcript(floor, destination),
             self.compaction.as_ref(),
+        )
+    }
+
+    pub(crate) fn project_transcript(
+        &self,
+        floor: usize,
+        destination: &Producer,
+    ) -> Vec<ChatMessage> {
+        super::skills::validation::project_skill_history(
+            &project_reasoning(&self.transcript, floor, destination),
+            self.skill_turn_open.then_some(self.skill_turn_start),
         )
     }
 
     /// The transcript the compaction machinery plans against: the same
     /// projection the request is built from, index for index the transcript.
     pub fn planning_transcript(&self, floor: usize, destination: &Producer) -> Vec<ChatMessage> {
-        project_reasoning(&self.transcript, floor, destination)
+        self.planning_transcript_for(floor, destination, self.images)
+    }
+
+    pub(crate) fn planning_transcript_for(
+        &self,
+        floor: usize,
+        destination: &Producer,
+        images: Option<bool>,
+    ) -> Vec<ChatMessage> {
+        let history = self.project_transcript(floor, destination);
+        // Past the request limit, which images are sent depends on what a compaction keeps:
+        // removing a recent one lets an older one back in. Every image a model can see counts
+        // here, so the compacted request never outgrows its plan.
+        if images == Some(true) && self.attachment_loader.is_some() {
+            return history;
+        }
+        self.request_history_for(history, images)
     }
 
     /// The estimated size of the request this actor would send now, by
@@ -588,7 +608,15 @@ impl AgentActor {
     /// request budget, replaced by text. Without a loader no image can be sent, so each counts
     /// as its `unavailable` placeholder. Request-scoped: the transcript is never changed.
     pub fn request_history(&self, history: Vec<ChatMessage>) -> Vec<ChatMessage> {
-        let plan = crate::agent::images::plan(&history, self.images);
+        self.request_history_for(history, self.images)
+    }
+
+    pub(crate) fn request_history_for(
+        &self,
+        history: Vec<ChatMessage>,
+        images: Option<bool>,
+    ) -> Vec<ChatMessage> {
+        let plan = crate::agent::images::plan(&history, images);
         if !plan.sends_any() {
             return plan.apply(&history);
         }

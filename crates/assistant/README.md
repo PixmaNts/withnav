@@ -104,7 +104,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   has a vault. `vault status` prints the vault state and where its key is looked for, never a
   value.
 - `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
-  exists; every directory 0700 and every file 0600, whatever the source's mode): every SQLite
+  exists; every directory 0700 and every file 0600, or 0700 when its owner may run it): every SQLite
   database, wherever it lives in the home (recognised by its header, persona folders included),
   with `VACUUM INTO` and never its `-wal`/`-shm` files, the
   config (secrets and `auth.json` included), the Telegram state, the workspace and the persona
@@ -1230,9 +1230,10 @@ The helper installs only a stable release strictly newer than its own, and downl
 only. If the restart fails or the new release never answers, the helper stops the unit, points
 `bin/current` back, and restores `engine.db` from the copy the engine took before migrating it, only
 when the new release did migrate and the unit is confirmed stopped. The copy is written beside the
-database first (`engine.db.restoring`, synced) and renamed in after the migrated database and its
-WAL are moved aside as `engine.db.failed-update-<version>-<time>`, so a failed copy leaves the
-migrated database in place. It then starts the previous release, renames the failed release folder
+database first (`engine.db.restoring`, synced) and renamed over it, so there is an `engine.db` at
+every instant. The migrated database takes its write-ahead log in first, so it is whole until it is
+replaced; it is kept as `engine.db.failed-update-<version>-<time>`, and a failure leaves it in
+place. It then starts the previous release, renames the failed release folder
 to `bin/<version>.failed-<time>` (so the same version can be retried) and reports what it put back
 and where `bin/current` points. Previous release folders are kept; removing old ones is left to the
 owner. A host that starts while the status shows a step but no helper runs (a reboot, a killed

@@ -547,12 +547,17 @@ impl Executor {
                     }
                 });
             }
-            Effect::AnswerQuestion { session_id, answer } => {
+            Effect::AnswerQuestion {
+                session_id,
+                answer,
+                revision,
+            } => {
                 let client = self.client.clone();
                 self.spawn_event(async move {
                     ClientEvent::QuestionAnswered {
                         generation,
                         call_id: answer.question_call_id.clone(),
+                        revision,
                         result: client
                             .answer_question(&session_id, answer)
                             .await

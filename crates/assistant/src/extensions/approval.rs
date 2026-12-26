@@ -241,6 +241,7 @@ impl Extensions {
         if approved {
             if matches!(todo.work, Work::Aside(_) | Work::Erase) {
                 crate::apps::forget(&self.dirs.data_dir, id)?;
+                self.troubles().retain(|(of, _), _| of != id);
             }
             match &todo.work {
                 Work::Put => {

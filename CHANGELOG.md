@@ -11,6 +11,9 @@ requests land in `develop`.
 - Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
   sent again and again, and the failures of a workflow you retired or paused are no longer recalled
   every six hours.
+- Bosco, extensions: the page says why « Lancer maintenant » did not run, a refused button keeps the
+  file you dropped, a draft survives a stop while it is saved, and approval cards and the
+  Coordinator write hours in your time zone.
 
 ## [0.16.0] - 2026-12-25
 

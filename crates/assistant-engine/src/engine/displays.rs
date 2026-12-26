@@ -4,6 +4,7 @@
 
 use assistant_api::display::Answer;
 use assistant_api::web::{AnswerRef, Diagnostic, KeptDisplay};
+use assistant_core::time::instant;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -116,7 +117,7 @@ impl Engine {
         // An answer of the 1st kept on the 23rd still tells the figures of the 1st.
         let read_at = OffsetDateTime::parse(&keep.answer.at, &Rfc3339)
             .ok()
-            .and_then(|at| i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok());
+            .and_then(instant::to_ms);
         if read_at.is_none() {
             errors.push(invalid("answer.at", "an instant, as RFC 3339 writes it"));
         }

@@ -8,6 +8,7 @@
 //! older release does not read it: a home it served first is in use, and is left alone. No backup
 //! copies the mark, and none is restored from one.
 
+use assistant_core::time::instant;
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -118,10 +119,10 @@ async fn settle_marked(
         .collect();
     let home = RestoredHome {
         id: mark.id,
-        backup_ms: i64::try_from(backup_at.unix_timestamp_nanos() / 1_000_000)?,
+        backup_ms: instant::to_ms(backup_at).context("the backup's date is out of range")?,
         position: mark.position,
     };
-    let at = |ms: i64| OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000);
+    let at = |ms: i64| instant::from_ms(ms).context("the engine's clock is out of range");
     match engine.settle_restored(home, automatic).await? {
         RestoreSettled::ClockBehind { now_ms } => bail!(
             "the machine's clock says {}, but the backup was made at {}: set the clock, then \

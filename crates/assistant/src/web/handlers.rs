@@ -1,5 +1,6 @@
 //! Route handlers. Engine reads are short blocking snapshots, run off the async threads.
 
+use assistant_core::time::instant;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -29,18 +30,11 @@ use crate::persona_host::HostCore;
 use crate::public_access::Client;
 
 pub(crate) fn now_ms() -> i64 {
-    let ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
-    i64::try_from(ms).unwrap_or(i64::MAX)
+    instant::to_ms(time::OffsetDateTime::now_utc()).unwrap_or(i64::MAX)
 }
 
 pub(super) fn rfc3339(ms: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-        .ok()
-        .and_then(|t| {
-            t.format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
-        .unwrap_or_default()
+    instant::text(ms).unwrap_or_default()
 }
 
 pub(super) async fn health() -> Response {

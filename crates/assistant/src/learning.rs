@@ -36,6 +36,7 @@ pub(crate) mod ledger;
 pub(crate) mod model;
 mod reading;
 
+use assistant_core::time::instant;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -69,13 +70,7 @@ fn millis(time: Duration) -> i64 {
 }
 
 fn date(ms: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-        .ok()
-        .and_then(|at| {
-            at.format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
-        .unwrap_or_default()
+    instant::text(ms).unwrap_or_default()
 }
 
 /// Looks at the conversations for as long as the host lives.

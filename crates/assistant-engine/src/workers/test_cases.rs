@@ -4,6 +4,7 @@
 //! reached, so nothing outside the private store is ever called or sent; tool calls and effects
 //! are recorded in the private store only.
 
+use assistant_core::time::instant;
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::{Arc, Mutex};
@@ -15,8 +16,6 @@ use assistant_api::web::{
 use assistant_core::definitions::blocks;
 use assistant_core::n0::{schema, value};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 use crate::Permit;
 use crate::cards::CardRules;
@@ -417,17 +416,15 @@ fn plan(
     }
     let occurred = match &event.occurred {
         Some(text) => text.clone(),
-        None => OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
-            .ok()
-            .and_then(|at| at.format(&Rfc3339).ok())
-            .ok_or_else(|| "the host clock is out of range".to_owned())?,
+        None => instant::text(now_ms).ok_or_else(|| "the host clock is out of range".to_owned())?,
     };
     let at = assistant_core::input::event_time(&occurred)
         .ok_or_else(|| "event.occurred is not an RFC 3339 instant".to_owned())?;
     // The simulated clock counts from 1970: an earlier instant is a case the owner can fix, not
     // a host fault that should fail the whole batch.
-    let occurred_ms = u64::try_from(at.unix_timestamp_nanos() / 1_000_000)
-        .map_err(|_| "event.occurred is before 1970".to_owned())?;
+    let occurred_ms = instant::to_ms(at)
+        .and_then(|ms| u64::try_from(ms).ok())
+        .ok_or_else(|| "event.occurred is before 1970".to_owned())?;
     Ok(Planned {
         source: if is_call {
             crate::store::calls::SOURCE

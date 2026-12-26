@@ -34,6 +34,7 @@
 //! an event's sender id, payload or evidence, a run's inputs or an effect's content. A preview's
 //! token is masked from its `Debug` output.
 
+use assistant_core::time::instant;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -636,8 +637,7 @@ impl Store {
 /// The bounds of the owner's local day holding `now_ms`, and its date.
 fn day_bounds(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
     let invalid = || rusqlite::Error::InvalidQuery;
-    let instant = OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
-        .map_err(|_| invalid())?;
+    let instant = instant::from_ms(now_ms).ok_or_else(invalid)?;
     let name = owner_zone_name(tx)?.unwrap_or_else(|| DEFAULT_ZONE.to_owned());
     let (_, zone): (_, &dyn Zone) = zone::named_zone(&name).ok_or_else(invalid)?;
     let local = zone::to_local(instant, zone).map_err(|_| invalid())?;
@@ -649,9 +649,8 @@ fn day_bounds(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<(i64, i64, 
             Ok(Resolved::Skipped { next }) => Ok(next),
             Err(_) => Err(invalid()),
         };
-    let ms = |at: OffsetDateTime| -> rusqlite::Result<i64> {
-        i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).map_err(|_| invalid())
-    };
+    let ms =
+        |at: OffsetDateTime| -> rusqlite::Result<i64> { instant::to_ms(at).ok_or_else(invalid) };
     let day = format!(
         "{:04}-{:02}-{:02}",
         date.year(),

@@ -18,6 +18,7 @@
 //! expressions reads `event` without a schema.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_core::time::instant;
 use std::sync::Arc;
 
 use assistant_api::web::Diagnostic;
@@ -1502,12 +1503,7 @@ fn activate_source(
         generation,
         state: SourceState::Active,
     };
-    let cursor = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
-        .ok()
-        .and_then(|at| {
-            at.format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
+    let cursor = instant::text(now_ms)
         .ok_or_else(|| abort("a source's approval instant is out of range"))?;
     tx.execute(
         "INSERT INTO source(id,kind,cursor,configuration) VALUES (?1,?2,?3,?4)

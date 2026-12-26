@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use assistant_api::web::{Diagnostic, MissionItem};
 
+pub(super) use super::timers::millis;
 use super::{Engine, EngineError};
 use crate::store::kanban::MISSION_LOCK;
 use crate::store::missions::{NewMissionRow, Stopped};
@@ -74,13 +75,6 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
         step_id: None,
         message: message.into(),
     }
-}
-
-pub(super) fn millis(at: SystemTime) -> i64 {
-    at.duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
 }
 
 impl Engine {

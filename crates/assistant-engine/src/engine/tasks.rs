@@ -2,6 +2,7 @@
 //! picks the id, the kind and the first state; the host names the creator from the caller it
 //! authenticated, never from the request.
 
+use assistant_core::time::instant;
 use std::time::SystemTime;
 
 use assistant_api::web::{Diagnostic, TaskDetail};
@@ -707,7 +708,7 @@ fn due_instant(text: &str, now: SystemTime, zone: &dyn Zone) -> Result<i64, &'st
         }
         instant
     };
-    i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).map_err(|_| "out of range")
+    instant::to_ms(instant).ok_or("out of range")
 }
 
 pub(super) fn task_id(now: SystemTime) -> String {

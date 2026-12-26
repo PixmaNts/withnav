@@ -7,6 +7,7 @@
 //! the same writer transaction. No event fan-out happens: only the named workflow gets a run.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_core::time::instant;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -93,13 +94,7 @@ fn valid_identity(text: &str) -> bool {
 }
 
 fn occurred_text(now: i64) -> rusqlite::Result<String> {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000)
-        .ok()
-        .and_then(|at| {
-            at.format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
-        .ok_or(rusqlite::Error::InvalidQuery)
+    instant::text(now).ok_or(rusqlite::Error::InvalidQuery)
 }
 
 /// Reject undeclared fields at every object level: the callable input schema is closed and

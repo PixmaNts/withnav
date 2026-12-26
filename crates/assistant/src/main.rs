@@ -1,3 +1,4 @@
+use assistant_core::time::instant;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -304,8 +305,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     "this restored home has not finished its first start: start it, wait a few \
                      seconds and ask for the link again"
                 );
-                let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
-                let code = store.mint_code(i64::try_from(now)?)?;
+                let Some(now) = instant::to_ms(OffsetDateTime::now_utc()) else {
+                    anyhow::bail!("the clock is out of range");
+                };
+                let code = store.mint_code(now)?;
                 println!("open {}/#pair={code}", url.trim_end_matches('/'));
                 println!("code {code} (single use, expires in 5 minutes)");
                 if assistant::health::authentication_off(&dirs.config_dir, &dirs.data_dir) {

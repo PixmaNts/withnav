@@ -11,6 +11,7 @@
 //! What the last attempts came to is kept in `data/automatic-backups.json`, which no backup
 //! copies: a restored home has no backup of its own yet and starts its own series.
 
+use assistant_core::time::instant;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -165,8 +166,10 @@ fn next_attempt(
             } else {
                 LATER_RETRY_MS
             };
-            let after_wait = instant(failure.at.saturating_add(wait))?;
-            let next_hour = schedule.next_after(instant(failure.at)?, zone).ok();
+            let after_wait = instant::from_ms(failure.at.saturating_add(wait))?;
+            let next_hour = schedule
+                .next_after(instant::from_ms(failure.at)?, zone)
+                .ok();
             Some(next_hour.map_or(after_wait, |hour| after_wait.min(hour)))
         })
         .unwrap_or(now);
@@ -214,11 +217,7 @@ fn hour_to_pass_over(
 }
 
 fn unix_ms(at: OffsetDateTime) -> i64 {
-    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
-}
-
-fn instant(ms: i64) -> Option<OffsetDateTime> {
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+    instant::to_ms(at).unwrap_or(i64::MAX)
 }
 
 /// RFC 3339 in UTC, to the second.
@@ -244,7 +243,7 @@ fn read_state(data_dir: &Path) -> Stored {
 
 /// When the last automatic backup of the home at `data_dir` succeeded, for health.
 pub(crate) fn last_success(data_dir: &Path) -> Option<String> {
-    text(instant(read_state(data_dir).last_success?)?)
+    text(instant::from_ms(read_state(data_dir).last_success?)?)
 }
 
 /// The nightly backups of one home.
@@ -271,7 +270,7 @@ impl AutoBackups {
     }
 
     fn now(&self) -> OffsetDateTime {
-        instant(self.engine.current_time_ms()).unwrap_or(OffsetDateTime::UNIX_EPOCH)
+        instant::from_ms(self.engine.current_time_ms()).unwrap_or(OffsetDateTime::UNIX_EPOCH)
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Stored>> {
@@ -417,7 +416,7 @@ impl AutoBackups {
         let stored = self.stored();
         let zone = self.engine.owner_zone().1;
         let next = next_attempt(&settings, &stored, self.now(), zone).and_then(text);
-        let shown = |ms: i64| instant(ms).and_then(text);
+        let shown = |ms: i64| instant::from_ms(ms).and_then(text);
         Ok(AdminAutomaticBackups {
             revision,
             enabled: settings.enabled,
@@ -466,7 +465,7 @@ impl AutoBackups {
         };
         let last = stored
             .last_success
-            .and_then(instant)
+            .and_then(instant::from_ms)
             .and_then(|at| to_local(at, self.engine.owner_zone().1).ok())
             .map_or_else(
                 || "aucune n’a encore réussi".to_owned(),

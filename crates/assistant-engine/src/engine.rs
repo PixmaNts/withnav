@@ -4,6 +4,7 @@
 //! out a permit.
 
 use crate::store::definitions::{hands, other_reader, other_reader_words};
+use assistant_core::time::instant;
 use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -11,8 +12,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
-
-use time::OffsetDateTime;
 
 use assistant_api::web::{
     CapHit, CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, FinishedRun,
@@ -974,8 +973,7 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
     use assistant_core::time::cron::{MAX_CATCH_UP, occurrence_text, policy_name};
     let schedule = assistant_core::definitions::validator::cron_schedule(definition)?;
     let version = i64::try_from(row.active_version?).ok()?;
-    let at = |ms: i64| OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok();
-    let now = at(now_ms)?;
+    let now = instant::from_ms(now_ms)?;
     let last = row
         .cron_last_event
         .as_deref()
@@ -991,7 +989,7 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
     // Nothing waits for a retired workflow: what passes meanwhile is never caught up.
     let retired = row.state == "disabled";
     let held = !retired && (row.state != "enabled" || row.persona_paused);
-    let waiting = match since_ms.and_then(at) {
+    let waiting = match since_ms.and_then(instant::from_ms) {
         Some(since) if held => schedule
             .cron
             .firings_after(since, schedule.zone)

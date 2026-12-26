@@ -8,6 +8,7 @@
 //! looks like a secret or an account number goes through. That a lesson never allows an action does
 //! not rest on these checks: the memory is not part of any permission decision.
 
+use assistant_core::time::instant;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use withnav_harness::bus::event::EventEnvelope;
@@ -97,7 +98,7 @@ pub(super) fn said(event: &EventEnvelope) -> Option<Said> {
     .ok()?;
     Some(Said {
         seq: event.seq,
-        at: i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()?,
+        at: instant::to_ms(at)?,
         owner,
         text: text.to_owned(),
     })

@@ -13,12 +13,12 @@
 //! admitted, by the workflow's catch-up policy, once that changes. The occurrence's id is the receipt, so a second worker,
 //! a second start or a second scan admits nothing twice.
 
+use assistant_core::time::instant;
 use std::time::Duration;
 
 use assistant_api::input::Admission;
 use assistant_core::time::cron::{occurrence_text, policy_name};
 use assistant_core::time::schedule::CatchUp;
-use time::OffsetDateTime;
 
 use super::{Engine, EngineError};
 use crate::store::cron::PendingCron;
@@ -35,14 +35,6 @@ impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.0.abort();
     }
-}
-
-fn at_ms(ms: i64) -> Option<OffsetDateTime> {
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
-}
-
-fn ms_of(at: OffsetDateTime) -> Option<i64> {
-    i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
 }
 
 impl Engine {
@@ -72,7 +64,7 @@ impl Engine {
     /// whether a run was admitted.
     async fn admit_due_crons(&self, cutoff: i64) -> Result<bool, EngineError> {
         self.install_clock().await?;
-        if at_ms(cutoff).is_none() {
+        if instant::from_ms(cutoff).is_none() {
             return Err(EngineError::Store("the clock is out of range".into()));
         }
         let mut admitted = false;
@@ -117,7 +109,7 @@ impl Engine {
                     .await?;
             }
             for occurrence in due.runs {
-                let Some(due_ms) = ms_of(occurrence) else {
+                let Some(due_ms) = instant::to_ms(occurrence) else {
                     taken = false;
                     break;
                 };
@@ -201,7 +193,7 @@ impl Engine {
 
     /// The first occurrence after `cutoff` of any schedule waiting, in Unix milliseconds.
     fn next_cron(&self, cutoff: i64) -> Result<Option<i64>, EngineError> {
-        let Some(after) = at_ms(cutoff) else {
+        let Some(after) = instant::from_ms(cutoff) else {
             return Ok(None);
         };
         Ok(self
@@ -216,7 +208,7 @@ impl Engine {
                     .ok()
                     .flatten()
             })
-            .filter_map(ms_of)
+            .filter_map(instant::to_ms)
             .min())
     }
 

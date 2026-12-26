@@ -3,6 +3,7 @@
 //! source event with its health update in the same writer transaction.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_core::time::instant;
 use std::sync::Arc;
 
 use assistant_api::input::Admission;
@@ -247,21 +248,7 @@ fn clear_last_error_at(tx: &Transaction<'_>, source_id: &str) -> rusqlite::Resul
 }
 
 fn occurred_text(now: i64) -> rusqlite::Result<String> {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000)
-        .ok()
-        .and_then(|at| at.format(&Rfc3339).ok())
-        .ok_or(rusqlite::Error::InvalidQuery)
-}
-
-fn rfc3339_ms(ms: i64) -> Option<String> {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-        .ok()?
-        .format(&Rfc3339)
-        .ok()
-}
-
-fn at_ms(ms: i64) -> Option<OffsetDateTime> {
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+    instant::text(now).ok_or(rusqlite::Error::InvalidQuery)
 }
 
 /// The schedule a source definition names, with the default `once` catch-up policy: missed
@@ -322,9 +309,9 @@ fn source_item(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Source
         generation: configuration.generation,
         state: configuration.state.as_str().to_owned(),
         health,
-        last_success: last_success.and_then(rfc3339_ms),
+        last_success: last_success.and_then(instant::text),
         last_error,
-        last_error_at: last_error_at.and_then(rfc3339_ms),
+        last_error_at: last_error_at.and_then(instant::text),
     }))
 }
 
@@ -359,7 +346,7 @@ fn claim_occurrence(
     let Some(schedule) = schedule_of(&definition) else {
         return Ok(None);
     };
-    let Some(cutoff_at) = at_ms(cutoff_ms) else {
+    let Some(cutoff_at) = instant::from_ms(cutoff_ms) else {
         return Ok(None);
     };
     let cursor: Option<String> = tx
@@ -420,7 +407,7 @@ pub(super) fn skip_missed(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result
         .prepare("SELECT id, cursor FROM source WHERE kind=?1 AND cursor IS NOT NULL ORDER BY id")?
         .query_map([source::SOURCE_KIND], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let now = at_ms(now_ms).ok_or(rusqlite::Error::InvalidQuery)?;
+    let now = instant::from_ms(now_ms).ok_or(rusqlite::Error::InvalidQuery)?;
     let mut missed = Vec::new();
     for (id, cursor) in sources {
         let since = OffsetDateTime::parse(&cursor, &Rfc3339).ok();
@@ -463,7 +450,7 @@ impl Store {
                         SourceOutage {
                             source_id: row.get(0)?,
                             reason: row.get(1)?,
-                            since: row.get::<_, Option<i64>>(2)?.and_then(rfc3339_ms),
+                            since: row.get::<_, Option<i64>>(2)?.and_then(instant::text),
                         },
                         row.get::<_, String>(3)?,
                     ))
@@ -513,9 +500,9 @@ impl Store {
                             generation: configuration.generation,
                             state: configuration.state.as_str().to_owned(),
                             health,
-                            last_success: last_success.and_then(rfc3339_ms),
+                            last_success: last_success.and_then(instant::text),
                             last_error,
-                            last_error_at: last_error_at.and_then(rfc3339_ms),
+                            last_error_at: last_error_at.and_then(instant::text),
                         })
                     },
                 )

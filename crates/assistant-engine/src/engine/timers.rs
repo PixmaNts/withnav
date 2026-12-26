@@ -7,6 +7,7 @@
 //! due while the host was off fires once when it comes back, its notice counting every missed
 //! occurrence, and a recurring one moves on to its next occurrence after now.
 
+use assistant_core::time::instant;
 use std::time::{Duration, SystemTime};
 
 use assistant_api::web::{Diagnostic, NoticeItem, TimerItem};
@@ -66,11 +67,9 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
     }
 }
 
+/// A clock reading in milliseconds, 0 before 1970: what timers and missions compare.
 pub(super) fn millis(at: SystemTime) -> i64 {
-    at.duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
+    instant::since_epoch_ms(at).unwrap_or(0)
 }
 
 fn minutes(path: &str, value: u64, errors: &mut Vec<Diagnostic>) -> i64 {
@@ -100,7 +99,7 @@ pub(super) fn schedule(
         (Some(delay), None, _) => now.saturating_add(minutes("in_minutes", delay, errors)),
         (None, Some(at), _) => match OffsetDateTime::parse(at, &Rfc3339) {
             Ok(at) => {
-                let at = i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0);
+                let at = instant::to_ms(at).unwrap_or(0);
                 if at <= now {
                     errors.push(invalid("at", "in the past: give a later instant"));
                 } else if at - now > i64::try_from(MAX_MINUTES * 60_000).unwrap_or(i64::MAX) {

@@ -45,9 +45,7 @@ pub fn instant(text: &str) -> Option<OffsetDateTime> {
 /// `text` (see [`instant`]) in Unix milliseconds, rounded up: an instant between two
 /// milliseconds is due at the later one, so nothing compared in milliseconds runs before it.
 pub fn instant_ms(text: &str) -> Option<i64> {
-    let nanos = instant(text)?.unix_timestamp_nanos();
-    let ms = nanos.div_euclid(1_000_000) + i128::from(nanos.rem_euclid(1_000_000) != 0);
-    i64::try_from(ms).ok()
+    crate::time::instant::to_ms_up(instant(text)?)
 }
 
 /// The original RFC 3339 string and the distinction between missing and null evidence are retained.

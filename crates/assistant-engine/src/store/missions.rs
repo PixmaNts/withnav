@@ -10,6 +10,7 @@ use assistant_core::extension::Manifest;
 use assistant_core::kanban::task::Task;
 use assistant_core::kanban::{Assignee, Creator, TaskKind, TaskState};
 use assistant_core::time::cron::Cron;
+use assistant_core::time::instant;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::kanban::{check_task, insert_task, start_locked};
@@ -152,8 +153,7 @@ pub(super) fn follow_meetings(
 pub(crate) fn next_occurrence(cron: &str, zone: &str, now: i64) -> Option<i64> {
     let cron = Cron::parse(cron).ok()?;
     let zone = assistant_core::time::zone::named_zone(zone)?.1;
-    let after =
-        time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000).ok()?;
+    let after = instant::from_ms(now)?;
     let next = cron.next_after(after, zone).ok()??;
     Some(next.unix_timestamp().saturating_mul(1000))
 }

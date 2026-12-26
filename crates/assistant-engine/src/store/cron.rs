@@ -7,6 +7,7 @@
 //! the resume by its catch-up policy.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_core::time::instant;
 use std::sync::{Arc, Mutex};
 
 use assistant_api::input::Admission;
@@ -80,14 +81,6 @@ pub(crate) fn pending_schedule(pending: &PendingCron) -> Option<Schedule> {
     assistant_core::definitions::validator::cron_schedule(&definition)
 }
 
-fn at_ms(ms: i64) -> Option<OffsetDateTime> {
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
-}
-
-fn ms_of(at: OffsetDateTime) -> Option<i64> {
-    i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
-}
-
 /// What a scan at `cutoff` computes for one recurring workflow: its schedule and the
 /// occurrences the catch-up policy would admit now.
 #[derive(Clone, Debug)]
@@ -110,7 +103,7 @@ pub(crate) fn due_cron(
         .last_event
         .as_deref()
         .and_then(|id| crate::cron::occurrence_of(id, &pending.workflow, pending.version))
-        .and_then(ms_of);
+        .and_then(instant::to_ms);
     let since_ms = [
         pending.activated_ms,
         receipt,
@@ -121,8 +114,8 @@ pub(crate) fn due_cron(
     .flatten()
     .max()
     .unwrap_or(cutoff);
-    let since = at_ms(since_ms)?;
-    let cutoff_at = at_ms(cutoff)?;
+    let since = instant::from_ms(since_ms)?;
+    let cutoff_at = instant::from_ms(cutoff)?;
     let due = schedule
         .cron
         .due(schedule.zone, since, cutoff_at, schedule.catch_up)

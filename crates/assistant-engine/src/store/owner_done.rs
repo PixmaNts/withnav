@@ -9,13 +9,12 @@
 //! whole write is rolled back: a task is never left done without the wakes it owed.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_core::time::instant;
 use std::sync::Arc;
 
 use assistant_api::input::Admission;
 use assistant_core::kanban::TaskState;
 use rusqlite::{Transaction, params};
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 use super::admission::{Boundary, Policy, SourceProof, admit_within};
 use super::demo::{StoredDefinition, pinned_allowance_ms};
@@ -140,10 +139,7 @@ pub(super) fn wake_on_owner_done(
     if workflows.is_empty() {
         return Ok(false);
     }
-    let occurred = OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000)
-        .ok()
-        .and_then(|at| at.format(&Rfc3339).ok())
-        .ok_or_else(|| abort("the clock is out of range".into()))?;
+    let occurred = instant::text(now).ok_or_else(|| abort("the clock is out of range".into()))?;
     let bytes = crate::owner_done::event(task, after, &occurred);
     let event = ParsedEvent::parse(&bytes)
         .map_err(|_| abort("an owner completion did not parse".into()))?;

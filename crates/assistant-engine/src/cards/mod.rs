@@ -12,11 +12,11 @@
 //! one is recorded; applying an approval is a second compare-and-swap, so it happens once.
 
 use assistant_core::canonical;
+use assistant_core::time::instant;
 use assistant_core::time::quiet::{QuietHours, card_deadline};
 use assistant_core::time::zone::Zone;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
-use time::OffsetDateTime;
 
 /// At most four option buttons fit a card (product specification 6.3).
 pub const MAX_OPTIONS: usize = 4;
@@ -208,15 +208,14 @@ pub(crate) fn deadline_ms(
     zone: &dyn Zone,
 ) -> Result<(i64, i64), &'static str> {
     let millis = |t: SystemTime| -> Result<i64, &'static str> {
-        let elapsed = t
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| "clock before 1970")?;
-        i64::try_from(elapsed.as_millis()).map_err(|_| "clock out of range")
+        if t < UNIX_EPOCH {
+            return Err("clock before 1970");
+        }
+        instant::since_epoch_ms(t).ok_or("clock out of range")
     };
     let created_ms = millis(created)?;
     // `OffsetDateTime::from(SystemTime)` panics past year 9999; this conversion reports it.
-    let created = OffsetDateTime::from_unix_timestamp_nanos(i128::from(created_ms) * 1_000_000)
-        .map_err(|_| "clock out of range")?;
+    let created = instant::from_ms(created_ms).ok_or("clock out of range")?;
     let deadline = card_deadline(created, urgent, quiet, zone)
         .map_err(|_| "the configured time zone gives no deadline for this instant")?;
     Ok((created_ms, millis(SystemTime::from(deadline))?))
@@ -294,11 +293,7 @@ pub(crate) async fn answer(
 
 /// The clock's time in Unix milliseconds, or `None` before 1970 or past the range.
 pub(crate) fn now_ms(clock: &dyn crate::ports::clock::Clock) -> Option<i64> {
-    clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
+    instant::since_epoch_ms(clock.now())
 }
 
 #[cfg(test)]

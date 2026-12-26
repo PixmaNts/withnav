@@ -5,6 +5,7 @@
 //! written, expired or dispatched.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_core::time::instant;
 use std::collections::BTreeSet;
 
 use assistant_core::definitions::{blocks, validator};
@@ -313,8 +314,10 @@ struct ReplayState {
 /// (epoch and after), or `None` when it cannot drive a replay.
 pub(crate) fn replay_event_ms(occurred: &str) -> Option<i64> {
     let at = assistant_core::input::event_time(occurred)?;
-    let millis = i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()?;
-    (millis >= 0).then_some(millis)
+    if at < time::OffsetDateTime::UNIX_EPOCH {
+        return None;
+    }
+    instant::to_ms(at)
 }
 
 /// One stored event row selected for replay, before its payload and digest are checked.

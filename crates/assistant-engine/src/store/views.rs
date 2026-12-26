@@ -7,6 +7,7 @@ use assistant_api::web::{
     CardItem, CardSubject, Page, Party, Provenance, TaskAgent, TaskDependencyItem, TaskDetail,
     TaskItem,
 };
+use assistant_core::time::instant;
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
 use std::collections::BTreeMap;
 
@@ -240,30 +241,14 @@ pub(super) fn invalid(column: usize, message: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, message.into())
 }
 
-/// Milliseconds since the epoch as RFC 3339 in UTC.
 /// One stored Unix-millisecond instant as RFC 3339, for a body that shows when something happened.
 pub(crate) fn instant_text(ms: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-        .ok()
-        .and_then(|instant| {
-            instant
-                .format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
-        .unwrap_or_default()
+    instant::text(ms).unwrap_or_default()
 }
 
 pub(super) fn instant(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
     row.get::<_, Option<i64>>(column)?
-        .map(|ms| {
-            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-                .ok()
-                .and_then(|t| {
-                    t.format(&time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .ok_or_else(|| invalid(column, "instant out of range"))
-        })
+        .map(|ms| instant::text(ms).ok_or_else(|| invalid(column, "instant out of range")))
         .transpose()
 }
 

@@ -5,6 +5,7 @@
 use assistant_api::web::{
     CardItem, MAX_TEST_CASE_NAME, MAX_TEST_CASES, TestCase, TestCasesReport, TestVerdict,
 };
+use assistant_core::time::instant;
 
 use super::{Engine, EngineError, RUN_STATES, diagnostic};
 use crate::store::simulation::ReplaySnapshotOutcome;
@@ -127,13 +128,7 @@ impl Engine {
             card_id: card_id.to_owned(),
             workflow: snapshot.candidate.workflow_id.clone(),
             proposed_hash: snapshot.candidate.proposed_hash.clone(),
-            ran_at: time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
-                .ok()
-                .and_then(|at| {
-                    at.format(&time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .unwrap_or_default(),
+            ran_at: instant::text(now_ms).unwrap_or_default(),
             passed: count(TestVerdict::Pass),
             failed: count(TestVerdict::Fail),
             partial: count(TestVerdict::Partial),

@@ -7,7 +7,7 @@
 
 use crate::ports::clock::Clock;
 use assistant_core::execution::{Claim, RunEvent, RunState, run_transition};
-use std::time::UNIX_EPOCH;
+use assistant_core::time::instant;
 
 /// Identifies a particular claim, not just the worker that holds it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,11 +52,7 @@ pub(crate) fn next_generation(current: u64) -> Result<u64, RunError> {
 
 /// Convert the authoritative wall clock without making an invalid time look live.
 pub(crate) fn clock_ms(clock: &dyn Clock) -> Result<i64, RunError> {
-    let elapsed = clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| RunError::InvalidClock)?;
-    i64::try_from(elapsed.as_millis()).map_err(|_| RunError::InvalidClock)
+    instant::since_epoch_ms(clock.now()).ok_or(RunError::InvalidClock)
 }
 
 /// A single run's state; callers must serialize access with their storage writes.

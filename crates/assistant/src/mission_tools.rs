@@ -6,6 +6,7 @@
 //! returned with the exact request body the owner's save sends; nothing is stored, no task is
 //! created and no persona is called.
 
+use assistant_core::time::instant;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -58,13 +59,6 @@ struct Draft {
 struct Read {
     #[serde(default)]
     state: Option<String>,
-}
-
-fn rfc3339(ms: i64) -> Option<String> {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-        .ok()?
-        .format(&time::format_description::well_known::Rfc3339)
-        .ok()
 }
 
 impl Tool for MissionTool {
@@ -192,7 +186,7 @@ fn draft(engine: &Engine, args: Value) -> ToolResult {
             "kind": if checked.interval_ms.is_some() { "every" } else { "once" },
             "every_minutes": checked.interval_ms.map(|ms| ms / 60_000),
             "relative_to_save": relative,
-            "first_due_if_saved_now": rfc3339(checked.first_due_ms),
+            "first_due_if_saved_now": instant::text(checked.first_due_ms),
         },
         "save": {"method": "POST", "path": "/api/v1/missions", "body": body},
     });

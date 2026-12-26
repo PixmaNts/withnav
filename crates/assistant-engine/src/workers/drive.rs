@@ -18,6 +18,7 @@
 //! is queued again and resumed from its last committed step, so a committed task is never
 //! created twice.
 
+use assistant_core::time::instant;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -505,7 +506,7 @@ fn reading(context: &StepContext) -> Option<Reading> {
         return None;
     }
     let occurred = OffsetDateTime::parse(&context.occurred, &Rfc3339).ok()?;
-    let triggering_time = i64::try_from(occurred.unix_timestamp_nanos() / 1_000_000).ok()?;
+    let triggering_time = instant::to_ms(occurred)?;
     let kind: Option<Value> = context
         .kind
         .as_deref()
@@ -1502,12 +1503,7 @@ async fn drive(
                                 .as_ref()
                                 .and_then(Value::as_str)
                                 .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
-                                .and_then(|instant| {
-                                    i64::try_from(
-                                        -(-instant.unix_timestamp_nanos()).div_euclid(1_000_000),
-                                    )
-                                    .ok()
-                                })
+                                .and_then(instant::to_ms_up)
                                 .map_or(ScheduleDeadline::Invalid, ScheduleDeadline::Absolute)
                         },
                     )

@@ -6,6 +6,7 @@
 //! The plaintext `secrets.json` of earlier homes is only read to migrate it into the vault at
 //! start or by `bosco vault init`; after migration no code path reads values from it.
 
+use assistant_core::time::instant;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -146,14 +147,7 @@ fn store(error: crate::vault::VaultError) -> SecretError {
 }
 
 fn now_rfc3339() -> String {
-    let ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
-    let ms = i64::try_from(ms).unwrap_or(i64::MAX);
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-        .ok()
-        .and_then(|instant| {
-            instant
-                .format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
+    instant::to_ms(time::OffsetDateTime::now_utc())
+        .and_then(instant::text)
         .unwrap_or_default()
 }

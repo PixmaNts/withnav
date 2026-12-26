@@ -7,6 +7,7 @@
 //! marker beside engine.db before opening anything, and then takes the store's writer lock, so
 //! it is refused while a server holds that engine.db.
 
+use assistant_core::time::instant;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -91,9 +92,7 @@ fn tasks() -> Vec<DemoTask> {
 }
 
 fn millis(at: SystemTime) -> Result<i64, EngineError> {
-    at.duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
+    instant::since_epoch_ms(at)
         .ok_or_else(|| EngineError::Store("the clock is out of range".into()))
 }
 

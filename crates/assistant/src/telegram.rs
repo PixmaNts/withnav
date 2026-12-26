@@ -172,9 +172,9 @@ const TURN: Duration = Duration::from_secs(300);
 const STALE: Duration = Duration::from_secs(600);
 /// The most characters of one Telegram message (the API's limit is 4096).
 const CHUNK: usize = 4000;
-/// How long to wait after a failed poll.
+/// How long to wait after a failed poll, or before another try of what did not leave.
 const RETRY: Duration = Duration::from_secs(5);
-/// How many times one `sendMessage` is tried when the Bot API answers 429.
+/// How many times one `sendMessage` is tried when the Bot API answers 429 or cannot be reached.
 const SEND_ATTEMPTS: u32 = 3;
 /// The longest `retry_after` the channel waits for; a longer one drops the answer.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);

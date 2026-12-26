@@ -287,6 +287,16 @@ impl Lookup {
         self.rules.deny.as_ref().or(self.rules.rule.as_ref())
     }
 
+    /// The written `deny` rule that stops the call, when one does.
+    pub fn denied(&self) -> Option<&Rule> {
+        self.rules.deny.as_ref()
+    }
+
+    /// The rules an "Always" answer would save.
+    pub fn into_proposals(self) -> Vec<RuleProposal> {
+        self.rules.proposals
+    }
+
     /// Whether a call the parallel review allowed may still run as the question left it: no
     /// floor, no written `deny` (a loop's included) and the same matching rule as when the
     /// question was raised. Anything else sends the call back through the whole decision, so a

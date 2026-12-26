@@ -865,7 +865,40 @@ pub async fn resolve_permission_with_origin(
         actor.state = AgentState::Idle;
         return Ok(RunOutcome::Interrupted);
     }
+    let allows = matches!(
+        decision,
+        PermissionDecision::AllowOnce | PermissionDecision::AllowAlways
+    );
+    // A kept question may be answered long after it was asked, in another process: what it
+    // showed and the written rules are read again.
+    let moved =
+        allows && actor.host.keeps_questions && rebind(actor, &call, destination.clone()).is_err();
+    let denied = if allows && !moved && actor.host.keeps_questions {
+        authorize::written_deny(actor, &call, destination.as_deref()).await
+    } else {
+        None
+    };
     let one = match decision {
+        _ if moved => {
+            if let Some(id) = request.decision_id {
+                authorize::update(actor, id, Outcome::Cancelled, answer.as_ref(), None);
+            }
+            run_decided(actor, &call, observe, request.repeats, None).await
+        }
+        _ if denied.is_some() => {
+            if let Some(id) = request.decision_id {
+                authorize::update(actor, id, Outcome::Denied, answer.as_ref(), None);
+            }
+            let message = denied.unwrap_or_default();
+            deny_call(
+                actor,
+                &call,
+                message,
+                serde_json::json!({"denied_by":"rule"}),
+                observe,
+            );
+            One::Settled
+        }
         // Bypass decides the call again under its own control level, so a
         // deny rule written since the question still stops it.
         PermissionDecision::AllowOnce if bypass => {
@@ -1243,6 +1276,18 @@ async fn skill_admission(
     }
 }
 
+/// Reads the skill a `skill` call names and binds the call to that content.
+pub(super) async fn snapshot_skill(actor: &AgentActor, call: &mut ToolCall) -> Result<(), String> {
+    let skills = actor.skills.clone();
+    let name = call.args["name"].as_str().unwrap_or("").to_owned();
+    let snapshot = tokio::task::spawn_blocking(move || skills.snapshot(&name))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))?;
+    call.args["snapshot_id"] = serde_json::json!(snapshot.id);
+    call.args["location"] = serde_json::json!(snapshot.location);
+    Ok(())
+}
+
 /// How a pass over a message's tool calls ended.
 enum Calls {
     Finished,
@@ -1451,20 +1496,9 @@ async fn run_calls(
                 reject_call(actor, &call, message, observe);
                 continue;
             }
-            let skills = actor.skills.clone();
-            let name = call.args["name"].as_str().unwrap_or("").to_owned();
-            let snapshot = tokio::task::spawn_blocking(move || skills.snapshot(&name))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            match snapshot {
-                Ok(snapshot) => {
-                    call.args["snapshot_id"] = serde_json::json!(snapshot.id);
-                    call.args["location"] = serde_json::json!(snapshot.location);
-                }
-                Err(error) => {
-                    reject_call(actor, &call, error, observe);
-                    continue;
-                }
+            if let Err(error) = snapshot_skill(actor, &mut call).await {
+                reject_call(actor, &call, error, observe);
+                continue;
             }
         }
         if actor.cancel.is_cancelled() {

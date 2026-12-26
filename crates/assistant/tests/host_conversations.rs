@@ -6530,6 +6530,50 @@ async fn a_message_written_past_a_permission_card_ignores_it() {
     host.personas.close().await;
 }
 
+// Given a permission card waiting in a conversation
+// When Bosco restarts, then the owner allows the call on the card shown before
+// Then the card still waits, the answer resumes the conversation and the call runs once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_card_survives_a_restart() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    let request = asked["request_id"].as_str().unwrap();
+    let host = host
+        .restart(&[Persona::Coordinator, Persona::Shopper])
+        .await;
+    assert_eq!(task_rows(&host).len(), 3);
+    let answered = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
+            json!({"decision": "allow_once", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    let after = host
+        .frames(&id, frames.last().unwrap().id, |f| {
+            f.kind() == Some("turn.end")
+                && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+        })
+        .await;
+    let resolved = payloads(&after, "permission.resolved");
+    assert_eq!(resolved.len(), 1, "{after:?}");
+    assert_eq!(resolved[0]["resolution"], "allow_once", "{after:?}");
+    assert_eq!(
+        payloads(&after, "tool.post_call")[0]["status"],
+        "ok",
+        "{after:?}"
+    );
+    assert_eq!(task_rows(&host).len(), 4);
+    host.personas.close().await;
+}
+
 // Given a permission flow whose judge finds a task creation neither requested nor harmless
 // When the Coordinator's model calls task_create, the owner rejects the card, and then allows
 //   the next one

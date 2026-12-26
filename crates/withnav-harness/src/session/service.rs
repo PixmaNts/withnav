@@ -51,6 +51,7 @@ use crate::agent::actor::AgentActor;
 use crate::agent::context::{ContextLimits, ContextSnapshot, ContextTracker};
 use crate::agent::definitions::{AgentDefinition, AgentId, AgentRoots, Agents};
 use crate::agent::instructions::Instructions;
+use crate::agent::question::StoredRequest;
 use crate::agent::selection::AgentSelection;
 use crate::agent::skills::Skills;
 use crate::bus::SessionBus;
@@ -334,7 +335,9 @@ struct PreparedSession {
     offered: resolve::Offer,
     limits: ContextLimits,
     session_cancel: CancellationToken,
-    expired: Vec<(Ulid, String)>,
+    expired: Vec<(Ulid, String, serde_json::Value)>,
+    /// The turn of the permission request this resume holds again.
+    asked_turn: Option<Ulid>,
     save_late: bool,
     child_parent: Option<SessionId>,
     mcp_tools: crate::mcp::InstalledTools,
@@ -1805,28 +1808,29 @@ impl Service {
     }
 
     /// The permission requests of a stored session that never got a
-    /// `permission.resolved`: `(request id, tool call id)`, oldest first.
+    /// `permission.resolved`: `(request id, tool call id, payload)`, oldest first.
     async fn unresolved_permissions(
         &self,
         id: SessionId,
-    ) -> Result<Vec<(Ulid, String)>, ServerError> {
+    ) -> Result<Vec<(Ulid, String, serde_json::Value)>, ServerError> {
         use crate::bus::event::{PermissionRequested, PermissionResolved};
         let events = self
             .history
             .permission_events(id)
             .await
             .map_err(ServerError::History)?;
-        let mut open: Vec<(Ulid, String)> = Vec::new();
+        let mut open: Vec<(Ulid, String, serde_json::Value)> = Vec::new();
         for envelope in events {
             if envelope.kind == EventKind::PermissionRequested.as_str() {
-                if let Ok(request) = serde_json::from_value::<PermissionRequested>(envelope.payload)
+                if let Ok(request) =
+                    serde_json::from_value::<PermissionRequested>(envelope.payload.clone())
                     && request.child_session_id.is_none()
                 {
-                    open.push((request.request_id, request.tool_call_id));
+                    open.push((request.request_id, request.tool_call_id, envelope.payload));
                 }
             } else if let Ok(done) = serde_json::from_value::<PermissionResolved>(envelope.payload)
             {
-                open.retain(|(request_id, _)| *request_id != done.request_id);
+                open.retain(|(request_id, ..)| *request_id != done.request_id);
             }
         }
         Ok(open)
@@ -3204,7 +3208,9 @@ impl Service {
         // connection's write for its busy timeout.
         let opened = {
             let data_dir = self.config.data_dir.clone();
-            let expire = resumed.is_some().then(|| session_id.to_string());
+            // A kept question's decision row stays pending for its answer.
+            let expire =
+                (resumed.is_some() && !self.host().keeps_questions).then(|| session_id.to_string());
             tokio::task::spawn_blocking(move || {
                 let store = crate::permission::store::PermissionStore::open(&data_dir)?;
                 if let Some(session) = expire
@@ -3261,11 +3267,22 @@ impl Service {
                 .registry
                 .retain(|name| allowed.get(name).copied().unwrap_or(false));
         }
-        // A permission request does not outlive the process that asked it:
-        // its calls are settled as interrupted and never run again.
+        // A permission request does not outlive the process that asked it, unless the host
+        // keeps its questions: its calls are settled as interrupted and never run again.
+        let mut asked_turn = None;
         let expired = match &resumed {
             Some(_) => {
-                let refused = actor.restore_question();
+                let mut open = self.unresolved_permissions(session_id).await?;
+                let stored = open
+                    .last()
+                    .filter(|_| actor.host.keeps_questions)
+                    .and_then(|(_, _, payload)| StoredRequest::read(payload));
+                asked_turn = stored.as_ref().map(|stored| stored.turn_id);
+                if actor.host.keeps_questions {
+                    // The agent the rules are read for, until a turn installs its own.
+                    actor.role = Some(role.clone());
+                }
+                let refused = actor.restore_question(stored).await;
                 actor.settle_unanswered_calls();
                 // A question the host refused at this resume is settled for good: stored now,
                 // so a later resume never finds it waiting again.
@@ -3275,7 +3292,9 @@ impl Service {
                         .await
                         .map_err(ServerError::History)?;
                 }
-                self.unresolved_permissions(session_id).await?
+                let held = actor.pending_permission().map(|request| request.id);
+                open.retain(|(request_id, ..)| Some(*request_id) != held);
+                open
             }
             None => Vec::new(),
         };
@@ -3299,6 +3318,7 @@ impl Service {
             limits,
             session_cancel,
             expired,
+            asked_turn,
             save_late,
             child_parent,
             mcp_tools,
@@ -3485,6 +3505,7 @@ impl Service {
             limits,
             session_cancel,
             expired,
+            asked_turn,
             save_late: _,
             child_parent,
             mcp_tools,
@@ -3605,7 +3626,7 @@ impl Service {
             actor.max_steps = crate::agent::run_loop::WATCHDOG_FALLBACK_STEPS;
         }
 
-        for (request_id, tool_call_id) in expired {
+        for (request_id, tool_call_id, _) in expired {
             let payload = serde_json::to_value(crate::bus::event::PermissionResolved {
                 child_session_id: None,
                 request_id,
@@ -3700,6 +3721,11 @@ impl Service {
         }
         let status = Arc::new(runtime_status);
         status.init_variant(selected.clone());
+        if let Some(turn_id) = asked_turn
+            && let Some(request) = actor.pending_permission()
+        {
+            status.restore_permission(request, turn_id);
+        }
         if let Some(seq) = resumed_bypass_seq {
             *status.bypass.lock().unwrap_or_else(|e| e.into_inner()) =
                 crate::agent::actor::BypassState {

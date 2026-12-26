@@ -246,8 +246,10 @@ export function useSessionChat(
       } catch (e) {
         throw permissionAnswerError(e, labels);
       }
+      // The answer resumed a conversation that was not running: its stream is read again.
+      if (stopped) await refreshSummary();
     },
-    [sessionId, permissions, client, labels],
+    [sessionId, permissions, client, labels, stopped, refreshSummary],
   );
   const holdCard = useMemo(() => ({ hold: (requestId: string) => answerCard(requestId, "hold") }), [answerCard]);
 

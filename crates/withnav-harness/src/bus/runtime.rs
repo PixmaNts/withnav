@@ -287,6 +287,8 @@ pub struct RuntimeStatus {
     contract: Mutex<Option<Arc<str>>>,
     /// Set for a session that takes up its host's later compositions.
     composed: std::sync::OnceLock<recompose::Composed>,
+    /// Set when the process stops, as opposed to the owner stopping the conversation.
+    pub(crate) shutting_down: std::sync::atomic::AtomicBool,
     /// Taken by the runtime task when it starts.
     recomposer: Mutex<Option<recompose::Recomposer>>,
     /// The id of the permission request the actor waits on, if any, so the
@@ -990,6 +992,16 @@ impl RuntimeStatus {
             .review_starter
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(ReviewStarterCell(starter));
+    }
+
+    /// The request a restored conversation waits on, bound to the turn that asked it.
+    pub(crate) fn restore_permission(
+        &self,
+        request: &crate::agent::permissions::PermissionRequest,
+        turn_id: Ulid,
+    ) {
+        self.set_pending_permission(Some(request.id));
+        self.bind_permission(request, turn_id);
     }
 
     /// Binds the request just raised to its call and turn, and fills its waiting-list entry.
@@ -2455,10 +2467,10 @@ async fn runtime_loop(
                     );
                 }
                 status.bind_permission(&request, turn_id);
-                let mut requested = permission_requested(&request);
-                requested["call_digest"] = serde_json::json!(request.call_digest);
-                requested["turn_id"] = serde_json::json!(turn_id);
-                turn.publish(EventKind::PermissionRequested, requested);
+                turn.publish(
+                    EventKind::PermissionRequested,
+                    permission_asked(&actor, &request, turn_id),
+                );
                 emit_turn_end(
                     &mut turn,
                     turn_id,
@@ -2627,10 +2639,16 @@ async fn runtime_loop(
         .await;
     }
 
-    // A stop (or the end of the inbox) while a request waits: its calls never
-    // run, and the request ends as cancelled.
+    // A stop (or the end of the inbox) while a request waits: its calls never run, and the
+    // request ends as cancelled. A shutdown leaves a kept one in the history, to be found again.
     status.set_pending_permission(None);
-    if let Some(request) = actor.pending_permission().cloned() {
+    let kept = actor.host.keeps_questions
+        && status
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire);
+    if let Some(request) = actor.pending_permission().cloned()
+        && !kept
+    {
         actor.interrupt_pending_permission();
         publish_resolved(
             &sequencer,
@@ -2845,6 +2863,24 @@ async fn snapshot_transcript(
         let _ = done_rx.await; // after_events reached: turn events are stored+emitted
     }
     run(queued_hook, owned).await;
+}
+
+/// The `permission.requested` of a request the runtime publishes: what an answer is bound to
+/// and, where questions are kept, what asking it again after a restart needs.
+pub(crate) fn permission_asked(
+    actor: &AgentActor,
+    request: &crate::agent::permissions::PermissionRequest,
+    turn_id: Ulid,
+) -> serde_json::Value {
+    let mut payload = permission_requested(request);
+    payload["call_digest"] = serde_json::json!(request.call_digest);
+    payload["turn_id"] = serde_json::json!(turn_id);
+    if actor.host.keeps_questions
+        && let Some(note) = actor.pending.as_ref().and_then(|q| q.resume_note())
+    {
+        payload["resume"] = note;
+    }
+    payload
 }
 
 fn permission_requested(

@@ -981,7 +981,16 @@ pub(super) async fn answer_permission(
     let (persona, raw_id, request_id) = params(raw_ids)?;
     let chat = chat(&state, &persona)?;
     let id = chat.reachable(raw_id).await?;
-    let handle = chat.service.routable_handle(id).await?;
+    // A kept request may wait in a conversation that no longer runs: the answer resumes it.
+    let handle = match chat.service.routable_handle(id).await {
+        Err(ServerError::ResumeRequired) => {
+            chat.service
+                .create_or_resume_session(&chat.workspace, None, false, Some(id))
+                .await?;
+            chat.service.routable_handle(id).await?
+        }
+        handle => handle?,
+    };
     let Ok(request_id) = request_id.parse::<Ulid>() else {
         return Err(ServerError::PermissionStale.into());
     };

@@ -430,6 +430,15 @@ atomically (temporary file and rename), so a link put at the target is replaced,
 through. A stop or a chat message cancels the request; a resume expires every request that has no
 `permission.resolved`, settles its calls as interrupted, and marks its decisions `expired`.
 
+A host that keeps its questions (`HostComposition::keeps_questions`: Bosco, not nav) differs in
+three ways. A chat message ends a permission or secret request as `ignored`: the call does not run
+and the model reads that it got no answer. A request outlives a stop of the process (`session.end`
+of reason `shutdown`): a resume finds it again from the calls without a result and from its
+`permission.requested`, which then also carries `resume` (the bound file, the steps left), and
+holds it again (`agent/question.rs`; the parallel review is not restarted). An approval reads the
+written `deny` rules and the bound file again: a rule refuses the call, a moved file is decided
+anew. A child session's request is never kept.
+
 **Parallel review of a question** (`session/permission_review.rs`, ADR 0015 amendment 2026-11-25).
 `authorize` prepares a `ReviewTicket` (the reviewer's 16 KiB input from the consequence projection,
 secrets redacted, and the matching rule id) only for an ordinary question of the built-in

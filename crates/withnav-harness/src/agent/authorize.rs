@@ -716,17 +716,15 @@ pub(super) async fn authorize_bound(
     }
 }
 
-/// Reads the rules and the floor again for a call the parallel review allowed: true when
-/// nothing changed since the question (see [`decide::Lookup::unchanged_since_question`]). A
-/// rule table that cannot be read counts as changed. `bound` is the target a gated call is
-/// bound to (`None` resolves the path again, as WithNav does).
-pub(super) async fn review_still_holds(
+/// Reads the rules and the floor again for a call already put to a question; `None` when the
+/// rule table cannot be read. `bound` is the target a gated call is bound to (`None` resolves
+/// the path again, as WithNav does).
+async fn lookup_again(
     actor: &AgentActor,
     call: &ToolCall,
     repeats: usize,
-    rule_id: Option<i64>,
     bound: Option<&std::path::Path>,
-) -> bool {
+) -> Option<decide::Lookup> {
     let bound = bound.map(std::path::Path::to_path_buf);
     let commands = if call.name == "bash" {
         shell::split(
@@ -757,10 +755,50 @@ pub(super) async fn review_still_holds(
             validated: false,
             bound: bound.as_deref(),
         })
-        .is_ok_and(|lookup| lookup.unchanged_since_question(rule_id))
+        .ok()
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
+}
+
+/// Whether nothing changed since the question the parallel review answered (see
+/// [`decide::Lookup::unchanged_since_question`]). Rules that cannot be read count as changed.
+pub(super) async fn review_still_holds(
+    actor: &AgentActor,
+    call: &ToolCall,
+    repeats: usize,
+    rule_id: Option<i64>,
+    bound: Option<&std::path::Path>,
+) -> bool {
+    lookup_again(actor, call, repeats, bound)
+        .await
+        .is_some_and(|lookup| lookup.unchanged_since_question(rule_id))
+}
+
+/// The rules an "Always" answer about `call` would save now.
+pub(super) async fn proposals(
+    actor: &AgentActor,
+    call: &ToolCall,
+    bound: Option<&std::path::Path>,
+) -> Vec<RuleProposal> {
+    lookup_again(actor, call, 1, bound)
+        .await
+        .map_or_else(Vec::new, decide::Lookup::into_proposals)
+}
+
+/// What the model reads when a written `deny` rule stops `call` now.
+pub(super) async fn written_deny(
+    actor: &AgentActor,
+    call: &ToolCall,
+    bound: Option<&std::path::Path>,
+) -> Option<String> {
+    let lookup = lookup_again(actor, call, 1, bound).await?;
+    let rule = lookup.denied()?;
+    Some(format!(
+        "denied by the permission rule {} {}",
+        rule.action, rule.resource
+    ))
 }
 
 /// Bypass answers what a rule `ask` or the permission flow raised, never the

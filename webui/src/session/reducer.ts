@@ -95,6 +95,8 @@ export interface Permission {
   scope: { kind: string; value: string };
   arguments: string;
   childSessionId?: string;
+  /** The server keeps this request when it stops, and takes its answer after a restart. */
+  kept?: boolean;
   /** `allow_once` | `allow_folder` | `deny` | `cancelled` | `expired`, absent while waiting. */
   resolution?: string;
   /** What a denial told the model, or why an Always answer was not saved. */
@@ -243,7 +245,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       next.currentTurn = null;
       next.pause = null;
       next.items = next.items.map((item) => (item.kind === "turn" && item.status === "running" ? { ...item, status: "interrupted" } : item));
-      next.permissions = mapRecord(next.permissions, (perm) => (perm.resolution ? perm : { ...perm, resolution: "cancelled" }));
+      next.permissions = mapRecord(next.permissions, (perm) => (perm.resolution || perm.kept ? perm : { ...perm, resolution: "cancelled" }));
       next.tools = mapRecord(next.tools, (call) => (call.status === "running" ? { ...call, status: "interrupted" } : call));
       return next;
     case "message.received": {
@@ -400,6 +402,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           childSessionId: typeof p.child_session_id === "string" ? p.child_session_id : undefined,
           callDigest: typeof p.call_digest === "string" ? p.call_digest : undefined,
           turnId: typeof p.turn_id === "string" ? p.turn_id : undefined,
+          kept: p.resume ? true : undefined,
         },
       };
       // Shown where it happened: inside the running turn, else on its own.

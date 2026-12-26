@@ -1202,6 +1202,7 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     let clients = Arc::new(withnav_provider::openai::ClientCache::new());
     let preflight = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),
@@ -1502,6 +1503,7 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     let clients = Arc::new(withnav_provider::openai::ClientCache::new());
     let preflight_a = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),
@@ -1511,6 +1513,7 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     .unwrap();
     let preflight_b = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),

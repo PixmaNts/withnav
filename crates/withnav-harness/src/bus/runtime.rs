@@ -200,9 +200,6 @@ impl std::fmt::Debug for ReviewStarterCell {
     }
 }
 
-/// What the runtime shares with the session service about its actor, so the
-/// service can decide whether a session command may run without reaching
-/// into the actor.
 /// A model the owner accepted as another reader of one conversation.
 #[derive(Debug, Clone)]
 pub struct ConfirmedReader {
@@ -959,8 +956,7 @@ impl RuntimeStatus {
             .filter(|waiting| slot.id == Some(waiting.request_id) && !slot.claimed)
     }
 
-    /// Supplies how this session starts the parallel review of its requests.
-    /// No parallel review from now on.
+    /// No parallel review from now on: a request raised from here waits for the Captain.
     pub fn clear_review_starter(&self) {
         *self
             .review_starter
@@ -968,6 +964,7 @@ impl RuntimeStatus {
             .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// Supplies how this session starts the parallel review of its requests.
     pub fn install_review_starter(&self, starter: ReviewStarter) {
         *self
             .review_starter

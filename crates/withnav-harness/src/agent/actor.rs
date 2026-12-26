@@ -767,6 +767,7 @@ impl AgentActor {
         unanswered.len()
     }
 
+    /// Adds a Captain message to the transcript.
     pub fn push_user(&mut self, text: impl Into<String>) {
         self.push_user_with_provenance(text, crate::provider::openai::UserProvenance::Captain);
     }

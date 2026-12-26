@@ -14,8 +14,6 @@ use super::data::{Data, Table};
 
 /// The rows of a table shown under a sentence that counts them all.
 const SAMPLE: usize = 5;
-/// A larger table is not compared: its rows are held in memory twice. The card says so.
-const COMPARED: i64 = 100_000;
 /// The characters of one value, and of one row, on a card.
 const VALUE: usize = 80;
 const ROW: usize = 400;
@@ -193,30 +191,11 @@ impl Pair<'_> {
         let keyed = !key.is_empty()
             && key.len() == self.before.key.len()
             && self.before.key == self.after.key;
-        // A step that builds a table again may number its rows anew: said apart, or the card would
-        // name as gone a row that is still there.
-        let numbered = match key.as_slice() {
-            [(at, _)] if keyed && self.common.len() > 1 => {
-                let all = &self.before.rows;
-                all.iter()
-                    .all(|row| matches!(row[*at], Cell::Integer(_)))
-                    .then_some(*at)
-            }
-            _ => None,
+        let changed = if keyed {
+            self.meet(&mut left, &mut right, &key)
+        } else {
+            Vec::new()
         };
-        let (mut moved, mut changed) = (Vec::new(), Vec::new());
-        if let Some(number) = numbered {
-            let content: Vec<(usize, usize)> = self
-                .common
-                .iter()
-                .filter(|(at, _)| *at != number)
-                .copied()
-                .collect();
-            moved = self.meet(&mut left, &mut right, &content);
-        }
-        if keyed {
-            changed = self.meet(&mut left, &mut right, &key);
-        }
 
         let removed = count(left.len());
         if removed > 0 {
@@ -230,29 +209,18 @@ impl Pair<'_> {
             let rows = left.iter().map(|at| (&self.before.rows[*at], None));
             out.push(self.goes(0, text, rows.collect()));
         }
-        for (met, rank, one, all) in [
-            (
-                &changed,
-                2,
-                "modifiée ou remplacée",
-                "modifiées ou remplacées",
-            ),
-            (
-                &moved,
-                3,
-                "garde son contenu mais change de numéro",
-                "gardent leur contenu mais changent de numéro",
-            ),
-        ] {
-            let of = count(met.len());
-            if of > 0 {
-                let what = if of > 1 { all } else { one };
-                let text = format!("« {name} » : {} {what}.", lines(of));
-                let rows = met
-                    .iter()
-                    .map(|(at, to)| (&self.before.rows[*at], Some(&self.after.rows[*to])));
-                out.push(self.goes(rank, text, rows.collect()));
-            }
+        let of = count(changed.len());
+        if of > 0 {
+            let what = if of > 1 {
+                "modifiées ou remplacées"
+            } else {
+                "modifiée ou remplacée"
+            };
+            let text = format!("« {name} » : {} {what}.", lines(of));
+            let rows = changed
+                .iter()
+                .map(|(at, to)| (&self.before.rows[*at], Some(&self.after.rows[*to])));
+            out.push(self.goes(2, text, rows.collect()));
         }
         let added = count(right.len());
         if added > 0 {
@@ -321,34 +289,8 @@ pub(super) fn compare(before: &Path, after: &Path, zone: &dyn Zone) -> Result<Co
     for (name, had) in &old {
         let has = new.iter().find(|(known, _)| known == name);
         let title = one_line(name, VALUE);
-        let too_many = *had > COMPARED || has.is_some_and(|(_, has)| *has > COMPARED);
-        let read = if too_many {
-            Err("C’est trop pour Bosco, qui ne les a pas comparées")
-        } else {
-            let was = before.table(name);
-            let is = has.map_or_else(|| Ok(Table::default()), |_| after.table(name));
-            was.and_then(|was| Ok((was, is?))).map_err(|why| {
-                tracing::warn!(why, "a table of an extension could not be compared");
-                "Bosco n’a pas pu les lire toutes, et ne les a pas comparées"
-            })
-        };
-        let (was, is) = match read {
-            Ok(both) => both,
-            Err(why) => {
-                let now = has.map_or_else(
-                    || "elle n’est plus là ensuite".to_owned(),
-                    |(_, has)| format!("{} ensuite", lines(*has)),
-                );
-                let mut found = comes(format!(
-                    "« {title} » : {} aujourd’hui, {now}. {why} : des lignes peuvent être retirées ou modifiées.",
-                    lines(*had)
-                ));
-                found.rank = 1;
-                found.change.warn = true;
-                out.push(found);
-                continue;
-            }
-        };
+        let was = before.table(name)?;
+        let is = has.map_or_else(|| Ok(Table::default()), |_| after.table(name))?;
         let place = |column: &String| is.columns.iter().position(|known| known == column);
         let pair = Pair {
             before: &was,

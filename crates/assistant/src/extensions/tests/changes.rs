@@ -115,8 +115,7 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
 // Given a garden of three plants, and versions that delete, rewrite, rebuild, drop or only add
 // When each is proposed
 // Then its card says table by table what goes, first, with the rows themselves, then what changes
-//   and what comes; a deletion with an insertion is not hidden by equal counts, and a row that only
-//   has another number is not said to go
+//   and what comes; a deletion with an insertion is not hidden by equal counts
 #[tokio::test]
 async fn a_new_version_says_what_it_does_to_each_table() {
     let home = Home::new();
@@ -154,11 +153,11 @@ async fn a_new_version_says_what_it_does_to_each_table() {
             rebuilt,
             vec![
                 "« plant » : 1 ligne retirée.",
-                "« plant » : 1 ligne garde son contenu mais change de numéro.",
+                "« plant » : 1 ligne modifiée ou remplacée.",
             ],
             vec![
-                menthe,
-                "id : 3 → 2 · name : Thym · place : salon · every : 3",
+                "id : 3 · name : Thym · place : salon · every : 3",
+                "name : Menthe → Thym · id : 2 · place : salon · every : 3",
             ],
         ),
         (
@@ -199,13 +198,12 @@ async fn a_new_version_says_what_it_does_to_each_table() {
     }
 }
 
-// Given twelve plants, a table without a key, a version that empties both, and one that writes more
-//   rows than Bosco compares
-// When each is proposed
-// Then five of the rows are shown with how many there are, a table where a changed row cannot be
-//   told from another says so, and so does the one that was not compared
+// Given twelve plants, a table without a key, and a version that empties both
+// When it is proposed
+// Then five of the rows are shown with how many there are, and a table where a changed row cannot
+//   be told from another says so
 #[tokio::test]
-async fn a_long_loss_is_counted_and_what_was_not_compared_is_said() {
+async fn a_long_loss_is_counted() {
     let home = Home::new();
     let mut first = garden();
     let schema = format!("{}CREATE TABLE log(day TEXT, what TEXT);\n", first[SCHEMA]);
@@ -239,15 +237,6 @@ async fn a_long_loss_is_counted_and_what_was_not_compared_is_said() {
     );
     assert_eq!(data.changes[1].rows.len(), 5);
     assert!(data.changes[0].warn && !data.changes[2].warn);
-    let many = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100001)";
-    let steps = format!("{schema}-- step 2\nINSERT INTO log {many} SELECT x, 'copie' FROM n;\n");
-    second.insert(SCHEMA.into(), steps);
-    let (shown, _) = proposed(&home, &second).await;
-    let change = shown.evidence.data.unwrap().changes.remove(0);
-    assert!(
-        change.warn && change.text.contains("ne les a pas comparées"),
-        "{change:?}"
-    );
 }
 
 // Given a card that says a version removes the plants watered every nine days, one of them there

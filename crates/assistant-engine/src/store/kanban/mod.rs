@@ -286,23 +286,12 @@ impl Store {
             if kind != "task" || locked || state == "running" || edit.state == TaskState::Running {
                 return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
-            let stored_assignee = match assignee_kind.as_str() {
-                "owner" => Some(Assignee::Owner),
-                "unassigned" => Some(Assignee::Unassigned),
-                "persona" => assignee_id.as_deref().map(|id| Assignee::Persona(id.to_owned())),
-                _ => None,
-            };
-            let assignee_changed = stored_assignee.as_ref() != Some(&edit.assignee);
-            // Work given to an outside agent is never asked of it again, and a failed task of a
-            // persona is relaunched (which warns first), never reopened to todo; giving it to
-            // someone else is allowed and reopens it.
+            // A failed task of a persona is relaunched, which warns that it may have acted: to do,
+            // automatic tasks would start it without a word.
             if matches!(edit.state, TaskState::Todo | TaskState::Waiting)
                 && state_name(edit.state) != state
                 && (delegation::entrusted(tx, &edit.id)?
-                    || (state == "failure"
-                        && edit.state == TaskState::Todo
-                        && matches!(stored_assignee, Some(Assignee::Persona(_)))
-                        && !assignee_changed))
+                    || (state == "failure" && matches!(edit.assignee, Assignee::Persona(_))))
             {
                 return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
@@ -310,6 +299,12 @@ impl Store {
                 return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
             if workflow_wait {
+                let stored_assignee = match assignee_kind.as_str() {
+                    "owner" => Some(Assignee::Owner),
+                    "unassigned" => Some(Assignee::Unassigned),
+                    "persona" => assignee_id.map(Assignee::Persona),
+                    _ => None,
+                };
                 let fields_unchanged = edit.title == title
                     && edit.description == description
                     && edit.category == category

@@ -997,67 +997,63 @@ fn a_transitive_cycle_and_a_missing_predecessor_are_refused_on_edit() {
 }
 
 // Given a failed task assigned to a persona and one assigned to the owner
-// When the owner moves each back to todo, then gives the persona's task to another persona
-// Then the persona task is refused untouched while the owner's reopens; changing the assignee
-//   of the failed persona task is allowed and reopens it
+// When the owner moves each back to do, then gives the persona's to another persona, then to
+//   himself
+// Then his own reopens; the persona's is refused untouched, stays failed for the other persona,
+//   where automatic tasks do not start it, and reopens once it is his
 #[test]
 fn a_failed_persona_task_is_relaunched_not_reopened_while_the_owners_reopens() {
     let (_dir, engine) = engine();
     engine.set_personas(["coordinator", "budget"]);
     let rt = runtime();
-    let theirs = rt
-        .block_on(engine.create_owner_task(
-            NewTask {
-                assignee: "persona:budget".into(),
-                ..edf()
-            },
-            morning(),
-        ))
-        .unwrap()
-        .item
-        .id;
-    let mine = rt
-        .block_on(engine.create_owner_task(edf(), morning()))
-        .unwrap()
-        .item
-        .id;
+    let create = |assignee: &str| {
+        let task = NewTask {
+            assignee: assignee.into(),
+            ..edf()
+        };
+        rt.block_on(engine.create_owner_task(task, morning()))
+            .unwrap()
+            .item
+            .id
+    };
+    let (theirs, mine) = (create("persona:budget"), create("owner"));
     rt.block_on(engine.store.execute_batch_for_test(format!(
         "UPDATE task SET state='failure', ever_terminal=1, revision=1 WHERE id IN ('{theirs}','{mine}')"
     )));
-    let reopen = TaskEdit {
+    let edit = |id: &str, revision: u64, edit: TaskEdit| {
+        rt.block_on(engine.edit_task_as_owner(id, revision, edit, morning()))
+            .unwrap()
+    };
+    let reopen = || TaskEdit {
         state: Some("todo".into()),
         ..TaskEdit::default()
     };
-    let refused = rt
-        .block_on(engine.edit_task_as_owner(&theirs, 1, reopen.clone(), morning()))
-        .unwrap();
-    assert!(matches!(refused, Edit::Refused(_)), "{refused:?}");
-    let after = engine.task(&theirs).unwrap().unwrap();
-    assert_eq!(
-        (after.item.state.as_str(), after.item.revision),
-        ("failure", 1)
-    );
-    let reopened = rt
-        .block_on(engine.edit_task_as_owner(&mine, 1, reopen, morning()))
-        .unwrap();
-    assert!(matches!(reopened, Edit::Edited(_)), "{reopened:?}");
-    assert_eq!(engine.task(&mine).unwrap().unwrap().item.state, "todo");
-    let given = rt
-        .block_on(engine.edit_task_as_owner(
-            &theirs,
-            1,
-            TaskEdit {
-                assignee: Some("persona:coordinator".into()),
-                ..TaskEdit::default()
-            },
-            morning(),
-        ))
-        .unwrap();
-    let Edit::Edited(detail) = given else {
-        panic!("giving the failed task to another persona was refused: {given:?}");
+    let give = |assignee: &str| TaskEdit {
+        assignee: Some(assignee.into()),
+        ..TaskEdit::default()
     };
-    assert_eq!(detail.item.state, "todo");
-    assert_eq!(detail.item.assignee.id.as_deref(), Some("coordinator"));
+    let seen = |id: &str| {
+        let item = engine.task(id).unwrap().unwrap().item;
+        (item.state, item.revision)
+    };
+    assert!(matches!(edit(&mine, 1, reopen()), Edit::Edited(_)));
+    assert_eq!(seen(&mine), ("todo".into(), 2));
+
+    assert!(matches!(edit(&theirs, 1, reopen()), Edit::Refused(_)));
+    assert_eq!(seen(&theirs), ("failure".into(), 1));
+    let given = edit(&theirs, 1, give("persona:coordinator"));
+    assert!(matches!(given, Edit::Edited(_)), "{given:?}");
+    assert_eq!(seen(&theirs), ("failure".into(), 2));
+    let personas = ["coordinator".to_owned(), "budget".to_owned()];
+    let started = rt
+        .block_on(engine.claim_auto_task(&personas, 1, 4, 6, "auto", Duration::from_secs(60)))
+        .unwrap();
+    assert!(started.is_none(), "{started:?}");
+    assert!(matches!(edit(&theirs, 2, reopen()), Edit::Refused(_)));
+
+    assert!(matches!(edit(&theirs, 2, give("owner")), Edit::Edited(_)));
+    assert!(matches!(edit(&theirs, 3, reopen()), Edit::Edited(_)));
+    assert_eq!(seen(&theirs), ("todo".into(), 4));
 }
 
 // Given two blocked tasks with a recorded reason, a result and evidence

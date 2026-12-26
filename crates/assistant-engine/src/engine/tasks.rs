@@ -441,8 +441,6 @@ impl Engine {
         if task.revision != expected_revision {
             return Ok(Edit::Changed);
         }
-        let previous_state = task.state;
-        let previous_assignee = task.assignee.clone();
         if task.kind != TaskKind::Task {
             return Ok(Edit::Refused(
                 "only an ordinary task is edited here, not a suggestion or an incident".into(),
@@ -534,13 +532,7 @@ impl Engine {
         {
             errors.push(invalid("after", message));
         }
-        // Giving a failed task to someone else reopens it for that person; it is a new
-        // attempt with a new owner, not a retry of the failed one.
-        let assignee_changed = task.assignee != previous_assignee;
         let target = match edit.state.as_deref() {
-            None if assignee_changed && previous_state == TaskState::Failure => {
-                Some(TaskState::Todo)
-            }
             None => None,
             Some("todo") => Some(TaskState::Todo),
             Some("waiting") => Some(TaskState::Waiting),
@@ -581,9 +573,8 @@ impl Engine {
                 return Ok(Edit::Refused(ASK_AGAIN.to_owned()));
             }
             if target == TaskState::Todo
-                && previous_state == TaskState::Failure
+                && task.state == TaskState::Failure
                 && matches!(task.assignee, Assignee::Persona(_))
-                && !assignee_changed
             {
                 return Ok(Edit::Refused(RELAUNCH_NOT_REOPEN.to_owned()));
             }

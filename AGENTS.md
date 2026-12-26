@@ -60,7 +60,7 @@ what the code still says: use the new word in new code, and do not add an old on
 |---|---|---|---|
 | persona | persona | a collaborator: instructions, model, tools, folder | agent |
 | Bosco | Bosco | the built-in persona the owner talks to first; alone prepares personas, workflows and apps | Coordinator |
-| subagent | sous-agent | a persona called by another, never with more rights | |
+| subagent | sous-agent | a built-in helper (Vigie, Lux) called inside a turn, never with more rights than its caller. Work handed to another persona is a task, done with that persona's own rights | |
 | outside agent | agent extérieur | another program reached over ACP | |
 | client | client | where the owner talks: Telegram, the Conversation view | surface, channel |
 | conversation, turn | conversation, tour | an exchange with a persona; from a message to the end of its answer. An internal turn has no owner | session, thread |

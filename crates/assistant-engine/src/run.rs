@@ -352,8 +352,9 @@ mod tests {
         );
         run.transition(RunEvent::Release).unwrap();
         let first = run.claim("w".into(), 0, 10).unwrap();
-        assert_eq!(run.reclaim_expired(10), Err(RunError::InvalidTransition));
-        run.advance(&first, 10, RunEvent::Wait).unwrap();
+        // The claim lives until its expiry, so a reclaim before it is refused.
+        assert_eq!(run.reclaim_expired(9), Err(RunError::InvalidTransition));
+        run.advance(&first, 9, RunEvent::Wait).unwrap();
         assert_eq!(
             run.advance(&first, 10, RunEvent::Checkpoint),
             Err(RunError::StaleClaim)
@@ -496,5 +497,4 @@ mod tests {
         }
         assert_eq!(run.advance(&token, 1, RunEvent::Checkpoint), Ok(()));
     }
-
 }

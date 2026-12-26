@@ -291,14 +291,15 @@ async fn the_wait_is_no_working_time_and_the_deadline_refuses() {
     assert_eq!(task["state"], "done", "{task}");
     assert_eq!(said(&task), "q1=a");
 
-    host.personas
-        .set_agent_ask_limit(Duration::from_millis(200));
+    host.personas.set_agent_ask_limit(Duration::from_millis(500));
     let id = task_of(&entrust(&host).await);
+    let expired = waiting(&host, 1).await.remove(0);
     let task = ended(&host, &id).await;
     assert_eq!(said(&task), "q1=r", "{task}");
     assert_eq!(decided(&task), [row("ls", false, "délai")]);
-    let (status, body) = answer(&host, &ask, true).await;
+    let (status, body) = answer(&host, &expired, true).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "ask_gone", "{body}");
     host.personas.close().await;
 }
 

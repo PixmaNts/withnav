@@ -3,10 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -126,12 +123,9 @@ struct Job {
     operation: Operation,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct Metrics {
-    transactions: AtomicU64,
-    queue_jobs: AtomicU64,
-    /// Write jobs accepted into the writer's queue, so a test can wait until a job is queued.
-    #[cfg(test)]
     enqueued: tokio::sync::watch::Sender<u64>,
 }
 
@@ -142,6 +136,8 @@ pub(crate) struct Store {
     #[cfg(unix)]
     disk_identity: std::result::Result<disk::real::DatabaseIdentity, String>,
     sender: mpsc::Sender<Job>,
+    /// Write jobs accepted into the writer's queue, so a test can wait until one is queued.
+    #[cfg(test)]
     metrics: Arc<Metrics>,
     /// The writer thread, joined by [`Store::close`] on the last handle.
     writer: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -172,6 +168,7 @@ impl Store {
             #[cfg(unix)]
             disk_identity: Err("in-memory database has no file identity".into()),
             sender,
+            #[cfg(test)]
             metrics: Arc::new(Metrics::default()),
             writer: Arc::new(std::sync::Mutex::new(None)),
             memory: Some(Arc::new(std::sync::Mutex::new(connection))),
@@ -214,14 +211,13 @@ impl Store {
             .map_err(|error| error.to_string());
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
+        #[cfg(test)]
         let metrics = Arc::new(Metrics::default());
-        let thread_metrics = Arc::clone(&metrics);
         let writer = std::thread::Builder::new()
             .name("bosco-sqlite-writer".into())
             .spawn(move || {
                 let mut held = held;
                 while let Some(job) = receiver.blocking_recv() {
-                    thread_metrics.queue_jobs.fetch_add(1, Ordering::Relaxed);
                     tracing::info!(
                         queue_delay_us = elapsed_us(job.queued_at),
                         "store writer job dequeued"
@@ -237,6 +233,7 @@ impl Store {
             #[cfg(unix)]
             disk_identity,
             sender,
+            #[cfg(test)]
             metrics,
             writer: Arc::new(std::sync::Mutex::new(Some(writer))),
             memory: None,
@@ -285,7 +282,6 @@ impl Store {
                 tracing::error!("store writer job panicked");
                 Err(StoreError::Panicked)
             });
-            self.metrics.transactions.fetch_add(1, Ordering::Relaxed);
             tracing::info!(
                 duration_us = elapsed_us(started),
                 success = result.is_ok(),
@@ -294,7 +290,6 @@ impl Store {
             return result;
         }
         let (reply, response) = oneshot::channel();
-        let metrics = Arc::clone(&self.metrics);
         let job = Job {
             queued_at: Instant::now(),
             operation: Box::new(move |connection| {
@@ -312,7 +307,6 @@ impl Store {
                     tracing::error!("store writer job panicked");
                     Err(StoreError::Panicked)
                 });
-                metrics.transactions.fetch_add(1, Ordering::Relaxed);
                 tracing::info!(
                     duration_us = elapsed_us(started),
                     success = result.is_ok(),
@@ -380,7 +374,6 @@ impl Store {
                 Ok(value)
             }
         })();
-        self.metrics.transactions.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
             duration_us = elapsed_us(started),
             success = result.is_ok(),
@@ -534,11 +527,13 @@ impl Store {
     }
 
     /// How many write jobs entered the writer's queue so far.
+    #[cfg(test)]
     pub(crate) fn enqueued_for_test(&self) -> u64 {
         *self.metrics.enqueued.borrow()
     }
 
     /// Wait until more than `seen` write jobs have entered the writer's queue.
+    #[cfg(test)]
     pub(crate) async fn wait_enqueued_for_test(&self, seen: u64) {
         let mut watch = self.metrics.enqueued.subscribe();
         watch.wait_for(|count| *count > seen).await.unwrap();

@@ -319,8 +319,6 @@ async fn store_metrics_cover_transactions() {
     store
         .read(|tx| tx.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0)))
         .unwrap();
-    assert_eq!(store.metrics.transactions.load(Ordering::Relaxed), 3);
-    assert_eq!(store.metrics.queue_jobs.load(Ordering::Relaxed), 2);
     let events = events.lock().unwrap();
     assert_eq!(
         events

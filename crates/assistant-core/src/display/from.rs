@@ -360,6 +360,13 @@ impl Faults {
         let count = block["items"].as_array().map_or(0, Vec::len);
         let paths = self.paths(from, "values", &at, count, "item");
         for (index, wanted) in paths.iter().enumerate() {
+            if !block["items"][index].is_object() {
+                self.say(
+                    format!("{path}.items[{index}]"),
+                    "must be an object with a label",
+                );
+                continue;
+            }
             let item = &mut block["items"][index];
             self.free(item, "value", &format!("{path}.items[{index}]"));
             let at = format!("{at}.values[{index}]");
@@ -414,9 +421,12 @@ impl Faults {
                             item["quote"] = json!(words);
                         }
                     }
-                    // An address the format refuses is not one to follow: the entry stands without.
+                    // An address the format refuses, or one too long to be one, is not one to
+                    // follow: the entry stands without.
                     _ => {
-                        if let Some(url) = cell.map(|cell| cell.words(max::URL))
+                        if let Some(url) = cell
+                            .map(|cell| cell.whole())
+                            .filter(|url| url.chars().count() <= max::URL)
                             && super::read(&json!({"title": "a", "summary": "a", "blocks": [{"type": "list", "items": [{"title": "a", "url": url}]}]})).is_ok()
                         {
                             item["url"] = json!(url);
@@ -468,6 +478,13 @@ impl Faults {
         let count = block["series"].as_array().map_or(0, Vec::len);
         let paths = self.paths(from, "y", &at, count, "series");
         for (index, wanted) in paths.iter().enumerate() {
+            if !block["series"][index].is_object() {
+                self.say(
+                    format!("{path}.series[{index}]"),
+                    "must be an object with a name",
+                );
+                continue;
+            }
             self.free(
                 &block["series"][index],
                 "y",
@@ -537,6 +554,11 @@ impl<'a> Cell<'a> {
 
     /// Its words, at most `most` characters, without what hides or reorders them.
     fn words(&self, most: usize) -> String {
+        cut(&self.whole(), most)
+    }
+
+    /// Its words whole, without what hides or reorders them.
+    fn whole(&self) -> String {
         let text = match &self.what {
             What::Key(key) => key.clone(),
             What::Value(value) => match (quoted(value), value) {
@@ -557,7 +579,7 @@ impl<'a> Cell<'a> {
                 }
             })
             .collect();
-        cut(text.trim(), most)
+        text.trim().to_owned()
     }
 
     /// The same where it stands beside Bosco's own words: outside text is a quotation. A figure, a

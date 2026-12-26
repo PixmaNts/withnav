@@ -1,4 +1,5 @@
-import { callableCheck, callableContract, type CallableContract, type EngineCard } from "./api"
+import { callableCheck, callableContract, type CallableContract } from "./api"
+import type { CardReading } from "./definition"
 
 /** What activating a callable contract does for the model, and what it does not grant. */
 export const CALLABLE_LIMITS = "Activer enregistre ce contrat et les droits d’exécution des personas autorisés. Dès leur prochaine conversation, un persona épinglé reçoit ce workflow comme outil direct ; un autre persona autorisé le trouve à la demande avec workflow_search. Épingler ne donne aucun droit d’exécuter le workflow."
@@ -27,16 +28,16 @@ function changeParts(changes: PersonaChanges): string[] {
 
 /** The callable contract of a change card: the surface a persona would see, who may execute it,
  * who sees it pinned, and what changes against the active version. */
-export function CallableRequest({ card, part }: { card: EngineCard; part: "alert" | "detail" }) {
-  const change = card.change
+export function CallableRequest({ reading, part }: { reading: CardReading; part: "alert" | "detail" }) {
+  const change = reading.card.change
   if (!change || change.target_kind !== "workflow") return null
-  const proposed = callableContract(change.definition)
+  const proposed = callableContract(reading.proposed)
   const baseVersion = change.base_version !== undefined
-  const base = baseVersion && change.base_definition ? callableContract(change.base_definition) : undefined
+  const base = baseVersion && change.base_definition ? callableContract(reading.base) : undefined
   const delta = change.rights_delta
   const executeInvolved = !!delta && [...delta.added, ...delta.removed].some((right) => right.startsWith("execute:"))
   if (proposed === undefined && base === undefined && !executeInvolved) return null
-  const check = callableCheck(card)
+  const check = callableCheck(reading)
   if (check.kind === "mismatch" || proposed === null || base === null || (baseVersion && !change.base_definition)) {
     const why = check.kind === "mismatch" ? check.why : "la définition affichée est illisible"
     return part === "detail" ? null : (

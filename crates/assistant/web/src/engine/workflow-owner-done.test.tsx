@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { activatable, listWorkflows, ownerDoneBinding, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
+import { readCard, readDefinition } from "./definition"
 import { answerAndDescribe, CardView } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { EngineWorkflows, OwnerDoneStatus } from "./workflows"
@@ -32,18 +33,18 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe("a workflow started when the owner finishes a task, before activation", () => {
   it("reads the exact task id and revision, and says when it cannot", () => {
-    expect(ownerDoneBinding(JSON.stringify(definition))).toEqual({ task_id: TASK, revision: 2 })
-    expect(ownerDoneBinding(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] }))).toBeUndefined()
+    expect(ownerDoneBinding(readDefinition(JSON.stringify(definition)))).toEqual({ task_id: TASK, revision: 2 })
+    expect(ownerDoneBinding(readDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] })))).toBeUndefined()
     for (const subscribe of [[{ event: "kanban.owner_done@1", task_id: TASK }], [{ event: "kanban.owner_done@1", task_id: "", revision: 2 }],
       [{ event: "kanban.owner_done@1", task_id: TASK, revision: 1.5 }], [definition.subscribe[0], definition.subscribe[0]]]) {
-      expect(ownerDoneBinding(JSON.stringify({ ...definition, subscribe }))).toBeNull()
+      expect(ownerDoneBinding(readDefinition(JSON.stringify({ ...definition, subscribe })))).toBeNull()
     }
   })
 
   it("shows the task, its revision and the limits on the card, asks for no right and activates it", () => {
     const answer = vi.fn(async () => {})
     const card = cardOf(definition)
-    expect(activatable(card)).toBe(true)
+    expect(activatable(readCard(card))).toBe(true)
     render(<CardView card={card} onAnswer={answer} />)
     const section = screen.getByRole("region", { name: "Départ quand vous terminez une tâche" })
     const link = section.querySelector<HTMLAnchorElement>("[data-owner-done-task]")!
@@ -59,15 +60,15 @@ describe("a workflow started when the owner finishes a task, before activation",
 
   it("keeps the exact MCP right check and the persona step check on this trigger", () => {
     const withTool = { ...definition, steps: [lookup, ...definition.steps] }
-    expect(activatable(cardOf(withTool, ["mcp:fixture/lookup"]))).toBe(true)
-    expect(activatable(cardOf(withTool))).toBe(false)
-    expect(activatable(cardOf({ ...definition, steps: [ask, ...definition.steps] }))).toBe(true)
-    expect(activatable(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] }))).toBe(false)
+    expect(activatable(readCard(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
+    expect(activatable(readCard(cardOf(withTool)))).toBe(false)
+    expect(activatable(readCard(cardOf({ ...definition, steps: [ask, ...definition.steps] })))).toBe(true)
+    expect(activatable(readCard(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] })))).toBe(false)
   })
 
   it("never activates a task subscription it cannot read", () => {
     const card = cardOf({ ...definition, subscribe: [{ event: "kanban.owner_done@1", task_id: TASK }] })
-    expect(activatable(card)).toBe(false)
+    expect(activatable(readCard(card))).toBe(false)
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-owner-done-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()

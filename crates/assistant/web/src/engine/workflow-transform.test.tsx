@@ -3,6 +3,7 @@ import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, transformAsks, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { readCard, readDefinition } from "./definition"
 import { CardView } from "./cards"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
@@ -19,8 +20,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
 describe("transformations N1", () => {
   it("lit les transformations imbriquées et leurs limites par défaut, et refuse les formes illisibles", () => {
-    expect(transformAsks(JSON.stringify(definition))?.asks).toHaveLength(2)
-    expect(transformAsks(JSON.stringify(definition))?.asks[0].limits).toEqual({ cpu_ms: 1000, memory_bytes: 67_108_864, output_bytes: 1_048_576 })
+    expect(transformAsks(readDefinition(JSON.stringify(definition)))?.asks).toHaveLength(2)
+    expect(transformAsks(readDefinition(JSON.stringify(definition)))?.asks[0].limits).toEqual({ cpu_ms: 1000, memory_bytes: 67_108_864, output_bytes: 1_048_576 })
     for (const bad of [
       { ...transform, transform: { ...transform.transform, program: " " } },
       { ...transform, transform: { ...transform.transform, arguments: { source: "" } } },
@@ -28,11 +29,11 @@ describe("transformations N1", () => {
       { ...transform, transform: { ...transform.transform, result: { x: { type: "object" } } } },
       { ...transform, transform: { ...transform.transform, limits: { cpu_ms: 0 } } },
       { ...transform, transform: { ...transform.transform, limits: { unknown: 1 } } },
-    ]) expect(transformAsks(JSON.stringify({ ...definition, steps: [bad] }))).toBeNull()
+    ]) expect(transformAsks(readDefinition(JSON.stringify({ ...definition, steps: [bad] })))).toBeNull()
   })
 
   it("montre le programme, les données, la sortie, les limites et bloque l’activation si nécessaire", () => {
-    expect(activatable(card())).toBe(true)
+    expect(activatable(readCard(card()))).toBe(true)
     render(<CardView card={card()} onAnswer={async () => {}} />)
     const section = document.querySelector<HTMLElement>('[data-section="card-transform-steps"]')!
     expect(section.textContent).toContain(transform.transform.program)
@@ -40,7 +41,7 @@ describe("transformations N1", () => {
     expect(section.textContent).toContain("shape.total_cents (integer)")
     for (const words of ["sans fichier", "réseau", "horloge", "variable d’environnement"]) expect(section.textContent).toContain(words)
     const malformed = card({ ...definition, steps: [{ ...transform, transform: { ...transform.transform, program: "" } }] } as unknown as typeof definition)
-    expect(activatable(malformed)).toBe(false)
+    expect(activatable(readCard(malformed))).toBe(false)
     cleanup(); render(<CardView card={malformed} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
@@ -57,7 +58,7 @@ describe("transformations N1", () => {
       } },
     } } }
     const body = { ...definition, steps: [shaped] } as unknown as typeof definition
-    expect(transformAsks(JSON.stringify(body))?.asks[0].result).toEqual([
+    expect(transformAsks(readDefinition(JSON.stringify(body)))?.asks[0].result).toEqual([
       ["tags", "liste de string"],
       ["offers", "liste de : title (string), url (string), price (number), note (string, facultatif)"],
       ["meta", "objet : name (string), tags (liste de string), description (string, facultatif)"],
@@ -75,9 +76,9 @@ describe("transformations N1", () => {
     ["un champ requis non déclaré", { type: "object", properties: { title: { type: "string" } }, required: ["titel"] }],
   ])("rend la transformation illisible pour %s", (_, field) => {
     const bad = { ...transform, transform: { ...transform.transform, result: { offers: field } } }
-    expect(transformAsks(JSON.stringify({ ...definition, steps: [bad] }))).toBeNull()
+    expect(transformAsks(readDefinition(JSON.stringify({ ...definition, steps: [bad] })))).toBeNull()
     const malformed = card({ ...definition, steps: [bad] } as unknown as typeof definition)
-    expect(activatable(malformed)).toBe(false)
+    expect(activatable(readCard(malformed))).toBe(false)
     render(<CardView card={malformed} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()
   })

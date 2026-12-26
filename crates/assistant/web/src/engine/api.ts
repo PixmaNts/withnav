@@ -7,6 +7,7 @@ import { noteRefusal } from "./origin-refused-store"
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
+import { allSteps, type CardReading, type Definition } from "./definition"
 import { armsOf } from "./workflow-graph"
 import { isNativeRight, textCall, textRight, type TextCall } from "./workflow-tool-text"
 
@@ -693,16 +694,12 @@ export type InvoiceProblem = { path: string; message: string }
 /** The event kind sample invoices are admitted as; a workflow subscribed to it runs on each one. */
 export const INVOICE_KIND = { kind: "demo.invoice", version: 1 }
 
-/** Whether the definition text a card shows subscribes to the sample invoices, read from its `subscribe` list. */
 /**
  * The clock instant of a definition subscribed to `clock.once@1`, as written: undefined when it has no such
  * subscription, null when it has one without a readable instant.
  */
-export function clockAt(definition: string): string | null | undefined {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return undefined }
-  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
-  const clocks = subscribe.filter((s) => isObject(s) && s.event === CLOCK_KIND)
+export function clockAt(definition: Definition | null): string | null | undefined {
+  const clocks = (definition?.starts ?? []).filter((s) => isObject(s) && s.event === CLOCK_KIND)
   if (!clocks.length) return undefined
   const at = isObject(clocks[0]) ? clocks[0].at : undefined
   return clocks.length === 1 && typeof at === "string" && at.trim() ? at : null
@@ -713,10 +710,8 @@ export function clockAt(definition: string): string | null | undefined {
  * subscription, null when it has one this page cannot read (not alone, or without an expression or a zone).
  * `catch_up` is the policy the definition names, `once` when it names none.
  */
-export function cronSchedule(definition: string): { expression: string; timezone: string; catch_up: string } | null | undefined {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return undefined }
-  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
+export function cronSchedule(definition: Definition | null): { expression: string; timezone: string; catch_up: string } | null | undefined {
+  const subscribe = definition?.starts ?? []
   const found = subscribe.filter((s) => isObject(s) && s.event === CRON_KIND)
   if (!found.length) return undefined
   const one = found[0]
@@ -731,22 +726,17 @@ export function cronSchedule(definition: string): { expression: string; timezone
  * The task and revision of a definition subscribed to `kanban.owner_done@1`: undefined without such a subscription,
  * null when it has one the page cannot read (no exact task id, no whole revision, or more than one).
  */
-export function ownerDoneBinding(definition: string): { task_id: string; revision: number } | null | undefined {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return undefined }
-  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
-  const found = subscribe.filter((s) => isObject(s) && s.event === OWNER_DONE_KIND)
+export function ownerDoneBinding(definition: Definition | null): { task_id: string; revision: number } | null | undefined {
+  const found = (definition?.starts ?? []).filter((s) => isObject(s) && s.event === OWNER_DONE_KIND)
   if (!found.length) return undefined
   const one = found[0]
   return found.length === 1 && isObject(one) && typeof one.task_id === "string" && one.task_id.trim() && Number.isSafeInteger(one.revision) && (one.revision as number) >= 0
     ? { task_id: one.task_id, revision: one.revision as number } : null
 }
 
-export function subscribesToInvoices(definition: string): boolean {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return false }
-  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
-  return subscribe.some((s) => isObject(s) && s.event === `${INVOICE_KIND.kind}@${INVOICE_KIND.version}`)
+/** Whether a definition subscribes to the sample invoices. */
+export function subscribesToInvoices(definition: Definition | null): boolean {
+  return (definition?.starts ?? []).some((s) => isObject(s) && s.event === `${INVOICE_KIND.kind}@${INVOICE_KIND.version}`)
 }
 
 /**
@@ -869,10 +859,9 @@ const CALLABLE_DESCRIPTION_MAX = 500
 const CALLABLE_PERSONAS_MAX = 32
 
 /** Read a workflow definition's `callable` contract; `undefined` when absent, `null` when malformed. */
-export function callableContract(definition: string): CallableContract | null | undefined {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed)) return null
+export function callableContract(definition: Definition | null): CallableContract | null | undefined {
+  if (!definition) return null
+  const parsed = definition.root
   if (!Object.prototype.hasOwnProperty.call(parsed, "callable")) return undefined
   const raw = parsed.callable
   if (!isObject(raw)) return null
@@ -927,19 +916,17 @@ export function toolCall(step: unknown): McpCall | null {
 
 /**
  * The persona and calls of a workflow definition's `tool` steps, those keeping a text apart (`texts`), at any depth (condition branches included, and
- * any other branch, so a call the page would not list is never activated); null when the text is not a definition
- * object or a tool step is not in the shape the engine validates.
+ * any other branch, so a call the page would not list is never activated); null when the definition is unreadable
+ * or a tool step is not in the shape the engine validates.
  */
-export function mcpCalls(definition: string): { persona?: string; calls: McpCall[]; texts: TextCall[] } | null {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed)) return null
+export function mcpCalls(definition: Definition | null): { persona?: string; calls: McpCall[]; texts: TextCall[] } | null {
+  if (!definition) return null
   // A block that is not a list, or a step that is not an object, holds what the page cannot list.
-  const blocks = [parsed.steps, ...allSteps(parsed.steps).flatMap((step) => isObject(step) ? armsOf(step).map(([, block]) => block) : [])]
+  const blocks = [definition.root.steps, ...definition.steps.flatMap((step) => isObject(step) ? armsOf(step).map(([, block]) => block) : [])]
   if (blocks.some((block) => block !== undefined && !Array.isArray(block))) return null
   const calls: McpCall[] = []
   const texts: TextCall[] = []
-  for (const step of allSteps(parsed.steps)) {
+  for (const step of definition.steps) {
     if (!isObject(step)) return null
     if (!("tool" in step)) continue
     const call = toolCall(step)
@@ -948,7 +935,7 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
     else if (text) texts.push(text)
     else return null
   }
-  return { persona: str(parsed.persona), calls, texts }
+  return { persona: definition.persona, calls, texts }
 }
 
 /**
@@ -1006,12 +993,10 @@ export function transformAsk(step: unknown): TransformAsk | null {
   return { step: step.id, program: transform.program, arguments: Object.entries(transform.arguments).map(([name, expression]) => [name, expression as string]), result, limits }
 }
 
-export function transformAsks(definition: string): { asks: TransformAsk[] } | null {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+export function transformAsks(definition: Definition | null): { asks: TransformAsk[] } | null {
+  if (!definition || !Array.isArray(definition.root.steps)) return null
   const asks: TransformAsk[] = []
-  for (const step of allSteps(parsed.steps)) {
+  for (const step of definition.steps) {
     if (!isObject(step) || !("transform" in step)) continue
     const ask = transformAsk(step)
     if (!ask) return null
@@ -1057,15 +1042,6 @@ export function agentAsk(step: unknown): AgentAsk | null {
     maxOutputTokens: agent.max_output_tokens as number, timeoutS: agent.timeout_s as number }
 }
 
-/** Every step of a definition's blocks, at any depth, each before the steps its branches hold. */
-export function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
-  for (const step of Array.isArray(steps) ? steps : []) {
-    found.push(step)
-    if (isObject(step)) for (const [, arm] of armsOf(step)) allSteps(arm, found)
-  }
-  return found
-}
-
 /** One workflow `ask` step: the context expression shown to the owner and the options the card offers. */
 /** One `seen` step: its workflow set, whether it checks or adds the key, and the key expression. */
 export type SeenStepSpec = { step: string; set: string; mode: "check" | "add"; key: string }
@@ -1082,12 +1058,10 @@ export function seenStep(step: unknown): SeenStepSpec | null {
 }
 
 /** Every `seen` step of a definition at any depth; null when the text is not a definition or a seen step is malformed. */
-export function seenSteps(definition: string): { steps: SeenStepSpec[] } | null {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+export function seenSteps(definition: Definition | null): { steps: SeenStepSpec[] } | null {
+  if (!definition || !Array.isArray(definition.root.steps)) return null
   const steps: SeenStepSpec[] = []
-  for (const step of allSteps(parsed.steps)) {
+  for (const step of definition.steps) {
     if (!isObject(step) || !("seen" in step)) continue
     const spec = seenStep(step)
     if (!spec) return null
@@ -1102,12 +1076,10 @@ export type AskStepSpec = { step: string; context: string; options: string[]; /*
  * The workflow's `ask` steps at any depth; null when the text is not a definition or an ask step is not in the
  * shape the engine runs, so the page cannot say what it would ask the owner.
  */
-export function askSteps(definition: string): { asks: AskStepSpec[] } | null {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+export function askSteps(definition: Definition | null): { asks: AskStepSpec[] } | null {
+  if (!definition || !Array.isArray(definition.root.steps)) return null
   const asks: AskStepSpec[] = []
-  for (const step of allSteps(parsed.steps)) {
+  for (const step of definition.steps) {
     if (!isObject(step) || !("ask" in step)) continue
     const ask = step.ask
     if (isObject(ask) && "choose" in ask) {
@@ -1134,18 +1106,16 @@ export function askSteps(definition: string): { asks: AskStepSpec[] } | null {
  * The persona and `agent` steps of a definition, branches included; null when the text is not a definition or an agent
  * step is not in the shape the engine runs, so the page cannot say what it would ask.
  */
-export function agentAsks(definition: string): { persona?: string; asks: AgentAsk[] } | null {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed)) return null
+export function agentAsks(definition: Definition | null): { persona?: string; asks: AgentAsk[] } | null {
+  if (!definition) return null
   const asks: AgentAsk[] = []
-  for (const step of allSteps(parsed.steps)) {
+  for (const step of definition.steps) {
     if (!isObject(step) || !("agent" in step)) continue
     const ask = agentAsk(step)
     if (!ask) return null
     asks.push(ask)
   }
-  return { persona: str(parsed.persona), asks }
+  return { persona: definition.persona, asks }
 }
 
 export type TaskWaitCreation = { step: string; creation: Record<string, unknown> }
@@ -1161,17 +1131,15 @@ const hasFindCriteria = (find: Record<string, unknown>) => TASK_FIND_CRITERIA.so
  * The waiting task creations, automatic-start task creations, Telegram result requests and task searches of a
  * definition, branches included: a `task.create` carrying `waiting_for`, a `task.create` carrying `start: "auto"` with
  * its persona assignee, a `task.create` carrying `send_result: "telegram"`, and a `task.find` or `find_tasks` carrying
- * criteria, each with its step id. Null when the text is not a definition object with a steps list.
+ * criteria, each with its step id. Null when the definition is unreadable or has no steps list.
  */
-export function taskWaits(definition: string): TaskWaits | null {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+export function taskWaits(definition: Definition | null): TaskWaits | null {
+  if (!definition || !Array.isArray(definition.root.steps)) return null
   const creations: TaskWaitCreation[] = []
   const finds: TaskWaitFind[] = []
   const autoStarts: TaskAutoStart[] = []
   const resultRequests: TaskResultRequest[] = []
-  for (const step of allSteps(parsed.steps)) {
+  for (const step of definition.steps) {
     if (!isObject(step) || typeof step.id !== "string" || !step.id) continue
     const task = isObject(step.task) ? step.task : undefined
     const creation = isObject(task?.create) ? task.create : undefined
@@ -1196,10 +1164,8 @@ const DEFAULT_DECISION_MODEL = "omniroute/openrouter/typesafe/jev-1.14"
 const DECISION_BRANCH = /^[a-z][a-z0-9_]*$/
 
 /** All decision nodes, including nested branches; null means the approval cannot explain them safely. */
-export function decisions(definition: string): DecisionSpec[] | null {
-  let parsed: unknown
-  try { parsed = JSON.parse(definition) } catch { return null }
-  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+export function decisions(definition: Definition | null): DecisionSpec[] | null {
+  if (!definition || !Array.isArray(definition.root.steps)) return null
   const fillDefaults = (block: unknown) => {
     if (!Array.isArray(block)) return
     for (const raw of block) {
@@ -1210,9 +1176,9 @@ export function decisions(definition: string): DecisionSpec[] | null {
       for (const arm of arms) fillDefaults(arm)
     }
   }
-  fillDefaults(parsed.steps)
+  fillDefaults(definition.root.steps)
   const found: DecisionSpec[] = []
-  for (const raw of allSteps(parsed.steps)) {
+  for (const raw of definition.steps) {
     if (!isObject(raw)) return null
     if (!("decide" in raw)) continue
     const decide = isObject(raw.decide) ? raw.decide : undefined
@@ -1256,11 +1222,10 @@ function sourceOrigin(raw: string): string | null {
 }
 
 /** The source a change card would install, or null when its definition is outside the source shape. */
-export function sourceCard(change: CardChange): SourceDefinition | null {
-  if (change.target_kind !== "source") return null
-  let parsed: unknown
-  try { parsed = JSON.parse(change.definition) } catch { return null }
-  if (!isObject(parsed) || parsed.kind !== "source" || typeof parsed.id !== "string" || !parsed.id.trim()) return null
+export function sourceCard({ card: { change }, proposed }: CardReading): SourceDefinition | null {
+  if (change?.target_kind !== "source") return null
+  const parsed = proposed?.root
+  if (!parsed || parsed.kind !== "source" || typeof parsed.id !== "string" || !parsed.id.trim()) return null
   if (typeof parsed.description !== "string" || !parsed.description.trim()) return null
   const fetch = isObject(parsed.fetch) ? parsed.fetch : undefined
   const url = fetch && typeof fetch.url === "string" ? fetch.url : undefined
@@ -1283,9 +1248,9 @@ export function sourceCard(change: CardChange): SourceDefinition | null {
 }
 
 /** Whether a source change card's rights ask for exactly the origin its fetch URL names (and drop the base's). */
-export function sourceRightsCheck(c: EngineCard): { kind: "ok" } | { kind: "mismatch"; why: string } {
-  const change = c.change
-  const source = change ? sourceCard(change) : null
+export function sourceRightsCheck(read: CardReading): { kind: "ok" } | { kind: "mismatch"; why: string } {
+  const c = read.card, change = c.change
+  const source = sourceCard(read)
   if (!change || !source) return { kind: "mismatch", why: "la définition de la source est illisible" }
   const delta = change.rights_delta
   if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
@@ -1293,9 +1258,8 @@ export function sourceRightsCheck(c: EngineCard): { kind: "ok" } | { kind: "mism
   let before: string | undefined
   if (change.base_version !== undefined) {
     if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie" }
-    let base: unknown
-    try { base = JSON.parse(change.base_definition) } catch { return { kind: "mismatch", why: "la version précédente est illisible" } }
-    if (!isObject(base) || !isObject(base.fetch) || typeof base.fetch.url !== "string") return { kind: "mismatch", why: "la version précédente est illisible" }
+    const base = read.base?.root
+    if (!base || !isObject(base.fetch) || typeof base.fetch.url !== "string") return { kind: "mismatch", why: "la version précédente est illisible" }
     const origin = sourceOrigin(base.fetch.url)
     if (!origin) return { kind: "mismatch", why: "l’URL de la version précédente est illisible" }
     before = `net:${origin}`
@@ -1326,12 +1290,13 @@ const sortedRights = (read: { calls: McpCall[]; texts: TextCall[] }) => [...new 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
 const sortedExecute = (contract: CallableContract | undefined) => (contract?.allow ?? []).map(executeRight).sort()
 
-export function rightsCheck(c: EngineCard): RightsCheck {
+export function rightsCheck(reading: CardReading): RightsCheck {
+  const c = reading.card
   const delta = c.change?.rights_delta
   if (!c.change || !delta) return { kind: "mismatch", why: "droits demandés inconnus" }
-  const read = mcpCalls(c.change.definition)
+  const read = mcpCalls(reading.proposed)
   if (!read) return { kind: "mismatch", why: "la définition affichée est illisible ou un appel d’outil est mal formé" }
-  const proposed = callableContract(c.change.definition)
+  const proposed = callableContract(reading.proposed)
   if (proposed === null) return { kind: "mismatch", why: "le contrat d’outil de la définition affichée est illisible" }
   const strange = [...delta.added, ...delta.removed].filter((right) => !MCP_RIGHT.test(right) && !isNativeRight(right) && !isExecuteRight(right))
   if (strange.length) return { kind: "mismatch", why: `droit non reconnu : ${strange.join(", ")}` }
@@ -1340,10 +1305,10 @@ export function rightsCheck(c: EngineCard): RightsCheck {
   let baseContract: CallableContract | undefined
   if (c.change.base_version !== undefined) {
     if (!c.change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits retirés ne peuvent pas être vérifiés" }
-    const previous = mcpCalls(c.change.base_definition)
+    const previous = mcpCalls(reading.base)
     if (!previous) return { kind: "mismatch", why: "la version précédente est illisible ou un appel d’outil y est mal formé" }
     before = sortedRights(previous)
-    const parsed = callableContract(c.change.base_definition)
+    const parsed = callableContract(reading.base)
     if (parsed === null) return { kind: "mismatch", why: "la version précédente est illisible ou son contrat d’outil est mal formé" }
     baseContract = parsed
   }
@@ -1370,17 +1335,17 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 
 /** Whether a callable contract's execute rights on `c` match `allow` and its base version. */
 export type CallableCheck = { kind: "ok" } | { kind: "mismatch"; why: string }
-export function callableCheck(c: EngineCard): CallableCheck {
-  const change = c.change
+export function callableCheck(read: CardReading): CallableCheck {
+  const c = read.card, change = c.change
   if (!change || change.target_kind !== "workflow") return { kind: "ok" }
   const delta = change.rights_delta
   if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
-  const proposed = callableContract(change.definition)
+  const proposed = callableContract(read.proposed)
   if (proposed === null) return { kind: "mismatch", why: "le contrat d’outil de la définition affichée est illisible" }
   let base: CallableContract | undefined
   if (change.base_version !== undefined) {
     if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits d’exécution retirés ne peuvent pas être vérifiés" }
-    const parsed = callableContract(change.base_definition)
+    const parsed = callableContract(read.base)
     if (parsed === null) return { kind: "mismatch", why: "la version précédente est illisible ou son contrat d’outil est mal formé" }
     base = parsed
   }
@@ -1407,16 +1372,17 @@ export function callableCheck(c: EngineCard): CallableCheck {
  * the exact version, a 64-digit binding, the approve option, either no rights asked or exactly the calls its
  * tool steps declare ([rightsCheck]), and every agent step readable so the card shows what it asks ([agentsReadable]).
  */
-export const activatable = (c: EngineCard) => {
+export const activatable = (read: CardReading) => {
+  const c = read.card, definition = read.proposed
   if (c.state !== "pending" || c.subject.kind !== "change" || c.change === undefined || !c.options.includes("approve") || !/^[0-9a-f]{64}$/.test(c.binding)) return false
-  if (c.change.target_kind === "source") return sourceCard(c.change) !== null && sourceRightsCheck(c).kind === "ok"
+  if (c.change.target_kind === "source") return sourceCard(read) !== null && sourceRightsCheck(read).kind === "ok"
   return c.change.target_kind === "workflow"
-    && ["none", "tools"].includes(rightsCheck(c).kind) && callableCheck(c).kind === "ok" && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+    && ["none", "tools"].includes(rightsCheck(read).kind) && callableCheck(read).kind === "ok" && agentsReadable(definition) && decisions(definition) !== null && transformAsks(definition) !== null && askSteps(definition) !== null && taskWaits(definition) !== null && seenSteps(definition) !== null && clockAt(definition) !== null && cronSchedule(definition) !== null && ownerDoneBinding(definition) !== null
 }
 
-/** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
-export function agentsReadable(c: EngineCard) {
-  const read = c.change && agentAsks(c.change.definition)
+/** Whether the page can show every `agent` step the definition would activate: each readable, under a named persona. */
+export function agentsReadable(definition: Definition | null) {
+  const read = agentAsks(definition)
   return !!read && (read.asks.length === 0 || !!read.persona)
 }
 

@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, callableCheck, callableContract, rightsCheck, type EngineCard } from "./api"
+import { readCard, readDefinition } from "./definition"
 import { CardView } from "./cards"
 import { CALLABLE_LIMITS } from "./workflow-callable"
 
@@ -60,7 +61,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a callable workflow contract", () => {
   it("reads the declared surface and rejects malformed or inconsistent declarations", () => {
-    expect(callableContract(JSON.stringify(definition()))).toMatchObject({
+    expect(callableContract(readDefinition(JSON.stringify(definition())))).toMatchObject({
       description: "Classe un document et renvoie sa décision.",
       allow: ["coordinator", "budget"],
       pin: ["coordinator"],
@@ -69,20 +70,20 @@ describe("a callable workflow contract", () => {
         { name: "lines", type: "liste de string", optional: true },
       ],
     })
-    expect(callableContract(JSON.stringify(withoutCallable()))).toBeUndefined()
-    const withCallable = (value: unknown) => callableContract(JSON.stringify(definition(value)))
+    expect(callableContract(readDefinition(JSON.stringify(withoutCallable())))).toBeUndefined()
+    const withCallable = (value: unknown) => callableContract(readDefinition(JSON.stringify(definition(value))))
     expect(withCallable({ ...callable, pin: ["ops"] })).toBeNull()
     expect(withCallable({ ...callable, allow: ["coordinator", "coordinator"] })).toBeNull()
     expect(withCallable({ ...callable, extra: true })).toBeNull()
     expect(withCallable({ ...callable, input: { type: "string" } })).toBeNull()
-    expect(callableContract("not json")).toBeNull()
+    expect(callableContract(readDefinition("not json"))).toBeNull()
   })
 
   it("shows the callable surface and personas before activation, with the pending-call limit", () => {
     const answer = vi.fn(async () => {})
     const subject = newCard()
-    expect(callableCheck(subject).kind).toBe("ok")
-    expect(activatable(subject)).toBe(true)
+    expect(callableCheck(readCard(subject)).kind).toBe("ok")
+    expect(activatable(readCard(subject))).toBe(true)
     render(<CardView card={subject} onAnswer={answer} />)
     expect(screen.getByText("Outil appelable")).toBeTruthy()
     expect(screen.getByText(CALLABLE_LIMITS)).toBeTruthy()
@@ -105,7 +106,7 @@ describe("a callable workflow contract", () => {
     const base = definition({ ...callable, allow: ["coordinator", "ops"], pin: ["ops"] })
     const modified = definition({ ...callable, allow: ["coordinator", "budget"], pin: ["coordinator"] })
     const modifiedCard = card(modified, base, { added: ["execute:budget"], removed: ["execute:ops"] })
-    expect(activatable(modifiedCard)).toBe(true)
+    expect(activatable(readCard(modifiedCard))).toBe(true)
     render(<CardView card={modifiedCard} onAnswer={async () => {}} />)
     const changes = document.querySelector('[data-callable-changes]')?.textContent ?? ""
     expect(changes).toContain("ajoute l’exécution pour budget")
@@ -119,7 +120,7 @@ describe("a callable workflow contract", () => {
       definition(),
       { added: [], removed: ["execute:budget", "execute:coordinator"] },
     )
-    expect(activatable(removed)).toBe(true)
+    expect(activatable(readCard(removed))).toBe(true)
     render(<CardView card={removed} onAnswer={async () => {}} />)
     expect(screen.getByText("Outil appelable retiré")).toBeTruthy()
     const removal = document.querySelector('[data-callable-changes]')?.textContent ?? ""
@@ -128,8 +129,8 @@ describe("a callable workflow contract", () => {
 
   it("refuses activation when the callable rights or the declaration do not match", () => {
     const missing = card(definition(), undefined, { added: ["execute:coordinator"], removed: [] })
-    expect(callableCheck(missing).kind).toBe("mismatch")
-    expect(activatable(missing)).toBe(false)
+    expect(callableCheck(readCard(missing)).kind).toBe("mismatch")
+    expect(activatable(readCard(missing))).toBe(false)
     render(<CardView card={missing} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-callable-check="mismatch"]')).toBeTruthy()
 
@@ -139,8 +140,8 @@ describe("a callable workflow contract", () => {
       undefined,
       { added: ["execute:coordinator"], removed: [] },
     )
-    expect(callableContract(inconsistent.change!.definition)).toBeNull()
-    expect(activatable(inconsistent)).toBe(false)
+    expect(callableContract(readDefinition(inconsistent.change!.definition))).toBeNull()
+    expect(activatable(readCard(inconsistent))).toBe(false)
     render(<CardView card={inconsistent} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-callable-check="mismatch"]')).toBeTruthy()
   })
@@ -153,11 +154,11 @@ describe("a callable workflow contract", () => {
       added: ["execute:budget", "execute:coordinator", "mcp:fixture/lookup"],
       removed: [],
     })
-    const check = rightsCheck(subject)
+    const check = rightsCheck(readCard(subject))
     expect(check.kind).toBe("tools")
     expect(check.kind === "tools" && [check.persona, check.calls.length, check.removed]).toEqual(["budget", 1, []])
-    expect(callableCheck(subject).kind).toBe("ok")
-    expect(activatable(subject)).toBe(true)
+    expect(callableCheck(readCard(subject)).kind).toBe("ok")
+    expect(activatable(readCard(subject))).toBe(true)
     render(<CardView card={subject} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-rights-check="tools"]')).toBeTruthy()
     expect(document.querySelector('[data-section="card-callable"]')).toBeTruthy()
@@ -166,7 +167,7 @@ describe("a callable workflow contract", () => {
       added: ["mcp:fixture/lookup"],
       removed: [],
     })
-    expect(rightsCheck(wrong).kind).toBe("mismatch")
-    expect(activatable(wrong)).toBe(false)
+    expect(rightsCheck(readCard(wrong)).kind).toBe("mismatch")
+    expect(activatable(readCard(wrong))).toBe(false)
   })
 })

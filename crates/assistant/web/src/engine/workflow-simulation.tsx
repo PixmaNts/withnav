@@ -1,7 +1,8 @@
 import { ownerZone } from "./owner-zone"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
-import { EngineError, previewCard, reasonOf, type CardPreview, type EngineCard, type PreviewEvent } from "./api"
+import type { CardReading, Definition } from "./definition"
+import { EngineError, previewCard, reasonOf, type CardPreview, type PreviewEvent } from "./api"
 
 /** What the offline preview shows for a pending workflow modification; it never blocks approval. */
 
@@ -21,28 +22,18 @@ const canonical = (value: unknown): string => {
   return JSON.stringify(value) ?? "null"
 }
 
-function subscriptions(definition: string | undefined): unknown[] | null {
-  if (!definition) return null
-  try {
-    const parsed: unknown = JSON.parse(definition)
-    if (typeof parsed !== "object" || parsed === null || !Array.isArray((parsed as { subscribe?: unknown }).subscribe)) return null
-    return (parsed as { subscribe: unknown[] }).subscribe
-  } catch {
-    return null
-  }
-}
+const subscriptions = (definition: Definition | null): unknown[] | null =>
+  definition && Array.isArray(definition.root.subscribe) ? definition.starts : null
 
 /** Whether the candidate starts on a clock, or on another trigger than the active version: the preview replays actions only. */
-export function previewsActionsOnly(card: EngineCard): boolean {
-  const change = card.change
-  if (!change) return false
-  const proposed = subscriptions(change.definition)
+export function previewsActionsOnly(reading: CardReading): boolean {
+  const proposed = subscriptions(reading.proposed)
   if (!proposed) return false
   const clock = proposed.some((entry) =>
     typeof entry === "object" && entry !== null && typeof (entry as { event?: unknown }).event === "string"
     && (entry as { event: string }).event.startsWith("clock."))
   if (clock) return true
-  const base = subscriptions(change.base_definition)
+  const base = subscriptions(reading.base)
   return base === null || canonical(proposed) !== canonical(base)
 }
 
@@ -124,10 +115,11 @@ function PreviewEventItem({ event }: { event: PreviewEvent }) {
 }
 
 /** Previews a pending workflow modification offline; state is keyed on the card and its binding by its caller. */
-export function WorkflowPreview({ card }: { card: EngineCard }) {
+export function WorkflowPreview({ reading }: { reading: CardReading }) {
+  const card = reading.card
   const [shown, setShown] = useState<{ preview: CardPreview } | { error: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const actionsOnly = previewsActionsOnly(card)
+  const actionsOnly = previewsActionsOnly(reading)
   const run = async () => {
     if (busy) return
     setBusy(true)

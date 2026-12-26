@@ -830,6 +830,17 @@ enum BotError {
     Refused { code: u64, description: String },
 }
 
+/// The channel's HTTP client, its reads waiting `poll`.
+fn bot_client(poll: Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(poll + Duration::from_secs(15))
+        // A connection that never completes is one that was not made: nothing left.
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.without_url().to_string())
+}
+
 /// One Bot API call, for the channel and for the setup page's probes.
 async fn bot_call(
     client: &reqwest::Client,
@@ -967,11 +978,7 @@ impl PersonaHost {
         if config.private_chat.is_none() && (config.notify.enabled || config.digest_at.is_some()) {
             tracing::warn!("notifications need chat_id");
         }
-        let client = reqwest::Client::builder()
-            .timeout(poll + Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.without_url().to_string())?;
+        let client = bot_client(poll)?;
         Ok(Some(TelegramChannel {
             inner: Arc::new(Inner {
                 config,
@@ -4751,6 +4758,55 @@ mod tests {
         inner.announce_asks().await;
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         assert_eq!(inner.load().unwrap().asks_sent.len(), 1);
+    }
+
+    // Given a line where a connection neither completes nor is refused, as behind a box that lost
+    //   its own
+    // When the channel sends
+    // Then it is told that no connection was made
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_that_never_completes_is_one_that_was_not_made() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        // Nothing accepts, so the queue fills and further attempts get no answer.
+        let listener = socket.listen(0).unwrap();
+        let address = listener.local_addr().unwrap();
+        let _held: Vec<_> = (0..4)
+            .map_while(|_| {
+                std::net::TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = format!("http://{address}");
+        inner.client = bot_client(Duration::ZERO).unwrap();
+        let sent = inner.call("sendMessage", &json!({})).await;
+        assert!(
+            matches!(sent, Err(ChannelError::Unreachable(_))),
+            "{sent:?}"
+        );
+    }
+
+    // Given a summary due and no connection to be made
+    // When it is built
+    // Then its day is not held as served
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_summary_that_found_no_connection_stays_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = "http://127.0.0.1:9".into();
+        inner.retry = Duration::ZERO;
+        let at = OffsetDateTime::parse("2026-12-09T09:00:00Z", &Rfc3339).unwrap();
+        inner.now = Arc::new(move || at.into());
+        let engine = Engine::open(dir.path().join("e.db")).unwrap();
+        assert!(inner.engine.set(engine).is_ok());
+        let sent = inner.digest_once().await;
+        assert!(
+            matches!(sent, Err(ChannelError::Unreachable(_))),
+            "{sent:?}"
+        );
+        assert_eq!(inner.load().unwrap().last_digest_day, None);
     }
 
     fn test_inner(state: PathBuf) -> Inner {

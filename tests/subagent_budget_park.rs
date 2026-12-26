@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use withnav::server::AppState;
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{request_matching, spawn_streaming_provider, text_chunk, tool_call_chunk};
 
@@ -14,16 +14,8 @@ async fn spawn_linked_child(
     agent: &str,
     prompt: &str,
 ) -> (ulid::Ulid, ulid::Ulid) {
-    let parent = state
-        .create_session(ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = state
-        .create_child_session(parent, agent, prompt)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(state.create_session(ws, None, false)).await;
+    let child = soon(state.create_child_session(parent, agent, prompt)).await;
     (parent, child)
 }
 
@@ -85,26 +77,20 @@ async fn exhaust_child_budget(
             );
         }
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
+    soon(tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) = state
-                .subscribe(child, None)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .replay
+            if let withnav::bus::ResumeOutcome::Replay(events) =
+                soon(state.subscribe(child, None)).await.replay
                 && events
                     .iter()
                     .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
             {
                 break;
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    }))
+    .await;
 }
 
 /// Given: A parent session with a linked child subagent running on a step budget.
@@ -114,7 +100,7 @@ async fn exhaust_child_budget(
 /// and the parent runtime actively wakes to process the notice in its next prompt.
 #[tokio::test]
 async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -144,20 +130,16 @@ async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
     .await;
 
     // Observe child metadata remains running while parked.
-    let child_meta = state
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let child_meta = soon(state.child_metadata(child)).await.unwrap();
     assert_eq!(child_meta.status, "running");
 
     // The budget park wakes the parent: the delivery loop turns unconsumed
     // completions into a prompt turn carrying the counts and evidence.
-    let (notice, parent_turn) = request_matching(&mut provider.requests, &mut pending, |body| {
-        body.contains("used its 50 steps")
-    })
-    .bounded(file!(), line!())
+    let (notice, parent_turn) = within(request_matching(
+        &mut provider.requests,
+        &mut pending,
+        |body| body.contains("used its 50 steps"),
+    ))
     .await;
     assert!(notice.contains("top-ups used 0/3"), "body was: {notice}");
     assert!(notice.contains("inspect"), "body was: {notice}");
@@ -167,13 +149,7 @@ async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
     );
 
     // Assert durable enqueue on the parent event stream.
-    let replay = match state
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
-    {
+    let replay = match soon(state.subscribe(parent, None)).await.replay {
         withnav::bus::ResumeOutcome::Replay(events) => events,
         other => panic!("expected parent event replay, got {other:?}"),
     };
@@ -196,7 +172,7 @@ async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
         .unwrap();
     drop(parent_turn);
 
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 /// Given: Child subagents parked at their step budget with initial budget notices delivered.
@@ -206,7 +182,7 @@ async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
 /// the child leaves the parked state or is stopped, stale park conditions do not emit duplicate notices.
 #[tokio::test]
 async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -237,12 +213,12 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
     )
     .await;
 
-    let (notice_1, parent_turn_1) =
-        request_matching(&mut provider.requests, &mut pending, |body| {
-            body.contains("used its 50 steps")
-        })
-        .bounded(file!(), line!())
-        .await;
+    let (notice_1, parent_turn_1) = within(request_matching(
+        &mut provider.requests,
+        &mut pending,
+        |body| body.contains("used its 50 steps"),
+    ))
+    .await;
     assert!(
         notice_1.contains("top-ups used 0/3"),
         "body was: {notice_1}"
@@ -252,25 +228,22 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
 
     // Parent tops up child_1. This releases the park (is_budget_parked becomes false)
     // and increments budget_topups_used to 1.
-    state
-        .service()
-        .decide_subagent(
-            parent,
-            child_1,
-            false,
-            Some("Continue inspection to finish"),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(state.service().decide_subagent(
+        parent,
+        child_1,
+        false,
+        Some("Continue inspection to finish"),
+    ))
+    .await;
 
     // While unparked and running, decision continuation is rejected because the child is not parked.
     assert!(matches!(
-        state
-            .service()
-            .decide_subagent(parent, child_1, false, None)
-            .bounded(file!(), line!())
-            .await,
+        within(
+            state
+                .service()
+                .decide_subagent(parent, child_1, false, None)
+        )
+        .await,
         Err(withnav::error::ServerError::MalformedBody(_))
     ));
 
@@ -287,35 +260,23 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
     drop(child_stream_1);
 
     // The parent receives the natural completion wake (outcome="done").
-    let (_, parent_complete_turn) = tokio::time::timeout(
+    let (_, parent_complete_turn) = soon(tokio::time::timeout(
         Duration::from_secs(5),
         request_matching(&mut provider.requests, &mut pending, is_completion_wake),
-    )
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    ))
+    .await;
     parent_complete_turn
         .send(text_chunk("acknowledged completion"))
         .unwrap();
     drop(parent_complete_turn);
 
     assert_eq!(
-        state
-            .child_metadata(child_1)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(state.child_metadata(child_1)).await.unwrap().status,
         "done"
     );
 
     // Case 2: Parent stops a parked child; the child terminalizes as stopped.
-    let child_2 = state
-        .create_child_session(parent, "vigie", "inspect second")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let child_2 = soon(state.create_child_session(parent, "vigie", "inspect second")).await;
     let (_, first_2) = request_matching(&mut provider.requests, &mut pending, |body| {
         let v: Value =
             serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap_or(Value::Null);
@@ -355,34 +316,28 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
                 );
             }
         }
-        tokio::time::timeout(Duration::from_secs(5), async {
+        soon(tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let withnav::bus::ResumeOutcome::Replay(events) = state
-                    .subscribe(child_2, None)
-                    .bounded(file!(), line!())
-                    .await
-                    .unwrap()
-                    .replay
+                if let withnav::bus::ResumeOutcome::Replay(events) =
+                    soon(state.subscribe(child_2, None)).await.replay
                     && events
                         .iter()
                         .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
                 {
                     break;
                 }
-                tokio::task::yield_now().bounded(file!(), line!()).await;
+                within(tokio::task::yield_now()).await;
             }
-        })
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+        }))
+        .await;
     }
 
-    let (notice_2, parent_turn_2) =
-        request_matching(&mut provider.requests, &mut pending, |body| {
-            body.contains("inspect second") && body.contains("used its 50 steps")
-        })
-        .bounded(file!(), line!())
-        .await;
+    let (notice_2, parent_turn_2) = within(request_matching(
+        &mut provider.requests,
+        &mut pending,
+        |body| body.contains("inspect second") && body.contains("used its 50 steps"),
+    ))
+    .await;
     assert!(
         notice_2.contains("top-ups used 0/3"),
         "body was: {notice_2}"
@@ -391,31 +346,19 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
     drop(parent_turn_2);
 
     // Owner stops the budget-parked child.
-    state
-        .service()
-        .decide_subagent(parent, child_2, true, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(state.service().decide_subagent(parent, child_2, true, None)).await;
 
-    let meta_2 = state
-        .child_metadata(child_2)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let meta_2 = soon(state.child_metadata(child_2)).await.unwrap();
     assert_eq!(meta_2.status, "stopped");
 
     // Parent wakes on the owner-stop notice.
-    let (wake_stop, parent_stop_turn) = tokio::time::timeout(
+    let (wake_stop, parent_stop_turn) = soon(tokio::time::timeout(
         Duration::from_secs(5),
         request_matching(&mut provider.requests, &mut pending, |body| {
             body.contains("stopped by owner at its step budget")
         }),
-    )
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    ))
+    .await;
     assert!(wake_stop.contains("Observable second progress."));
     parent_stop_turn
         .send(text_chunk("acknowledged stop"))
@@ -424,13 +367,7 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
 
     // Verify parent event stream has exactly one budget notice per child; stale park states
     // were not re-emitted once the child moved on or was stopped.
-    let replay = match state
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
-    {
+    let replay = match soon(state.subscribe(parent, None)).await.replay {
         withnav::bus::ResumeOutcome::Replay(events) => events,
         other => panic!("expected parent event replay, got {other:?}"),
     };
@@ -464,5 +401,5 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
     );
     assert_eq!(budget_events_2[0].payload["topups_used"], 0);
 
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }

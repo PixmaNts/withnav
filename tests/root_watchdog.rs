@@ -8,7 +8,7 @@ use withnav::session::subagents::root_watchdog::{
 };
 use withnav::session::subagents::watchdog::Verdict;
 mod common;
-use common::deadline::Deadline;
+use common::deadline::{soon, within};
 use common::server::{TestServerConfig, collect_until, send_text};
 use common::sse::{spawn_streaming_provider, text_chunk, tool_call_chunk};
 use common::watchdog::{ConstantJudge, FakeClock};
@@ -109,16 +109,11 @@ async fn pause_lifecycle(mode: u8) {
     );
     let id = service.create_session(&ws, None, false).await.unwrap();
     send_text(&service, id, "find files").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
-    let _next_tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let _next_tick = soon(sleeps.recv()).await;
     stream
         .send(tool_call_chunk(
             "glob",
@@ -145,12 +140,7 @@ async fn pause_lifecycle(mode: u8) {
             .create_child_session(id, "vigie", "finish child now")
             .await
             .unwrap();
-        let (_, child_stream) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let (_, child_stream) = soon(provider.requests.recv()).await;
         child_stream.send(text_chunk("child finished")).unwrap();
         drop(child_stream);
         collect_until(service.subscribe(child, None).await.unwrap(), |e| {
@@ -267,12 +257,7 @@ async fn pause_lifecycle(mode: u8) {
                 .is_err()
         );
     }
-    let (request, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (request, stream) = soon(provider.requests.recv()).await;
     assert!(request.contains("\"role\":\"tool\""));
     if mode > 0 {
         assert!(request.contains("replacement instruction"));
@@ -346,12 +331,7 @@ async fn pause_lifecycle(mode: u8) {
             ))
             .await
             .unwrap();
-        let (request, stream) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let (request, stream) = soon(provider.requests.recv()).await;
         assert!(request.contains("replacement instruction"));
         assert!(!request.contains("lost admitted correction"));
         stream.send(text_chunk("healthy recovery")).unwrap();
@@ -549,12 +529,7 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
     send_text(&service, id, "find files").await;
     // The same command fails twice with the same error, so the counts show a loop; the third
     // request is the turn the watchdog stops.
-    let (_, mut stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, mut stream) = soon(provider.requests.recv()).await;
     for call in ["c0", "c1"] {
         stream
             .send(tool_call_chunk(
@@ -564,14 +539,9 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
             ))
             .unwrap();
         drop(stream);
-        (_, stream) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        (_, stream) = soon(provider.requests.recv()).await;
     }
-    async {
+    within(async {
         loop {
             let settled = service
                 .history()
@@ -586,10 +556,9 @@ async fn stuck_root_settles_tool_results_without_requesting_another_step() {
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
     let sub = service.subscribe(id, None).await.unwrap();
@@ -640,13 +609,8 @@ async fn a_watchdog_judgement_is_recorded_with_its_latency() {
     );
     let id = service.create_session(&ws, None, false).await.unwrap();
     send_text(&service, id, "find the parser files").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
 
@@ -736,12 +700,7 @@ async fn one_review(
     }
     let sub = service.subscribe(id, None).await.unwrap();
     send_text(&service, id, "find files").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
     // The reviewer folds the stored events, which the store writes after they are streamed:
     // wait until the turn's start is stored so the ledger it reads is fixed, not a race.
     common::deadline::eventually("the stored turn.start", || async {
@@ -749,10 +708,10 @@ async fn one_review(
         events.iter().any(|e| e.kind == "turn.start").then_some(())
     })
     .await;
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
-    let request = requests.recv().bounded(file!(), line!()).await.unwrap();
+    let request = soon(requests.recv()).await;
     let events = if stops {
         collect_until(sub, |e| e.payload["name"] == "watchdog").await
     } else {

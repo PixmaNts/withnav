@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use withnav::provider::systemone::{Answer, Answers, DecisionError, DecisionModel, Questions};
 use withnav::session::SessionId;
 mod common;
-use common::deadline::Deadline;
+use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{spawn_streaming_provider, tool_call_chunk};
 use common::watchdog::FakeClock;
@@ -78,7 +78,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new(answer: fn(&Value) -> (&'static str, f64, f64)) -> Self {
-        let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+        let mut provider = within(spawn_streaming_provider()).await;
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         std::fs::create_dir(&ws).unwrap();
@@ -97,22 +97,10 @@ impl Fixture {
             answer,
         });
         service.install_watchdog_test(clock.clone(), model.clone());
-        let parent = service
-            .create_session(&ws, None, false)
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
-        let child = service
-            .create_child_session(parent, "mousse", "make the build pass")
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
-        let (_, stream) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let parent = soon(service.create_session(&ws, None, false)).await;
+        let child =
+            soon(service.create_child_session(parent, "mousse", "make the build pass")).await;
+        let (_, stream) = soon(provider.requests.recv()).await;
         Self {
             _tmp: tmp,
             service,
@@ -136,15 +124,9 @@ impl Fixture {
             .send(tool_call_chunk(id, "bash", &json!({ "command": command })))
             .unwrap();
         drop(stream);
-        let (_, next) = self
-            .provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let (_, next) = soon(self.provider.requests.recv()).await;
         self.stream = next;
-        async {
+        within(async {
             loop {
                 let settled = self
                     .service
@@ -159,19 +141,18 @@ impl Fixture {
                 }
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-        }
-        .bounded(file!(), line!())
+        })
         .await;
     }
 
     async fn tick(&mut self, seconds: u64) {
-        let waiter = self.sleeps.recv().bounded(file!(), line!()).await.unwrap();
+        let waiter = soon(self.sleeps.recv()).await;
         *self.clock.now.lock().unwrap() += Duration::from_secs(seconds);
         waiter.send(()).unwrap();
     }
 
     async fn verdict(&self) -> Value {
-        async {
+        within(async {
             loop {
                 let events = self
                     .service
@@ -184,8 +165,7 @@ impl Fixture {
                 }
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-        }
-        .bounded(file!(), line!())
+        })
         .await
     }
 
@@ -249,8 +229,8 @@ async fn the_same_failing_call_three_times_with_no_new_error_is_stuck() {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    stopped.bounded(file!(), line!()).await;
-    f.service.close_all().bounded(file!(), line!()).await;
+    within(stopped).await;
+    within(f.service.close_all()).await;
 }
 
 // Given a child that ran the same command three times but whose error changed each time
@@ -271,7 +251,7 @@ async fn a_child_whose_error_changes_is_not_stuck() {
     assert_eq!(counts(&states[0])["repeat_streak"], 1);
     assert_eq!(counts(&states[0])["failures_unanswered"], 1);
     assert_eq!(f.child_status().await, "running");
-    f.service.close_all().bounded(file!(), line!()).await;
+    within(f.service.close_all()).await;
 }
 
 // Given a child that has made no tool call for an hour (one long-running tool, say) and a model
@@ -300,7 +280,7 @@ async fn a_long_running_single_tool_is_not_stuck_on_time_alone() {
     assert_eq!(counts(&states[0])["failures_unanswered"], 0);
     assert_eq!(counts(&states[0])["minutes_since_progress"], 0);
     assert_eq!(f.child_status().await, "running");
-    f.service.close_all().bounded(file!(), line!()).await;
+    within(f.service.close_all()).await;
 }
 
 // Given a child that has made no call yet and a model that answers only a stuck verdict
@@ -311,7 +291,7 @@ async fn a_long_running_single_tool_is_not_stuck_on_time_alone() {
 async fn a_stuck_verdict_with_nothing_counted_does_not_stop_the_child() {
     use common::watchdog::ConstantJudge;
     use withnav::session::subagents::watchdog::Verdict;
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -330,16 +310,11 @@ async fn a_stuck_verdict_with_nothing_counted_does_not_stop_the_child() {
         .create_child_session(parent, "vigie", "inspect")
         .await
         .unwrap();
-    let (_, _stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let waiter = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let (_, _stream) = soon(provider.requests.recv()).await;
+    let waiter = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     waiter.send(()).unwrap();
-    let verdict = async {
+    let verdict = within(async {
         loop {
             let events = service
                 .history()
@@ -351,14 +326,13 @@ async fn a_stuck_verdict_with_nothing_counted_does_not_stop_the_child() {
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
     assert_eq!(verdict["verdict"], "doubt");
     assert_eq!(verdict["computed_counts"]["recent_exits"], json!([]));
     let link = service.child_metadata(child).await.unwrap().unwrap();
     assert_eq!(link.status, "running");
-    service.close_all().bounded(file!(), line!()).await;
+    within(service.close_all()).await;
 }
 
 // Given a child whose error changed since the last check and then repeated, and a model that
@@ -382,7 +356,7 @@ async fn a_child_with_recent_progress_is_not_stopped_even_if_the_model_says_stuc
     assert_eq!(counts(&states[0])["repeat_streak"], 2);
     assert_eq!(counts(&states[0])["failures_unanswered"], 2);
     assert_eq!(f.child_status().await, "running");
-    f.service.close_all().bounded(file!(), line!()).await;
+    within(f.service.close_all()).await;
 }
 
 // Given a child in the middle of a command that has not answered when the watchdog checks it
@@ -404,7 +378,7 @@ async fn a_call_in_flight_is_visible_to_the_counts() {
         ))
         .unwrap();
     drop(stream);
-    async {
+    within(async {
         loop {
             let started = f
                 .service
@@ -419,8 +393,7 @@ async fn a_call_in_flight_is_visible_to_the_counts() {
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-    }
-    .bounded(file!(), line!())
+    })
     .await;
     f.tick(300).await;
     f.verdict().await;
@@ -435,5 +408,5 @@ async fn a_call_in_flight_is_visible_to_the_counts() {
     assert_eq!(attempts[1]["elapsed_secs"], 0);
     assert!(attempts[1].get("error").is_none());
     assert_eq!(f.child_status().await, "running");
-    f.service.close_all().bounded(file!(), line!()).await;
+    within(f.service.close_all()).await;
 }

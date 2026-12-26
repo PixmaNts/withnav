@@ -14,7 +14,7 @@ use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::within;
 use common::server::{TestServerConfig, collect_until, send_text};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
@@ -1254,7 +1254,7 @@ async fn a_stop_after_selection_commit_completes_the_new_identity_before_teardow
         let state = state.clone();
         async move { state.close_session(id).await }
     });
-    barrier.cancelled().bounded(file!(), line!()).await; // no scheduling assumption or sleep
+    within(barrier.cancelled()).await; // no scheduling assumption or sleep
     barrier.release.notify_one();
     let out = switching.await.unwrap().unwrap();
     assert!(out.ok, "{out:?}");

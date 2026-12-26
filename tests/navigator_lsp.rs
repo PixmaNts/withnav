@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use withnav::navigator;
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::soon;
 use common::navigator::{
     LspClient, Nav, RemarkAnswer as Answer, ScriptedCommenter as MockCommenter, ScriptedFim,
     ScriptedReflexContext, URI, base_text, big_edit, captain_message, feed_with_session,
@@ -1279,10 +1279,7 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     assert_eq!(server_info["method"], "withnav/serverInfo");
 
     drop(buf_reader);
-    serve_task
-        .bounded(file!(), line!())
-        .await
-        .expect("the connection task did not panic");
+    soon(serve_task).await;
 }
 
 #[tokio::test]

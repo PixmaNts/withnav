@@ -28,7 +28,7 @@ fn message_received_type_roundtrips_optional_captain_selection() {
     assert_eq!(selected.selected_skill.as_ref().unwrap().name, "review");
     assert_eq!(serde_json::to_value(selected).unwrap(), payload);
 }
-use common::deadline::Deadline;
+use common::deadline::within;
 use common::server::{TestServerConfig, captain_command, collect_until_live};
 use common::sse::CapturingProvider;
 use common::sse::{
@@ -640,7 +640,7 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
             })
             .await
     });
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     assert!(
         state
             .run_command(id, "agent", "no-skills")
@@ -730,7 +730,7 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
             })
             .await
     });
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     assert!(
         state
             .run_command(id, "agent", "no-skills")

@@ -1,4 +1,6 @@
+use std::fmt::Debug;
 use std::future::Future;
+use std::panic::Location;
 use std::time::Duration;
 
 /// Upper bound for every wait for something that must happen. Generous on
@@ -6,15 +8,46 @@ use std::time::Duration;
 /// real hang fails with a message instead of stalling the suite.
 pub const WAIT: Duration = Duration::from_secs(10);
 
-pub trait Deadline: Future + Sized {
-    async fn bounded(self, file: &str, line: u32) -> Self::Output {
-        tokio::time::timeout(WAIT, self)
-            .await
-            .unwrap_or_else(|_| panic!("await timed out at {file}:{line}"))
+/// What a finished wait holds: the value of a `Result` or an `Option`, or a panic at `at`.
+pub trait Settled {
+    type Value;
+    fn settled(self, at: &Location) -> Self::Value;
+}
+
+impl<T, E: Debug> Settled for Result<T, E> {
+    type Value = T;
+    fn settled(self, at: &Location) -> T {
+        self.unwrap_or_else(|error| panic!("{at}: {error:?}"))
     }
 }
 
-impl<F: Future> Deadline for F {}
+impl<T> Settled for Option<T> {
+    type Value = T;
+    fn settled(self, at: &Location) -> T {
+        self.unwrap_or_else(|| panic!("{at}: nothing came"))
+    }
+}
+
+/// Awaits `work` for at most [`WAIT`]; running out of time names the line that called.
+#[track_caller]
+pub fn within<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    let at = Location::caller();
+    async move {
+        tokio::time::timeout(WAIT, work)
+            .await
+            .unwrap_or_else(|_| panic!("await timed out at {at}"))
+    }
+}
+
+/// [`within`], then the value of the `Result` or `Option` it gave.
+#[track_caller]
+pub fn soon<F: Future<Output: Settled>>(
+    work: F,
+) -> impl Future<Output = <F::Output as Settled>::Value> {
+    let at = Location::caller();
+    let work = within(work);
+    async move { work.await.settled(at) }
+}
 
 /// Re-runs `probe` until it returns `Some`, yielding to the runtime between
 /// attempts, and panics with `what` once [`WAIT`] has passed. The deadline, not

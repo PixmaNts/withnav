@@ -9,7 +9,7 @@ use withnav::server::AppState;
 use withnav::tools::Tool;
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::{soon, within};
 use withnav::agent::permissions::PermissionDecision;
 
 async fn assert_child_state(fx: &Fx, child: ulid::Ulid, has_runtime: bool, exists: bool) {
@@ -19,49 +19,35 @@ async fn assert_child_state(fx: &Fx, child: ulid::Ulid, has_runtime: bool, exist
         "child {child} runtime"
     );
     assert_eq!(
-        fx.state
-            .history()
-            .exists(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap(),
+        soon(fx.state.history().exists(child)).await,
         exists,
         "child {child} history"
     );
 }
 #[tokio::test]
 async fn child_delete_waits_for_registration_before_removing_owner() {
-    child_lifecycle_during_publication(true, false)
-        .bounded(file!(), line!())
-        .await;
+    within(child_lifecycle_during_publication(true, false)).await;
 }
 
 #[tokio::test]
 async fn child_stop_waits_for_registration_and_runtime_exit() {
-    child_lifecycle_during_publication(false, false)
-        .bounded(file!(), line!())
-        .await;
+    within(child_lifecycle_during_publication(false, false)).await;
 }
 
 #[tokio::test]
 async fn child_delete_waits_for_failed_start_cleanup() {
-    child_lifecycle_during_publication(true, true)
-        .bounded(file!(), line!())
-        .await;
+    within(child_lifecycle_during_publication(true, true)).await;
 }
 
 async fn child_lifecycle_during_publication(delete: bool, cleanup: bool) {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     if cleanup {
         fx.state.fail_child_start(false);
@@ -71,19 +57,14 @@ async fn child_lifecycle_during_publication(delete: bool, cleanup: bool) {
     }
     let service = fx.state.service();
     let spawn = tokio::spawn(async move {
-        service
-            .create_child_session(parent, "vigie", "inspect")
-            .bounded(file!(), line!())
-            .await
+        within(service.create_child_session(parent, "vigie", "inspect")).await
     });
-    tokio::time::timeout(
+    soon(tokio::time::timeout(
         std::time::Duration::from_secs(2),
         barrier.reached.notified(),
-    )
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
-    let replay = events(&fx, parent).bounded(file!(), line!()).await;
+    ))
+    .await;
+    let replay = within(events(&fx, parent)).await;
     let child = replay
         .iter()
         .find(|e| e.kind == "subagent.spawned")
@@ -99,62 +80,52 @@ async fn child_lifecycle_during_publication(delete: bool, cleanup: bool) {
     let lifecycle = tokio::spawn(async move {
         entered_tx.send(()).unwrap();
         if delete {
-            service.delete(child).bounded(file!(), line!()).await
+            within(service.delete(child)).await
         } else {
-            service.close_session(child).bounded(file!(), line!()).await
+            within(service.close_session(child)).await
         }
     });
-    entered_rx.bounded(file!(), line!()).await.unwrap();
+    soon(entered_rx).await;
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(50), async {
-            while !lifecycle.is_finished() {
-                tokio::task::yield_now().bounded(file!(), line!()).await;
+        within(tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            async {
+                while !lifecycle.is_finished() {
+                    within(tokio::task::yield_now()).await;
+                }
             }
-        })
-        .bounded(file!(), line!())
+        ))
         .await
         .is_err(),
         "child lifecycle must wait for its owned operation"
     );
     assert_child_state(&fx, child, cleanup, true).await;
     barrier.release.notify_one();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(2), spawn)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let result = soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        spawn,
+    ))
+    .await
+    .unwrap();
     assert_eq!(result.is_err(), cleanup);
-    tokio::time::timeout(std::time::Duration::from_secs(2), lifecycle)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        lifecycle,
+    ))
+    .await
+    .unwrap()
+    .unwrap();
     assert_child_state(&fx, child, false, !delete).await;
     assert_eq!(fx.state.reserved_child_count(parent), 0);
     if delete {
-        assert!(
-            fx.state
-                .child_metadata(child)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(soon(fx.state.child_metadata(child)).await.is_none());
     } else {
         assert_eq!(
-            fx.state
-                .child_metadata(child)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
+            soon(fx.state.child_metadata(child)).await.unwrap().status,
             "stopped"
         );
     }
-    let notices = events(&fx, parent)
-        .bounded(file!(), line!())
+    let notices = within(events(&fx, parent))
         .await
         .into_iter()
         .filter(|e| e.kind == "subagent.done" && e.payload["child_session_id"] == child.to_string())
@@ -165,15 +136,11 @@ async fn child_lifecycle_during_publication(delete: bool, cleanup: bool) {
         if cleanup { "failed" } else { "stopped" }
     );
     assert!(
-        fx.state
-            .history()
-            .pending_completions(parent)
-            .bounded(file!(), line!())
+        soon(fx.state.history().pending_completions(parent))
             .await
-            .unwrap()
             .is_empty()
     );
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
     provider.requests.close();
 }
 use common::server::TestServerConfig;
@@ -184,9 +151,7 @@ use common::sse::{
 
 #[tokio::test]
 async fn stopping_parent_during_task_preparation_does_not_wait_or_leak() {
-    paused_child_admission(false)
-        .bounded(file!(), line!())
-        .await;
+    within(paused_child_admission(false)).await;
 }
 
 // Given a parent whose child is held after its publication checks, before its
@@ -197,41 +162,33 @@ async fn stopping_parent_during_task_preparation_does_not_wait_or_leak() {
 async fn deleting_parent_during_child_publication_leaves_no_orphan() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     fx.state.pause_child_commit(barrier.clone());
     let service = fx.state.service();
     let spawn = tokio::spawn(async move {
-        service
-            .create_child_session(parent, "vigie", "inspect")
-            .bounded(file!(), line!())
-            .await
+        within(service.create_child_session(parent, "vigie", "inspect")).await
     });
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     let service = fx.state.service();
     let delete = tokio::spawn(async move { service.delete(parent).await });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !fx.state.session_is_cancelled(parent) {
-            tokio::task::yield_now().bounded(file!(), line!()).await;
-        }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            while !fx.state.session_is_cancelled(parent) {
+                within(tokio::task::yield_now()).await;
+            }
+        },
+    ))
+    .await;
     barrier.release.notify_one();
-    let _ = spawn.bounded(file!(), line!()).await.unwrap();
-    delete.bounded(file!(), line!()).await.unwrap().unwrap();
-    let listed = fx
-        .state
-        .list(&fx.ws.display().to_string())
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let _ = soon(spawn).await;
+    soon(delete).await.unwrap();
+    let listed = soon(fx.state.list(&fx.ws.display().to_string())).await;
     assert!(
         listed.is_empty(),
         "an orphan conversation remains: {listed:?}"
@@ -242,53 +199,43 @@ async fn deleting_parent_during_child_publication_leaves_no_orphan() {
 async fn stop_cancels_parent_before_waiting_for_child_publication() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     fx.state.pause_child_publication(barrier.clone());
     let service = fx.state.service();
     let spawn = tokio::spawn(async move {
-        service
-            .create_child_session(parent, "vigie", "inspect")
-            .bounded(file!(), line!())
-            .await
+        within(service.create_child_session(parent, "vigie", "inspect")).await
     });
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     let service = fx.state.service();
-    let stop = tokio::spawn(async move {
-        service
-            .close_session(parent)
-            .bounded(file!(), line!())
-            .await
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !fx.state.session_is_cancelled(parent) {
-            tokio::task::yield_now().bounded(file!(), line!()).await;
-        }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    let stop = tokio::spawn(async move { within(service.close_session(parent)).await });
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            while !fx.state.session_is_cancelled(parent) {
+                within(tokio::task::yield_now()).await;
+            }
+        },
+    ))
+    .await;
     assert!(!stop.is_finished());
     barrier.release.notify_one();
-    assert!(spawn.bounded(file!(), line!()).await.unwrap().is_err());
-    tokio::time::timeout(std::time::Duration::from_secs(2), stop)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    assert!(soon(spawn).await.is_err());
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        stop,
+    ))
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(fx.state.reserved_child_count(parent), 0);
     assert_eq!(
-        fx.state
-            .list(&fx.ws.display().to_string())
-            .bounded(file!(), line!())
+        soon(fx.state.list(&fx.ws.display().to_string()))
             .await
-            .unwrap()
             .len(),
         1
     );
@@ -299,31 +246,20 @@ async fn committed_child_is_terminalized_when_publication_or_start_fails() {
     for publication in [true, false] {
         let fx = fixture();
         install_agents(&fx.root, &fx.ws);
-        let parent = fx
-            .state
-            .create_session(&fx.ws, Some("mock/mock-model"), false)
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let parent = soon(
+            fx.state
+                .create_session(&fx.ws, Some("mock/mock-model"), false),
+        )
+        .await;
         fx.state.fail_child_start(publication);
         assert!(
-            fx.state
-                .create_child_session(parent, "vigie", "inspect")
-                .bounded(file!(), line!())
+            within(fx.state.create_child_session(parent, "vigie", "inspect"))
                 .await
                 .is_err()
         );
         assert_eq!(fx.state.reserved_child_count(parent), 0);
-        assert_eq!(
-            fx.state
-                .history()
-                .active_child_count(parent)
-                .bounded(file!(), line!())
-                .await
-                .unwrap(),
-            0
-        );
-        let replay = events(&fx, parent).bounded(file!(), line!()).await;
+        assert_eq!(soon(fx.state.history().active_child_count(parent)).await, 0);
+        let replay = within(events(&fx, parent)).await;
         let spawn = replay
             .iter()
             .find(|e| e.kind == "subagent.spawned")
@@ -333,35 +269,28 @@ async fn committed_child_is_terminalized_when_publication_or_start_fails() {
             .unwrap()
             .parse()
             .unwrap();
-        let link = fx
-            .state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap();
+        let link = soon(fx.state.child_metadata(child)).await.unwrap();
         assert_eq!(link.status, "failed");
         assert!(link.terminal_reason.unwrap().contains("injected child"));
         assert!(matches!(
-            fx.state
-                .send(common::server::captain_command(child, "retry".into()))
-                .bounded(file!(), line!())
-                .await,
+            within(
+                fx.state
+                    .send(common::server::captain_command(child, "retry".into()))
+            )
+            .await,
             Err(withnav::error::ServerError::ResumeRequired)
         ));
         assert_eq!(
             replay.iter().filter(|e| e.kind == "subagent.done").count(),
             1
         );
-        fx.state.close_all().bounded(file!(), line!()).await;
+        within(fx.state.close_all()).await;
     }
 }
 
 #[tokio::test]
 async fn inherited_child_keeps_parent_headers_and_output_limit_after_alias_edit() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     let path = fx.root.join("models.json");
@@ -369,199 +298,127 @@ async fn inherited_child_keeps_parent_headers_and_output_limit_after_alias_edit(
     config["providers"]["mock"]["headers"] = json!({"x-inherited":"parent"});
     config["models"]["mock/mock-model"]["max_output_tokens"] = json!(4321);
     std::fs::write(&path, config.to_string()).unwrap();
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    fx.state
-        .send(common::server::captain_command(
-            parent,
-            "parent request".into(),
-        ))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (parent_body, parent_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    soon(fx.state.send(common::server::captain_command(
+        parent,
+        "parent request".into(),
+    )))
+    .await;
+    let (parent_body, parent_stream) = soon(provider.requests.recv()).await;
     config["providers"]["mock"]["headers"] = json!({"x-inherited":"changed"});
     config["providers"]["mock"]["base_url"] = json!(common::server::UNREACHABLE_PROVIDER_URL);
     config["models"]["mock/mock-model"]["max_output_tokens"] = json!(8765);
     std::fs::write(&path, config.to_string()).unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "child request")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (child_body, child_stream) =
-        tokio::time::timeout(std::time::Duration::from_secs(2), provider.requests.recv())
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap();
+    let child = soon(
+        fx.state
+            .create_child_session(parent, "vigie", "child request"),
+    )
+    .await;
+    let (child_body, child_stream) = soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        provider.requests.recv(),
+    ))
+    .await
+    .unwrap();
     assert!(parent_body.to_lowercase().contains("x-inherited: parent"));
     assert!(child_body.to_lowercase().contains("x-inherited: parent"));
     for request in [parent_body, child_body] {
         let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(body["max_tokens"], 4321);
     }
-    fx.state
-        .close_session(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    fx.state.close_all().bounded(file!(), line!()).await;
+    soon(fx.state.close_session(child)).await;
+    within(fx.state.close_all()).await;
     drop((parent_stream, child_stream));
 }
 
 #[tokio::test]
 async fn cascaded_child_stop_is_pending_until_parent_resume() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    fx.state
-        .close_session(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "vigie", "inspect")).await;
+    let (_, stream) = soon(provider.requests.recv()).await;
+    soon(fx.state.close_session(parent)).await;
     stream.send(text_chunk("finished offline")).unwrap();
     drop(stream);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while fx.state.reserved_child_count(parent) != 0 {
-            tokio::task::yield_now().bounded(file!(), line!()).await;
-        }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            while fx.state.reserved_child_count(parent) != 0 {
+                within(tokio::task::yield_now()).await;
+            }
+        },
+    ))
+    .await;
     assert_eq!(
-        fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(fx.state.child_metadata(child)).await.unwrap().status,
         "stopped"
     );
     assert_eq!(
-        fx.state
-            .history()
-            .pending_completions(parent)
-            .bounded(file!(), line!())
+        soon(fx.state.history().pending_completions(parent))
             .await
-            .unwrap()
             .len(),
         1
     );
-    fx.state
-        .create_or_resume_session(&fx.ws, None, false, Some(parent))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    assert!(
+    soon(
         fx.state
-            .history()
-            .pending_completions(parent)
-            .bounded(file!(), line!())
+            .create_or_resume_session(&fx.ws, None, false, Some(parent)),
+    )
+    .await;
+    assert!(
+        soon(fx.state.history().pending_completions(parent))
             .await
-            .unwrap()
             .is_empty()
     );
     assert_eq!(
-        events(&fx, parent)
-            .bounded(file!(), line!())
+        within(events(&fx, parent))
             .await
             .iter()
             .filter(|e| e.kind == "subagent.done")
             .count(),
         1
     );
-    fx.state
-        .close_session(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    fx.state
-        .create_or_resume_session(&fx.ws, None, false, Some(parent))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.close_session(parent)).await;
+    soon(
+        fx.state
+            .create_or_resume_session(&fx.ws, None, false, Some(parent)),
+    )
+    .await;
     assert_eq!(
-        events(&fx, parent)
-            .bounded(file!(), line!())
+        within(events(&fx, parent))
             .await
             .iter()
             .filter(|e| e.kind == "subagent.done")
             .count(),
         1
     );
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
 async fn pending_completion_at_resume_snapshot_has_no_sequence_collision() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "vigie", "inspect")).await;
+    let (_, stream) = soon(provider.requests.recv()).await;
+    soon(fx.state.close_session(parent)).await;
+    let before = soon(fx.state.history().meta(parent))
         .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    fx.state
-        .close_session(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let before = fx
-        .state
-        .history()
-        .meta(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
         .unwrap()
         .last_seq;
     let barrier = withnav::session::ChildPreparationBarrier::default();
@@ -569,56 +426,40 @@ async fn pending_completion_at_resume_snapshot_has_no_sequence_collision() {
     let service = fx.state.service();
     let ws = fx.ws.clone();
     let resume = tokio::spawn(async move {
-        service
-            .create_or_resume_session(&ws, None, false, Some(parent))
-            .bounded(file!(), line!())
-            .await
+        within(service.create_or_resume_session(&ws, None, false, Some(parent))).await
     });
-    barrier.reached.notified().bounded(file!(), line!()).await;
+    within(barrier.reached.notified()).await;
     stream.send(text_chunk("finished during resume")).unwrap();
     drop(stream);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while fx.state.reserved_child_count(parent) != 0 {
-            tokio::task::yield_now().bounded(file!(), line!()).await;
-        }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            while fx.state.reserved_child_count(parent) != 0 {
+                within(tokio::task::yield_now()).await;
+            }
+        },
+    ))
+    .await;
     assert_eq!(
-        fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(fx.state.child_metadata(child)).await.unwrap().status,
         "stopped"
     );
     assert_eq!(
-        fx.state
-            .history()
-            .meta(parent)
-            .bounded(file!(), line!())
+        soon(fx.state.history().meta(parent))
             .await
-            .unwrap()
             .unwrap()
             .last_seq,
         before
     );
     assert_eq!(
-        fx.state
-            .history()
-            .pending_completions(parent)
-            .bounded(file!(), line!())
+        soon(fx.state.history().pending_completions(parent))
             .await
-            .unwrap()
             .len(),
         1
     );
     barrier.release.notify_one();
-    resume.bounded(file!(), line!()).await.unwrap().unwrap();
-    let replay = events(&fx, parent).bounded(file!(), line!()).await;
+    soon(resume).await.unwrap();
+    let replay = within(events(&fx, parent)).await;
     let notices = replay
         .iter()
         .filter(|e| e.kind == "subagent.done")
@@ -631,98 +472,78 @@ async fn pending_completion_at_resume_snapshot_has_no_sequence_collision() {
     seqs.sort_unstable();
     seqs.dedup();
     assert_eq!(seqs.len(), count);
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
 async fn resumed_parent_rejects_spawn_from_previous_incarnation() {
-    paused_child_admission(true).bounded(file!(), line!()).await;
+    within(paused_child_admission(true)).await;
 }
 
 async fn paused_child_admission(resume: bool) {
-    let provider = spawn_capturing_provider(vec![http_sse(&sse_body(&[&tool_call_chunk(
-        "paused-task",
-        "task",
-        &json!({"agent":"vigie","prompt":"inspect"}),
-    )]))])
-    .bounded(file!(), line!())
+    let provider = within(spawn_capturing_provider(vec![http_sse(&sse_body(&[
+        &tool_call_chunk(
+            "paused-task",
+            "task",
+            &json!({"agent":"vigie","prompt":"inspect"}),
+        ),
+    ]))]))
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     add_cognition_model(&fx.root);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     fx.state.pause_child_preparation(barrier.clone());
-    fx.state
-        .send(common::server::captain_command(
-            parent,
-            "spawn a child".into(),
-        ))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    tokio::time::timeout(
+    soon(fx.state.send(common::server::captain_command(
+        parent,
+        "spawn a child".into(),
+    )))
+    .await;
+    soon(tokio::time::timeout(
         std::time::Duration::from_secs(2),
         barrier.reached.notified(),
-    )
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    ))
+    .await;
     assert_eq!(fx.state.reserved_child_count(parent), 1);
-    tokio::time::timeout(
+    soon(tokio::time::timeout(
         std::time::Duration::from_secs(2),
         fx.state.close_session(parent),
-    )
-    .bounded(file!(), line!())
+    ))
     .await
-    .unwrap()
     .unwrap();
     if resume {
-        fx.state
-            .create_or_resume_session(&fx.ws, None, false, Some(parent))
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        soon(
+            fx.state
+                .create_or_resume_session(&fx.ws, None, false, Some(parent)),
+        )
+        .await;
     }
     barrier.release.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while fx.state.reserved_child_count(parent) != 0 {
-            tokio::task::yield_now().bounded(file!(), line!()).await;
-        }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
-    assert_eq!(
-        fx.state
-            .history()
-            .active_child_count(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap(),
-        0
-    );
-    let listed = fx
-        .state
-        .list(&fx.ws.display().to_string())
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            while fx.state.reserved_child_count(parent) != 0 {
+                within(tokio::task::yield_now()).await;
+            }
+        },
+    ))
+    .await;
+    assert_eq!(soon(fx.state.history().active_child_count(parent)).await, 0);
+    let listed = soon(fx.state.list(&fx.ws.display().to_string())).await;
     assert_eq!(listed.len(), 1, "no prepared child row was stored");
     assert_eq!(listed[0].id, parent);
     assert!(
-        !events(&fx, parent)
-            .bounded(file!(), line!())
+        !within(events(&fx, parent))
             .await
             .iter()
             .any(|event| event.kind == "subagent.spawned")
     );
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 struct Fx {
@@ -847,14 +668,7 @@ async fn a_writable_childs_unruled_call_asks_and_is_routed_to_its_parent() {
 }
 
 async fn events(fx: &Fx, id: ulid::Ulid) -> Vec<withnav::bus::event::EventEnvelope> {
-    match fx
-        .state
-        .subscribe(id, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
-    {
+    match soon(fx.state.subscribe(id, None)).await.replay {
         withnav::bus::ResumeOutcome::Replay(events) => events,
         other => panic!("expected replay: {other:?}"),
     }
@@ -862,12 +676,9 @@ async fn events(fx: &Fx, id: ulid::Ulid) -> Vec<withnav::bus::event::EventEnvelo
 
 #[tokio::test]
 async fn permission_parked_child_keeps_capacity_until_stopped() {
-    let provider = spawn_capturing_provider(vec![http_sse(&sse_body(&[&tool_call_chunk(
-        "permission",
-        "bash",
-        &json!({"command":"true"}),
-    )]))])
-    .bounded(file!(), line!())
+    let provider = within(spawn_capturing_provider(vec![http_sse(&sse_body(&[
+        &tool_call_chunk("permission", "bash", &json!({"command":"true"})),
+    ]))]))
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
@@ -877,82 +688,52 @@ async fn permission_parked_child_keeps_capacity_until_stopped() {
             .to_string(),
     )
     .unwrap();
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "writer", "write")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "writer", "write")).await;
     for _ in 0..200 {
-        if events(&fx, child)
-            .bounded(file!(), line!())
+        if within(events(&fx, child))
             .await
             .iter()
             .any(|e| e.kind == "permission.requested")
         {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5))
-            .bounded(file!(), line!())
-            .await;
+        within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
     assert!(
-        events(&fx, child)
-            .bounded(file!(), line!())
+        within(events(&fx, child))
             .await
             .iter()
             .any(|e| e.kind == "permission.requested")
     );
     assert_eq!(
-        fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(fx.state.child_metadata(child)).await.unwrap().status,
         "running"
     );
     assert!(
-        !events(&fx, parent)
-            .bounded(file!(), line!())
+        !within(events(&fx, parent))
             .await
             .iter()
             .any(|e| e.kind == "subagent.done")
     );
     assert!(matches!(
-        fx.state
-            .create_child_session(parent, "writer", "another")
-            .bounded(file!(), line!())
-            .await,
+        within(fx.state.create_child_session(parent, "writer", "another")).await,
         Err(withnav::error::ServerError::SubagentCapacity { .. })
     ));
-    fx.state
-        .close_session(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.close_session(child)).await;
     assert_eq!(
-        fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(fx.state.child_metadata(child)).await.unwrap().status,
         "stopped"
     );
 }
 
 #[tokio::test]
 async fn forbidden_child_calls_are_denied_before_permissions() {
-    let provider = spawn_capturing_provider(vec![
+    let provider = within(spawn_capturing_provider(vec![
         http_sse(&sse_body(&[&tool_call_chunk(
             "write-denied",
             "write",
@@ -964,8 +745,7 @@ async fn forbidden_child_calls_are_denied_before_permissions() {
             &json!({"question":"approve?"}),
         )])),
         http_sse(&sse_body(&[&text_chunk("finished")])),
-    ])
-    .bounded(file!(), line!())
+    ]))
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
@@ -974,37 +754,24 @@ async fn forbidden_child_calls_are_denied_before_permissions() {
         "---\nmode: subagent\ntools:\n  write: false\n---\nResearch without writes.",
     )
     .unwrap();
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "writer", "try forbidden tools")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(
+        fx.state
+            .create_child_session(parent, "writer", "try forbidden tools"),
+    )
+    .await;
     for _ in 0..200 {
-        if fx
-            .state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status
-            != "running"
-        {
+        if soon(fx.state.child_metadata(child)).await.unwrap().status != "running" {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5))
-            .bounded(file!(), line!())
-            .await;
+        within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
     assert!(!fx.ws.join("forbidden.txt").exists());
-    let replay = events(&fx, child).bounded(file!(), line!()).await;
+    let replay = within(events(&fx, child)).await;
     assert!(
         !replay
             .iter()
@@ -1019,13 +786,7 @@ async fn forbidden_child_calls_are_denied_before_permissions() {
         assert_eq!(post.payload["status"], "error");
     }
     assert_eq!(
-        fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(fx.state.child_metadata(child)).await.unwrap().status,
         "done"
     );
 }
@@ -1033,78 +794,55 @@ async fn forbidden_child_calls_are_denied_before_permissions() {
 #[tokio::test]
 async fn child_policy_depth_metadata_and_terminal_notices() {
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
-    let provider = spawn_gated_provider(
+    let provider = within(spawn_gated_provider(
         vec![http_sse(&sse_body(&[&text_chunk("child result")]))],
         release.clone(),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "inspect sources")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(
+        fx.state
+            .create_child_session(parent, "vigie", "inspect sources"),
+    )
+    .await;
     for _ in 0..100 {
         if !provider.requests().is_empty() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5))
-            .bounded(file!(), line!())
-            .await;
+        within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
     assert!(
         !provider.requests().is_empty(),
         "child's first turn reached its provider"
     );
-    let summary = fx
-        .state
-        .session_summary(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let summary = soon(fx.state.session_summary(child)).await;
     assert_eq!(
         summary.parent_session_id.as_deref(),
         Some(parent.to_string().as_str())
     );
     assert!(!summary.promptable);
     assert_eq!(summary.child_status.as_deref(), Some("running"));
-    let root = fx
-        .state
-        .session_summary(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let root = soon(fx.state.session_summary(parent)).await;
     assert!(root.parent_session_id.is_none());
     assert!(root.child_status.is_none());
     assert!(root.promptable);
     assert!(matches!(
-        fx.state
-            .session_summary(ulid::Ulid::generate())
-            .bounded(file!(), line!())
-            .await,
+        within(fx.state.session_summary(ulid::Ulid::generate())).await,
         Err(withnav::error::ServerError::SessionNotFound(_))
     ));
-    let child_events = events(&fx, child).bounded(file!(), line!()).await;
+    let child_events = within(events(&fx, child)).await;
     assert!(
         child_events
             .iter()
             .any(|e| e.kind == EventKind::SubagentSpawned.as_str())
     );
-    let listed = fx
-        .state
-        .list(&fx.ws.display().to_string())
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let listed = soon(fx.state.list(&fx.ws.display().to_string())).await;
     let child_row = listed.iter().find(|entry| entry.id == child).unwrap();
     assert_eq!(
         child_row.parent_session_id.as_deref(),
@@ -1113,44 +851,21 @@ async fn child_policy_depth_metadata_and_terminal_notices() {
     assert_eq!(child_row.child_status.as_deref(), Some("running"));
     assert!(!child_row.promptable);
     assert_eq!(
-        fx.state
-            .create_child_session(child, "vigie", "nested")
-            .bounded(file!(), line!())
+        within(fx.state.create_child_session(child, "vigie", "nested"))
             .await
             .unwrap_err()
             .to_string(),
         "child sessions are read-only to clients"
     );
     assert_eq!(
-        fx.state
-            .session_summary(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .agent
-            .as_deref(),
+        soon(fx.state.session_summary(child)).await.agent.as_deref(),
         Some("vigie")
     );
-    fx.state
-        .close_session(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.close_session(child)).await;
     release.notify_one();
-    let link = fx
-        .state
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let link = soon(fx.state.child_metadata(child)).await.unwrap();
     assert_eq!(link.status, "stopped");
-    let stored = fx
-        .state
-        .session_summary(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let stored = soon(fx.state.session_summary(child)).await;
     assert_eq!(
         stored.parent_session_id.as_deref(),
         Some(parent.to_string().as_str())
@@ -1158,7 +873,7 @@ async fn child_policy_depth_metadata_and_terminal_notices() {
     assert!(!stored.promptable);
     assert_eq!(stored.child_status.as_deref(), Some("stopped"));
     assert_eq!(stored.actor_state, "stopped");
-    let parent_events = events(&fx, parent).bounded(file!(), line!()).await;
+    let parent_events = within(events(&fx, parent)).await;
     assert!(
         parent_events
             .iter()
@@ -1175,43 +890,30 @@ async fn child_policy_depth_metadata_and_terminal_notices() {
 async fn filtered_agent_declared_false_tool_is_removed() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "filtered", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    assert_eq!(
+    let parent = soon(
         fx.state
-            .session_summary(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .agent
-            .as_deref(),
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "filtered", "inspect")).await;
+    assert_eq!(
+        soon(fx.state.session_summary(child)).await.agent.as_deref(),
         Some("filtered")
     );
-    fx.state
-        .close_session(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.close_session(child)).await;
 }
 
 #[tokio::test]
 async fn capacity_error_has_clear_machine_and_model_message() {
     let reached = std::sync::Arc::new(tokio::sync::Notify::new());
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
-    let provider = spawn_holding_provider(1, 0, reached.clone(), release.clone(), |_, _| {
-        http_sse(&sse_body(&[&text_chunk("child result")]))
-    })
-    .bounded(file!(), line!())
+    let provider = within(spawn_holding_provider(
+        1,
+        0,
+        reached.clone(),
+        release.clone(),
+        |_, _| http_sse(&sse_body(&[&text_chunk("child result")])),
+    ))
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
@@ -1221,41 +923,26 @@ async fn capacity_error_has_clear_machine_and_model_message() {
             .to_string(),
     )
     .unwrap();
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "first")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "vigie", "first")).await;
     // Hold the first turn at the provider, rather than letting a dead endpoint
     // fail it and release its slot before the second admission is attempted.
-    reached.notified().bounded(file!(), line!()).await;
+    within(reached.notified()).await;
     let bodies = provider.bodies();
     assert_eq!(bodies.len(), 1);
     let request: Value = serde_json::from_str(&bodies[0]).unwrap();
     assert_eq!(request["model"], "mock-model");
     assert!(request["messages"].to_string().contains("first"));
     assert_eq!(
-        fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(fx.state.child_metadata(child)).await.unwrap().status,
         "running"
     );
     assert_eq!(fx.state.reserved_child_count(parent), 1);
-    let err = fx
-        .state
-        .create_child_session(parent, "vigie", "second")
-        .bounded(file!(), line!())
+    let err = within(fx.state.create_child_session(parent, "vigie", "second"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -1267,13 +954,9 @@ async fn capacity_error_has_clear_machine_and_model_message() {
         "subagent capacity reached: 1 children are running; wait for one to finish"
     );
     assert_eq!(provider.requests().len(), 1);
-    fx.state
-        .close_session(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.close_session(child)).await;
     release.notify_one();
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
     assert_eq!(fx.state.reserved_child_count(parent), 0);
 }
 
@@ -1281,32 +964,17 @@ async fn capacity_error_has_clear_machine_and_model_message() {
 async fn child_depth_has_no_task_registry_entry() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "writer", "do work")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    assert!(matches!(
+    let parent = soon(
         fx.state
-            .create_child_session(child, "writer", "nested")
-            .bounded(file!(), line!())
-            .await,
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "writer", "do work")).await;
+    assert!(matches!(
+        within(fx.state.create_child_session(child, "writer", "nested")).await,
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
-    let metadata = fx
-        .state
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let metadata = soon(fx.state.child_metadata(child)).await.unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&metadata.policy_snapshot).unwrap()["task"],
         false
@@ -1315,53 +983,41 @@ async fn child_depth_has_no_task_registry_entry() {
 
 #[tokio::test]
 async fn parent_sse_replay_contains_spawned_and_done_after_completion() {
-    let provider =
-        spawn_capturing_provider(vec![http_sse(&sse_body(&[&text_chunk("child result")]))])
-            .bounded(file!(), line!())
-            .await;
+    let provider = within(spawn_capturing_provider(vec![http_sse(&sse_body(&[
+        &text_chunk("child result"),
+    ]))]))
+    .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "review")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "vigie", "review")).await;
     for _ in 0..100 {
-        if fx
-            .state
-            .child_metadata(child)
-            .bounded(file!(), line!())
+        if soon(fx.state.child_metadata(child))
             .await
-            .unwrap()
             .is_some_and(|link| link.status != "running")
         {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5))
-            .bounded(file!(), line!())
-            .await;
+        within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !events(&fx, parent)
-            .bounded(file!(), line!())
-            .await
-            .iter()
-            .any(|e| e.kind == "subagent.done")
-        {
-            tokio::task::yield_now().bounded(file!(), line!()).await;
-        }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
-    let replay = events(&fx, parent).bounded(file!(), line!()).await;
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            while !within(events(&fx, parent))
+                .await
+                .iter()
+                .any(|e| e.kind == "subagent.done")
+            {
+                within(tokio::task::yield_now()).await;
+            }
+        },
+    ))
+    .await;
+    let replay = within(events(&fx, parent)).await;
     let kinds: Vec<&str> = replay.iter().map(|event| event.kind.as_str()).collect();
     assert!(kinds.contains(&EventKind::SubagentSpawned.as_str()));
     assert!(kinds.contains(&EventKind::SubagentDone.as_str()));
@@ -1370,9 +1026,7 @@ async fn parent_sse_replay_contains_spawned_and_done_after_completion() {
 #[tokio::test]
 async fn child_slot_is_released_after_terminal_result() {
     let response = http_sse(&sse_body(&[&text_chunk("completed")]));
-    let provider = common::sse::spawn_capturing_provider(vec![response])
-        .bounded(file!(), line!())
-        .await;
+    let provider = within(common::sse::spawn_capturing_provider(vec![response])).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     std::fs::write(
@@ -1381,59 +1035,34 @@ async fn child_slot_is_released_after_terminal_result() {
             .to_string(),
     )
     .unwrap();
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "finish")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "vigie", "finish")).await;
     for _ in 0..100 {
-        if fx
-            .state
-            .child_metadata(child)
-            .bounded(file!(), line!())
+        if soon(fx.state.child_metadata(child))
             .await
-            .unwrap()
             .is_some_and(|link| link.status == "done" || link.status == "failed")
         {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5))
-            .bounded(file!(), line!())
-            .await;
+        within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
-    let link = fx
-        .state
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let link = soon(fx.state.child_metadata(child)).await.unwrap();
     assert!(matches!(link.status.as_str(), "done" | "failed"));
-    let next = fx
-        .state
-        .create_child_session(parent, "vigie", "second task")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    fx.state
-        .close_session(next)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let next = soon(
+        fx.state
+            .create_child_session(parent, "vigie", "second task"),
+    )
+    .await;
+    soon(fx.state.close_session(next)).await;
 }
 
 #[tokio::test]
 async fn concurrent_children_reuse_exactly_two_completed_capacity_slots() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     std::fs::write(
@@ -1442,133 +1071,104 @@ async fn concurrent_children_reuse_exactly_two_completed_capacity_slots() {
             .to_string(),
     )
     .unwrap();
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let children = futures::future::join_all(
-        (0..4).map(|_| fx.state.create_child_session(parent, "vigie", "inspect")),
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
     )
-    .bounded(file!(), line!())
-    .await
-    .into_iter()
-    .collect::<Result<Vec<_>, _>>()
-    .unwrap();
+    .await;
+    let children =
+        within(futures::future::join_all((0..4).map(|_| {
+            fx.state.create_child_session(parent, "vigie", "inspect")
+        })))
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     assert_eq!(children.len(), 4);
     let mut streams = Vec::new();
     for _ in 0..4 {
-        let (_, stream) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), provider.requests.recv())
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .unwrap();
+        let (_, stream) = soon(tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            provider.requests.recv(),
+        ))
+        .await
+        .unwrap();
         streams.push(stream);
     }
     assert!(matches!(
-        fx.state
-            .create_child_session(parent, "vigie", "fifth")
-            .bounded(file!(), line!())
-            .await,
+        within(fx.state.create_child_session(parent, "vigie", "fifth")).await,
         Err(withnav::error::ServerError::SubagentCapacity { capacity: 4 })
     ));
     let finished = streams.drain(..2).collect::<Vec<_>>();
-    futures::future::join_all(finished.into_iter().map(|stream| async move {
-        stream.send(text_chunk("complete")).unwrap();
-        drop(stream);
-    }))
-    .bounded(file!(), line!())
+    within(futures::future::join_all(finished.into_iter().map(
+        |stream| async move {
+            stream.send(text_chunk("complete")).unwrap();
+            drop(stream);
+        },
+    )))
     .await;
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if fx
-                .state
-                .history()
-                .active_child_count(parent)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                == 2
-                && fx.state.reserved_child_count(parent) == 2
-            {
-                break;
+    soon(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        async {
+            loop {
+                if soon(fx.state.history().active_child_count(parent)).await == 2
+                    && fx.state.reserved_child_count(parent) == 2
+                {
+                    break;
+                }
+                within(tokio::task::yield_now()).await;
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
-        }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
-    let replacements = futures::future::join_all((0..2).map(|_| {
+        },
+    ))
+    .await;
+    let replacements = within(futures::future::join_all((0..2).map(|_| {
         fx.state
             .create_child_session(parent, "vigie", "replacement")
-    }))
-    .bounded(file!(), line!())
+    })))
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()
     .unwrap();
     assert_eq!(replacements.len(), 2);
-    assert_eq!(
-        fx.state
-            .history()
-            .active_child_count(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap(),
-        4
-    );
+    assert_eq!(soon(fx.state.history().active_child_count(parent)).await, 4);
     assert_eq!(fx.state.reserved_child_count(parent), 4);
     assert!(matches!(
-        fx.state
-            .create_child_session(parent, "vigie", "fifth again")
-            .bounded(file!(), line!())
-            .await,
+        within(
+            fx.state
+                .create_child_session(parent, "vigie", "fifth again")
+        )
+        .await,
         Err(withnav::error::ServerError::SubagentCapacity { capacity: 4 })
     ));
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
 async fn child_prompt_is_not_attributed_as_captain_task_or_transcript_inherited() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    fx.state
-        .send(common::server::captain_command(
-            parent,
-            "parent history".into(),
-        ))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "only child prompt")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let loaded = fx
-        .state
-        .history()
-        .load(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    soon(fx.state.send(common::server::captain_command(
+        parent,
+        "parent history".into(),
+    )))
+    .await;
+    let child = soon(
+        fx.state
+            .create_child_session(parent, "vigie", "only child prompt"),
+    )
+    .await;
+    let loaded = soon(fx.state.history().load(child)).await.unwrap();
     assert!(loaded.transcript.iter().all(|message| {
         !serde_json::to_string(message)
             .unwrap()
             .contains("parent history")
     }));
-    let child_events = events(&fx, child).bounded(file!(), line!()).await;
+    let child_events = within(events(&fx, child)).await;
     let received = child_events
         .iter()
         .find(|event| event.kind == "message.received")
@@ -1580,7 +1180,7 @@ async fn child_prompt_is_not_attributed_as_captain_task_or_transcript_inherited(
 #[tokio::test]
 async fn task_ack_returns_before_child_turn_finishes() {
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
-    let provider = spawn_holding_provider(
+    let provider = within(spawn_holding_provider(
         3,
         0,
         std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -1600,18 +1200,16 @@ async fn task_ack_returns_before_child_turn_finishes() {
                 })]))
             }
         },
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     add_cognition_model(&fx.root);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     let task = withnav::tools::task::TaskTool::new(fx.state.service(), parent);
     let cx = withnav::tools::ToolContext {
         secrets: None,
@@ -1620,30 +1218,24 @@ async fn task_ack_returns_before_child_turn_finishes() {
         writable_roots: vec![fx.ws.clone()],
         readable_roots: vec![],
     };
-    let result = task
-        .call(
-            json!({"agent":"vigie","prompt":"inspect"}),
-            tokio_util::sync::CancellationToken::new(),
-            &cx,
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let result = soon(task.call(
+        json!({"agent":"vigie","prompt":"inspect"}),
+        tokio_util::sync::CancellationToken::new(),
+        &cx,
+    ))
+    .await;
     assert!(result.output.contains("\"status\":\"running\""));
     for _ in 0..100 {
-        if events(&fx, parent)
-            .bounded(file!(), line!())
+        if within(events(&fx, parent))
             .await
             .iter()
             .any(|e| e.kind == EventKind::SubagentSpawned.as_str())
         {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5))
-            .bounded(file!(), line!())
-            .await;
+        within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
-    let parent_events = events(&fx, parent).bounded(file!(), line!()).await;
+    let parent_events = within(events(&fx, parent)).await;
     let spawned = parent_events
         .iter()
         .find(|e| e.kind == EventKind::SubagentSpawned.as_str())
@@ -1653,89 +1245,52 @@ async fn task_ack_returns_before_child_turn_finishes() {
         .unwrap()
         .parse()
         .unwrap();
-    let meta = fx
-        .state
-        .child_metadata(child_id)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let meta = soon(fx.state.child_metadata(child_id)).await.unwrap();
     assert_eq!(meta.status, "running");
     assert_eq!(meta.goal, "inspect");
-    assert!(
-        !fx.state
-            .session_summary(child_id)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .promptable
-    );
+    assert!(!soon(fx.state.session_summary(child_id)).await.promptable);
     release.notify_one();
     for _ in 0..100 {
-        if fx
-            .state
-            .child_metadata(child_id)
-            .bounded(file!(), line!())
+        if soon(fx.state.child_metadata(child_id))
             .await
-            .unwrap()
             .unwrap()
             .status
             != "running"
         {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5))
-            .bounded(file!(), line!())
-            .await;
+        within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
-    let done = fx
-        .state
-        .child_metadata(child_id)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let done = soon(fx.state.child_metadata(child_id)).await.unwrap();
     assert!(matches!(done.status.as_str(), "done" | "failed"));
 }
 
 #[tokio::test]
 async fn full_access_child_of_plan_parent_has_no_write_dispatch() {
-    let provider = spawn_capturing_provider(vec![http_sse(&sse_body(&[&text_chunk("unused")]))])
-        .bounded(file!(), line!())
-        .await;
+    let provider = within(spawn_capturing_provider(vec![http_sse(&sse_body(&[
+        &text_chunk("unused"),
+    ]))]))
+    .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session_as(&fx.ws, Some("mock/mock-model"), false, Some("plan"))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "writer", "do an edit")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let link = fx
-        .state
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let parent =
+        soon(
+            fx.state
+                .create_session_as(&fx.ws, Some("mock/mock-model"), false, Some("plan")),
+        )
+        .await;
+    let child = soon(
+        fx.state
+            .create_child_session(parent, "writer", "do an edit"),
+    )
+    .await;
+    let link = soon(fx.state.child_metadata(child)).await.unwrap();
     let policy: Value = serde_json::from_str(&link.policy_snapshot).unwrap();
     for tool in ["write", "edit", "bash"] {
         assert_eq!(policy[tool], false, "{tool}");
     }
     assert_eq!(
-        fx.state
-            .session_summary(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .agent
-            .as_deref(),
+        soon(fx.state.session_summary(child)).await.agent.as_deref(),
         Some("writer")
     );
 }
@@ -1744,92 +1299,63 @@ async fn full_access_child_of_plan_parent_has_no_write_dispatch() {
 async fn declared_read_only_child_tool_denial_is_reflected_in_saved_policy() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "filtered", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "filtered", "inspect")).await;
     let policy: Value = serde_json::from_str(
-        &fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
+        &soon(fx.state.child_metadata(child))
             .await
-            .unwrap()
             .unwrap()
             .policy_snapshot,
     )
     .unwrap();
     assert_eq!(policy["read"], false);
     assert_eq!(policy["grep"], false);
-    fx.state
-        .close_session(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.close_session(child)).await;
 }
 
 #[tokio::test]
 async fn child_stop_http_is_allowed_but_chat_command_and_resume_are_forbidden() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "vigie", "read")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "vigie", "read")).await;
     let app = withnav::server::app(fx.state.clone());
     use axum::body::Body;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-    let message = app.clone().oneshot(axum::http::Request::post(format!("/v1/sessions/{child}/messages")).header("content-type", "application/json").body(Body::from(json!({"target_actor_id":"agent:main","content":[{"type":"text","text":"hello"}]}).to_string())).unwrap()).bounded(file!(), line!()).await.unwrap();
+    let message = soon(app.clone().oneshot(axum::http::Request::post(format!("/v1/sessions/{child}/messages")).header("content-type", "application/json").body(Body::from(json!({"target_actor_id":"agent:main","content":[{"type":"text","text":"hello"}]}).to_string())).unwrap())).await;
     assert_eq!(message.status(), 403);
     assert_eq!(
-        message
-            .into_body()
-            .collect()
-            .bounded(file!(), line!())
+        soon(message.into_body().collect())
             .await
-            .unwrap()
             .to_bytes()
             .as_ref(),
         br#"{"error":"child sessions are read-only to clients","reason":"child_read_only"}"#
     );
-    let command = app
-        .clone()
-        .oneshot(
+    let command = soon(
+        app.clone().oneshot(
             axum::http::Request::post(format!("/v1/sessions/{child}/commands"))
                 .header("content-type", "application/json")
                 .body(Body::from(json!({"name":"help"}).to_string()))
                 .unwrap(),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
     assert_eq!(command.status(), 403);
-    let direct = fx
-        .state
-        .run_command(child, "help", "")
-        .bounded(file!(), line!())
+    let direct = within(fx.state.run_command(child, "help", ""))
         .await
         .unwrap_err();
     assert!(matches!(direct, withnav::error::ServerError::ChildReadOnly));
-    let resume = app
-        .clone()
-        .oneshot(
+    let resume = soon(
+        app.clone().oneshot(
             axum::http::Request::post("/v1/sessions")
                 .header("content-type", "application/json")
                 .body(Body::from(
@@ -1837,25 +1363,21 @@ async fn child_stop_http_is_allowed_but_chat_command_and_resume_are_forbidden() 
                         .to_string(),
                 ))
                 .unwrap(),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
     assert_eq!(resume.status(), 403);
-    let stop = app
-        .oneshot(
+    let stop = soon(
+        app.oneshot(
             axum::http::Request::post(format!("/v1/sessions/{child}/stop"))
                 .body(Body::empty())
                 .unwrap(),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
     assert_eq!(stop.status(), 200);
     assert!(matches!(
-        fx.state
-            .child_metadata(child)
-            .bounded(file!(), line!())
+        within(fx.state.child_metadata(child))
             .await
             .unwrap()
             .unwrap()
@@ -1868,8 +1390,7 @@ async fn child_stop_http_is_allowed_but_chat_command_and_resume_are_forbidden() 
 // ---- session bypass and children ----
 
 async fn bypass_events(fx: &Fx, id: ulid::Ulid) -> Vec<withnav::bus::event::EventEnvelope> {
-    events(fx, id)
-        .bounded(file!(), line!())
+    within(events(fx, id))
         .await
         .into_iter()
         .filter(|e| e.kind == "session.bypass")
@@ -1877,24 +1398,16 @@ async fn bypass_events(fx: &Fx, id: ulid::Ulid) -> Vec<withnav::bus::event::Even
 }
 
 async fn bypass_of(fx: &Fx, id: ulid::Ulid) -> bool {
-    fx.state
-        .session_summary(id)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .bypass
+    soon(fx.state.session_summary(id)).await.bypass
 }
 
 async fn set_bypass(fx: &Fx, id: ulid::Ulid, enabled: bool) {
-    fx.state
-        .set_bypass(
-            id,
-            enabled,
-            withnav::bus::runtime::bypass::BypassOrigin::Http,
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.set_bypass(
+        id,
+        enabled,
+        withnav::bus::runtime::bypass::BypassOrigin::Http,
+    ))
+    .await;
 }
 
 /// A parent and a child that stays running (its model answer is held open).
@@ -1908,36 +1421,23 @@ async fn parent_with_running_child(
     tokio::sync::mpsc::UnboundedSender<String>,
 ) {
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     if parent_on {
         set_bypass(fx, parent, true).await;
     }
-    let child = fx
-        .state
-        .create_child_session(parent, "writer", "write")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, hold) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let child = soon(fx.state.create_child_session(parent, "writer", "write")).await;
+    let (_, hold) = soon(provider.requests.recv()).await;
     (parent, child, hold)
 }
 
 #[tokio::test]
 async fn child_inherits_the_parents_current_bypass_before_its_first_prompt() {
     for parent_on in [true, false] {
-        let mut provider = common::sse::spawn_streaming_provider()
-            .bounded(file!(), line!())
-            .await;
+        let mut provider = within(common::sse::spawn_streaming_provider()).await;
         let fx = fixture_at(&provider.url);
         let (parent, child, _hold) = parent_with_running_child(&fx, &mut provider, parent_on).await;
         assert_eq!(bypass_of(&fx, child).await, parent_on);
@@ -1948,8 +1448,7 @@ async fn child_inherits_the_parents_current_bypass_before_its_first_prompt() {
                 toggles[0].payload,
                 json!({"enabled":true,"by":format!("parent:{parent}")})
             );
-            let first_prompt = events(&fx, child)
-                .bounded(file!(), line!())
+            let first_prompt = within(events(&fx, child))
                 .await
                 .into_iter()
                 .find(|e| e.kind == "message.received")
@@ -1958,23 +1457,20 @@ async fn child_inherits_the_parents_current_bypass_before_its_first_prompt() {
         } else {
             assert!(toggles.is_empty());
         }
-        fx.state.close_all().bounded(file!(), line!()).await;
+        within(fx.state.close_all()).await;
     }
 }
 
 #[tokio::test]
 async fn parent_changes_reach_live_children_both_ways_and_no_unrelated_root() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     let (parent, child, _hold) = parent_with_running_child(&fx, &mut provider, false).await;
-    let other = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let other = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     set_bypass(&fx, parent, true).await;
     assert!(bypass_of(&fx, parent).await && bypass_of(&fx, child).await);
     assert!(!bypass_of(&fx, other).await);
@@ -1995,25 +1491,19 @@ async fn parent_changes_reach_live_children_both_ways_and_no_unrelated_root() {
     assert!(bypass_events(&fx, other).await.is_empty());
     // A child cannot be toggled by hand.
     assert!(matches!(
-        fx.state
-            .set_bypass(
-                child,
-                true,
-                withnav::bus::runtime::bypass::BypassOrigin::Http
-            )
-            .bounded(file!(), line!())
-            .await,
+        within(fx.state.set_bypass(
+            child,
+            true,
+            withnav::bus::runtime::bypass::BypassOrigin::Http
+        ))
+        .await,
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
     // A child that ended is simply not followed.
-    fx.state
-        .close_session(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(fx.state.close_session(child)).await;
     set_bypass(&fx, parent, true).await;
     assert!(bypass_of(&fx, parent).await);
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
@@ -2022,17 +1512,14 @@ async fn a_toggle_during_child_registration_is_never_missed() {
     // and the child reads the parent's value when it registers.
     // Paused inside the bypass gate: the toggle waits and then reaches the child.
     for inside_gate in [false, true] {
-        let mut provider = common::sse::spawn_streaming_provider()
-            .bounded(file!(), line!())
-            .await;
+        let mut provider = within(common::sse::spawn_streaming_provider()).await;
         let fx = fixture_at(&provider.url);
         install_agents(&fx.root, &fx.ws);
-        let parent = fx
-            .state
-            .create_session(&fx.ws, Some("mock/mock-model"), false)
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        let parent = soon(
+            fx.state
+                .create_session(&fx.ws, Some("mock/mock-model"), false),
+        )
+        .await;
         let barrier = withnav::session::ChildPreparationBarrier::default();
         if inside_gate {
             fx.state.pause_child_bypass_gate(barrier.clone());
@@ -2041,95 +1528,77 @@ async fn a_toggle_during_child_registration_is_never_missed() {
         }
         let service = fx.state.service();
         let spawn = tokio::spawn(async move {
-            service
-                .create_child_session(parent, "writer", "write")
-                .bounded(file!(), line!())
-                .await
+            within(service.create_child_session(parent, "writer", "write")).await
         });
-        tokio::time::timeout(
+        soon(tokio::time::timeout(
             std::time::Duration::from_secs(2),
             barrier.reached.notified(),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+        ))
+        .await;
         let service = fx.state.service();
         let toggle = tokio::spawn(async move {
-            service
-                .set_bypass(
-                    parent,
-                    true,
-                    withnav::bus::runtime::bypass::BypassOrigin::Http,
-                )
-                .bounded(file!(), line!())
-                .await
+            within(service.set_bypass(
+                parent,
+                true,
+                withnav::bus::runtime::bypass::BypassOrigin::Http,
+            ))
+            .await
         });
         if inside_gate {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             assert!(!toggle.is_finished(), "the toggle waits for the child");
         } else {
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                while !toggle.is_finished() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+            soon(tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                async {
+                    while !toggle.is_finished() {
+                        tokio::task::yield_now().await;
+                    }
+                },
+            ))
+            .await;
         }
         barrier.release.notify_one();
-        toggle.bounded(file!(), line!()).await.unwrap().unwrap();
-        let child = spawn.bounded(file!(), line!()).await.unwrap().unwrap();
+        soon(toggle).await.unwrap();
+        let child = soon(spawn).await.unwrap();
         assert!(bypass_of(&fx, child).await, "inside_gate={inside_gate}");
-        let (_, _hold) = provider
-            .requests
-            .recv()
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
-        fx.state.close_all().bounded(file!(), line!()).await;
+        let (_, _hold) = soon(provider.requests.recv()).await;
+        within(fx.state.close_all()).await;
     }
 }
 
 #[tokio::test]
 async fn failed_durable_toggle_enables_nothing_in_the_tree() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     let (parent, child, _hold) = parent_with_running_child(&fx, &mut provider, false).await;
     fx.state.fail_bypass_commit();
     assert!(
-        fx.state
-            .set_bypass(
-                parent,
-                true,
-                withnav::bus::runtime::bypass::BypassOrigin::Http
-            )
-            .bounded(file!(), line!())
-            .await
-            .is_err()
+        within(fx.state.set_bypass(
+            parent,
+            true,
+            withnav::bus::runtime::bypass::BypassOrigin::Http
+        ))
+        .await
+        .is_err()
     );
     assert!(!bypass_of(&fx, parent).await && !bypass_of(&fx, child).await);
     assert!(bypass_events(&fx, parent).await.is_empty());
     assert!(bypass_events(&fx, child).await.is_empty());
     set_bypass(&fx, parent, true).await;
     assert!(bypass_of(&fx, parent).await && bypass_of(&fx, child).await);
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
 async fn a_bypass_commit_reports_its_own_append_not_an_earlier_failed_write() {
-    let provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
-    let id = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let id = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
     // An earlier write for an unknown session fails on its own and must not
     // affect any later write of the store.
     let stray = ulid::Ulid::generate();
@@ -2148,35 +1617,29 @@ async fn a_bypass_commit_reports_its_own_append_not_an_earlier_failed_write() {
             .await
             .is_err()
     );
-    let first = fx
-        .state
-        .set_bypass(id, true, withnav::bus::runtime::bypass::BypassOrigin::Http)
-        .bounded(file!(), line!())
-        .await
-        .expect("its own append committed");
-    let second = fx
-        .state
-        .set_bypass(id, false, withnav::bus::runtime::bypass::BypassOrigin::Http)
-        .bounded(file!(), line!())
-        .await
-        .expect("and the next one");
+    let first = soon(fx.state.set_bypass(
+        id,
+        true,
+        withnav::bus::runtime::bypass::BypassOrigin::Http,
+    ))
+    .await;
+    let second = soon(fx.state.set_bypass(
+        id,
+        false,
+        withnav::bus::runtime::bypass::BypassOrigin::Http,
+    ))
+    .await;
     assert!(second.bypass_seq > first.bypass_seq, "no seq is reused");
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
 async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     let service = fx.state.service();
-    let parent = service
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(service.create_session(&fx.ws, Some("mock/mock-model"), false)).await;
     let child_gate = withnav::session::ChildPreparationBarrier::default();
     service.pause_child_bypass_gate(child_gate.clone());
     let spawning = service.clone();
@@ -2185,11 +1648,7 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
             .create_child_session(parent, "writer", "write")
             .await
     });
-    child_gate
-        .reached
-        .notified()
-        .bounded(file!(), line!())
-        .await;
+    within(child_gate.reached.notified()).await;
 
     // Another publication is outstanding before the root's sequencer pauses.
     let registration = withnav::session::ChildPreparationBarrier::default();
@@ -2200,11 +1659,7 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
             .create_child_session(parent, "writer", "another task")
             .await
     });
-    registration
-        .reached
-        .notified()
-        .bounded(file!(), line!())
-        .await;
+    within(registration.reached.notified()).await;
 
     // The toggle acquires the gate as soon as the first child releases it.
     let root_commit = withnav::session::ChildPreparationBarrier::default();
@@ -2223,20 +1678,11 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
     );
     child_gate.release.notify_one();
     tokio::select! {
-        _ = root_commit.reached.notified().bounded(file!(), line!()) => {}
+        _ = within(root_commit.reached.notified()) => {}
         result = &mut toggle => panic!("toggle finished before its commit: {result:?}"),
     }
-    let child = first_child
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
-    let (_, _hold) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let child = soon(first_child).await.unwrap();
+    let (_, _hold) = soon(provider.requests.recv()).await;
 
     // The outstanding publication now waits for the root's bypass gate.
     registration.release.notify_one();
@@ -2246,12 +1692,12 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
     service.pause_lifecycle_claim(claim.clone());
     let stopping = service.clone();
     let stop = tokio::spawn(async move { stopping.close_session(parent).await });
-    claim.reached.notified().bounded(file!(), line!()).await;
+    within(claim.reached.notified()).await;
     let child_commit = withnav::session::ChildPreparationBarrier::default();
     service.pause_bypass_commit(child_commit.clone());
     root_commit.release.notify_one();
     tokio::select! {
-        _ = child_commit.reached.notified().bounded(file!(), line!()) => {}
+        _ = within(child_commit.reached.notified()) => {}
         result = &mut toggle => panic!("toggle finished before the child's commit: {result:?}"),
     }
     child_commit.release.notify_one();
@@ -2292,74 +1738,56 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
             "stopped"
         );
     }
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
 async fn a_child_that_cannot_follow_the_toggle_is_stopped() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     let (parent, child, _hold) = parent_with_running_child(&fx, &mut provider, false).await;
     // The root's own commit succeeds, the child's does not.
     fx.state.fail_bypass_commit_after(1);
-    let error = fx
-        .state
-        .set_bypass(
-            parent,
-            true,
-            withnav::bus::runtime::bypass::BypassOrigin::Http,
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap_err()
-        .to_string();
+    let error = within(fx.state.set_bypass(
+        parent,
+        true,
+        withnav::bus::runtime::bypass::BypassOrigin::Http,
+    ))
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(
         error.contains(&child.to_string()) && error.contains("stopped"),
         "{error}"
     );
     assert!(bypass_of(&fx, parent).await);
-    let summary = fx
-        .state
-        .session_summary(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let summary = soon(fx.state.session_summary(child)).await;
     assert_eq!(summary.actor_state, "stopped");
     assert!(!summary.bypass);
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 #[tokio::test]
 async fn parent_enabling_bypass_answers_the_childs_ordinary_pending_request() {
-    let provider = spawn_capturing_provider(vec![
+    let provider = within(spawn_capturing_provider(vec![
         http_sse(&sse_body(&[&tool_call_chunk(
             "child-bash",
             "bash",
             &json!({"command":"true"}),
         )])),
         http_sse(&sse_body(&[&text_chunk("child done")])),
-    ])
-    .bounded(file!(), line!())
+    ]))
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = fx
-        .state
-        .create_child_session(parent, "writer", "run it")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(
+        fx.state
+            .create_session(&fx.ws, Some("mock/mock-model"), false),
+    )
+    .await;
+    let child = soon(fx.state.create_child_session(parent, "writer", "run it")).await;
     for _ in 0..400 {
-        if events(&fx, child)
-            .bounded(file!(), line!())
+        if within(events(&fx, child))
             .await
             .iter()
             .any(|e| e.kind == "permission.requested")
@@ -2371,8 +1799,7 @@ async fn parent_enabling_bypass_answers_the_childs_ordinary_pending_request() {
     set_bypass(&fx, parent, true).await;
     let mut resolved = Vec::new();
     for _ in 0..400 {
-        resolved = events(&fx, child)
-            .bounded(file!(), line!())
+        resolved = within(events(&fx, child))
             .await
             .into_iter()
             .filter(|e| e.kind == "permission.resolved")
@@ -2384,7 +1811,7 @@ async fn parent_enabling_bypass_answers_the_childs_ordinary_pending_request() {
     }
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].payload["approved_by"], "bypass");
-    fx.state.close_all().bounded(file!(), line!()).await;
+    within(fx.state.close_all()).await;
 }
 
 // Given a parent conversation where the Captain asked for something, and a

@@ -7,7 +7,7 @@ use withnav::server::AppState;
 use withnav_provider::openai::ClientCache;
 
 mod common;
-use common::deadline::{Deadline, WAIT};
+use common::deadline::{WAIT, soon, within};
 use common::sse::request_matching;
 
 async fn spawn_linked_child(
@@ -16,16 +16,8 @@ async fn spawn_linked_child(
     agent: &str,
     prompt: &str,
 ) -> (ulid::Ulid, ulid::Ulid) {
-    let parent = state
-        .create_session(ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = state
-        .create_child_session(parent, agent, prompt)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(state.create_session(ws, None, false)).await;
+    let child = soon(state.create_child_session(parent, agent, prompt)).await;
     (parent, child)
 }
 
@@ -88,9 +80,7 @@ fn is_child_turn(goal: &'static str) -> impl Fn(&str) -> bool {
 #[tokio::test]
 async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     use tower::ServiceExt;
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -98,21 +88,9 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
         .chat_tools(128_000)
         .allow_everything()
         .state();
-    let parent = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let other = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = state
-        .create_child_session(parent, "vigie", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(state.create_session(&ws, None, false)).await;
+    let other = soon(state.create_session(&ws, None, false)).await;
+    let child = soon(state.create_child_session(parent, "vigie", "inspect")).await;
     let mut pending = Vec::new();
     let (_, first) = request_matching(
         &mut provider.requests,
@@ -121,17 +99,11 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     )
     .await;
     assert!(matches!(
-        state
-            .continue_child(parent, child)
-            .bounded(file!(), line!())
-            .await,
+        within(state.continue_child(parent, child)).await,
         Err(withnav::error::ServerError::ChildNotParked)
     ));
     assert!(matches!(
-        state
-            .continue_child(other, child)
-            .bounded(file!(), line!())
-            .await,
+        within(state.continue_child(other, child)).await,
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
     let steps = withnav::agent::run_loop::max_steps();
@@ -157,26 +129,20 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
             );
         }
     }
-    tokio::time::timeout(WAIT, async {
+    soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) = state
-                .subscribe(child, None)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .replay
+            if let withnav::bus::ResumeOutcome::Replay(events) =
+                soon(state.subscribe(child, None)).await.replay
                 && events
                     .iter()
                     .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
             {
                 break;
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    }))
+    .await;
     // The budget park woke the parent: its turn carries the notice with the
     // counts and evidence. The parent answers it, so its turn ends.
     let (notice, parent_turn) = request_matching(&mut provider.requests, &mut pending, |body| {
@@ -184,12 +150,8 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     })
     .await;
     assert!(notice.contains("top-ups used 0/3"), "{notice}");
-    if let withnav::bus::ResumeOutcome::Replay(events) = state
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
+    if let withnav::bus::ResumeOutcome::Replay(events) =
+        soon(state.subscribe(parent, None)).await.replay
     {
         assert!(
             events
@@ -233,17 +195,11 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     let (_, stream) =
         request_matching(&mut provider.requests, &mut pending, is_completion_wake).await;
     assert_eq!(
-        state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(state.child_metadata(child)).await.unwrap().status,
         "done"
     );
     assert_eq!(state.reserved_child_count(parent), 0);
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
     drop(stream);
 }
 
@@ -279,35 +235,27 @@ async fn exhaust_child_budget(
             );
         }
     }
-    tokio::time::timeout(WAIT, async {
+    soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) = state
-                .subscribe(child, None)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .replay
+            if let withnav::bus::ResumeOutcome::Replay(events) =
+                soon(state.subscribe(child, None)).await.replay
                 && events
                     .iter()
                     .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
             {
                 break;
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    }))
+    .await;
 }
 
 /// A budget notice whose first history write fails still reaches the owner
 /// once, with no further child turn and nobody stepping in.
 #[tokio::test]
 async fn failed_budget_notice_write_is_retried_and_delivered_once() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -335,22 +283,19 @@ async fn failed_budget_notice_write_is_retried_and_delivered_once() {
         steps,
     )
     .await;
-    let (notice, parent_turn) = request_matching(&mut provider.requests, &mut pending, |body| {
-        body.contains("used its 50 steps")
-    })
-    .bounded(file!(), line!())
+    let (notice, parent_turn) = within(request_matching(
+        &mut provider.requests,
+        &mut pending,
+        |body| body.contains("used its 50 steps"),
+    ))
     .await;
     assert!(
         !state.budget_notice_failure_armed(),
         "the first enqueue must have failed"
     );
     assert!(notice.contains("top-ups used 0/3"), "{notice}");
-    let withnav::bus::ResumeOutcome::Replay(events) = state
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
+    let withnav::bus::ResumeOutcome::Replay(events) =
+        soon(state.subscribe(parent, None)).await.replay
     else {
         panic!("expected parent event replay");
     };
@@ -360,12 +305,8 @@ async fn failed_budget_notice_write_is_retried_and_delivered_once() {
         .count();
     assert_eq!(notices, 1);
     assert!(
-        state
-            .history()
-            .pending_completions(parent)
-            .bounded(file!(), line!())
+        soon(state.history().pending_completions(parent))
             .await
-            .unwrap()
             .is_empty()
     );
     // The child stays parked: it made no request after its budget ran out.
@@ -380,14 +321,12 @@ async fn failed_budget_notice_write_is_retried_and_delivered_once() {
     );
     parent_turn.send(text_chunk("noted")).unwrap();
     drop(parent_turn);
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 #[tokio::test]
 async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_continues() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -405,16 +344,9 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
     .await;
     let steps = withnav::agent::run_loop::max_steps();
     let service = state.service();
-    let foreign = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let foreign = soon(state.create_session(&ws, None, false)).await;
     assert!(matches!(
-        service
-            .decide_subagent(foreign, child, false, None)
-            .bounded(file!(), line!())
-            .await,
+        within(service.decide_subagent(foreign, child, false, None)).await,
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
 
@@ -439,16 +371,14 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
 
     // Three parent top-ups: each renews the budget, the child runs to the next park.
     for top in 1..=3u32 {
-        service
-            .decide_subagent(
-                parent,
-                child,
-                false,
-                Some("Continue the remaining inspection"),
-            )
-            .bounded(file!(), line!())
-            .await
-            .unwrap_or_else(|e| panic!("top-up {top} refused: {e}"));
+        within(service.decide_subagent(
+            parent,
+            child,
+            false,
+            Some("Continue the remaining inspection"),
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("top-up {top} refused: {e}"));
         let (_, stream) = request_matching(
             &mut provider.requests,
             &mut pending,
@@ -476,10 +406,7 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
     }
 
     // The fourth is refused with the Captain's pointer; the child stays parked.
-    let refused = service
-        .decide_subagent(parent, child, false, None)
-        .bounded(file!(), line!())
-        .await;
+    let refused = within(service.decide_subagent(parent, child, false, None)).await;
     let message = refused.expect_err("fourth top-up refused").to_string();
     assert!(
         message.contains("top-up limit reached; the Captain can continue it"),
@@ -487,11 +414,7 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
     );
     // The Captain's continue still works after the cap and is not a top-up:
     // the child resumes and finishes.
-    state
-        .continue_child(parent, child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(state.continue_child(parent, child)).await;
     let (_, stream) = request_matching(
         &mut provider.requests,
         &mut pending,
@@ -504,16 +427,10 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
         request_matching(&mut provider.requests, &mut pending, is_completion_wake).await;
     drop(wake);
     assert_eq!(
-        state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(state.child_metadata(child)).await.unwrap().status,
         "done"
     );
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 /// A top-up that lands after the budget notice's first park check but before
@@ -521,9 +438,7 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
 /// reach the parent. The next park's notice is delivered as usual.
 #[tokio::test]
 async fn topup_racing_the_budget_notice_never_delivers_a_stale_notice() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -554,20 +469,10 @@ async fn topup_racing_the_budget_notice_never_delivers_a_stale_notice() {
         steps,
     )
     .await;
-    tokio::time::timeout(WAIT, barrier.reached.notified())
-        .bounded(file!(), line!())
-        .await
-        .expect("budget notice reached its commit");
-    service
-        .decide_subagent(parent, child, false, None)
-        .bounded(file!(), line!())
-        .await
-        .expect("top-up while the notice is in flight");
+    soon(tokio::time::timeout(WAIT, barrier.reached.notified())).await;
+    soon(service.decide_subagent(parent, child, false, None)).await;
     barrier.release.notify_one();
-    tokio::time::timeout(WAIT, barrier.reached.notified())
-        .bounded(file!(), line!())
-        .await
-        .expect("the paused notice attempt finished");
+    soon(tokio::time::timeout(WAIT, barrier.reached.notified())).await;
     let outbox: i64 = rusqlite::Connection::open(tmp.path().join("history.db"))
         .unwrap()
         .query_row(
@@ -595,22 +500,19 @@ async fn topup_racing_the_budget_notice_never_delivers_a_stale_notice() {
         steps,
     )
     .await;
-    let (notice, parent_turn) = request_matching(&mut provider.requests, &mut pending, |body| {
-        body.contains("used its 50 steps")
-    })
-    .bounded(file!(), line!())
+    let (notice, parent_turn) = within(request_matching(
+        &mut provider.requests,
+        &mut pending,
+        |body| body.contains("used its 50 steps"),
+    ))
     .await;
     assert!(
         !notice.contains("top-ups used 0/3"),
         "stale notice delivered: {notice}"
     );
     assert!(notice.contains("top-ups used 1/3"), "{notice}");
-    let withnav::bus::ResumeOutcome::Replay(events) = state
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
+    let withnav::bus::ResumeOutcome::Replay(events) =
+        soon(state.subscribe(parent, None)).await.replay
     else {
         panic!("expected parent event replay");
     };
@@ -622,14 +524,12 @@ async fn topup_racing_the_budget_notice_never_delivers_a_stale_notice() {
     assert_eq!(budget_notices, vec![json!(1)]);
     parent_turn.send(text_chunk("noted")).unwrap();
     drop(parent_turn);
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 #[tokio::test]
 async fn owner_stop_on_a_budget_park_terminalizes_with_partial_output() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -663,18 +563,8 @@ async fn owner_stop_on_a_budget_park_terminalizes_with_partial_output() {
     parent_turn.send(text_chunk("noted")).unwrap();
     drop(parent_turn);
 
-    state
-        .service()
-        .decide_subagent(parent, child, true, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let meta = state
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    soon(state.service().decide_subagent(parent, child, true, None)).await;
+    let meta = soon(state.child_metadata(child)).await.unwrap();
     assert_eq!(meta.status, "stopped", "stop terminalizes the parked child");
     assert!(
         meta.result_text
@@ -714,69 +604,39 @@ async fn owner_stop_on_a_budget_park_terminalizes_with_partial_output() {
         "the notice carries the partial output: {notice}"
     );
     drop(parent_turn);
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 #[tokio::test]
 async fn queued_captain_correction_precedes_completion_only_wake() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .send(common::server::captain_command(
-            parent,
-            "original instruction".into(),
-        ))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, parent_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .create_child_session(parent, "vigie", "inspect")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, child_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(state.create_session(&ws, None, false)).await;
+    soon(state.send(common::server::captain_command(
+        parent,
+        "original instruction".into(),
+    )))
+    .await;
+    let (_, parent_stream) = soon(provider.requests.recv()).await;
+    soon(state.create_child_session(parent, "vigie", "inspect")).await;
+    let (_, child_stream) = soon(provider.requests.recv()).await;
     child_stream.send(text_chunk("child answer")).unwrap();
     drop(child_stream);
-    notice_count(&state, parent, 1)
-        .bounded(file!(), line!())
-        .await;
-    state
-        .send(common::server::captain_command(
-            parent,
-            "captain correction".into(),
-        ))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    within(notice_count(&state, parent, 1)).await;
+    soon(state.send(common::server::captain_command(
+        parent,
+        "captain correction".into(),
+    )))
+    .await;
     parent_stream.send(text_chunk("old turn done")).unwrap();
     drop(parent_stream);
-    let (request, stream) = tokio::time::timeout(WAIT, provider.requests.recv())
-        .bounded(file!(), line!())
+    let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
         .await
-        .unwrap()
         .unwrap();
     let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
     let messages = body["messages"].as_array().unwrap();
@@ -797,19 +657,19 @@ async fn queued_captain_correction_precedes_completion_only_wake() {
     stream.send(text_chunk("corrected")).unwrap();
     drop(stream);
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), provider.requests.recv())
-            .bounded(file!(), line!())
-            .await
-            .is_err()
+        within(tokio::time::timeout(
+            Duration::from_millis(50),
+            provider.requests.recv()
+        ))
+        .await
+        .is_err()
     );
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 #[tokio::test]
 async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
-    let mut provider = common::sse::spawn_streaming_provider()
-        .bounded(file!(), line!())
-        .await;
+    let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -823,12 +683,7 @@ async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
         .chat_tools(128_000)
         .state();
     let (parent, child) = spawn_linked_child(&state, &ws, "writer", "write").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
     stream
         .send(tool_call_chunk(
             "pending",
@@ -837,42 +692,24 @@ async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
         ))
         .unwrap();
     drop(stream);
-    let request = tokio::time::timeout(WAIT, async {
+    let request = soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) = state
-                .subscribe(parent, None)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .replay
+            if let withnav::bus::ResumeOutcome::Replay(events) =
+                soon(state.subscribe(parent, None)).await.replay
                 && let Some(e) = events
                     .into_iter()
                     .find(|e| e.kind == "permission.requested")
             {
                 break e.payload["request_id"].clone();
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
-    state
-        .close_session(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .create_or_resume_session(&ws, None, false, Some(parent))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let withnav::bus::ResumeOutcome::Replay(events) = state
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
+    }))
+    .await;
+    soon(state.close_session(parent)).await;
+    soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
+    let withnav::bus::ResumeOutcome::Replay(events) =
+        soon(state.subscribe(parent, None)).await.replay
     else {
         panic!("replay");
     };
@@ -883,7 +720,7 @@ async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].payload["child_session_id"], child.to_string());
     assert_eq!(resolved[0].payload["resolution"], "cancelled");
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 #[tokio::test]
@@ -898,33 +735,22 @@ async fn abandoned_mirrored_permission_is_expired_on_resume() {
     let parent = ulid::Ulid::generate();
     let child = ulid::Ulid::generate();
     let request = ulid::Ulid::generate();
-    store
-        .record_session(parent, &ws.display().to_string(), "mock/mock-model", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    store
-        .record_session(child, &ws.display().to_string(), "mock/mock-model", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    store
-        .create_child_link(
-            child,
-            "writer".into(),
-            "write".into(),
-            "{}".into(),
-            4,
-            withnav::bus::event::EventEnvelope::new(
-                parent,
-                0,
-                withnav::bus::event::EventKind::SubagentSpawned,
-                json!({}),
-            ),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(store.record_session(parent, &ws.display().to_string(), "mock/mock-model", false)).await;
+    soon(store.record_session(child, &ws.display().to_string(), "mock/mock-model", false)).await;
+    soon(store.create_child_link(
+        child,
+        "writer".into(),
+        "write".into(),
+        "{}".into(),
+        4,
+        withnav::bus::event::EventEnvelope::new(
+            parent,
+            0,
+            withnav::bus::event::EventKind::SubagentSpawned,
+            json!({}),
+        ),
+    ))
+    .await;
     store
         .append_event_acked(
             parent,
@@ -939,17 +765,9 @@ async fn abandoned_mirrored_permission_is_expired_on_resume() {
         .unwrap();
     drop(store);
     let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
-    state
-        .create_or_resume_session(&ws, None, false, Some(parent))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let withnav::bus::ResumeOutcome::Replay(events) = state
-        .subscribe(parent, None)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .replay
+    soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
+    let withnav::bus::ResumeOutcome::Replay(events) =
+        soon(state.subscribe(parent, None)).await.replay
     else {
         panic!("replay");
     };
@@ -961,7 +779,7 @@ async fn abandoned_mirrored_permission_is_expired_on_resume() {
         .collect::<Vec<_>>();
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].payload["resolution"], "expired");
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 #[tokio::test]
@@ -973,36 +791,32 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
     let first = AppState::new(config.clone(), std::sync::Arc::new(ClientCache::new())).unwrap();
     let parent = ulid::Ulid::generate();
     let child = ulid::Ulid::generate();
-    first
-        .history()
-        .record_session(parent, "/ws", "default", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    first
-        .history()
-        .record_session(child, "/ws", "default", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    first
-        .history()
-        .create_child_link(
-            child,
-            "vigie".into(),
-            "goal".into(),
-            "{}".into(),
-            4,
-            withnav::bus::event::EventEnvelope::new(
-                parent,
-                0,
-                withnav::bus::event::EventKind::SubagentSpawned,
-                json!({}),
-            ),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(
+        first
+            .history()
+            .record_session(parent, "/ws", "default", false),
+    )
+    .await;
+    soon(
+        first
+            .history()
+            .record_session(child, "/ws", "default", false),
+    )
+    .await;
+    soon(first.history().create_child_link(
+        child,
+        "vigie".into(),
+        "goal".into(),
+        "{}".into(),
+        4,
+        withnav::bus::event::EventEnvelope::new(
+            parent,
+            0,
+            withnav::bus::event::EventKind::SubagentSpawned,
+            json!({}),
+        ),
+    ))
+    .await;
     let mut other_config = config.clone();
     other_config.data_dir = tmp.path().join("another-data-directory");
     #[cfg(unix)]
@@ -1014,41 +828,22 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
     other_config.history_db = alias;
     let second = AppState::new(other_config, std::sync::Arc::new(ClientCache::new())).unwrap();
     assert_eq!(
-        second
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        soon(second.child_metadata(child)).await.unwrap().status,
         "running"
     );
     assert!(
-        second
-            .history()
-            .pending_completions(parent)
-            .bounded(file!(), line!())
+        soon(second.history().pending_completions(parent))
             .await
-            .unwrap()
             .is_empty()
     );
     drop(first);
     let third = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
-    let link = third
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let link = soon(third.child_metadata(child)).await.unwrap();
     assert_eq!(link.status, "stopped");
     assert_eq!(link.terminal_reason.as_deref(), Some("restart"));
     assert_eq!(
-        third
-            .history()
-            .pending_completions(parent)
-            .bounded(file!(), line!())
+        soon(third.history().pending_completions(parent))
             .await
-            .unwrap()
             .len(),
         1
     );
@@ -1058,25 +853,19 @@ use common::server::TestServerConfig;
 use common::sse::{spawn_streaming_provider, text_chunk, tool_call_chunk};
 
 async fn notice_count(state: &AppState, parent: ulid::Ulid, count: usize) {
-    tokio::time::timeout(WAIT, async {
+    soon(tokio::time::timeout(WAIT, async {
         loop {
-            if state
-                .history()
-                .unconsumed_completions(parent)
-                .bounded(file!(), line!())
+            if soon(state.history().unconsumed_completions(parent))
                 .await
-                .unwrap()
                 .len()
                 == count
             {
                 break;
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    }))
+    .await;
 }
 
 fn outputs(messages: &[ChatMessage]) -> Vec<Value> {
@@ -1107,7 +896,7 @@ fn request_outputs(request: &str) -> Vec<Value> {
 
 #[tokio::test]
 async fn finished_child_wakes_idle_parent_and_consumes_once() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -1115,167 +904,86 @@ async fn finished_child_wakes_idle_parent_and_consumes_once() {
         .chat_tools(128_000)
         .state();
     let (parent, child) = spawn_linked_child(&state, &ws, "vigie", "inspect").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
     stream.send(text_chunk("a useful answer")).unwrap();
     drop(stream);
-    let (request, stream) = tokio::time::timeout(WAIT, provider.requests.recv())
-        .bounded(file!(), line!())
+    let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
         .await
-        .unwrap()
         .unwrap();
     let result = request_outputs(&request);
     assert_eq!(result.len(), 1);
     assert_eq!(result[0]["child_session_id"], child.to_string());
     assert_eq!(result[0]["result"], "a useful answer");
-    notice_count(&state, parent, 0)
-        .bounded(file!(), line!())
-        .await;
+    within(notice_count(&state, parent, 0)).await;
     assert_eq!(
-        outputs(
-            &state
-                .history()
-                .load(parent)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .unwrap()
-                .transcript
-        )
-        .len(),
+        outputs(&soon(state.history().load(parent)).await.unwrap().transcript).len(),
         1
     );
     stream.send(text_chunk("processed")).unwrap();
     drop(stream);
-    state
-        .close_session(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .create_or_resume_session(&ws, None, false, Some(parent))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(state.close_session(parent)).await;
+    soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), provider.requests.recv())
-            .bounded(file!(), line!())
-            .await
-            .is_err()
+        within(tokio::time::timeout(
+            Duration::from_millis(50),
+            provider.requests.recv()
+        ))
+        .await
+        .is_err()
     );
     assert_eq!(
-        outputs(
-            &state
-                .history()
-                .load(parent)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .unwrap()
-                .transcript
-        )
-        .len(),
+        outputs(&soon(state.history().load(parent)).await.unwrap().transcript).len(),
         1
     );
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
 }
 
 #[tokio::test]
 async fn busy_parent_consumes_several_notices_in_order_at_next_boundary() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .send(common::server::captain_command(
-            parent,
-            "parent working".into(),
-        ))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, parent_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let first = state
-        .create_child_session(parent, "vigie", "first")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, first_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let second = state
-        .create_child_session(parent, "vigie", "second")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, second_stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(state.create_session(&ws, None, false)).await;
+    soon(state.send(common::server::captain_command(
+        parent,
+        "parent working".into(),
+    )))
+    .await;
+    let (_, parent_stream) = soon(provider.requests.recv()).await;
+    let first = soon(state.create_child_session(parent, "vigie", "first")).await;
+    let (_, first_stream) = soon(provider.requests.recv()).await;
+    let second = soon(state.create_child_session(parent, "vigie", "second")).await;
+    let (_, second_stream) = soon(provider.requests.recv()).await;
     first_stream.send(text_chunk("first answer")).unwrap();
     drop(first_stream);
-    notice_count(&state, parent, 1)
-        .bounded(file!(), line!())
-        .await;
+    within(notice_count(&state, parent, 1)).await;
     second_stream
         .send(text_chunk(&"\\\n".repeat(20000)))
         .unwrap();
     drop(second_stream);
-    notice_count(&state, parent, 2)
-        .bounded(file!(), line!())
-        .await;
+    within(notice_count(&state, parent, 2)).await;
     for text in ["older navigator wake", "latest navigator wake"] {
         let mut command = common::server::captain_command(parent, text.into());
         command.source_actor_id = "navigator:conversation".into();
-        state.send(command).bounded(file!(), line!()).await.unwrap();
+        soon(state.send(command)).await;
     }
+    assert!(outputs(&soon(state.history().load(parent)).await.unwrap().transcript).is_empty());
     assert!(
-        outputs(
-            &state
-                .history()
-                .load(parent)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .unwrap()
-                .transcript
-        )
-        .is_empty()
-    );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), provider.requests.recv())
-            .bounded(file!(), line!())
-            .await
-            .is_err()
+        within(tokio::time::timeout(
+            Duration::from_millis(50),
+            provider.requests.recv()
+        ))
+        .await
+        .is_err()
     );
     parent_stream.send(text_chunk("parent finished")).unwrap();
     drop(parent_stream);
-    let (request, stream) = tokio::time::timeout(WAIT, provider.requests.recv())
-        .bounded(file!(), line!())
+    let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
         .await
-        .unwrap()
         .unwrap();
     let result = request_outputs(&request);
     assert_eq!(result.len(), 2);
@@ -1290,16 +998,14 @@ async fn busy_parent_consumes_several_notices_in_order_at_next_boundary() {
             assert!(m["content"].as_str().unwrap().len() <= 16 * 1024);
         }
     }
-    notice_count(&state, parent, 0)
-        .bounded(file!(), line!())
-        .await;
-    state.close_all().bounded(file!(), line!()).await;
+    within(notice_count(&state, parent, 0)).await;
+    within(state.close_all()).await;
     drop(stream);
 }
 
 #[tokio::test]
 async fn unconsumed_notice_survives_child_delete_and_service_recreation() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -1308,44 +1014,27 @@ async fn unconsumed_notice_survives_child_delete_and_service_recreation() {
         .config();
     let state = AppState::new(config.clone(), std::sync::Arc::new(ClientCache::new())).unwrap();
     let (parent, child) = spawn_linked_child(&state, &ws, "vigie", "inspect").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .close_session(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state.delete(child).bounded(file!(), line!()).await.unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
+    soon(state.close_session(parent)).await;
+    soon(state.delete(child)).await;
     drop(stream);
-    notice_count(&state, parent, 1)
-        .bounded(file!(), line!())
-        .await;
+    within(notice_count(&state, parent, 1)).await;
     drop(state);
     let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
-    state
-        .create_or_resume_session(&ws, None, false, Some(parent))
-        .bounded(file!(), line!())
+    soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
+    let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
         .await
-        .unwrap();
-    let (request, stream) = tokio::time::timeout(WAIT, provider.requests.recv())
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
         .unwrap();
     let result = request_outputs(&request);
     assert_eq!(result.len(), 1);
     assert_eq!(result[0]["child_session_id"], child.to_string());
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
     drop(stream);
 }
 
 #[tokio::test]
 async fn parent_delete_removes_child_tree_and_notices() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -1353,49 +1042,15 @@ async fn parent_delete_removes_child_tree_and_notices() {
         .chat_tools(128_000)
         .state();
     let (parent, child) = spawn_linked_child(&state, &ws, "vigie", "inspect").await;
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .delete(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
+    soon(state.delete(parent)).await;
     assert!(!state.session_has_runtime(child));
+    assert!(!soon(state.history().exists(child)).await);
+    assert!(!soon(state.history().exists(parent)).await);
+    assert!(soon(state.child_metadata(child)).await.is_none());
     assert!(
-        !state
-            .history()
-            .exists(child)
-            .bounded(file!(), line!())
+        soon(state.history().unconsumed_completions(parent))
             .await
-            .unwrap()
-    );
-    assert!(
-        !state
-            .history()
-            .exists(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-    );
-    assert!(
-        state
-            .child_metadata(child)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        state
-            .history()
-            .unconsumed_completions(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
             .is_empty()
     );
     assert_eq!(state.reserved_child_count(parent), 0);
@@ -1404,7 +1059,7 @@ async fn parent_delete_removes_child_tree_and_notices() {
 
 #[tokio::test]
 async fn recovery_terminalizes_unfinished_child_without_tool_replay() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -1414,63 +1069,41 @@ async fn recovery_terminalizes_unfinished_child_without_tool_replay() {
     let history = withnav::session::store::HistoryStore::open(config.history_db.clone()).unwrap();
     let parent = ulid::Ulid::generate();
     let child = ulid::Ulid::generate();
-    history
-        .record_session(parent, &ws.display().to_string(), "mock/mock-model", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    history
-        .record_session(child, &ws.display().to_string(), "mock/mock-model", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    history
-        .create_child_link(
-            child,
-            "vigie".into(),
-            "inspect".into(),
-            "{}".into(),
-            4,
-            withnav::bus::event::EventEnvelope::new(
-                parent,
-                0,
-                withnav::bus::event::EventKind::SubagentSpawned,
-                json!({}),
-            ),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(history.record_session(parent, &ws.display().to_string(), "mock/mock-model", false)).await;
+    soon(history.record_session(child, &ws.display().to_string(), "mock/mock-model", false)).await;
+    soon(history.create_child_link(
+        child,
+        "vigie".into(),
+        "inspect".into(),
+        "{}".into(),
+        4,
+        withnav::bus::event::EventEnvelope::new(
+            parent,
+            0,
+            withnav::bus::event::EventKind::SubagentSpawned,
+            json!({}),
+        ),
+    ))
+    .await;
     drop(history);
     let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
-    let link = state
-        .child_metadata(child)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
-        .unwrap();
+    let link = soon(state.child_metadata(child)).await.unwrap();
     assert_eq!(link.status, "stopped");
     assert_eq!(link.terminal_reason.as_deref(), Some("restart"));
     assert_eq!(state.reserved_child_count(parent), 0);
-    state
-        .create_or_resume_session(&ws, None, false, Some(parent))
-        .bounded(file!(), line!())
+    soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
+    let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
         .await
-        .unwrap();
-    let (request, stream) = tokio::time::timeout(WAIT, provider.requests.recv())
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
         .unwrap();
     assert_eq!(request_outputs(&request)[0]["outcome"], "stopped");
     assert!(!state.session_has_runtime(child));
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
     drop(stream);
 }
 
 #[tokio::test]
 async fn child_permission_is_answered_by_owner_without_parent_interaction() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -1483,27 +1116,10 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let other = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = state
-        .create_child_session(parent, "writer", "write")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(state.create_session(&ws, None, false)).await;
+    let other = soon(state.create_session(&ws, None, false)).await;
+    let child = soon(state.create_child_session(parent, "writer", "write")).await;
+    let (_, stream) = soon(provider.requests.recv()).await;
     stream
         .send(tool_call_chunk(
             "write-once",
@@ -1512,14 +1128,9 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
         ))
         .unwrap();
     drop(stream);
-    let request = tokio::time::timeout(WAIT, async {
+    let request = soon(tokio::time::timeout(WAIT, async {
         loop {
-            let replay = state
-                .subscribe(parent, None)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .replay;
+            let replay = soon(state.subscribe(parent, None)).await.replay;
             if let withnav::bus::ResumeOutcome::Replay(events) = replay
                 && let Some(e) = events
                     .into_iter()
@@ -1527,12 +1138,10 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
             {
                 break e;
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
+    }))
+    .await;
     assert_eq!(request.payload["child_session_id"], child.to_string());
     let id = request.payload["request_id"]
         .as_str()
@@ -1540,76 +1149,57 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
         .parse()
         .unwrap();
     assert!(matches!(
-        state
-            .answer_permission(
-                other,
-                id,
-                withnav::agent::permissions::PermissionDecision::AllowOnce
-            )
-            .bounded(file!(), line!())
-            .await,
+        within(state.answer_permission(
+            other,
+            id,
+            withnav::agent::permissions::PermissionDecision::AllowOnce
+        ))
+        .await,
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
     assert!(matches!(
-        state
-            .answer_permission(
-                child,
-                id,
-                withnav::agent::permissions::PermissionDecision::AllowOnce
-            )
-            .bounded(file!(), line!())
-            .await,
+        within(state.answer_permission(
+            child,
+            id,
+            withnav::agent::permissions::PermissionDecision::AllowOnce
+        ))
+        .await,
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
-    state
-        .answer_permission(
+    soon(state.answer_permission(
+        parent,
+        id,
+        withnav::agent::permissions::PermissionDecision::AllowOnce,
+    ))
+    .await;
+    assert!(
+        within(state.answer_permission(
             parent,
             id,
-            withnav::agent::permissions::PermissionDecision::AllowOnce,
-        )
-        .bounded(file!(), line!())
+            withnav::agent::permissions::PermissionDecision::AllowOnce
+        ))
         .await
-        .unwrap();
-    assert!(
-        state
-            .answer_permission(
-                parent,
-                id,
-                withnav::agent::permissions::PermissionDecision::AllowOnce
-            )
-            .bounded(file!(), line!())
-            .await
-            .is_err()
+        .is_err()
     );
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
     assert_eq!(
         std::fs::read_to_string(ws.join("approval-count")).unwrap(),
         "x"
     );
     stream.send(text_chunk("written")).unwrap();
     drop(stream);
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (_, stream) = soon(provider.requests.recv()).await;
     assert_eq!(
         std::fs::read_to_string(ws.join("approval-count")).unwrap(),
         "x"
     );
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
     drop(stream);
 }
 
 #[tokio::test]
 async fn child_permission_and_result_do_not_answer_parent_ask() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
@@ -1622,22 +1212,9 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = state
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    state
-        .send(common::server::captain_command(parent, "ask me".into()))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let parent = soon(state.create_session(&ws, None, false)).await;
+    soon(state.send(common::server::captain_command(parent, "ask me".into()))).await;
+    let (_, stream) = soon(provider.requests.recv()).await;
     stream
         .send(tool_call_chunk(
             "parent-ask",
@@ -1646,35 +1223,20 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
         ))
         .unwrap();
     drop(stream);
-    tokio::time::timeout(WAIT, async {
+    soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) = state
-                .subscribe(parent, None)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .replay
+            if let withnav::bus::ResumeOutcome::Replay(events) =
+                soon(state.subscribe(parent, None)).await.replay
                 && events.iter().any(|e| e.kind == "agent.yield")
             {
                 break;
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
-    let child = state
-        .create_child_session(parent, "writer", "write")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    }))
+    .await;
+    let child = soon(state.create_child_session(parent, "writer", "write")).await;
+    let (_, stream) = soon(provider.requests.recv()).await;
     stream
         .send(tool_call_chunk(
             "child-bash",
@@ -1683,14 +1245,10 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
         ))
         .unwrap();
     drop(stream);
-    let request_id = tokio::time::timeout(WAIT, async {
+    let request_id = soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) = state
-                .subscribe(parent, None)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .replay
+            if let withnav::bus::ResumeOutcome::Replay(events) =
+                soon(state.subscribe(parent, None)).await.replay
                 && let Some(e) = events.iter().find(|e| {
                     e.kind == "permission.requested"
                         && e.payload["child_session_id"] == child.to_string()
@@ -1698,77 +1256,50 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
             {
                 break e.payload["request_id"].as_str().unwrap().parse().unwrap();
             }
-            tokio::task::yield_now().bounded(file!(), line!()).await;
+            within(tokio::task::yield_now()).await;
         }
-    })
-    .bounded(file!(), line!())
-    .await
-    .unwrap();
-    state
-        .answer_permission(
-            parent,
-            request_id,
-            withnav::agent::permissions::PermissionDecision::AllowOnce,
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    }))
+    .await;
+    soon(state.answer_permission(
+        parent,
+        request_id,
+        withnav::agent::permissions::PermissionDecision::AllowOnce,
+    ))
+    .await;
+    let (_, stream) = soon(provider.requests.recv()).await;
     stream.send(text_chunk("child finished")).unwrap();
     drop(stream);
-    notice_count(&state, parent, 1)
-        .bounded(file!(), line!())
-        .await;
+    within(notice_count(&state, parent, 1)).await;
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), provider.requests.recv())
-            .bounded(file!(), line!())
-            .await
-            .is_err()
-    );
-    let transcript = state
-        .history()
-        .load(parent)
-        .bounded(file!(), line!())
+        within(tokio::time::timeout(
+            Duration::from_millis(50),
+            provider.requests.recv()
+        ))
         .await
-        .unwrap()
-        .unwrap()
-        .transcript;
+        .is_err()
+    );
+    let transcript = soon(state.history().load(parent)).await.unwrap().transcript;
     assert!(!transcript.iter().any(
         |m| matches!(m, ChatMessage::Tool { tool_call_id, .. } if tool_call_id == "parent-ask")
     ));
-    state
-        .send(common::server::captain_command(parent, "my answer".into()))
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (request, stream) =
-        match tokio::time::timeout(common::deadline::WAIT, provider.requests.recv())
-            .bounded(file!(), line!())
-            .await
-        {
-            Ok(request) => request.unwrap(),
-            Err(_) => panic!(
-                "parent answer never reached provider; events={:?}; transcript={:?}; notices={:?}",
-                state
-                    .subscribe(parent, None)
-                    .bounded(file!(), line!())
-                    .await,
-                state.history().load(parent).bounded(file!(), line!()).await,
-                state
-                    .history()
-                    .unconsumed_completions(parent)
-                    .bounded(file!(), line!())
-                    .await
-            ),
-        };
+    soon(state.send(common::server::captain_command(parent, "my answer".into()))).await;
+    let (request, stream) = match within(tokio::time::timeout(
+        common::deadline::WAIT,
+        provider.requests.recv(),
+    ))
+    .await
+    {
+        Ok(request) => request.unwrap(),
+        Err(_) => panic!(
+            "parent answer never reached provider; events={:?}; transcript={:?}; notices={:?}",
+            within(state.subscribe(parent, None)).await,
+            within(state.history().load(parent)).await,
+            within(state.history().unconsumed_completions(parent)).await
+        ),
+    };
     assert_eq!(request_outputs(&request).len(), 1);
     assert!(request.contains("my answer"));
-    state.close_all().bounded(file!(), line!()).await;
+    within(state.close_all()).await;
     drop(stream);
 }
 
@@ -1779,75 +1310,39 @@ async fn published_notice_is_consumed_after_crash_and_never_consumed_twice() {
     let parent = ulid::Ulid::generate();
     let child = ulid::Ulid::generate();
     let store = withnav::session::store::HistoryStore::open(&path).unwrap();
-    store
-        .record_session(parent, "/ws", "default", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    store
-        .record_session(child, "/ws", "default", false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    store
-        .create_child_link(
-            child,
-            "vigie".into(),
-            "goal".into(),
-            "{}".into(),
-            4,
-            withnav::bus::event::EventEnvelope::new(
-                parent,
-                0,
-                withnav::bus::event::EventKind::SubagentSpawned,
-                json!({}),
-            ),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    store
-        .finish_child_link(child, "done".into(), None, "answer".into())
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let payload = store
-        .pending_completions(parent)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()[0]
-        .1
-        .clone();
-    store
-        .deliver_completion(
-            child,
-            withnav::bus::event::EventEnvelope::new(
-                parent,
-                1,
-                withnav::bus::event::EventKind::SubagentDone,
-                payload,
-            ),
-        )
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(store.record_session(parent, "/ws", "default", false)).await;
+    soon(store.record_session(child, "/ws", "default", false)).await;
+    soon(store.create_child_link(
+        child,
+        "vigie".into(),
+        "goal".into(),
+        "{}".into(),
+        4,
+        withnav::bus::event::EventEnvelope::new(
+            parent,
+            0,
+            withnav::bus::event::EventKind::SubagentSpawned,
+            json!({}),
+        ),
+    ))
+    .await;
+    soon(store.finish_child_link(child, "done".into(), None, "answer".into())).await;
+    let payload = soon(store.pending_completions(parent)).await[0].1.clone();
+    soon(store.deliver_completion(
+        child,
+        withnav::bus::event::EventEnvelope::new(
+            parent,
+            1,
+            withnav::bus::event::EventKind::SubagentDone,
+            payload,
+        ),
+    ))
+    .await;
     drop(store);
     let store = withnav::session::store::HistoryStore::open(&path).unwrap();
-    assert!(
-        store
-            .pending_completions(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(soon(store.pending_completions(parent)).await.is_empty());
     assert_eq!(
-        store
-            .unconsumed_completions(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()[0]
-            .2,
+        soon(store.unconsumed_completions(parent)).await[0].2,
         "answer"
     );
     let transcript = vec![ChatMessage::User {
@@ -1856,68 +1351,33 @@ async fn published_notice_is_consumed_after_crash_and_never_consumed_twice() {
         images: Vec::new(),
     }];
     assert!(
-        store
-            .consume_completions(
-                parent,
-                vec![child, ulid::Ulid::generate()],
-                transcript.clone()
-            )
-            .bounded(file!(), line!())
-            .await
-            .is_err()
+        within(store.consume_completions(
+            parent,
+            vec![child, ulid::Ulid::generate()],
+            transcript.clone()
+        ))
+        .await
+        .is_err()
     );
-    assert_eq!(
-        store
-            .unconsumed_completions(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(soon(store.unconsumed_completions(parent)).await.len(), 1);
     assert!(
-        store
-            .load(parent)
-            .bounded(file!(), line!())
+        soon(store.load(parent))
             .await
-            .unwrap()
             .unwrap()
             .transcript
             .is_empty()
     );
-    store
-        .consume_completions(parent, vec![child], transcript.clone())
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(store.consume_completions(parent, vec![child], transcript.clone())).await;
     drop(store);
     let store = withnav::session::store::HistoryStore::open(&path).unwrap();
+    assert!(soon(store.unconsumed_completions(parent)).await.is_empty());
     assert!(
-        store
-            .unconsumed_completions(parent)
-            .bounded(file!(), line!())
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        store
-            .consume_completions(parent, vec![child], vec![])
-            .bounded(file!(), line!())
+        within(store.consume_completions(parent, vec![child], vec![]))
             .await
             .is_err()
     );
     assert_eq!(
-        serde_json::to_value(
-            store
-                .load(parent)
-                .bounded(file!(), line!())
-                .await
-                .unwrap()
-                .unwrap()
-                .transcript
-        )
-        .unwrap(),
+        serde_json::to_value(soon(store.load(parent)).await.unwrap().transcript).unwrap(),
         serde_json::to_value(transcript).unwrap()
     );
 }

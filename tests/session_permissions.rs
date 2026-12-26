@@ -14,7 +14,7 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::{AppState, app};
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::soon;
 use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_streaming_provider, sse_body,
@@ -1247,12 +1247,7 @@ async fn a_second_answer_is_refused_at_once_while_the_resumed_turn_runs() {
     let id = state.create_session(&env.ws, None, false).await.unwrap();
 
     say(&state, id, "write it").await;
-    let (_, first) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .expect("first request");
+    let (_, first) = soon(provider.requests.recv()).await;
     first
         .send(tool_call_chunk(
             "w1",
@@ -1267,12 +1262,7 @@ async fn a_second_answer_is_refused_at_once_while_the_resumed_turn_runs() {
     let (status, body) = answer(&router, id, &request, json!({"decision": "allow_once"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     // The continuation asks the model and stalls there.
-    let (_, stalled) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .expect("continuation");
+    let (_, stalled) = soon(provider.requests.recv()).await;
 
     let second = tokio::time::timeout(
         Duration::from_secs(2),

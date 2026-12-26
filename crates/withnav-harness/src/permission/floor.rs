@@ -113,7 +113,6 @@ impl FloorContext {
             .chain(&self.writable_roots)
             .chain(&self.worktree_roots)
     }
-
 }
 
 /// What the floor says about a call.

@@ -829,25 +829,6 @@ impl Service {
         Self::start_composed(config, hooks, host, client_cache, Some(scope), None)
     }
 
-    /// Construct an isolated service from a fixed settings and catalog snapshot. This service
-    /// never starts MCP servers from the live settings file. The caller owns transport policy.
-    pub fn with_pinned_composition(
-        config: SessionConfig,
-        hooks: Arc<dyn SessionHooks>,
-        host: Arc<crate::agent::host::HostComposition>,
-        client_cache: Arc<crate::provider::openai::ClientCache>,
-        settings: crate::settings::Settings,
-        catalog: crate::provider::config::ModelsConfig,
-    ) -> Result<Self, ServerError> {
-        let path = config.models_path.clone().unwrap_or_default();
-        let snapshot = resolve::PreparationConfig {
-            settings,
-            catalog,
-            path,
-        };
-        Self::start_composed(config, hooks, host, client_cache, None, Some(snapshot))
-    }
-
     fn start_composed(
         config: SessionConfig,
         hooks: Arc<dyn SessionHooks>,

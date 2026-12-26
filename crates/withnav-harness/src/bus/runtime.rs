@@ -3112,24 +3112,28 @@ mod tests {
             e.kind == "agent.state" && e.payload["to"] == "idle"
         })
         .await;
-        assert!(status
-            .queue_flow_note_report(
-                "next boundary".into(),
-                "review".into(),
-                "note".into(),
-                false,
-                false
-            )
-            .is_ok());
+        assert!(
+            status
+                .queue_flow_note_report(
+                    "next boundary".into(),
+                    "review".into(),
+                    "note".into(),
+                    false,
+                    false
+                )
+                .is_ok()
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), live.recv())
                 .await
                 .is_err()
         );
         assert_eq!(server.requests.lock().unwrap().len(), 1);
-        assert!(status
-            .queue_flow_note_report("wake".into(), "review".into(), "wake".into(), true, false)
-            .is_ok());
+        assert!(
+            status
+                .queue_flow_note_report("wake".into(), "review".into(), "wake".into(), true, false)
+                .is_ok()
+        );
         let events = drain_until(&mut live, |e| {
             e.kind == "agent.state" && e.payload["to"] == "idle"
         })
@@ -3201,15 +3205,17 @@ mod tests {
         })
         .await;
         let permission = status.pending_permission().expect("permission pending");
-        assert!(status
-            .queue_flow_note_report(
-                "allow once".into(),
-                "review".into(),
-                "capture".into(),
-                true,
-                false
-            )
-            .is_ok());
+        assert!(
+            status
+                .queue_flow_note_report(
+                    "allow once".into(),
+                    "review".into(),
+                    "capture".into(),
+                    true,
+                    false
+                )
+                .is_ok()
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), live.recv())
                 .await
@@ -5120,15 +5126,17 @@ mod tests {
                 false,
             )
             .unwrap();
-        assert!(status
-            .queue_flow_note_report(
-                format!("note {SECRET}"),
-                "review".into(),
-                "n".into(),
-                false,
-                false
-            )
-            .is_ok());
+        assert!(
+            status
+                .queue_flow_note_report(
+                    format!("note {SECRET}"),
+                    "review".into(),
+                    "n".into(),
+                    false,
+                    false
+                )
+                .is_ok()
+        );
         // A steer is queued whether or not the runtime is there to be woken.
         let _ = status.steer(format!("steer {SECRET}"), false);
         let _ = status.steer(format!("interrupt {SECRET}"), true);

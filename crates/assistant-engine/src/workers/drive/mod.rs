@@ -13,8 +13,10 @@
 //!
 //! A process that stops mid-run leaves its claim behind. Until the claim's lease expires, a later
 //! drain leaves that run alone (another process may still be driving it); once expired, the run is
-//! queued again and resumed. A call that may have acted is never sent again: its run is stopped
-//! with an incident, or held until the effect is verified.
+//! queued again and resumed. A tool call recorded without its answer is then sent again under the
+//! same effect name when repeating it is harmless: a read changes nothing, and an extension keeps
+//! a write once under that name. Any other call is never sent again: its run is stopped with an
+//! incident, or held until the effect is verified.
 
 mod agent;
 mod compute;

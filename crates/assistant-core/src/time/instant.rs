@@ -1,10 +1,11 @@
 //! Bosco stores an instant as whole milliseconds since 1970. These are the conversions from and to
 //! that number. An instant that cannot be represented is `None`: each caller says what it means.
 //!
-//! Two neighbours round differently. A workflow's instants (its clock trigger and its `schedule`
-//! step) are rounded up ([`to_ms_up`]), so they are never reached early. The others drop the rest
-//! ([`to_ms`]), timers, missions and task deadlines read from text included: those can be due
-//! less than a millisecond early.
+//! Two neighbours round differently. A workflow's clock trigger and its `schedule` step are
+//! rounded up ([`to_ms_up`]), so they are never reached early, and so is the machine date the
+//! owner confirms before a purge (the trigger and that date are read by `input::instant_ms`). The
+//! others drop the rest ([`to_ms`]), timers, missions and task deadlines read from text included:
+//! those can be due less than a millisecond early.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;

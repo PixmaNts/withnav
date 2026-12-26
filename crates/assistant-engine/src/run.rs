@@ -66,7 +66,7 @@ pub struct Run {
     state: RunState,
     generation: u64,
     claim: Option<Claim>,
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// Where the run waits after its last step; read and taken by the checkpoint worker.
     position: Option<RunPosition>,
 }
 
@@ -123,7 +123,7 @@ impl Run {
         self.state
     }
 
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// The run as the checkpoint worker resumes it.
     pub(crate) fn from_claim(token: &ClaimToken, expires_at: i64, position: RunPosition) -> Self {
         Self {
             id: token.run_id.clone(),
@@ -138,12 +138,12 @@ impl Run {
         }
     }
 
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// Where the run waits, once its last step was acknowledged.
     pub(crate) fn position(&self) -> Option<&RunPosition> {
         self.position.as_ref()
     }
 
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// Takes the position the checkpoint worker is about to commit.
     pub(crate) fn take_checkpoint_position(
         &mut self,
         token: &ClaimToken,
@@ -162,7 +162,6 @@ impl Run {
     }
 
     /// Apply only a position acknowledged by the store; the transaction owns the fence check.
-    #[allow(dead_code)] // The execution driver is not connected yet.
     pub(crate) fn checkpoint_committed(
         &mut self,
         token: &ClaimToken,

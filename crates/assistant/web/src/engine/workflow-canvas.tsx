@@ -20,7 +20,8 @@ const KINDS = new Map([
   ["find_tasks", { label: "Chercher", icon: MagnifyingGlassIcon, tone: "text-sub", idle: "Cherche des tâches" }],
   ["seen", { label: "Mémoire", icon: CheckSquareIcon, tone: "text-sub", idle: "Retient ou vérifie une clé" }],
   ["wait", { label: "Attendre", icon: ClockIcon, tone: "text-muted-foreground", idle: "Attend" }],
-  ["schedule", { label: "Planifier", icon: BellIcon, tone: "text-sub", idle: "Planifie un rappel" }],
+  ["schedule", { label: "Planifier", icon: BellIcon, tone: "text-sub", idle: "Attend une date" }],
+  ["call", { label: "Appeler", icon: LightningIcon, tone: "text-info", idle: "Appelle un autre workflow" }],
 ])
 const NATIVE_TOOL = { label: "Outil natif", icon: MagnifyingGlassIcon, tone: "text-info", idle: "Lit avec un outil natif" }
 export const kindOf = (kind: string, step?: ObjectValue) => (kind === "tool" && callsNative(step) ? NATIVE_TOOL : KINDS.get(kind)) ?? { label: "Étape", icon: FlowArrowIcon, tone: "text-muted-foreground", idle: "Étape du workflow" }

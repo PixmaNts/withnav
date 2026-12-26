@@ -14,27 +14,30 @@ use crate::source::capitalised;
 /// The graph's trigger node. `event` is a reserved step id, so no step can take it.
 const TRIGGER: &str = "event";
 
-/// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 11] = [
-    "output",
-    "task",
-    "if",
-    "loop",
-    "tool",
-    "agent",
-    "decide",
-    "ask",
-    "find_tasks",
-    "transform",
-    "seen",
-];
-
-/// What a step does: the key naming its executor, never another field of the step.
+/// What a step does: the key naming its executor, never another field of the step. The list is
+/// the validator's, so a new executor is drawn instead of becoming `unknown`.
 fn executor(step: &Value) -> &'static str {
-    EXECUTORS
+    assistant_core::definitions::validator::CHECKED_EXECUTORS
         .into_iter()
-        .find(|key| step.get(key).is_some())
+        .find(|key| step.get(*key).is_some())
         .unwrap_or("unknown")
+}
+
+/// A call or a schedule step in a few words, or `None` for another step.
+fn waiting_step(step: &Value) -> Option<String> {
+    if let Some(workflow) = step["call"]["workflow"].as_str() {
+        return Some(format!("lance le workflow {workflow}"));
+    }
+    if let Some(length) = step["schedule"]["in_minutes"].as_u64() {
+        return Some(format!("attend {}", minutes(length)));
+    }
+    if let Some(at) = step["schedule"].get("at") {
+        return Some(match text_of(at).and_then(|at| dated(&at)) {
+            Some(at) => format!("attend jusqu’au {at}"),
+            None => "attend jusqu’à une date connue à ce moment-là".to_owned(),
+        });
+    }
+    None
 }
 
 fn id(step: &Value) -> String {
@@ -140,6 +143,9 @@ fn label(step: &Value, persona: &str) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("?")
         );
+    }
+    if let Some(phrase) = waiting_step(step) {
+        return phrase;
     }
     match step.get("output").and_then(Value::as_object) {
         Some(writes) => writes
@@ -532,21 +538,7 @@ fn step_sentence(step: &Value) -> String {
                 (true, true) => format!("{when}, rien"),
             }
         }
-        _ => {
-            if let Some(workflow) = step["call"]["workflow"].as_str() {
-                return format!("lance le workflow {workflow}");
-            }
-            if let Some(length) = step["schedule"]["in_minutes"].as_u64() {
-                return format!("attend {}", minutes(length));
-            }
-            if let Some(at) = step["schedule"].get("at") {
-                return match text_of(at).and_then(|at| dated(&at)) {
-                    Some(at) => format!("attend jusqu’au {at}"),
-                    None => "attend jusqu’à une date connue à ce moment-là".to_owned(),
-                };
-            }
-            format!("étape {}", id(step))
-        }
+        _ => waiting_step(step).unwrap_or_else(|| format!("étape {}", id(step))),
     }
 }
 
@@ -679,6 +671,57 @@ mod tests {
             "unknown",
             "a step without a known executor"
         );
+    }
+
+    // Every executor the validator accepts has a shape the canvas knows: none is drawn as an
+    // unknown step, and a call or a wait says what it does.
+    #[test]
+    fn every_executor_the_validator_checks_is_drawn_with_its_words() {
+        let steps = [
+            ("output", json!({"id": "k", "output": {"n": "True"}})),
+            (
+                "task",
+                json!({"id": "k", "task": {"create": {"assignee": "owner", "title": "'Payer'", "category": "c", "data": {}}}}),
+            ),
+            ("if", json!({"id": "k", "if": "e.x", "then": [], "else": []})),
+            ("tool", json!({"id": "k", "tool": {"server": "banque", "name": "lire"}})),
+            (
+                "agent",
+                json!({"id": "k", "agent": {"goal": "Résume.", "max_output_tokens": 100, "timeout_s": 30}}),
+            ),
+            ("loop", json!({"id": "k", "loop": {"over": "e.x", "max": 2, "do": []}})),
+            (
+                "decide",
+                json!({"id": "k", "decide": {"question": "q", "model": "m", "answers": {"oui": [], "unsure": []}}}),
+            ),
+            (
+                "transform",
+                json!({"id": "k", "transform": {"program": "1", "arguments": {}, "result": {}}}),
+            ),
+            (
+                "ask",
+                json!({"id": "k", "ask": {"options": ["a"], "on_answer": {"a": []}, "on_refused": []}}),
+            ),
+            (
+                "find_tasks",
+                json!({"id": "k", "find_tasks": {"none": [], "one": [], "several": []}}),
+            ),
+            ("seen", json!({"id": "k", "seen": {"set": "s", "mode": "add"}})),
+            ("call", json!({"id": "k", "call": {"workflow": "tri"}})),
+            ("schedule", json!({"id": "k", "schedule": {"in_minutes": 15}})),
+        ];
+        for (kind, step) in steps {
+            let drawn = graph(&json!({"steps": [step]}), &[]);
+            assert_eq!(drawn.nodes[1].kind, kind, "{drawn:?}");
+            assert!(
+                !drawn.nodes[1].label.is_empty() && !drawn.nodes[1].label.contains("unknown"),
+                "{kind}: {drawn:?}"
+            );
+        }
+        let call = graph(&json!({"steps": [{"id": "k", "call": {"workflow": "tri"}}]}), &[]);
+        assert_eq!(call.nodes[1].label, "lance le workflow tri");
+        let wait = graph(&json!({"steps": [{"id": "k", "schedule": {"in_minutes": 15}}]}), &[]);
+        assert_eq!(wait.nodes[1].label, "attend 15 minutes");
     }
 
     #[test]

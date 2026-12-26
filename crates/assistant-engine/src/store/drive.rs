@@ -75,7 +75,7 @@ impl Store {
                 due
             };
             if due <= now { return Ok(Ok(Scheduled::Ready)); }
-            if !super::cards::park_run(tx, token.run_id(), token.owner(), generation, now, "schedule")? {
+            if !super::cards::park_run(tx, token.run_id(), token.owner(), generation, now, super::cards::WaitReason::Schedule)? {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
             Ok(Ok(Scheduled::Parked))

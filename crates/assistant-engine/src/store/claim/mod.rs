@@ -1,6 +1,7 @@
 //! Store-owned run acquisition; all selection and fencing happen in one transaction.
 #![allow(clippy::disallowed_macros)]
 
+use super::effects::class_named;
 use super::{Store, StoreError};
 use crate::effects::recovery::{RecoveryDecision, on_doubt};
 use crate::{
@@ -143,7 +144,7 @@ impl Store {
         self.write(move |tx| {
             let row: Option<(String,String,Option<String>,Option<String>)> = tx.query_row("SELECT e.id,e.effect_class,e.message_id,e.sending_account FROM effect e JOIN run r ON r.id=e.run_id WHERE r.id=?1 AND r.state='timed_out' AND e.state='dispatching'", [&run_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
             let Some((id,class,message_id,sending_account)) = row else { return Ok(Ok(None)); };
-            if class == "verifiable" { return Ok(Ok(Some(crate::ports::verification::VerificationRequest { effect_id:id, message_id, sending_account }))); }
+            if class_named(&class) == Some(EffectClass::Verifiable) { return Ok(Ok(Some(crate::ports::verification::VerificationRequest { effect_id:id, message_id, sending_account }))); }
             super::effects::record_unknown(tx,&run_id,&id,&coordinator,"effect in doubt after timeout")?;
             Ok(Ok(None))
         }).await.map_err(map_store_error)?
@@ -168,7 +169,8 @@ impl Store {
             let mut statement = tx.prepare("SELECT id,effect_class,message_id,sending_account FROM effect WHERE run_id=?1 AND state='dispatching' ORDER BY id")?;
             let effects = statement.query_map([&run_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             drop(statement);
-            let decision = |class: &str| on_doubt(match class { "read" => EffectClass::Read, "idempotent" => EffectClass::Idempotent, "verifiable" => EffectClass::Verifiable, _ => EffectClass::NonIdempotent });
+            // A word that names no class is taken for the one that is never sent again.
+            let decision = |class: &str| on_doubt(class_named(class).unwrap_or(EffectClass::NonIdempotent));
             let uncertain = effects.iter().find(|(_,class,_,_)| decision(class) == RecoveryDecision::RecordUnknownAndIncident);
             if let Some((id,_,_,_)) = uncertain {
                 super::effects::record_unknown(tx, &run_id, id, &coordinator, "non-idempotent effect in doubt")?;

@@ -775,3 +775,21 @@ async fn a_call_is_unsettled_only_while_its_run_can_resume() {
         .unwrap();
     assert!(store.unsettled_tool_calls().unwrap().is_empty());
 }
+
+// Given each class a call can have, and a word that names none
+// When the class is written as the `effect` table stores it and read back
+// Then every class comes back as itself, under the word the table's check admits, and the other
+//   word names no class
+#[test]
+fn a_class_reads_back_from_its_stored_word_and_no_other() {
+    for (class, word) in [
+        (EffectClass::Read, "read"),
+        (EffectClass::Idempotent, "idempotent"),
+        (EffectClass::Verifiable, "verifiable"),
+        (EffectClass::NonIdempotent, "non_idempotent"),
+    ] {
+        assert_eq!(class_name(class), word);
+        assert_eq!(class_named(word), Some(class));
+    }
+    assert_eq!(class_named("reads"), None);
+}

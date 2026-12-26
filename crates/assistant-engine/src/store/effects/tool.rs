@@ -16,9 +16,11 @@ use crate::ids::sql_tool_effect;
 use std::sync::Arc;
 
 use assistant_core::definitions::rights;
+use assistant_core::execution::EffectClass;
 use rusqlite::{OptionalExtension, params};
 
 use super::super::{Store, claim::map_store_error};
+use super::class_name;
 use crate::guard::Dispatching;
 use crate::{
     Permit,
@@ -113,8 +115,8 @@ pub(crate) struct ToolDispatch {
     pub(crate) node_id: String,
     pub(crate) iteration: i64,
     pub(crate) tool: ToolTarget,
-    /// `read` and `idempotent` calls are made again after a crash; a `non_idempotent` one never.
-    pub(crate) class: &'static str,
+    /// Read and idempotent calls are made again after a crash; a non-idempotent one never.
+    pub(crate) class: EffectClass,
 }
 
 /// Why the first commit records no call.
@@ -215,7 +217,7 @@ impl Store {
                 ))));
             }
             let (target_kind, target) = dispatch.tool.right();
-            let class = dispatch.class;
+            let class = class_name(dispatch.class);
             let granted: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run r JOIN grant_right g
                    ON g.holder_kind='workflow' AND g.holder_id=r.workflow_id
@@ -240,7 +242,7 @@ impl Store {
             // A call that may be made again, whose run died before its answer was recorded: recovery
             // made it an intent. A read changes nothing; an extension's write is kept once under
             // this effect's name, in the transaction of what it wrote.
-            let repeated = class != "non_idempotent"
+            let repeated = dispatch.class != EffectClass::NonIdempotent
                 && tx.execute(
                     "UPDATE effect SET state='dispatching',attempt=attempt+1
                      WHERE id=?1 AND run_id=?2 AND node_id=?3 AND iteration=?4

@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::admission::pinned_allowance_ms;
 use super::admission::{Boundary, check_boundary, next_admission_sequence};
+use super::cards::WaitReason;
 use super::definitions::callable;
 use super::views::occurred_text;
 use super::{Store, StoreError};
@@ -496,7 +497,7 @@ impl Store {
                             token.owner(),
                             generation,
                             now,
-                            "call",
+                            WaitReason::Call,
                         )? {
                             // Roll back admission if the claim expired before we could park it.
                             return Err(rusqlite::Error::QueryReturnedNoRows);

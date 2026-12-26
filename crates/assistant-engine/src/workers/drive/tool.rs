@@ -14,6 +14,7 @@ use crate::store::effects::tool::{
 };
 use crate::store::runs::FinishOutcome;
 use assistant_core::definitions::rights::NATIVE_SERVER;
+use assistant_core::execution::EffectClass;
 use assistant_core::extension::WORKFLOW_SERVER;
 use serde_json::{Map, Value, json};
 
@@ -200,10 +201,10 @@ async fn call_tool<'d>(
     let effect_id = crate::ids::tool_effect(token.run_id(), &at.next_node, at.iteration);
     let extension = server.starts_with(WORKFLOW_SERVER);
     let class = match (native, extension) {
-        (Some(_), _) => "read",
-        (None, false) => "non_idempotent",
-        (None, true) if call.tool["access"] == "read" => "read",
-        (None, true) => "idempotent",
+        (Some(_), _) => EffectClass::Read,
+        (None, false) => EffectClass::NonIdempotent,
+        (None, true) if call.tool["access"] == "read" => EffectClass::Read,
+        (None, true) => EffectClass::Idempotent,
     };
     let dispatch = ToolDispatch {
         class,

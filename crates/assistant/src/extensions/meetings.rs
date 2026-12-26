@@ -302,7 +302,6 @@ impl Extensions {
     ) -> Result<Outcome, String> {
         let (lease, program) = self.budget();
         let deadline = Instant::now() + lease;
-        within(deadline, self.catch_up(id)).await??;
         if !forced && self.paused(id, name) {
             return Ok(Outcome::Paused);
         }
@@ -316,7 +315,7 @@ impl Extensions {
             version,
             meeting,
             blank: false,
-            path: self.live(id)?,
+            path: self.data(id),
             trial: false,
             forced,
             deadline,

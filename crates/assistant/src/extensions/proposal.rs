@@ -65,7 +65,7 @@ impl Extensions {
         let file = extensions.locks(id).file.read_owned().await;
         holding(file, async {
             let live = match extensions.running(id) {
-                Ok(_) => Some(extensions.live(id)?),
+                Ok(_) => Some(extensions.data(id)),
                 Err(_) => None,
             };
             let (id, files) = (id.to_owned(), files.clone());
@@ -121,7 +121,7 @@ impl Extensions {
             trial.looked || self.running(&draft.id).is_ok() || reads_a_machine(&draft.manifest);
         drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
         if self.running(&draft.id).is_ok() {
-            copy(&self.live(&draft.id)?, &path)?;
+            copy(&self.data(&draft.id), &path)?;
         }
         migrate()?;
         Ok(path)

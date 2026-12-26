@@ -139,8 +139,6 @@ impl Extensions {
         effect: &str,
     ) -> Result<Value, Refused> {
         let (name, given) = (request.name.as_str(), &request.arguments);
-        // An approval not finished yet is finished first, as for any other call.
-        self.catch_up(id).await.map_err(Refused::Failed)?;
         let until = Instant::now() + request.timeout.min(PATIENCE);
         let locks = self.locks(id);
         let write = locks.write.lock_owned().await;

@@ -144,11 +144,7 @@ pub(super) fn replace(next: &Path, at: &Path, kept: Option<&Path>) -> io::Result
     // file's own.
     for file in [next, at] {
         if file.exists() {
-            let folded = Connection::open(file).and_then(|c| {
-                c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-                c.pragma_update(None, "journal_mode", "delete")
-            });
-            folded.map_err(io::Error::other)?;
+            fold(file)?;
         }
     }
     if at.exists() {
@@ -158,6 +154,22 @@ pub(super) fn replace(next: &Path, at: &Path, kept: Option<&Path>) -> io::Result
         }
     }
     fs::rename(next, at)
+}
+
+/// Folds SQLite's companions into the file at `path`. SQLite refuses at once while another
+/// connection is open on it: a page reading at that instant is waited out.
+fn fold(path: &Path) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let folded = Connection::open(path).and_then(|c| {
+            c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            c.pragma_update(None, "journal_mode", "delete")
+        });
+        match folded {
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            folded => return folded.map_err(io::Error::other),
+        }
+    }
 }
 
 /// The digest of the file at `path`, whose companions were folded into it.

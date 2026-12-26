@@ -80,7 +80,6 @@ impl Extensions {
         from: From,
         agree: Option<Agree>,
     ) -> Result<Pressed, String> {
-        self.catch_up(id).await?;
         // In the order an approval takes them: the other way round, each would wait for the other.
         let locks = self.locks(id);
         let write = locks.write.lock_owned().await;

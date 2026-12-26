@@ -1,50 +1,13 @@
 //! An approval, on the side of the data: the next file made on a copy, put in place once the engine
 //! has recorded the owner's answer; and the cards that go back to a version or take one away.
+//!
+//! The file made ready is named by its version, `next-<v>.sqlite`, or `swap-<v>.sqlite` when the
+//! data in place is to be set aside: a stop between the answer and the rename leaves all the start
+//! needs to finish it.
 
 use assistant_api::extension::{DataEffect, Evidence};
-use serde::{Deserialize, Serialize};
 
 use super::*;
-
-/// What the engine's record of an approval leaves to do on the files, written before it answers.
-/// The engine and the files cannot change in one step: at a stop between them, this says what was
-/// under way, and the version the engine holds says whether he approved it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct Unfinished {
-    version: i64,
-    work: Work,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Work {
-    /// The data made ready takes the place of the one there, which is kept.
-    Put,
-    /// The same, and the one there is set aside under this name.
-    Swap(String),
-    /// The folder is set aside under this name.
-    Aside(String),
-    /// The folder goes for good.
-    Erase,
-}
-
-const UNFINISHED: &str = ".unfinished-";
-
-fn unfinished_at(root: &Path, id: &str) -> PathBuf {
-    root.join(format!("{UNFINISHED}{id}.json"))
-}
-
-fn write_down(root: &Path, id: &str, todo: &Unfinished) -> std::io::Result<()> {
-    use std::io::Write;
-    let to = unfinished_at(root, id);
-    let staged = to.with_extension("new");
-    let mut file = fs::File::create(&staged)?;
-    file.write_all(&serde_json::to_vec(todo)?)?;
-    file.sync_all()?;
-    fs::rename(&staged, &to)?;
-    // The name of the file too must be there after a power cut.
-    fs::File::open(root)?.sync_all()
-}
 
 impl Extensions {
     /// Makes the data of `approval` beside the one in place. Blocking; the caller holds the file.
@@ -55,7 +18,11 @@ impl Extensions {
         };
         crate::dirs::create_private(&self.dir(id)).map_err(|error| error.to_string())?;
         let schema = files.get(SCHEMA).map_or("", String::as_str);
-        let next = self.next(id, approval.version);
+        let next = if approval.aside.is_some() {
+            self.swap(id, approval.version)
+        } else {
+            self.next(id, approval.version)
+        };
         erase(&next);
         if let Some(folder) = &approval.aside {
             self.bring_back((id, files), folder, &next)
@@ -123,7 +90,7 @@ impl Extensions {
     ) -> Result<Option<DataEffect>, String> {
         let file = self.locks(&version.id).file.read_owned().await;
         holding(file, async {
-            let live = self.live(&version.id)?;
+            let live = self.data(&version.id);
             let (this, version) = (Arc::clone(self), version.clone());
             blocking(move || {
                 // His buttons go on writing meanwhile: both sides come from one copy.
@@ -139,134 +106,53 @@ impl Extensions {
         .await
     }
 
-    /// Writes down what `approval` will do to the files once the engine has recorded it.
-    fn announce(&self, approval: &Approval) -> Result<(), String> {
-        let work = if approval.aside.is_some() {
-            Work::Swap(self.aside_name(&approval.id))
-        } else if approval.files.is_some() {
-            Work::Put
-        } else if approval.option == APPROVE_ERASE {
-            Work::Erase
-        } else {
-            Work::Aside(self.aside_name(&approval.id))
-        };
-        let todo = Unfinished {
-            version: approval.version,
-            work,
-        };
-        write_down(&self.root(), &approval.id, &todo)
-            .map_err(|error| format!("Bosco n’a pas pu noter ce qu’il va faire : {error}"))
-    }
-
-    /// The extensions something was under way for.
-    pub(super) fn unfinished_ids(&self) -> Vec<String> {
-        let names = fs::read_dir(self.root()).into_iter().flatten().flatten();
-        names
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter_map(|name| {
-                let id = name.strip_prefix(UNFINISHED)?.strip_suffix(".json")?;
-                Some(id.to_owned())
-            })
-            .collect()
-    }
-
-    /// What was under way for `id`, and whether the owner's approval of it is recorded.
-    fn unfinished(&self, id: &str) -> Result<Option<(Unfinished, bool)>, String> {
-        let bytes = match fs::read(unfinished_at(&self.root(), id)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        let todo: Unfinished = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        let approved = self.engine.approved_extension(id);
-        let approved = approved.map_err(|error| error.to_string())? == Some(todo.version);
-        Ok(Some((todo, approved)))
-    }
-
-    /// Refuses to touch the data of `id` while an approval is not finished on it.
-    pub(super) fn settled(&self, id: &str) -> Result<(), String> {
-        match self.unfinished(id)? {
-            Some((_, true)) => {
-                Err("Bosco n’a pas fini de mettre en place ce que vous avez approuvé".to_owned())
-            }
-            _ => Ok(()),
+    /// What the owner's answer leaves to do on the files, once the engine has recorded it.
+    fn follow_answer(&self, approval: &Approval) -> Result<(), String> {
+        let id = approval.id.as_str();
+        if approval.files.is_some() {
+            return self.put_in_place(id, approval.version);
         }
-    }
-
-    /// Finishes what is left for `id`, alone on its data; at once when nothing is.
-    pub(super) async fn catch_up(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        if self.unfinished(id)?.is_none() {
-            return Ok(());
-        }
-        let locks = self.locks(id);
-        let write = locks.write.lock_owned().await;
-        let file = locks.file.write_owned().await;
-        let (this, name) = (Arc::clone(self), id.to_owned());
-        holding((write, file), async {
-            blocking(move || this.finish(&name)).await
-        })
-        .await
-        .unwrap_or_else(|_| Err("la mise en place s’est arrêtée".to_owned()))
-        .map_err(|why| {
-            format!("Bosco n’a pas fini de mettre en place ce que vous avez approuvé : {why}")
-        })
-    }
-
-    /// Does what [`Unfinished`] says for `id` when its approval is recorded, and drops what was
-    /// made ready when it is not. Each part may be done already: a stop in the middle leaves the
-    /// rest to the next time. Blocking; the caller holds the file.
-    pub(super) fn finish(&self, id: &str) -> Result<(), String> {
-        let Some((todo, approved)) = self.unfinished(id)? else {
-            return Ok(());
-        };
-        let root = self.root();
-        let words = |error: std::io::Error| error.to_string();
-        let _moment = Moment::shared(&root).map_err(words)?;
+        crate::apps::forget(&self.dirs.data_dir, id)?;
+        self.troubles().retain(|(of, _), _| of != id);
         let dir = self.dir(id);
-        if approved {
-            if matches!(todo.work, Work::Aside(_) | Work::Erase) {
-                crate::apps::forget(&self.dirs.data_dir, id)?;
-                self.troubles().retain(|(of, _), _| of != id);
-            }
-            match &todo.work {
-                Work::Put => {
-                    let next = self.next(id, todo.version);
-                    if next.exists() {
-                        let kept = self.kept(id, todo.version)?;
-                        replace(&next, &self.data(id), Some(&kept)).map_err(words)?;
-                    }
-                    let _ = fs::remove_file(dir.join("shown.json"));
-                }
-                Work::Swap(name) => {
-                    let next = self.next(id, todo.version);
-                    if next.exists() {
-                        let to = self.aside().join(name);
-                        crate::dirs::create_private(&to).map_err(|error| error.to_string())?;
-                        // Stopped between the two moves, the one there is gone already and this
-                        // only puts the new one in.
-                        replace(&next, &self.data(id), Some(&to.join("data.sqlite")))
-                            .map_err(words)?;
-                    }
-                    let _ = fs::remove_file(dir.join("shown.json"));
-                }
-                Work::Aside(name) if dir.exists() => {
-                    let aside = self.aside();
-                    crate::dirs::create_private(&aside).map_err(|error| error.to_string())?;
-                    fs::rename(&dir, aside.join(name)).map_err(words)?;
-                }
-                Work::Erase if dir.exists() => fs::remove_dir_all(&dir).map_err(words)?,
-                Work::Aside(_) | Work::Erase => {}
-            }
-            if !matches!(todo.work, Work::Swap(_)) {
-                drafts::forget(&self.dirs, id);
-            }
+        if dir.exists() {
+            let gone = if approval.option == APPROVE_ERASE {
+                fs::remove_dir_all(&dir)
+            } else {
+                let aside = self.aside();
+                crate::dirs::create_private(&aside).map_err(|error| error.to_string())?;
+                fs::rename(&dir, aside.join(self.aside_name(id)))
+            };
+            gone.map_err(|error| error.to_string())?;
         }
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with("next-") {
-                let _ = fs::remove_file(entry.path());
-            }
+        drafts::forget(&self.dirs, id);
+        Ok(())
+    }
+
+    /// Puts in place the data made ready for version `version`, the one the owner approved; nothing
+    /// when none waits. Blocking; the caller holds the file.
+    pub(super) fn put_in_place(&self, id: &str, version: i64) -> Result<(), String> {
+        let words = |error: std::io::Error| error.to_string();
+        let (next, swap) = (self.next(id, version), self.swap(id, version));
+        if next.exists() {
+            let kept = self.kept(id, version)?;
+            replace(&next, &self.data(id), Some(&kept)).map_err(words)?;
+            drafts::forget(&self.dirs, id);
+        } else if swap.exists() {
+            // Gone already when a stop fell between the two renames: no empty folder is made.
+            let aside = if self.data(id).exists() {
+                let to = self.aside().join(self.aside_name(id));
+                crate::dirs::create_private(&to).map_err(|error| error.to_string())?;
+                Some(to.join("data.sqlite"))
+            } else {
+                None
+            };
+            replace(&swap, &self.data(id), aside.as_deref()).map_err(words)?;
+        } else {
+            return Ok(());
         }
-        fs::remove_file(unfinished_at(&root, id)).map_err(words)
+        let _ = fs::remove_file(self.dir(id).join("shown.json"));
+        Ok(())
     }
 
     /// The newest kept copy of the data that has had exactly `steps` steps.
@@ -395,7 +281,7 @@ fn shaped(at: &Path, schema: &str) -> Result<(), String> {
 /// engine has answered.
 struct Ready {
     extensions: Arc<Extensions>,
-    id: String,
+    approval: Approval,
     _draft: OwnedMutexGuard<()>,
     _write: OwnedMutexGuard<()>,
     _file: OwnedRwLockWriteGuard<()>,
@@ -404,18 +290,15 @@ struct Ready {
 
 impl Prepared for Ready {
     fn commit(self: Box<Self>) {
-        if let Err(why) = self.extensions.finish(&self.id) {
+        if let Err(why) = self.extensions.follow_answer(&self.approval) {
             tracing::error!(
-                id = self.id,
+                id = self.approval.id,
                 why,
-                "the data of an approved extension did not follow yet; nothing runs on it until it does"
+                "the files of an approved extension did not follow; the next start puts its data in place"
             );
         }
     }
 }
-// Dropped without a commit, what was made ready stays with its note: the answer may still be on its
-// way into the engine when the request that carried it is gone. The next use of the extension reads
-// what the engine recorded, and finishes it or drops it.
 
 /// The engine's port, over the host's extensions.
 pub(crate) struct Port(pub Weak<Extensions>);
@@ -433,12 +316,10 @@ impl ExtensionHost for Port {
                 let root = extensions.root();
                 crate::dirs::create_private(&root).map_err(|error| error.to_string())?;
                 let moment = Moment::shared(&root).map_err(|error| error.to_string())?;
-                extensions.finish(&approval.id)?;
                 extensions.make(&approval)?;
-                extensions.announce(&approval)?;
                 Ok::<_, String>(Ready {
                     extensions,
-                    id: approval.id,
+                    approval,
                     _draft: draft,
                     _write: write,
                     _file: file,

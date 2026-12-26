@@ -7,9 +7,7 @@
 //! and, while a card waits, that data as the card showed it.
 //!
 //! An approval never writes on the owner's data in place: the next data file is made beside it, on
-//! a copy, and takes its place once the engine has recorded the answer. What is to be done with the
-//! files is written down before the engine answers ([`approval::Unfinished`]): a stop in between is
-//! finished at the next start, and nothing runs on that extension until then.
+//! a copy, and takes its place once the engine has recorded the answer ([`approval`]).
 
 mod acting;
 mod approval;
@@ -253,6 +251,10 @@ impl Extensions {
         self.dir(id).join(format!("next-{version}.sqlite"))
     }
 
+    fn swap(&self, id: &str, version: i64) -> PathBuf {
+        self.dir(id).join(format!("swap-{version}.sqlite"))
+    }
+
     fn locks(&self, id: &str) -> Locks {
         let mut all = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         all.entry(id.to_owned()).or_default().clone()
@@ -296,14 +298,7 @@ impl Extensions {
         {
             return Err(format!("elle est suspendue. {reason}"));
         }
-        self.settled(id)?;
         self.running(id)
-    }
-
-    /// The owner's data of `id`, once nothing is left to finish on it.
-    fn live(&self, id: &str) -> Result<PathBuf, String> {
-        self.settled(id)?;
-        Ok(self.data(id))
     }
 
     /// Where the data in place goes when version `version` takes over.
@@ -328,7 +323,7 @@ impl Extensions {
             Err(why) => return Some(why),
         };
         let opened = self
-            .finish(id)
+            .put_in_place(id, running.version)
             .and_then(|()| Data::existing(&self.data(id))?.applied());
         let had = match opened {
             Ok(had) => had,
@@ -364,15 +359,6 @@ impl Extensions {
     pub async fn start(self: Arc<Self>) {
         drafts::forget_checks(&self.dirs);
         handover::forget_copies(&self.dirs.data_dir);
-        for id in self.unfinished_ids() {
-            if let Err(why) = self.catch_up(&id).await {
-                tracing::error!(
-                    id,
-                    why,
-                    "what the owner approved is not finished on the files"
-                );
-            }
-        }
         let Ok(known) = self.engine.known_extensions() else {
             tracing::error!("the extensions could not be read at the start");
             return;
@@ -623,7 +609,6 @@ impl Extensions {
         with: &Map<String, Value>,
         again: bool,
     ) -> Result<ViewShown, String> {
-        self.catch_up(id).await?;
         let file = self.locks(id).file.read_owned().await;
         holding(file, async {
         let version = self.serving(id)?;

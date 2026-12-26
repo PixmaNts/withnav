@@ -233,11 +233,7 @@ async fn a_stop_leaves_one_whole_data_or_the_other() {
         );
         if moved {
             // As a stop between the two renames leaves it.
-            let note: Value = serde_json::from_slice(
-                &fs::read(again.root().join(".unfinished-garden.json")).unwrap(),
-            )
-            .unwrap();
-            let to = again.aside().join(note["work"]["swap"].as_str().unwrap());
+            let to = again.aside().join("garden-2020-01-01T00h00h00");
             fs::create_dir_all(&to).unwrap();
             replace_away(&again.data("garden"), &to.join("data.sqlite"));
         }
@@ -247,7 +243,6 @@ async fn a_stop_leaves_one_whole_data_or_the_other() {
         assert_eq!(all.len(), 2, "{moved}");
         let present = all.iter().find(|item| item.folder != aside.folder).unwrap();
         assert!(present.tables.contains(&("plant".to_owned(), 2)), "{moved}");
-        assert!(again.unfinished_ids().is_empty());
     }
 }
 

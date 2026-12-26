@@ -986,9 +986,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `proposal.rs` and `total.rs` a draft's card, `changes.rs` what an answer does to the data, read by
   comparing two files, `approval.rs` what follows an answer, `aside.rs` the data set aside and its return, `tools.rs` the
   Coordinator's tools). An approval crosses the two through
-  `ports/extensions.rs`: the host prepares the next data file on a copy, the host
-  writes down what it will do (`approval::Unfinished`), the engine records the answer, the host puts the file
-  in place, and finishes that at the next use or start if it was stopped. A new function
+  `ports/extensions.rs`: the host prepares the next data file on a copy, the engine records the answer,
+  the host puts the file in place; the file is named by its version, so the start finishes what a stop
+  left. A new function
   for programs goes in `call.rs` and in `assistant-n1-worker`'s `call.rs`; a new thing in the manifest
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a

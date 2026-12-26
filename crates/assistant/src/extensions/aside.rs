@@ -313,7 +313,6 @@ impl Extensions {
         conversation: Option<String>,
     ) -> Result<assistant_engine::extensions::NewExtension, String> {
         let (_, id) = self.set_aside(folder)?;
-        self.catch_up(&id).await?;
         let file = self.locks(&id).file.read_owned().await;
         let (version, data) = holding(file, async {
             let known = self.engine.active_extension(&id);

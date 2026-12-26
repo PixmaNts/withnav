@@ -815,8 +815,8 @@ mod guards;
 mod meetings;
 mod news;
 mod refusals;
+mod stops;
 mod trials;
-mod unfinished;
 
 // Given the statements of the other tests, as UTF-8 and as French banks write them, then bytes
 //   that are no text past the first kilobytes, without a zero, and ones with a control character

@@ -7,58 +7,12 @@
 use assistant_api::extension::{AsideItem, DataChange, DataEffect, Evidence};
 use assistant_core::display::words;
 use assistant_core::time::zone::Zone;
-use serde::{Deserialize, Serialize};
 
 use super::changes::lines;
 use super::files::copy_unchanged;
 use super::*;
 
 const DATA: &str = "data.sqlite";
-/// Beside the data set aside: which program it came from. 0.13.0 wrote none.
-const ORIGIN: &str = "origin.json";
-
-/// The version and the program the data set aside comes from: an id may be used again by another
-/// program, which would then read what the former one kept.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct Origin {
-    version: i64,
-    title: String,
-    program: String,
-}
-
-/// The files that run or shape the data; the tests do neither.
-fn program(files: &Files) -> String {
-    use sha2::Digest;
-    let mut hash = sha2::Sha256::new();
-    for (name, text) in files {
-        if !name.starts_with("tests/") {
-            hash.update(format!("{name:?}{text:?}"));
-        }
-    }
-    hex::encode(hash.finalize())
-}
-
-fn linked(at: &Path) -> bool {
-    fs::symlink_metadata(at).is_ok_and(|found| found.is_symlink())
-}
-
-/// Whether `at` is a folder of its own holding files of its own: a link would lead to another
-/// extension's data, or anywhere.
-fn own(at: &Path) -> bool {
-    let files = [
-        DATA,
-        "data.sqlite-wal",
-        "data.sqlite-shm",
-        "data.sqlite-journal",
-        ORIGIN,
-    ];
-    fs::symlink_metadata(at).is_ok_and(|found| found.is_dir())
-        && !files.iter().any(|name| linked(&at.join(name)))
-}
-
-fn origin(at: &Path) -> Option<Origin> {
-    serde_json::from_slice(&fs::read(at.join(ORIGIN)).ok()?).ok()
-}
 
 /// The id in a folder's name, `<id>-2026-12-24T10h00h00`; nothing for any other name, so that no
 /// request ever names a folder outside [`super::aside`].
@@ -104,22 +58,13 @@ fn size(at: &Path) -> u64 {
         .sum()
 }
 
-/// Every step, row and waiting collection of the data at `path`: what a card of a return is
-/// bound to.
-pub(super) fn content(path: &Path) -> Result<String, String> {
-    use sha2::Digest;
-    let mut hash = sha2::Sha256::new();
-    Data::read(path)?.fingerprint(&mut hash)?;
-    Ok(hex::encode(hash.finalize()))
-}
-
 impl Extensions {
     /// The folder `folder` names and its extension's id.
     fn set_aside(&self, folder: &str) -> Result<(PathBuf, String), String> {
         let gone = "Ces données ne sont plus gardées de côté.";
         let id = id_of(folder).ok_or(gone)?;
         let at = self.aside().join(folder);
-        if !own(&at) {
+        if !at.is_dir() {
             return Err(gone.to_owned());
         }
         Ok((at, id.to_owned()))
@@ -150,21 +95,21 @@ impl Extensions {
             let folder = entry.file_name().to_string_lossy().into_owned();
             let Some(id) = id_of(&folder) else { continue };
             let at = entry.path();
-            if !own(&at) {
+            if !at.is_dir() {
                 continue;
             }
             let former = self.former(id)?;
-            let from = origin(&at);
             let there = known
                 .iter()
                 .find(|item| item.id == id && item.version.is_some());
             let mut data = Data::read(&at.join(DATA)).ok();
+            let version = data.as_ref().and_then(Data::version);
             all.push(AsideItem {
                 id: id.to_owned(),
-                version: from
-                    .as_ref()
-                    .and_then(|from| u64::try_from(from.version).ok()),
-                title: from.map_or_else(|| id.to_owned(), |from| from.title),
+                version: version.and_then(|version| u64::try_from(version).ok()),
+                title: version
+                    .and_then(|version| self.titled(id, version))
+                    .unwrap_or_else(|| id.to_owned()),
                 at: day_of(&folder, id),
                 size: size(&at),
                 tables: data.as_mut().map(Data::tables).unwrap_or_default(),
@@ -196,75 +141,9 @@ impl Extensions {
         }))
     }
 
-    /// The record of where the data of `id` comes from, under version `version`.
-    pub(super) fn origin_of(&self, id: &str, version: i64) -> Option<Origin> {
+    fn titled(&self, id: &str, version: i64) -> Option<String> {
         let old = self.engine.extension_version(id, version).ok()??;
-        let running = readable(old).ok()?;
-        Some(Origin {
-            version,
-            program: program(&running.files),
-            title: running.manifest.title,
-        })
-    }
-
-    /// Writes `from` beside the data in the folder `at`; without one, none stays there.
-    pub(super) fn keep_origin(at: &Path, from: Option<&Origin>) -> Result<(), String> {
-        let at = at.join(ORIGIN);
-        match from {
-            Some(from) => {
-                let text = serde_json::to_vec(from).map_err(|error| error.to_string())?;
-                crate::private_file::write_private(&at, &text)
-            }
-            None => {
-                let _ = fs::remove_file(at);
-                Ok(())
-            }
-        }
-    }
-
-    /// What the card of a return says of where the data comes from and where it could go.
-    fn told_of(&self, at: &Path, version: &Running) -> Vec<DataChange> {
-        let say = |text: String, warn| DataChange {
-            text,
-            warn,
-            ..DataChange::default()
-        };
-        let mut told = Vec::new();
-        match origin(at) {
-            Some(from) => {
-                told.push(say(
-                    format!(
-                        "Ces données viennent de « {} », version {}.",
-                        assistant_core::display::visible(&from.title),
-                        from.version
-                    ),
-                    false,
-                ));
-                if from.program != program(&version.files) {
-                    told.push(say(
-                        "Le programme en service n’est pas celui d’où viennent ces données : c’est lui qui les lira.".to_owned(),
-                        true,
-                    ));
-                }
-            }
-            None => told.push(say(
-                "L’origine de ces données est inconnue : Bosco n’a pas noté de quel programme elles viennent.".to_owned(),
-                true,
-            )),
-        }
-        let models = |persona: &str| self.engine.persona_model(persona);
-        let all = rules::abilities(&version.manifest, &version.tools, &models);
-        let about = if all.iter().any(|ability| ability.about == "risk") {
-            "risk"
-        } else {
-            "none"
-        };
-        told.extend(
-            all.into_iter()
-                .filter(|ability| ability.about == about)
-                .map(|ability| say(ability.text, ability.warn)),
-        );
-        told
+        Some(readable(old).ok()?.manifest.title)
     }
 
     /// The data set aside in `folder` as one SQLite file.
@@ -359,8 +238,6 @@ impl Extensions {
         let live = bench.path("present.sqlite");
         copy(&self.data(id), &live)?;
         waiting += Data::read(&live)?.waiting()?;
-        use sha2::Digest;
-        let digest = sha2::Sha256::digest(content(&at.join(DATA))? + &content(&live)?);
 
         let (now, back) = (Data::read(&live)?.tables(), Data::open(next)?.tables());
         let change = |text: String, warn| DataChange {
@@ -408,7 +285,7 @@ impl Extensions {
         Ok(DataEffect {
             title: "Ce que ce retour remplace".to_owned(),
             changes,
-            digest: Some(hex::encode(digest)),
+            digest: None,
         })
     }
 
@@ -448,9 +325,7 @@ impl Extensions {
             blocking(move || {
                 let bench = this.bench()?;
                 let next = bench.path("back.sqlite");
-                let mut data = this.bring_back((&version.id, &version.files), &folder, &next)?;
-                let (at, _) = this.set_aside(&folder)?;
-                data.changes.splice(0..0, this.told_of(&at, &version));
+                let data = this.bring_back((&version.id, &version.files), &folder, &next)?;
                 Ok::<_, String>((version, data))
             })
             .await

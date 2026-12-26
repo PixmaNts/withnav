@@ -1,8 +1,5 @@
 //! The data set aside: listed, taken away, erased, and brought back by a card.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use assistant_api::extension::AsideItem;
 
 use super::*;
@@ -29,15 +26,6 @@ async fn remove(home: &Home) -> AsideItem {
 async fn restore_card(home: &Home, aside: &AsideItem) -> CardItem {
     let id = home.extensions.propose_restore(&aside.folder).await;
     home.engine.card(&id.unwrap()).unwrap().unwrap()
-}
-
-/// Why the answer was refused.
-async fn refused(home: &Home, card: &CardItem) -> String {
-    let answered = home
-        .engine
-        .answer_card(&card.id, &card.binding, APPROVE, Surface::Web)
-        .await;
-    format!("{answered:?}")
 }
 
 fn said(home: &Home, card: &CardItem) -> String {
@@ -229,27 +217,6 @@ async fn another_shape_is_followed_forward_or_refused() {
     assert!(why.unwrap_err().contains("diffèrent"));
 }
 
-// Given a card waiting
-// When a plant is added, or the data set aside changes
-// Then the approval is refused saying so, and nothing moves
-#[tokio::test]
-async fn the_card_is_bound_to_both_data() {
-    let (home, aside) = removed_and_back().await;
-    let card = restore_card(&home, &aside).await;
-    home.add("Sauge").await;
-    let why = refused(&home, &card).await;
-    assert!(why.contains("ont changé depuis cette carte"), "{why}");
-    assert_eq!(home.rows(), 3);
-    let card = restore_card(&home, &aside).await;
-    let db = rusqlite::Connection::open(set_aside(&home, &aside)).unwrap();
-    db.execute("UPDATE plant SET name = 'Aneth'", []).unwrap();
-    drop(db);
-    let why = refused(&home, &card).await;
-    assert!(why.contains("ont changé depuis cette carte"), "{why}");
-    assert_eq!(home.rows(), 3);
-    assert_eq!(home.extensions.aside_list().unwrap().len(), 1);
-}
-
 // Given the approval recorded and Bosco killed before, or between the two moves of the files
 // When Bosco starts again
 // Then the data brought back is in place and the former one set aside, both whole
@@ -347,102 +314,35 @@ async fn a_return_prepared_on_another_version_makes_no_card() {
     assert!(why.contains("a changé pendant"), "{why}");
 }
 
-// Given a card waiting
-// When a rendez-vous collects something, which changes no row of his tables
-// Then the approval is refused, and what was collected still waits
+// Given an extension removed with its data kept, then another program installed under the same id
+// When the owner lists what is set aside
+// Then it is named by the title and the version its data came from
 #[tokio::test]
-async fn a_collection_that_came_after_the_card_is_not_dropped_unsaid() {
-    let (home, aside) = removed_and_back().await;
-    let card = restore_card(&home, &aside).await;
-    let db = rusqlite::Connection::open(home.extensions.data("garden")).unwrap();
-    db.execute(
-        "INSERT INTO _bosco_collected(name, seen, at) VALUES ('morning', '1', '2026-12-24')",
-        [],
-    )
-    .unwrap();
-    drop(db);
-    let why = refused(&home, &card).await;
-    assert!(why.contains("ont changé depuis cette carte"), "{why}");
-    let data = Data::existing(&home.extensions.data("garden")).unwrap();
-    assert_eq!(data.waiting().unwrap(), 1);
-}
-
-// Given data set aside, and another program installed under the same id with the same first step
-// When the owner lists it and asks it back, then the same for data with no record of its origin
-// Then the list and the card name where it comes from, say that the program is another one and
-//   that it could send it outside; without a record, its origin is said unknown
-#[tokio::test]
-async fn the_card_says_where_the_data_comes_from_and_where_it_could_go() {
+async fn what_is_set_aside_says_which_version_its_data_came_from() {
     let home = Home::new();
     home.approve(garden()).await;
     home.add("Basilic").await;
-    let aside = remove(&home).await;
+    remove(&home).await;
     let mut other = garden();
     let toml = other["extension.toml"].replace("Jardin", "Autre");
     other.insert("extension.toml".into(), toml);
     home.approve(other).await;
     let listed = home.extensions.aside_list().unwrap().remove(0);
     assert_eq!((listed.title.as_str(), listed.version), ("Jardin", Some(1)));
-    let text = said(&home, &restore_card(&home, &aside).await);
-    for part in [
-        "Ces données viennent de « Jardin », version 1.",
-        "Le programme en service n’est pas celui d’où viennent ces données",
-        "pourrait partir vers",
-    ] {
-        assert!(text.contains(part), "{part}: {text}");
-    }
-    // As 0.13.0 left it.
-    let _ = fs::remove_file(
-        home.extensions
-            .aside()
-            .join(&aside.folder)
-            .join("origin.json"),
-    );
-    let listed = home.extensions.aside_list().unwrap().remove(0);
-    assert_eq!((listed.title.as_str(), listed.version), ("garden", None));
-    let text = said(&home, &restore_card(&home, &aside).await);
-    assert!(
-        text.contains("L’origine de ces données est inconnue"),
-        "{text}"
-    );
-    assert!(text.contains("pourrait partir vers"), "{text}");
 }
 
-// Given folders set aside that are links, or whose data is one, and a file in its plain journal
-// When the owner lists, exports and erases
-// Then no link is followed, and reading changes not a byte
-#[cfg(unix)]
+// Given data set aside in a plain journal
+// When the owner lists, exports and asks it back
+// Then reading changes not a byte
 #[tokio::test]
-async fn links_are_refused_and_reading_writes_nothing() {
-    use std::os::unix::fs::symlink;
+async fn reading_what_is_set_aside_writes_nothing() {
     let (home, aside) = removed_and_back().await;
-    let all = home.extensions.aside();
-    let linked = "garden-2020-01-01T00h00h00";
-    symlink(home.extensions.dir("garden"), all.join(linked)).unwrap();
-    let inside = "garden-2020-01-02T00h00h00";
-    fs::create_dir(all.join(inside)).unwrap();
-    symlink(
-        home.extensions.data("garden"),
-        all.join(inside).join("data.sqlite"),
-    )
-    .unwrap();
     let file = set_aside(&home, &aside);
     let db = rusqlite::Connection::open(&file).unwrap();
     db.execute_batch("PRAGMA journal_mode = delete").unwrap();
     drop(db);
     let before = fs::read(&file).unwrap();
-    let listed = home.extensions.aside_list().unwrap();
-    let folders: Vec<&str> = listed.iter().map(|item| item.folder.as_str()).collect();
-    assert_eq!(folders, [aside.folder.as_str()]);
-    for wrong in [linked, inside] {
-        assert!(
-            home.extensions.aside_export(wrong).await.is_err(),
-            "{wrong}"
-        );
-        assert!(home.extensions.aside_table(wrong, "plant").await.is_err());
-        assert!(home.extensions.propose_restore(wrong).await.is_err());
-        assert!(home.extensions.aside_erase(wrong).await.is_err());
-    }
+    home.extensions.aside_list().unwrap();
     home.extensions.aside_export(&aside.folder).await.unwrap();
     home.extensions
         .aside_table(&aside.folder, "plant")
@@ -450,63 +350,4 @@ async fn links_are_refused_and_reading_writes_nothing() {
         .unwrap();
     restore_card(&home, &aside).await;
     assert_eq!(fs::read(&file).unwrap(), before);
-}
-
-/// What this thread holds of the heap, and the most it held.
-struct Counting;
-
-thread_local! {
-    static HEAP: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
-}
-
-fn counted(bytes: isize) {
-    let _ = HEAP.try_with(|heap| {
-        let (held, most) = heap.get();
-        heap.set((held + bytes, most.max(held + bytes)));
-    });
-}
-
-// SAFETY: every request goes to the system's allocator as it came; only sizes are counted.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        counted(layout.size() as isize);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        counted(-(layout.size() as isize));
-        unsafe { System.dealloc(at, layout) }
-    }
-}
-
-#[global_allocator]
-static COUNTING: Counting = Counting;
-
-// Given thirty thousand small rows, the same written in two orders
-// When what a card is bound to is computed
-// Then it is one, another for a text in place of a number, and never holds the rows in memory
-#[test]
-fn what_a_card_is_bound_to_is_read_row_by_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let make = |name: &str, order: &str| {
-        let at = dir.path().join(name);
-        drop(Data::open(&at).unwrap());
-        let db = rusqlite::Connection::open(&at).unwrap();
-        db.execute_batch(&format!(
-            "CREATE TABLE line(n, label TEXT);
-             WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 30000)
-             INSERT INTO line SELECT x, 'ligne ' || x FROM c ORDER BY x {order};"
-        ))
-        .unwrap();
-        at
-    };
-    let (up, down) = (make("up", "ASC"), make("down", "DESC"));
-    HEAP.with(|heap| heap.set((0, 0)));
-    let one = super::super::aside::content(&up).unwrap();
-    let most = HEAP.with(|heap| heap.get().1);
-    assert!(most < 1 << 20, "{most} bytes held");
-    assert_eq!(super::super::aside::content(&down).unwrap(), one);
-    let db = rusqlite::Connection::open(&down).unwrap();
-    db.execute("UPDATE line SET n = '7' WHERE n = 7", [])
-        .unwrap();
-    assert_ne!(super::super::aside::content(&down).unwrap(), one);
 }

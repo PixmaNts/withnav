@@ -493,6 +493,63 @@ async fn a_limit_learned_on_one_pass_still_elides_a_later_oversized_exchange() {
     );
 }
 
+// The decision model finds three old reads useless and keeps every output of the exchange that
+// fits no chunk: five files of 60 KB, or one of 80 KB for a provider that limits messages.
+#[tokio::test]
+async fn an_oversized_exchange_the_judge_keeps_whole_still_compacts() {
+    use crate::provider::systemone::{Answer, Answers, ScriptedDecisionModel};
+    let exchange = |prefix: &str, sizes: &[usize]| {
+        let mut calls = call(&format!("{prefix}0"), "read", "{}");
+        if let ChatMessage::Assistant { tool_calls, .. } = &mut calls {
+            for n in 1..sizes.len() {
+                let mut extra = tool_calls[0].clone();
+                extra.id = format!("{prefix}{n}");
+                tool_calls.push(extra);
+            }
+        }
+        let results = sizes.iter().enumerate();
+        std::iter::once(calls)
+            .chain(results.map(|(n, size)| result(&format!("{prefix}{n}"), *size)))
+            .collect::<Vec<_>>()
+    };
+    for (kept, limit) in [(vec![60_000; 5], None), (vec![80_000], Some(12_000))] {
+        let mut transcript = vec![user("task")];
+        transcript.extend(exchange("old", &[50_000; 3]));
+        transcript.extend(exchange("kept", &kept));
+        transcript.push(answer("read"));
+        for n in 0..3 {
+            transcript.push(user(&format!("request {n}")));
+            transcript.push(answer("follow up"));
+        }
+        let judge = ScriptedDecisionModel::new((0..8).map(|_| {
+            Ok((0..3 + kept.len())
+                .flat_map(|n| [format!("useful_t{n}"), format!("full_t{n}")].map(|key| (n, key)))
+                .map(|(n, key)| {
+                    let noul = f64::from(u8::from(n >= 3));
+                    (key, Answer::Noul { noul })
+                })
+                .collect::<Answers>())
+        }));
+        let (url, seen) = serve(vec![text_answer("summary"); 12]).await;
+        let provider = provider(url);
+        let mut i = input(&provider, &transcript, None);
+        i.aim = Aim::Shrink;
+        i.source_budget = 180_000;
+        i.destination_budget = 180_000;
+        i.max_message_tokens = limit;
+        i.decision = Some(&judge);
+        prepare(i, &CancellationToken::new()).await.unwrap();
+        let wire = seen.lock().await.join("\n");
+        let marker = format!("[output elided to save context: {} bytes]", kept[0]);
+        assert_eq!(wire.matches(&marker).count(), 1);
+        assert_eq!(
+            wire.matches(&"x".repeat(kept[0])).count(),
+            kept.len() - 1,
+            "the other outputs the judge kept are whole"
+        );
+    }
+}
+
 #[tokio::test]
 async fn compaction_estimates_the_same_historical_skill_and_image_as_the_gauge() {
     use crate::agent::actor::AgentActor;

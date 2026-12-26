@@ -162,15 +162,19 @@ pub async fn prepare(
     } else {
         None
     };
-    if projection.is_some() {
-        // The decision model's answers and deterministic pins supersede size-only elision.
-        planned.prefix_elidable.clear();
+    let judged = projection.is_some();
+    if let Some(projection) = &projection {
+        planned.prefix_elidable = super::elision_order(
+            projection,
+            first..planned.through_message + 1,
+            &installed_elisions(&input).into_iter().collect(),
+        );
     }
     let input = PrepareInput {
         transcript: projection.as_deref().unwrap_or(input.transcript),
         ..input
     };
-    let (summary, passes) = rolling_summary(&input, &planned, cancel).await?;
+    let (summary, passes) = rolling_summary(&input, &planned, judged, cancel).await?;
 
     let compaction = Compaction {
         checkpoint: Checkpoint {
@@ -311,6 +315,7 @@ fn summarizable(
 async fn rolling_summary(
     input: &PrepareInput<'_>,
     planned: &Plan,
+    judged: bool,
     cancel: &CancellationToken,
 ) -> Result<(String, u64), CompactionError> {
     let mut first = input
@@ -319,13 +324,15 @@ async fn rolling_summary(
     let end = planned.through_message + 1;
     let mut cap = chunk_cap(input);
     let mut elided = installed_elisions(input);
-    // Preserve the existing biggest-first elision before splitting the prefix.
+    // Preserve the existing biggest-first elision before splitting the prefix. The decision
+    // model's answers supersede it: past them, only an exchange that fits no chunk loses outputs
+    // ([`fit_chunk`]), or the conversation could never be compacted.
     let whole = ChatMessage::User {
         provenance: Default::default(),
         content: render_part(None, input.transcript, first, end - first, &elided),
         images: Vec::new(),
     };
-    if message_tokens(&whole) > input.source_budget {
+    if !judged && message_tokens(&whole) > input.source_budget {
         for &index in &planned.prefix_elidable {
             elided.insert(index);
             let reduced = ChatMessage::User {

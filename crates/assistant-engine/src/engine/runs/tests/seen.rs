@@ -218,11 +218,11 @@ async fn a_resumed_run_reads_the_committed_added_result_and_does_not_add_again()
     );
 }
 
-// Given an approved parallel workflow with two queued runs adding the same literal key
+// Given an approved workflow with two queued runs adding the same literal key
 // When the engine drains both runs
 // Then both succeed and exactly one reports added true
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_parallel_runs_adding_the_same_key_get_added_true_once() {
+async fn two_queued_runs_adding_the_same_key_get_added_true_once() {
     let (_dir, clock, engine) = fresh();
     let flow = json!({
         "lang": 1, "kind": "workflow", "id": "seen-parallel", "persona": "budget",

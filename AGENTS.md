@@ -64,7 +64,7 @@ what the code still says: use the new word in new code, and do not add an old on
 | outside agent | agent extérieur | another program reached over ACP | |
 | client | client | where the owner talks: Telegram, the Conversation view | surface, channel |
 | conversation, turn | conversation, tour | an exchange with a persona; from a message to the end of its answer. An internal turn has no owner | session, thread |
-| question | question | what the work needs from the owner before it goes on: text, choice, permission, secret. Ends answered, ignored or expired | ask, card, agent ask |
+| question | question | what the work needs from the owner before it goes on: text, choice, permission, secret. Ends answered, ignored, expired or withdrawn | ask, card, agent ask |
 | proposal | proposition | something prepared that does not exist until the owner accepts it | card, draft, sheet |
 | task | tâche | one thing to do, with an assignee and a state | |
 | scheduled task | tâche programmée | a task made again at its time | mission |

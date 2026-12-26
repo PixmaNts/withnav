@@ -1624,10 +1624,7 @@ impl Service {
         }
         if let Some(name) = names.first() {
             let agent = handle.status.selection.current();
-            if !command.from_captain()
-                || agent.tools.get("skill") == Some(&false)
-                || !self.host().permits("skill")
-            {
+            if !command.from_captain() || self.skill_refusal(&handle).is_some() {
                 return Err(ServerError::MalformedBody(
                     "this agent cannot use the skill tool".into(),
                 ));
@@ -1673,12 +1670,21 @@ impl Service {
         accept(&handle, command).await
     }
 
+    /// Why this conversation cannot select a skill, or `None` when the agent's
+    /// tool policy and the host both allow the skill tool. The listing and the
+    /// send check share it so an offered skill is never refused on selection.
+    fn skill_refusal(&self, handle: &SessionHandle) -> Option<String> {
+        let agent = handle.status.selection.current();
+        let allowed = agent.tools.get("skill") != Some(&false) && self.host().permits("skill");
+        (!allowed).then(|| "this agent cannot use the skill tool".into())
+    }
+
     /// Lists only the session snapshot's catalog-visible skills and current tool policy.
     pub async fn skills(&self, id: SessionId) -> Result<SkillsBody, ServerError> {
         let handle = self.routable_handle(id).await?;
-        let allowed = handle.status.selection.current().tools.get("skill") != Some(&false);
+        let disabled_reason = self.skill_refusal(&handle);
         Ok(SkillsBody {
-            skills: if allowed {
+            skills: if disabled_reason.is_none() {
                 handle
                     .skills
                     .listed()
@@ -1695,7 +1701,7 @@ impl Service {
             } else {
                 vec![]
             },
-            disabled_reason: (!allowed).then(|| "this agent cannot use the skill tool".into()),
+            disabled_reason,
         })
     }
 

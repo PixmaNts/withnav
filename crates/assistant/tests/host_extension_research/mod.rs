@@ -7,8 +7,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
-#[path = "../support/eventually.rs"]
-mod eventually;
 
 /// What the persona's model does at each turn of its step, then its answer.
 #[derive(Default)]

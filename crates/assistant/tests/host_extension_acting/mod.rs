@@ -8,8 +8,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
-#[path = "../support/eventually.rs"]
-mod eventually;
 
 const TOML: &str = r#"
 id = "notes"

@@ -4,7 +4,6 @@ pub mod blocks;
 pub mod declarations;
 pub mod expressions;
 pub mod origin;
-pub mod outputs;
 pub mod references;
 pub mod rights;
 pub mod schema_validation;

@@ -112,3 +112,47 @@ async fn goal_watch_notes_is_a_known_config_key() {
         report.human()
     );
 }
+
+// Given settings that work, `skills.paths` in config.json and `images` on a model
+// When `nav doctor` inspects them offline
+// Then neither is reported as a misspelling
+#[tokio::test]
+async fn skills_and_images_are_known_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("cfg");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.json"),
+        json!({"skills": {"paths": ["skills"]}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("models.json"),
+        json!({
+            "providers": {"p": {"base_url": "http://127.0.0.1:1/v1"}},
+            "models": {"p/m": {"provider": "p", "model": "m", "images": true}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let args = super::super::DoctorArgs {
+        offline: true,
+        json: false,
+        workspace: root.path().to_path_buf(),
+        layer: None,
+    };
+    let report = inspect(
+        &args,
+        &config,
+        Some(root.path()),
+        Some(root.path().join("data")),
+    )
+    .await;
+    let unknown: Vec<&str> = report
+        .checks
+        .iter()
+        .map(|c| c.id.as_str())
+        .filter(|id| id.starts_with("unknown."))
+        .collect();
+    assert!(unknown.is_empty(), "{}", report.human());
+}

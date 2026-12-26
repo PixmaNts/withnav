@@ -380,6 +380,7 @@ pub async fn inspect(
                     "goal_watch",
                     "yolo",
                     "mcp",
+                    "skills",
                 ],
             ),
             ("layers", &["reflex", "instinct", "metacognition"]),
@@ -388,6 +389,7 @@ pub async fn inspect(
             ("agent", &["watchdog_interval_secs"]),
             ("compaction", &["writer", "chunk_tokens"]),
             ("goal_watch", &["notes"]),
+            ("skills", &["paths"]),
             ("tui", &["theme", "favorite_models"]),
         ],
     );
@@ -984,6 +986,7 @@ fn catalogue_unknown_keys(report: &mut Report, value: &Value) {
                 "variants",
                 "default_variant",
                 "reasoning_history",
+                "images",
             ][..],
         ),
     ] {

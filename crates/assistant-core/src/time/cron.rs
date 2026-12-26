@@ -243,11 +243,10 @@ impl Cron {
         }
         let in_month = self.days >> day.day() & 1 == 1;
         let in_week = self.weekdays >> day.weekday().number_days_from_sunday() & 1 == 1;
-        match (self.day_star, self.weekday_star) {
-            (true, true) => true,
-            (false, true) => in_month,
-            (true, false) => in_week,
-            (false, false) => in_month || in_week,
+        if self.day_star || self.weekday_star {
+            in_month && in_week
+        } else {
+            in_month || in_week
         }
     }
 
@@ -725,6 +724,52 @@ mod tests {
                 "2026-12-13T00:00:00Z",
                 "2026-12-18T00:00:00Z",
                 "2026-12-25T00:00:00Z"
+            ]
+        );
+        // A step on one day field: the star is still a step, so the other day field does not
+        // widen it back to every day. 2026-12-28 is a Monday.
+        assert_eq!(
+            texts(
+                "0 8 */2 * *",
+                &Utc,
+                "2026-12-28T00:00:00Z",
+                "2027-01-07T00:00:00Z"
+            ),
+            [
+                "2026-12-29T08:00:00Z",
+                "2026-12-31T08:00:00Z",
+                "2027-01-01T08:00:00Z",
+                "2027-01-03T08:00:00Z",
+                "2027-01-05T08:00:00Z"
+            ]
+        );
+        assert_eq!(
+            texts(
+                "0 8 * * */2",
+                &Utc,
+                "2026-12-28T00:00:00Z",
+                "2027-01-07T00:00:00Z"
+            ),
+            [
+                "2026-12-29T08:00:00Z",
+                "2026-12-31T08:00:00Z",
+                "2027-01-02T08:00:00Z",
+                "2027-01-03T08:00:00Z",
+                "2027-01-05T08:00:00Z"
+            ]
+        );
+        assert_eq!(
+            texts(
+                "0 8 */2 * 1-5",
+                &Utc,
+                "2026-12-28T00:00:00Z",
+                "2027-01-07T00:00:00Z"
+            ),
+            [
+                "2026-12-29T08:00:00Z",
+                "2026-12-31T08:00:00Z",
+                "2027-01-01T08:00:00Z",
+                "2027-01-05T08:00:00Z"
             ]
         );
         // 0 and 7 are both Sunday.

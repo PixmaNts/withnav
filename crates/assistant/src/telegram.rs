@@ -32,8 +32,10 @@
 //! request error is reported without its URL.
 //!
 //! A `sendMessage` the Bot API refuses with 429 is retried after the `retry_after` it names, a
-//! few times at most and only for waits up to [`MAX_RETRY_WAIT`]; past that the answer is
-//! dropped and logged, never retried for long.
+//! few times at most and only for waits up to [`MAX_RETRY_WAIT`]; one that found no connection
+//! is retried as many times. Past that the answer is dropped and logged, never retried for long.
+//! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
+//! is not repeated.
 //!
 //! With `notify` on, the channel also tells the owner's private chat when workflows fail: failed
 //! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
@@ -2090,11 +2092,18 @@ impl Inner {
             .is_some_and(|chat_id| self.accepts_chat(chat_id))
     }
 
-    /// Sends one ask card's message ([`ask_body`]), retried like any `sendMessage`.
+    /// One `sendMessage`, tried again when nothing left: [`SEND_ATTEMPTS`] times at most, after
+    /// the wait the Bot API names when it answers 429 (the bot sends too fast), and not at all
+    /// when that wait is longer than [`MAX_RETRY_WAIT`], where the message is dropped instead of
+    /// held, or after [`RETRY`] when no connection could be made.
     async fn send_ask(&self, body: &Value) -> Result<Value, ChannelError> {
         let mut attempt = 1;
         loop {
             match self.call("sendMessage", body).await {
+                Err(ChannelError::Unreachable(_)) if attempt < SEND_ATTEMPTS => {
+                    attempt += 1;
+                    tokio::time::sleep(RETRY).await;
+                }
                 Err(ChannelError::RateLimited(wait))
                     if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
                 {
@@ -2300,9 +2309,7 @@ impl Inner {
         Ok(())
     }
 
-    /// One `sendMessage`, tried again after the wait the Bot API names when it answers 429
-    /// (the bot sends too fast): [`SEND_ATTEMPTS`] times at most, and not at all when the wait
-    /// is longer than [`MAX_RETRY_WAIT`], where the answer is dropped instead of held.
+    /// One part of a text, sent like any message ([`Self::send_ask`]).
     async fn send_part(
         &self,
         target: &Target,
@@ -2316,18 +2323,7 @@ impl Inner {
         if silent {
             body["disable_notification"] = json!(true);
         }
-        let mut attempt = 1;
-        loop {
-            match self.call("sendMessage", &body).await {
-                Err(ChannelError::RateLimited(wait))
-                    if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
-                {
-                    attempt += 1;
-                    tokio::time::sleep(wait).await;
-                }
-                other => return other.map(|_| ()),
-            }
-        }
+        self.send_ask(&body).await.map(|_| ())
     }
 
     /// One Bot API call; its errors never hold the URL, which holds the token.
@@ -4649,6 +4645,38 @@ mod tests {
         assert_eq!(api_override(None).unwrap(), None);
         let value = api_override(Some("http://127.0.0.1:9".into())).unwrap();
         assert_eq!(value.as_deref(), Some("http://127.0.0.1:9"));
+    }
+
+    // Given a Bot API nothing listens to yet
+    // When the owner is answered, and it listens before the next try
+    // Then the answer arrives, once
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_that_found_no_connection_is_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = port.local_addr().unwrap();
+        drop(port);
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = format!("http://{address}");
+        let target = Target {
+            chat_id: 7,
+            topic: None,
+        };
+        let answering = tokio::spawn(async move { inner.send(&target, "Voici.").await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let server = wiremock::MockServer::builder()
+            .listener(std::net::TcpListener::bind(address).unwrap())
+            .start()
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": {"message_id": 1}})),
+            )
+            .mount(&server)
+            .await;
+        answering.await.unwrap().unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     fn test_inner(state: PathBuf) -> Inner {

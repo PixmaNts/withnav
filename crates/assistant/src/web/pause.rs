@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use super::problem::Refusal;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 
 #[derive(Clone, Copy, Deserialize)]
@@ -105,7 +105,7 @@ async fn confirm(
     let WorkflowPauseRequest {
         preview_token,
         acknowledge,
-    } = object::<WorkflowPauseRequest>(body, ROUTER_LIMIT)?;
+    } = object::<WorkflowPauseRequest>(body, NO_OWN_LIMIT)?;
     if acknowledge != action.acknowledgement() {
         return Err(problem::malformed().into());
     }

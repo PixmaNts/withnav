@@ -17,8 +17,8 @@ use serde_json::json;
 use super::conversations::{Conversations, chat, conversations};
 use super::persona_lifecycle::to_the_end;
 use super::persona_memory::memory_problem;
+use super::request::{NO_OWN_LIMIT, empty_body, object};
 use super::request::{Params, params};
-use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
 use super::settings::bosco_changed;
 use super::{
     HostState,
@@ -108,7 +108,7 @@ pub(super) async fn add(
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let served = conversations(&state)?;
-    let entry: NewEntry = object_or_array(raw, ROUTER_LIMIT)?;
+    let entry: NewEntry = object(raw, NO_OWN_LIMIT)?;
     let audience = audience(served, entry.persona)?;
     Ok(match served.memory.add_for(audience, entry.text).await {
         Ok(known) => (StatusCode::CREATED, Json(known)).into_response(),
@@ -125,7 +125,7 @@ pub(super) async fn correct(
 ) -> Result<Response, Refusal> {
     let served = conversations(&state)?;
     let id = params(id)?;
-    let fix: Correction = object_or_array(raw, ROUTER_LIMIT)?;
+    let fix: Correction = object(raw, NO_OWN_LIMIT)?;
     let audience = audience(served, fix.persona)?;
     let corrected = served
         .memory
@@ -180,7 +180,7 @@ pub(super) async fn put_settings(
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let served = conversations(&state)?;
-    let request: AdminMemoryWrite = object_or_array(raw, ROUTER_LIMIT)?;
+    let request: AdminMemoryWrite = object(raw, NO_OWN_LIMIT)?;
     let _guard = state.settings_lock.lock().await;
     match crate::learning::switch(&served.host, &request).await {
         Ok(None) => {}

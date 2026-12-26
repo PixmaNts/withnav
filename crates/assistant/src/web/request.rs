@@ -1,9 +1,5 @@
-//! What a route reads from a request before it does its work.
-//!
-//! A JSON body is read by [`object`], by [`object_or_array`] or, when the route takes none, by
-//! [`empty_body`]; the two model replacement routes use axum's `Json`. Routes that pass raw bytes
-//! on (a webhook event, an uploaded file) or want not even `{}` check their own. A refused body answers a bare `400 malformed`: a parser's error may quote a
-//! secret the body carried.
+//! What a route reads from a request before it does its work: the path's parameters, `If-Match`
+//! and a JSON body. A refused body says nothing more, as a parser's error may quote a secret.
 
 use axum::body::Bytes;
 use axum::extract::Path;
@@ -24,11 +20,23 @@ pub(super) fn params<T>(raw: Params<T>) -> Result<T, Refusal> {
 /// A body as axum hands it over: cut at the router's limit, or unreadable.
 pub(super) type Body = Result<Bytes, BytesRejection>;
 
-/// For a route with no limit of its own.
-pub(super) const ROUTER_LIMIT: usize = usize::MAX;
+/// For a body with no limit of its own: only the router's applies.
+pub(super) const NO_OWN_LIMIT: usize = usize::MAX;
 
 /// The body as one JSON object of at most `limit` bytes.
 pub(super) fn object<T: DeserializeOwned>(body: Body, limit: usize) -> Result<T, Refusal> {
+    parsed(&object_bytes(body, limit)?)
+}
+
+/// As [`object`], an object that does not fit `T` being told what the parser found: only for a
+/// body that carries no secret.
+pub(super) fn object_told_why<T: DeserializeOwned>(body: Body) -> Result<T, Refusal> {
+    serde_json::from_slice(&object_bytes(body, NO_OWN_LIMIT)?).map_err(|error| {
+        problem::issue(StatusCode::BAD_REQUEST, "malformed", error.to_string()).into()
+    })
+}
+
+fn object_bytes(body: Body, limit: usize) -> Result<Bytes, Refusal> {
     let body = within(body, limit)?;
     // A derived struct also deserializes from a positional array (`["<token>", "<ack>"]`); checked
     // on the bytes rather than through `serde_json::Value`, whose map keeps one of two duplicate
@@ -39,29 +47,13 @@ pub(super) fn object<T: DeserializeOwned>(body: Body, limit: usize) -> Result<T,
     if first != Some(&b'{') {
         return Err(problem::malformed().into());
     }
-    parsed(&body)
-}
-
-/// As [`object`], but an array giving the fields of `T` in their order is taken too:
-/// `["Buy milk"]` where `{"text":"Buy milk"}` is due. The page sends objects only; refusing the
-/// array on the routes that call this would change what they answer.
-pub(super) fn object_or_array<T: DeserializeOwned>(body: Body, limit: usize) -> Result<T, Refusal> {
-    parsed(&within(body, limit)?)
-}
-
-/// [`object_or_array`], its refusal saying what the parser found: only for a body that carries no
-/// secret.
-pub(super) fn object_or_array_told_why<T: DeserializeOwned>(body: Body) -> Result<T, Refusal> {
-    let body = within(body, ROUTER_LIMIT)?;
-    serde_json::from_slice(&body).map_err(|error| {
-        problem::issue(StatusCode::BAD_REQUEST, "malformed", error.to_string()).into()
-    })
+    Ok(body)
 }
 
 /// A body that must be empty: no bytes, or the empty JSON object `{}`. Anything else (a field,
 /// an array, text) is refused.
 pub(super) fn empty_body(body: Body) -> Result<(), Refusal> {
-    let body = within(body, ROUTER_LIMIT)?;
+    let body = within(body, NO_OWN_LIMIT)?;
     if body.is_empty() {
         return Ok(());
     }
@@ -101,7 +93,7 @@ pub(super) fn if_match(headers: &HeaderMap) -> Result<u64, Refusal> {
         .ok_or_else(|| problem::malformed().into())
 }
 
-/// A SHA-256 as the host writes it: 64 lowercase hex digits.
+/// The form of a card's binding and of a webhook token: 64 lowercase hex digits.
 pub(super) fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

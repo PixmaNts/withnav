@@ -27,7 +27,7 @@ use withnav_harness::tools::{canonical_path, path_key};
 use super::handlers::engine_read;
 use super::problem::Refusal;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 use crate::persona_host::HostCore;
 
@@ -305,7 +305,7 @@ pub(super) async fn withdraw_right(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     let WorkflowRightWithdrawal { kind, target } =
-        object::<WorkflowRightWithdrawal>(body, ROUTER_LIMIT)?;
+        object::<WorkflowRightWithdrawal>(body, NO_OWN_LIMIT)?;
     let outcome = state
         .engine
         .withdraw_workflow_right(&id, kind, &target)

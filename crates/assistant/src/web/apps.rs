@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::problem::Refusal;
-use super::request::object_or_array;
+use super::request::object;
 use super::{HostState, problem};
 use crate::apps::Written;
 
@@ -41,7 +41,7 @@ pub(super) async fn put(
     let Some(data) = state.data_dir.as_deref() else {
         return Err(problem::internal().into());
     };
-    let write: AppsWrite = object_or_array(body, MOST_BYTES)?;
+    let write: AppsWrite = object(body, MOST_BYTES)?;
     Ok(match crate::apps::write(data, write) {
         Ok(Written::Applied(apps)) => Json(apps).into_response(),
         Ok(Written::Stale) => problem::issue(
@@ -88,7 +88,7 @@ pub(super) async fn seen(
     let Some(data) = state.data_dir.as_deref() else {
         return Err(problem::internal().into());
     };
-    let opened: AppsSeen = object_or_array(body, MOST_BYTES)?;
+    let opened: AppsSeen = object(body, MOST_BYTES)?;
     let there = || {
         let mut pages: BTreeSet<String> = state
             .engine

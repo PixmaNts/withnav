@@ -11,8 +11,8 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 
 use super::conversations::{owner_only, served_memory};
+use super::request::{NO_OWN_LIMIT, empty_body, object};
 use super::request::{Params, params};
-use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -105,7 +105,7 @@ pub(super) async fn add(
 ) -> Result<Response, Refusal> {
     owner_only(caller)?;
     let (persona, memory) = params(raw).and_then(|p| served_memory(&state, &p))?;
-    let fact: NewFact = object_or_array(body, ROUTER_LIMIT)?;
+    let fact: NewFact = object(body, NO_OWN_LIMIT)?;
     Ok(match memory.add(&persona, fact.text).await {
         Ok(fact) => (StatusCode::CREATED, Json(fact)).into_response(),
         Err(error) => memory_problem(error),

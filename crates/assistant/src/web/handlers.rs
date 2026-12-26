@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::no_authentication::no_session;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, empty_body, object, object_or_array};
+use super::request::{NO_OWN_LIMIT, empty_body, object};
 use super::request::{if_match, is_digest};
 use super::{
     Caller, HostState, browser, foreign_origin,
@@ -76,7 +76,7 @@ pub(super) async fn exchange(
         return Err(no_session().into());
     }
     // A body over the limit or cut short is malformed input, like bad JSON.
-    let PairExchange { code } = object_or_array::<PairExchange>(body, ROUTER_LIMIT)?;
+    let PairExchange { code } = object::<PairExchange>(body, NO_OWN_LIMIT)?;
     let newcomer = super::devices::newcomer(&headers, client.address);
     let revocations = state.revocations.clone();
     let outcome = browser::browser_operation(state.browser_db.clone(), move |store| {
@@ -423,7 +423,7 @@ pub(super) async fn create_task(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let task: OwnerTask = object_or_array(body, MAX_TASK_BODY)?;
+    let task: OwnerTask = object(body, MAX_TASK_BODY)?;
     let after = task.after.unwrap_or_default();
     let task = assistant_engine::NewTask {
         title: task.title,
@@ -457,7 +457,7 @@ pub(super) async fn edit_task(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     let expected = if_match(&headers)?;
-    let edit: OwnerTaskEdit = object_or_array(body, MAX_TASK_BODY)?;
+    let edit: OwnerTaskEdit = object(body, MAX_TASK_BODY)?;
     let edit = assistant_engine::TaskEdit {
         title: edit.title,
         description: edit.description,

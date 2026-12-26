@@ -35,8 +35,8 @@ use axum::response::{IntoResponse, Response};
 
 use super::handlers::{engine_read, json};
 use super::problem::Refusal;
-use super::request::object;
 use super::request::params;
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 
 /// A whole catalogue document fits well under this; anything larger is not that document.
@@ -461,23 +461,24 @@ pub(super) struct ReplacementChoice {
     variant: Option<String>,
 }
 
-/// Its body and the replacement's are read by `Json`, which asks for `Content-Type:
-/// application/json` and also takes the positional array.
 pub(super) async fn replace_preview(
     State(state): State<HostState>,
     alias: Result<Path<String>, PathRejection>,
-    body: Result<Json<ReplacementChoice>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let (Ok(Path(alias)), Ok(Json(choice))) = (alias, body) else {
-        return problem::malformed();
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let Ok(Path(alias)) = alias else {
+        return Err(problem::malformed().into());
     };
-    match state
-        .engine
-        .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref())
-    {
-        Ok(usage) => Json(usage).into_response(),
-        Err(error) => problem::engine_failure(error, "previewing a model replacement failed"),
-    }
+    let choice: ReplacementChoice = object(body, NO_OWN_LIMIT)?;
+    Ok({
+        match state
+            .engine
+            .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref())
+        {
+            Ok(usage) => Json(usage).into_response(),
+            Err(error) => problem::engine_failure(error, "previewing a model replacement failed"),
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -491,28 +492,31 @@ pub(super) struct ReplacementRequest {
 pub(super) async fn replace(
     State(state): State<HostState>,
     alias: Result<Path<String>, PathRejection>,
-    body: Result<Json<ReplacementRequest>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let (Ok(Path(alias)), Ok(Json(request))) = (alias, body) else {
-        return problem::malformed();
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let Ok(Path(alias)) = alias else {
+        return Err(problem::malformed().into());
     };
-    // A disconnected browser must not cancel the save after files have been installed.
-    match tokio::spawn(async move {
-        state
-            .engine
-            .replace_model(
-                &alias,
-                &request.to,
-                request.variant.as_deref(),
-                request.revision,
-            )
-            .await
+    let request: ReplacementRequest = object(body, NO_OWN_LIMIT)?;
+    Ok({
+        // A disconnected browser must not cancel the save after files have been installed.
+        match tokio::spawn(async move {
+            state
+                .engine
+                .replace_model(
+                    &alias,
+                    &request.to,
+                    request.variant.as_deref(),
+                    request.revision,
+                )
+                .await
+        })
+        .await
+        {
+            Ok(result) => replacement(result),
+            Err(_) => problem::internal(),
+        }
     })
-    .await
-    {
-        Ok(result) => replacement(result),
-        Err(_) => problem::internal(),
-    }
 }
 
 pub(super) async fn replace_undo(

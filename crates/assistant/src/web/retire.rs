@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::problem::Refusal;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 
 /// `GET /api/v1/workflows/{id}/retirement`: `200`, `404` when no such workflow exists, `503
@@ -69,7 +69,7 @@ async fn confirm(
     action: WorkflowRetirementAction,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let read: WorkflowRetirementRequest = object(body, ROUTER_LIMIT)?;
+    let read: WorkflowRetirementRequest = object(body, NO_OWN_LIMIT)?;
     let outcome = state
         .engine
         .apply_workflow_retirement(&id, action, read)

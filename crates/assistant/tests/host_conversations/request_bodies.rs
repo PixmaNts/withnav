@@ -31,10 +31,9 @@ impl Case {
     }
 }
 
-const COORDINATOR: &str = "/api/v1/personas/coordinator";
 const HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// The routes that refuse a JSON array where an object is due.
+/// Routes of every family that reads a JSON body.
 pub(super) fn object_only() -> Vec<Case> {
     let auto = json!({"per_persona": 1, "total": 2, "per_hour": 6});
     let agent = json!({"id": "a", "name": "A", "command": ["a"], "folder": "/tmp"});
@@ -285,262 +284,6 @@ pub(super) fn object_only() -> Vec<Case> {
     ]
 }
 
-/// The routes that also take the array, with what it then answers.
-pub(super) fn object_or_array(conversation: &str) -> Vec<(Case, u16, &'static str)> {
-    let talk = |rest: &str| -> &'static str {
-        Box::leak(format!("{COORDINATOR}/conversations/{conversation}{rest}").into_boxed_str())
-    };
-    let answer_ref = json!(["coordinator", conversation, "call"]);
-    let on = |method, path, array| case(method, path, Value::Null, array);
-    vec![
-        (
-            on("POST", "/api/v1/agent-asks/x/answer", json!(["t", true])),
-            409,
-            "ask_gone",
-        ),
-        (
-            on("PUT", "/api/v1/apps", json!(["0", [], {}])).within(256 * 1024),
-            409,
-            "apps_changed",
-        ),
-        (
-            on("POST", "/api/v1/apps/seen", json!(["p", [], "i"])).within(256 * 1024),
-            204,
-            "",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/personas/coordinator/conversations",
-                json!([false, null, null, "x"]),
-            ),
-            400,
-            "malformed",
-        ),
-        (
-            on("POST", talk("/messages"), json!([null, "nope", []])),
-            400,
-            "malformed",
-        ),
-        (
-            on("POST", talk("/model"), json!([null, "x", false])),
-            409,
-            "selection_refused",
-        ),
-        (
-            on(
-                "POST",
-                talk("/permissions/01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-                json!(["deny"]),
-            ),
-            409,
-            "permission_stale",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/displays",
-                json!([answer_ref, "n", "p", "as_is"]),
-            ),
-            404,
-            "not_found",
-        ),
-        (
-            on("PATCH", "/api/v1/displays/x", json!(["n", null])),
-            404,
-            "not_found",
-        ),
-        (
-            on("POST", "/api/v1/sources/x/stop", json!([1])),
-            404,
-            "not_found",
-        ),
-        (
-            on("POST", "/api/v1/sources/webhook/stop", json!([1])),
-            404,
-            "not_found",
-        ),
-        (
-            on("POST", "/api/v1/extensions/x/page", json!(["v", 1])),
-            422,
-            "extension_refused",
-        ),
-        (
-            on("POST", "/api/v1/extensions/x/view", json!(["v"])),
-            422,
-            "extension_refused",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/extensions/x/press",
-                json!(["t", {}, 1, "12345678"]),
-            ),
-            422,
-            "extension_refused",
-        ),
-        (
-            on("POST", "/api/v1/extensions/x/messages", json!([true])),
-            422,
-            "extension_refused",
-        ),
-        (
-            on("POST", "/api/v1/extensions/x/meeting", json!(["n", "run"])),
-            422,
-            "extension_refused",
-        ),
-        (
-            on("POST", "/api/v1/extensions/x/back", json!([1])),
-            422,
-            "extension_refused",
-        ),
-        (
-            on("POST", "/api/v1/pair/exchange", json!(["nope"])),
-            401,
-            "unauthenticated",
-        ),
-        (
-            on("POST", "/api/v1/tasks", json!(["t", null, "nope"])).within(64 * 1024),
-            201,
-            "",
-        ),
-        (
-            on("PATCH", "/api/v1/tasks/x", json!(["t"])).within(64 * 1024),
-            404,
-            "not_found",
-        ),
-        (
-            on("POST", "/api/v1/memory", json!(["a fact of the pins"])),
-            201,
-            "",
-        ),
-        (
-            on("PUT", "/api/v1/memory/x", json!(["t", 1])),
-            404,
-            "not_found",
-        ),
-        (
-            on("PUT", "/api/v1/admin/memory", json!(["r", false, false])),
-            409,
-            "settings_changed",
-        ),
-        (
-            on("POST", "/api/v1/missions", json!(["coordinator", "goal"])),
-            422,
-            "invalid",
-        ),
-        (
-            on(
-                "PUT",
-                "/api/v1/personas/coordinator/definition",
-                json!(["r", "n", "d", "r", null, "read", null, [], []]),
-            ),
-            409,
-            "definition_changed",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/personas/coordinator/update",
-                json!(["r", false]),
-            ),
-            409,
-            "definition_changed",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/personas/coordinator/deletion",
-                json!(["nope", null]),
-            ),
-            409,
-            "persona_protected",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/personas/coordinator/memory",
-                json!(["a persona's pin"]),
-            ),
-            201,
-            "",
-        ),
-        (
-            on(
-                "PUT",
-                "/api/v1/admin/sign-in/password",
-                json!(["owner@b.example", "a long enough password", null]),
-            )
-            .within(16 * 1024),
-            200,
-            "",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/sign-in/password",
-                json!(["a@b.example", "p"]),
-            )
-            .within(16 * 1024),
-            401,
-            "unauthenticated",
-        ),
-        (
-            on("POST", "/api/v1/admin/sign-in/password/off", json!(["p"])).within(16 * 1024),
-            403,
-            "wrong_current_password",
-        ),
-        (
-            on(
-                "PUT",
-                "/api/v1/admin/sign-in/oidc",
-                json!(["nope", "c", null, null, null]),
-            )
-            .within(16 * 1024),
-            422,
-            "invalid",
-        ),
-        (
-            on("POST", "/api/v1/admin/sign-in/oidc/check", json!(["nope"])).within(16 * 1024),
-            200,
-            "",
-        ),
-        (
-            on("POST", "/api/v1/admin/sign-in/oidc/link", json!(["p"])).within(16 * 1024),
-            404,
-            "not_found",
-        ),
-        (
-            on("POST", "/api/v1/admin/sign-in/oidc/off", json!(["p"])).within(16 * 1024),
-            404,
-            "not_found",
-        ),
-        (
-            on("POST", "/api/v1/timers", json!(["label"])),
-            422,
-            "invalid",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/admin/models/x/replace-preview",
-                json!(["to", null]),
-            ),
-            422,
-            "invalid",
-        ),
-        (
-            on(
-                "POST",
-                "/api/v1/admin/models/x/replace",
-                json!(["to", null, 1]),
-            ),
-            409,
-            "settings_changed",
-        ),
-    ]
-}
-
 /// A host every route can reach its body on: conversations, a Telegram channel and a paired
 /// browser at the home's own address.
 struct Reading {
@@ -623,7 +366,7 @@ fn padded(body: &Value, length: usize) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_route_that_takes_an_object_refuses_the_array_and_a_body_over_its_limit() {
+async fn a_body_is_one_json_object_within_its_route_limit() {
     let reading = Reading::new().await;
     for case in object_only() {
         let at = format!("{} {}", case.method, case.path);
@@ -644,33 +387,6 @@ async fn a_route_that_takes_an_object_refuses_the_array_and_a_body_over_its_limi
                 full.body
             );
             let over = reading.send(&case, &padded(&case.object, limit + 1)).await;
-            assert!(
-                over.is_bare_malformed(),
-                "{at}: over its limit: {}",
-                over.body
-            );
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_route_that_takes_an_array_too_still_does() {
-    let reading = Reading::new().await;
-    let conversation = reading.host.create(json!({})).await;
-    for (case, status, code) in object_or_array(&conversation) {
-        let at = format!("{} {}", case.method, case.path);
-        let array = reading.send(&case, &case.array.to_string()).await;
-        assert!(!array.is_bare_malformed(), "{at}: the array is refused");
-        assert_eq!(
-            (array.status, array.json()["code"].as_str().unwrap_or("")),
-            (status, code),
-            "{at}: {}",
-            array.body
-        );
-        if let Some(limit) = case.limit {
-            let full = reading.send(&case, &padded(&case.array, limit)).await;
-            assert!(!full.is_bare_malformed(), "{at}: at its limit");
-            let over = reading.send(&case, &padded(&case.array, limit + 1)).await;
             assert!(
                 over.is_bare_malformed(),
                 "{at}: over its limit: {}",

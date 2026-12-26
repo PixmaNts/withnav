@@ -14,7 +14,7 @@ use serde::Deserialize;
 use assistant_engine::{CancelTimer, EngineError, NewTimer, TimerCreator};
 
 use super::request::params;
-use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
+use super::request::{NO_OWN_LIMIT, empty_body, object};
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -97,7 +97,7 @@ pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let timer: OwnerTimer = object_or_array(body, ROUTER_LIMIT)?;
+    let timer: OwnerTimer = object(body, NO_OWN_LIMIT)?;
     let timer = NewTimer {
         label: timer.label,
         in_minutes: timer.in_minutes,

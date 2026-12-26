@@ -42,17 +42,24 @@ async fn secrets(base: &str, id: &str) -> Value {
         .expect("secrets json")
 }
 
-/// Reads the whole stream from the start until `turn.end` number `turns` arrived.
+fn turn_ends(frames: &[SseFrame]) -> usize {
+    frames
+        .iter()
+        .filter(|f| f.kind().as_deref() == Some("turn.end"))
+        .count()
+}
+
+/// Reads the whole stream from the start until `turn.end` number `turns` arrived; panics
+/// when the stream stops first, so a missing turn never passes as an empty one.
 async fn frames_until_turns(base: &str, id: &str, turns: usize) -> Vec<SseFrame> {
-    read_sse(base, id, None, |frames| {
-        frames
-            .iter()
-            .filter(|f| f.kind().as_deref() == Some("turn.end"))
-            .count()
-            >= turns
-    })
-    .await
-    .frames
+    let read = read_sse(base, id, None, |frames| turn_ends(frames) >= turns).await;
+    assert!(
+        turn_ends(&read.frames) >= turns,
+        "expected {turns} turn.end, the stream stopped ({:?}) after {}",
+        read.end,
+        turn_ends(&read.frames)
+    );
+    read.frames
 }
 
 fn payloads(frames: &[SseFrame], kind: &str) -> Vec<Value> {

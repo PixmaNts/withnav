@@ -514,7 +514,7 @@ Task states and who moves them:
 | waiting → done / to do | a workflow that receives what the task waits for, or the owner |
 | to do → done | the owner, or a workflow that runs as the same persona as the workflow that created the task |
 | failure → running | the owner's relaunch, after a confirmation |
-| any except running → to do / waiting / done / cancelled | the owner |
+| any except running → to do / waiting / done / cancelled | the owner; never back to do for a persona's failed task |
 
 - **Waiting**: the task waits for something outside Bosco's control and that is expected
   (a receipt, a date). Nothing is wrong.
@@ -535,7 +535,7 @@ stateDiagram-v2
     Waiting --> ToDo: needs more work
     Blocked --> ToDo: owner
     Failure --> Running: owner relaunches
-    Failure --> ToDo: owner reopens
+    Failure --> ToDo: owner reopens his own
     ToDo --> Cancelled
     Waiting --> Cancelled
     Blocked --> Cancelled

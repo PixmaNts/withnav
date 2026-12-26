@@ -112,6 +112,13 @@ describe("cancelling a run", () => {
     expect(q("[data-section='run-cancel']")).toBeNull()
   })
 
+  it("names a held run and offers to cancel it", async () => {
+    run = { ...run, state: "held" }
+    await mount()
+    expect(q("#wf-run-select")!.textContent).toContain("Retenue")
+    expect(q("[data-action='run-cancel-open']")).toBeTruthy()
+  })
+
   it("says so when the run ended first, or when the answer was lost, and never sends again", async () => {
     answer = () => problem(409, "run_finished")
     await mount()

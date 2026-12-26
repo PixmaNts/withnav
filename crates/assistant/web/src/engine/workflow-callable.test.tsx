@@ -146,6 +146,15 @@ describe("a callable workflow contract", () => {
     expect(document.querySelector('[data-callable-check="mismatch"]')).toBeTruthy()
   })
 
+  it("refuses execution rights the bound request does not carry, when no tool right changes", () => {
+    const delta = { added: ["execute:budget", "execute:coordinator"], removed: [] }
+    const subject = { ...newCard(), request: { rights_delta: { ...delta, added: ["execute:coordinator"] } } }
+    expect(rightsCheck(cardDefinitions(subject)).kind).toBe("none")
+    render(<CardView card={subject} onAnswer={async () => {}} />)
+    expect(screen.queryByRole("button", { name: /^Activer / })).toBeNull()
+    expect(document.querySelector('[data-callable-check="mismatch"]')?.textContent).toContain("la demande liée à la carte ne porte pas les mêmes droits")
+  })
+
   it("accepts callable execution rights beside MCP rights and verifies both", () => {
     const withTool = definition(callable, {
       steps: [lookup, { id: "yes", output: { matched: "True" } }],

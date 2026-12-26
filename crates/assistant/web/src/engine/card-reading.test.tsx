@@ -105,6 +105,15 @@ describe("an approval card", () => {
     expect(document.querySelector("[data-card-detail]")!.textContent).toContain("⟨U+202E⟩")
   })
 
+  it("checks the proposed text as it is, not as it is drawn with its hidden characters written out", () => {
+    // 500 characters, the limit: written out, the hidden one alone would push the contract past it.
+    const callable = { description: `${"x".repeat(499)}\u202e`, input: { type: "object", properties: {} }, allow: ["shopper"] }
+    const rights_delta = { added: ["execute:shopper"], removed: [] }
+    show({ ...proposal([water], { rights_delta }, { callable }), request: { rights_delta } })
+    expect(document.querySelector("[data-callable-check]")).toBeNull()
+    expect(screen.getByRole("button", { name: /^Activer / })).toBeTruthy()
+  })
+
   it.each([
     [{ event: "clock.once@1", at: "2026-12-30T08:00:00+01:00" }, "Si Bosco est arrêté à cette heure, il part une fois à son retour."],
     [{ event: "kanban.owner_done@1", task_id: "t", revision: 1 }, "Si la tâche change avant, ce départ est perdu."],

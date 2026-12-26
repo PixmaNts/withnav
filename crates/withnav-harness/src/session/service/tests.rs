@@ -632,27 +632,29 @@ async fn a_non_forced_close_waits_for_admitted_work() {
 }
 
 // Given a session start admitted before shutdown
-// When the shutdown drain runs
-// Then it waits for that start to finish (and register) before draining
-#[tokio::test]
+// When the shutdown drain runs, and a minute passes
+// Then it still waits for that start to finish (and register) before draining
+#[tokio::test(start_paused = true)]
 async fn the_drain_waits_for_admitted_session_starts() {
     let (_dir, service) = test_service();
     let ticket = service.admit_work().expect("admitted");
-    let draining = {
+    let mut draining = {
         let service = service.clone();
         tokio::spawn(async move { service.close_all().await })
     };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !matches!(service.admit_work(), Err(ServerError::ShuttingDown)) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the drain refuses new work while it waits");
+    // The paused clock moves on only once every task waits: the minute is up when nothing but the
+    // admitted start holds the drain, however slow the machine.
     assert!(
-        !draining.is_finished(),
+        tokio::time::timeout(std::time::Duration::from_secs(60), &mut draining)
+            .await
+            .is_err(),
         "the drain must wait for the admitted start"
     );
+    assert!(matches!(
+        service.admit_work(),
+        Err(ServerError::ShuttingDown)
+    ));
+    tokio::time::resume();
     drop(ticket);
     tokio::time::timeout(std::time::Duration::from_secs(10), draining)
         .await

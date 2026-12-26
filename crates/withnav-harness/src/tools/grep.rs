@@ -183,14 +183,7 @@ async fn rg_search_command(
     cancel: &CancellationToken,
     command: &mut tokio::process::Command,
 ) -> Result<ToolResult, ToolError> {
-    rg_search_command_with_hook(
-        pattern,
-        root,
-        cancel,
-        command,
-        std::sync::Arc::new(|| {}),
-    )
-    .await
+    rg_search_command_with_hook(pattern, root, cancel, command, std::sync::Arc::new(|| {})).await
 }
 
 async fn rg_search_command_with_hook(
@@ -470,75 +463,10 @@ fn walk_with(
         .threads(1)
         .build_parallel()
         .run(|| {
-        Box::new(|entry| {
-            visit_hook();
-            let mut state = state.lock().expect("grep state");
-            let (text, visited, bytes_read, matches, skipped, partial) = &mut *state;
-            if cancel.is_cancelled() {
-                return Quit;
-            }
-            if started.elapsed() >= limits.duration {
-                *partial = Some("timeout");
-                return Quit;
-            }
-            if *visited >= limits.entries {
-                *partial = Some("entry limit");
-                return Quit;
-            }
-            *visited += 1;
-            let Ok(entry) = entry else {
-                return Continue;
-            };
-            let below_root = if limits.trusted_root {
-                entry.path().strip_prefix(root).unwrap_or(entry.path())
-            } else {
-                entry.path()
-            };
-            if sensitive_read(below_root) {
-                *skipped += 1;
-                return Skip;
-            }
-            if entry.depth() == limits.depth && entry.file_type().is_some_and(|kind| kind.is_dir())
-            {
-                *partial = Some("depth limit");
-            }
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                return Continue;
-            }
-            let Ok(metadata) = entry.metadata() else {
-                return Continue;
-            };
-            if metadata.len() > limits.file_bytes {
-                *partial = Some("file size limit");
-                return Continue;
-            }
-            let remaining = limits.total_bytes.saturating_sub(*bytes_read);
-            if remaining == 0 || metadata.len() > remaining {
-                *partial = Some("total byte limit");
-                return Quit;
-            }
-            read_hook(entry.path());
-            let Ok(file) = std::fs::File::open(entry.path()) else {
-                return Continue;
-            };
-            let cap = limits.file_bytes.min(remaining);
-            let mut bytes = Vec::new();
-            let read = file.take(cap).read_to_end(&mut bytes);
-            *bytes_read += bytes.len() as u64;
-            // At the cap, conservatively report partial rather than read another
-            // probe byte outside the total budget. Error reads are charged too.
-            if bytes.len() as u64 == cap {
-                *partial = Some(if cap == remaining {
-                    "total byte limit"
-                } else {
-                    "file size limit"
-                });
-                return if cap == remaining { Quit } else { Continue };
-            }
-            if read.is_err() {
-                return Continue;
-            }
-            for (line, content) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+            Box::new(|entry| {
+                visit_hook();
+                let mut state = state.lock().expect("grep state");
+                let (text, visited, bytes_read, matches, skipped, partial) = &mut *state;
                 if cancel.is_cancelled() {
                     return Quit;
                 }
@@ -546,27 +474,93 @@ fn walk_with(
                     *partial = Some("timeout");
                     return Quit;
                 }
-                if regex.is_match(content) {
-                    text.push_str(&format!(
-                        "{}:{}:{}\n",
-                        entry.path().display(),
-                        line + 1,
-                        content
-                    ));
-                    *matches += 1;
-                    if *matches >= limits.matches {
-                        *partial = Some("match limit");
+                if *visited >= limits.entries {
+                    *partial = Some("entry limit");
+                    return Quit;
+                }
+                *visited += 1;
+                let Ok(entry) = entry else {
+                    return Continue;
+                };
+                let below_root = if limits.trusted_root {
+                    entry.path().strip_prefix(root).unwrap_or(entry.path())
+                } else {
+                    entry.path()
+                };
+                if sensitive_read(below_root) {
+                    *skipped += 1;
+                    return Skip;
+                }
+                if entry.depth() == limits.depth
+                    && entry.file_type().is_some_and(|kind| kind.is_dir())
+                {
+                    *partial = Some("depth limit");
+                }
+                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    return Continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    return Continue;
+                };
+                if metadata.len() > limits.file_bytes {
+                    *partial = Some("file size limit");
+                    return Continue;
+                }
+                let remaining = limits.total_bytes.saturating_sub(*bytes_read);
+                if remaining == 0 || metadata.len() > remaining {
+                    *partial = Some("total byte limit");
+                    return Quit;
+                }
+                read_hook(entry.path());
+                let Ok(file) = std::fs::File::open(entry.path()) else {
+                    return Continue;
+                };
+                let cap = limits.file_bytes.min(remaining);
+                let mut bytes = Vec::new();
+                let read = file.take(cap).read_to_end(&mut bytes);
+                *bytes_read += bytes.len() as u64;
+                // At the cap, conservatively report partial rather than read another
+                // probe byte outside the total budget. Error reads are charged too.
+                if bytes.len() as u64 == cap {
+                    *partial = Some(if cap == remaining {
+                        "total byte limit"
+                    } else {
+                        "file size limit"
+                    });
+                    return if cap == remaining { Quit } else { Continue };
+                }
+                if read.is_err() {
+                    return Continue;
+                }
+                for (line, content) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+                    if cancel.is_cancelled() {
                         return Quit;
                     }
-                    if text.len() >= DEFAULT_MAX_OUTPUT_BYTES {
-                        *partial = Some("output limit");
+                    if started.elapsed() >= limits.duration {
+                        *partial = Some("timeout");
                         return Quit;
+                    }
+                    if regex.is_match(content) {
+                        text.push_str(&format!(
+                            "{}:{}:{}\n",
+                            entry.path().display(),
+                            line + 1,
+                            content
+                        ));
+                        *matches += 1;
+                        if *matches >= limits.matches {
+                            *partial = Some("match limit");
+                            return Quit;
+                        }
+                        if text.len() >= DEFAULT_MAX_OUTPUT_BYTES {
+                            *partial = Some("output limit");
+                            return Quit;
+                        }
                     }
                 }
-            }
-            Continue
-        })
-    });
+                Continue
+            })
+        });
     if cancel.is_cancelled() {
         return Ok(ToolResult::interrupted());
     }

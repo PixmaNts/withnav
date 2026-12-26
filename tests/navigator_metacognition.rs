@@ -18,12 +18,12 @@ use withnav::navigator::ports::{
     Metacognition, ModelError, ReflexContextModel, ReflexContextRequest,
 };
 use withnav::navigator::{NavigatorDeps, Remark};
-use withnav::tools::native::ReadTool;
-use withnav::tools::{Tool, ToolContext};
 use withnav::provider::config::{
     ApiKind, ModelConfig, ProviderConfig, ReasoningHistory, ResolvedModel,
 };
 use withnav::provider::openai::ClientCache;
+use withnav::tools::native::ReadTool;
+use withnav::tools::{Tool, ToolContext};
 
 mod common;
 use common::navigator::{
@@ -1011,7 +1011,10 @@ impl Metacognition for FolderReadingCommenter {
                 Ok(result) => result.output,
                 Err(error) => format!("error: {error}"),
             };
-            Ok(Some(Remark { line: 0, text: output }))
+            Ok(Some(Remark {
+                line: 0,
+                text: output,
+            }))
         })
     }
 }

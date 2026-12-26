@@ -580,7 +580,11 @@ pre
 ";
         let input = build(digest, 4096, 4);
         assert_eq!(input.sent_criteria, 3);
-        assert!(input.text.contains("- criteria 4-4 omitted"), "{}", input.text);
+        assert!(
+            input.text.contains("- criteria 4-4 omitted"),
+            "{}",
+            input.text
+        );
         let answer = r#"{"criteria":[{"index":4,"status":"supported","evidence":"cargo test"}]}"#;
         let statuses = parse(answer, &input).unwrap();
         assert!(statuses.is_empty(), "{statuses:?}");

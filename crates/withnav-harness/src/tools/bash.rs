@@ -576,11 +576,12 @@ mod tests {
         .unwrap();
         let elapsed = start.elapsed();
         assert_eq!(res.status, ToolStatus::Error);
-        assert_eq!(
-            res.error.expect("timeout error").code,
-            "timeout"
+        assert_eq!(res.error.expect("timeout error").code, "timeout");
+        assert!(
+            res.output.contains("[timed out after 1 s]"),
+            "{:?}",
+            res.output
         );
-        assert!(res.output.contains("[timed out after 1 s]"), "{:?}", res.output);
         assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
     }
 
@@ -613,15 +614,9 @@ mod tests {
             "echo resultat; (sleep 1; echo apres; touch '{}') &",
             marker.display()
         );
-        let res = run_bash(
-            &cmd,
-            &ctx(tmp.path()),
-            CancellationToken::new(),
-            5000,
-            200,
-        )
-        .await
-        .unwrap();
+        let res = run_bash(&cmd, &ctx(tmp.path()), CancellationToken::new(), 5000, 200)
+            .await
+            .unwrap();
         assert_eq!(res.status, ToolStatus::Ok);
         assert!(res.output.contains("resultat"), "{:?}", res.output);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

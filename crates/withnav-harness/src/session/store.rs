@@ -2151,9 +2151,7 @@ impl Emitter for PersistingEmitter {
                 {
                     let prose = crate::mcp::captain_prose(content);
                     if !prose.trim().is_empty() {
-                        let _ = store
-                            .set_title(session_id, title_from_message(prose))
-                            .await;
+                        let _ = store.set_title(session_id, title_from_message(prose)).await;
                     }
                 }
                 store.append_event_acked(session_id, envelope).await?;
@@ -2982,11 +2980,9 @@ mod tests {
             .record_session(id, "/w", "m", false)
             .await
             .expect("record");
-        let mut emitter = PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
-        emitter
-            .store(&[captain_message(id, 0, "")])
-            .await
-            .unwrap();
+        let mut emitter =
+            PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
+        emitter.store(&[captain_message(id, 0, "")]).await.unwrap();
         emitter
             .store(&[captain_message(id, 1, "regarde ça")])
             .await
@@ -3006,7 +3002,8 @@ mod tests {
             .record_session(id, "/w", "m", false)
             .await
             .expect("record");
-        let mut emitter = PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
+        let mut emitter =
+            PersistingEmitter::new(id, crate::bus::SessionBus::default(), store.clone());
         let content = "fais ceci <mcp_prompt encoding=\"json\">{\"server\":\"s\",\"prompt\":\"p\"}</mcp_prompt>";
         emitter
             .store(&[captain_message(id, 0, content)])

@@ -23,6 +23,9 @@ requests land in `develop`.
 - Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
   sent again and again, and the failures of a workflow you retired or paused are no longer recalled
   every six hours.
+- Bosco, extensions: the page says why « Lancer maintenant » did not run, a refused button keeps the
+  file you dropped, a draft survives a stop while it is saved, and approval cards and the
+  Coordinator write hours in your time zone.
 - nav and Bosco: a file changed by `write` or `edit` keeps its permissions, so a script stays
   executable and a new file follows the umask; deleting a conversation removes a subagent being
   created; a host without the `skill` tool lists no skills; a subagent's watchdog survives a

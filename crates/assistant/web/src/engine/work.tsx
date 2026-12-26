@@ -330,7 +330,7 @@ function AddTask({ open, personas, categories, tasks, onClose, reread, onSignedO
           <Field data-invalid={!!errors.due_at || undefined}>
             <FieldLabel htmlFor="t-due">Échéance (facultative)</FieldLabel>
             <Input id="t-due" type="date" min={todayDay()} value={due} aria-invalid={!!errors.due_at || undefined} onChange={(e) => setDue(e.currentTarget.value)} />
-            <FieldDescription>Due à la fin de ce jour, heure de Paris.</FieldDescription>
+            <FieldDescription>Due à la fin de ce jour, votre heure.</FieldDescription>
             {errors.due_at && <FieldError>{errors.due_at}</FieldError>}
           </Field>
           <Field data-invalid={!!errors.description || undefined}>
@@ -680,7 +680,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                   <Input id="te-due" type="date" className="w-auto min-w-44" value={value.due} aria-invalid={!!errors.due_at || undefined} onChange={(e) => set("due")(e.currentTarget.value)} />
                   <Button type="button" variant="ghost" disabled={value.due === ""} data-action="task-due-clear" onClick={() => set("due")("")}>Sans échéance</Button>
                 </div>
-                <FieldDescription>Due à la fin de ce jour, heure de Paris ; pas avant aujourd’hui.</FieldDescription>
+                <FieldDescription>Due à la fin de ce jour, votre heure ; pas avant aujourd’hui.</FieldDescription>
                 {errors.due_at && <FieldError>{errors.due_at}</FieldError>}
               </Field>
               <Field data-invalid={!!errors.description || undefined}>

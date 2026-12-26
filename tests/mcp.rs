@@ -182,22 +182,18 @@ async fn registry_call_pagination_conversion_cancel_crash_and_restart() {
             method: "resources/read"
         }
     );
-    let direct = manager
-        .call_ui_tool(
-            "fixture",
-            "echo",
-            serde_json::from_value(json!({"text": "from-ui"})).unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(direct["content"][0]["text"], "{\"text\": \"from-ui\"}");
     let ui_call = |arguments: serde_json::Value| {
-        manager.call_ui_tool(
-            "fixture",
-            "echo",
-            serde_json::from_value(arguments).unwrap(),
-        )
+        let manager = manager.clone();
+        async move {
+            let arguments: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_value(arguments).unwrap();
+            let tool = manager.ui_tool("fixture", "echo", &arguments)?;
+            manager.call_admitted_ui_tool(&tool, arguments).await
+        }
     };
+    let _ = &manager;
+    let direct = ui_call(json!({"text": "from-ui"})).await.unwrap();
+    assert_eq!(direct["content"][0]["text"], "{\"text\": \"from-ui\"}");
     let oversized = ui_call(json!({"repeat": 9 * 1024 * 1024}))
         .await
         .unwrap_err();

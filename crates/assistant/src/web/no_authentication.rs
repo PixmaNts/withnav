@@ -9,7 +9,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-use assistant_api::web::Diagnostic;
 use axum::extract::{Request, State};
 use axum::http::uri::{Authority, Uri};
 use axum::http::{StatusCode, header};
@@ -116,17 +115,12 @@ pub(super) async fn own_names_only(
     next: Next,
 ) -> Response {
     match &state.open_as {
-        Some(names) if !names.asked_by(&request) => problem::problem(
+        Some(names) if !names.asked_by(&request) => problem::issue(
             StatusCode::FORBIDDEN,
             "host",
-            vec![Diagnostic {
-                code: "host".to_owned(),
-                path: String::new(),
-                step_id: None,
-                message: "authentication is off, so only the address of --listen and the one of \
+            "authentication is off, so only the address of --listen and the one of \
                           --public-origin are served"
-                    .to_owned(),
-            }],
+                .to_owned(),
         ),
         _ => next.run(request).await,
     }

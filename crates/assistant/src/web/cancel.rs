@@ -17,10 +17,6 @@ use super::{
     problem::{self, Refusal},
 };
 
-fn unavailable() -> Response {
-    problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![])
-}
-
 /// `200 {state, cancel_requested, sentences, refusal}`, `404` when no such run exists.
 pub(super) async fn read(
     State(state): State<HostState>,
@@ -35,9 +31,9 @@ pub(super) async fn read(
         Ok(Ok(None)) => problem::not_found(),
         Ok(Err(error)) => {
             tracing::error!(%error, "reading a run cancellation failed");
-            unavailable()
+            problem::unavailable()
         }
-        Err(_) => unavailable(),
+        Err(_) => problem::unavailable(),
     }
 }
 
@@ -58,7 +54,7 @@ pub(super) async fn cancel(
         Ok(RunCancelOutcome::Missing) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "cancelling a run failed");
-            unavailable()
+            problem::unavailable()
         }
     })
 }

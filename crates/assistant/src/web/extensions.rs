@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -24,17 +23,8 @@ use crate::extensions::{Agree, Extensions, PAGE_POLICY, Pressed};
 
 /// `422 extension_refused`, its message in the owner's words.
 fn refused(message: String) -> Response {
-    let why = Diagnostic {
-        code: "extension_refused".into(),
-        path: String::new(),
-        step_id: None,
-        message,
-    };
-    problem::problem(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "extension_refused",
-        vec![why],
-    )
+    let status = StatusCode::UNPROCESSABLE_ENTITY;
+    problem::issue(status, "extension_refused", message)
 }
 
 /// Reads or does something with the extensions, off the runtime.

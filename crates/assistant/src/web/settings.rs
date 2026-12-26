@@ -81,18 +81,9 @@ pub(super) async fn put(
             state.engine.notify_board_changed();
             Json(settings).into_response()
         }
-        Ok(SettingsWriteOutcome::Stale { current }) => problem::problem(
-            StatusCode::CONFLICT,
-            "settings_changed",
-            vec![Diagnostic {
-                code: "settings_changed".to_owned(),
-                path: String::new(),
-                step_id: None,
-                message: format!(
-                    "settings are at revision {current}; read them again before writing"
-                ),
-            }],
-        ),
+        Ok(SettingsWriteOutcome::Stale { current }) => problem::settings_changed(format!(
+            "settings are at revision {current}; read them again before writing"
+        )),
         Ok(SettingsWriteOutcome::Refused(errors)) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
         }
@@ -191,11 +182,7 @@ pub(super) async fn put_time_zone(
             }
             time_zone_response(state.engine.clone(), config_dir).await
         }
-        Ok(TimeZoneWriteOutcome::Stale { current }) => conflict(
-            "settings_changed",
-            "",
-            format!("bosco.json is at revision {current}; read it again before writing"),
-        ),
+        Ok(TimeZoneWriteOutcome::Stale { current }) => bosco_changed(current),
         Ok(TimeZoneWriteOutcome::Refused(errors)) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
         }
@@ -234,11 +221,7 @@ pub(super) async fn put_backups(
     .await;
     match written {
         Ok(Ok((BackupsWriteOutcome::Applied, view))) => Json(view).into_response(),
-        Ok(Ok((BackupsWriteOutcome::Stale { current }, _))) => conflict(
-            "settings_changed",
-            "",
-            format!("bosco.json is at revision {current}; read it again before writing"),
-        ),
+        Ok(Ok((BackupsWriteOutcome::Stale { current }, _))) => bosco_changed(current),
         Ok(Ok((BackupsWriteOutcome::Refused(errors), _))) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
         }
@@ -338,11 +321,7 @@ pub(super) async fn put_public_access(
     let _guard = state.settings_lock.lock().await;
     match crate::settings::write_public_access(&config_dir, &request) {
         Ok(AccessWriteOutcome::Applied) => public_access_response(&state, &config_dir),
-        Ok(AccessWriteOutcome::Stale { current }) => conflict(
-            "settings_changed",
-            "",
-            format!("bosco.json is at revision {current}; read it again before writing"),
-        ),
+        Ok(AccessWriteOutcome::Stale { current }) => bosco_changed(current),
         Ok(AccessWriteOutcome::Refused(errors)) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
         }
@@ -400,16 +379,9 @@ pub(super) async fn put_conversations(
             }
             Json(settings).into_response()
         }
-        Ok(Ok(ConversationWriteOutcome::Stale { current })) => problem::problem(
-            StatusCode::CONFLICT,
-            "settings_changed",
-            vec![Diagnostic {
-                code: "settings_changed".to_owned(),
-                path: String::new(),
-                step_id: None,
-                message: format!("config.json is at revision {current}; read it again"),
-            }],
-        ),
+        Ok(Ok(ConversationWriteOutcome::Stale { current })) => problem::settings_changed(format!(
+            "config.json is at revision {current}; read it again"
+        )),
         Ok(Ok(ConversationWriteOutcome::Refused(errors))) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
         }
@@ -421,19 +393,17 @@ pub(super) async fn put_conversations(
     }
 }
 
+/// `409 settings_changed` for a `bosco.json` now at `revision`.
+pub(super) fn bosco_changed(revision: impl std::fmt::Display) -> Response {
+    problem::settings_changed(format!(
+        "bosco.json is at revision {revision}; read it again before writing"
+    ))
+}
+
 /// A `config.json` that cannot be read or parsed is left as it is and reported.
 fn unreadable(error: &str) -> Response {
     tracing::warn!(%error, "config.json cannot be used");
-    problem::problem(
-        StatusCode::CONFLICT,
-        "config_unreadable",
-        vec![Diagnostic {
-            code: "config_unreadable".to_owned(),
-            path: String::new(),
-            step_id: None,
-            message: error.to_owned(),
-        }],
-    )
+    problem::issue(StatusCode::CONFLICT, "config_unreadable", error.to_owned())
 }
 
 /// `GET /api/v1/admin/retention`: the setting, the last purge and the runs erased so far.
@@ -479,14 +449,10 @@ pub(super) async fn put_retention(
     };
     match state.engine.save_retention(&request).await {
         Ok(RetentionSaved::Applied(retention)) => Json(retention).into_response(),
-        Ok(RetentionSaved::Stale(current)) => conflict(
-            "settings_changed",
-            "",
-            format!(
-                "the retention setting is at revision {}; read it again before writing",
-                current.revision
-            ),
-        ),
+        Ok(RetentionSaved::Stale(current)) => problem::settings_changed(format!(
+            "the retention setting is at revision {}; read it again before writing",
+            current.revision
+        )),
         Ok(RetentionSaved::Unconfirmed(runs)) => {
             conflict("retention_unconfirmed", "/confirmed_runs", runs.to_string())
         }

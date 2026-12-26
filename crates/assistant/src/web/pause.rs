@@ -43,10 +43,6 @@ pub(super) struct PreviewQuery {
     action: Action,
 }
 
-fn unavailable() -> Response {
-    problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![])
-}
-
 /// `GET /api/v1/workflows/{id}/pause?action=pause|resume`: `200` with the preview, `400
 /// malformed` for any other query, `404` when no such workflow exists, `503 unavailable`.
 pub(super) async fn preview(
@@ -68,9 +64,9 @@ pub(super) async fn preview(
         Ok(Ok(None)) => problem::not_found(),
         Ok(Err(error)) => {
             tracing::error!(%error, "previewing a workflow pause failed");
-            unavailable()
+            problem::unavailable()
         }
-        Err(_) => unavailable(),
+        Err(_) => problem::unavailable(),
     }
 }
 
@@ -151,7 +147,7 @@ async fn confirm(
         Ok(WorkflowPauseOutcome::MalformedToken) => problem::malformed(),
         Err(error) => {
             tracing::error!(%error, "confirming a workflow pause failed");
-            unavailable()
+            problem::unavailable()
         }
     }
 }

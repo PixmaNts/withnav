@@ -17,10 +17,6 @@ use axum::response::{IntoResponse, Response};
 
 use super::{HostState, pause::json_object, problem};
 
-fn unavailable() -> Response {
-    problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![])
-}
-
 /// `GET /api/v1/workflows/{id}/retirement`: `200`, `404` when no such workflow exists, `503
 /// unavailable`.
 pub(super) async fn read(
@@ -36,9 +32,9 @@ pub(super) async fn read(
         Ok(Ok(None)) => problem::not_found(),
         Ok(Err(error)) => {
             tracing::error!(%error, "reading a workflow retirement failed");
-            unavailable()
+            problem::unavailable()
         }
-        Err(_) => unavailable(),
+        Err(_) => problem::unavailable(),
     }
 }
 
@@ -95,7 +91,7 @@ async fn confirm(
         Ok(WorkflowRetirementOutcome::Missing) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "confirming a workflow retirement failed");
-            unavailable()
+            problem::unavailable()
         }
     }
 }
@@ -121,7 +117,7 @@ pub(super) async fn run_now(
         Ok(HandStart::Missing) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "starting a workflow by hand failed");
-            unavailable()
+            problem::unavailable()
         }
     }
 }

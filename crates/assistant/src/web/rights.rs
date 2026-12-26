@@ -29,18 +29,6 @@ use super::pause::json_object;
 use super::{HostState, problem};
 use crate::persona_host::HostCore;
 
-fn unavailable() -> Response {
-    problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![])
-}
-
-fn no_conversations() -> Response {
-    problem::problem(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "conversations_unavailable",
-        vec![],
-    )
-}
-
 /// The served personas a rule of `scope` reaches, and the owner's name for that scope.
 fn reach(host: &HostCore, scope: &RuleScope) -> (&'static str, Option<String>, Vec<String>) {
     let (kind, folder) = match scope {
@@ -211,12 +199,12 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
     {
         Ok(workflows) => workflows,
         // The read already logged its cause.
-        Err(_) => return unavailable(),
+        Err(_) => return problem::unavailable(),
     };
     let agent_tools =
         match engine_read(state.engine.clone(), |engine| engine.agent_step_tools()).await {
             Ok(tools) => tools,
-            Err(_) => return unavailable(),
+            Err(_) => return problem::unavailable(),
         };
     let extensions =
         match engine_read(state.engine.clone(), |engine| engine.extension_waivers()).await {
@@ -229,7 +217,7 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
                     item
                 })
                 .collect(),
-            Err(_) => return unavailable(),
+            Err(_) => return problem::unavailable(),
         };
     let calls = Calls::of(&workflows, &agent_tools);
     let mut view = RightsView {
@@ -246,7 +234,7 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
                 Ok(rules) => rules,
                 Err(error) => {
                     tracing::error!(%error, "reading the permission rules failed");
-                    return unavailable();
+                    return problem::unavailable();
                 }
             };
             view.rules_available = true;
@@ -270,7 +258,7 @@ pub(super) async fn withdraw_rule(
         .and_then(|conversations| conversations.host.services().into_iter().next())
         .map(|(_, service)| service)
     else {
-        return no_conversations();
+        return problem::conversations_unavailable();
     };
     match service.withdraw_permission_grant(id).await {
         Ok(Withdrawal::Withdrawn) => {
@@ -281,7 +269,7 @@ pub(super) async fn withdraw_rule(
         Ok(Withdrawal::NotAGrant) => problem::problem(StatusCode::CONFLICT, "not_a_grant", vec![]),
         Err(error) => {
             tracing::error!(%error, "withdrawing a permission rule failed");
-            unavailable()
+            problem::unavailable()
         }
     }
 }
@@ -300,7 +288,7 @@ pub(super) async fn withdraw_extension(
         Ok(false) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "withdrawing an extension's right failed");
-            unavailable()
+            problem::unavailable()
         }
     }
 }
@@ -334,7 +322,7 @@ pub(super) async fn withdraw_right(
         Ok(false) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "withdrawing a workflow right failed");
-            unavailable()
+            problem::unavailable()
         }
     }
 }

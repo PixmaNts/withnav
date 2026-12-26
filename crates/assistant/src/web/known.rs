@@ -5,7 +5,6 @@
 //! read-only bearer never reads what is known of him.
 
 use assistant_api::admin::AdminMemoryWrite;
-use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -18,6 +17,7 @@ use serde_json::json;
 use super::conversations::{Conversations, Params, chat, conversations, empty_body, params};
 use super::persona_lifecycle::to_the_end;
 use super::persona_memory::memory_problem;
+use super::settings::bosco_changed;
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -189,19 +189,7 @@ pub(super) async fn put_settings(
     match crate::learning::switch(&served.host, &request).await {
         Ok(None) => {}
         Ok(Some(current)) => {
-            return Err(problem::problem(
-                StatusCode::CONFLICT,
-                "settings_changed",
-                vec![Diagnostic {
-                    code: "settings_changed".to_owned(),
-                    path: String::new(),
-                    step_id: None,
-                    message: format!(
-                        "bosco.json is at revision {current}; read it again before writing"
-                    ),
-                }],
-            )
-            .into());
+            return Err(bosco_changed(current).into());
         }
         Err(error) => {
             tracing::error!(%error, "writing the memory's settings failed");

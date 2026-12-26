@@ -492,16 +492,9 @@ pub(super) async fn edit_task(
         Ok(Edit::Changed) => {
             problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
         }
-        Ok(Edit::Refused(reason)) => problem::problem(
-            StatusCode::CONFLICT,
-            "transition_refused",
-            vec![assistant_api::web::Diagnostic {
-                code: "transition_refused".into(),
-                path: String::new(),
-                step_id: None,
-                message: reason,
-            }],
-        ),
+        Ok(Edit::Refused(reason)) => {
+            problem::issue(StatusCode::CONFLICT, "transition_refused", reason)
+        }
         Err(error) => problem::engine_failure(error, "editing a task failed"),
     })
 }
@@ -624,11 +617,7 @@ async fn claim_task_turn(
         );
     }
     let Some(host) = state.conversations.map(|chats| chats.host) else {
-        return problem::problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "conversations_unavailable",
-            vec![],
-        );
+        return problem::conversations_unavailable();
     };
     let persona = task.item.assignee.id.as_deref().unwrap_or_default();
     let Some(target) = host

@@ -67,7 +67,7 @@ fn plain_json(headers: &HeaderMap) -> bool {
 }
 
 fn unavailable() -> Response {
-    let mut response = problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![]);
+    let mut response = problem::unavailable();
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECS));

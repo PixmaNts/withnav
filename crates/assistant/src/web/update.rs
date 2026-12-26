@@ -3,7 +3,6 @@
 //! `GET /api/v1/admin/update/status` (its progress). Owner routes: the cookie, and for the install
 //! the CSRF header and the origin, like every administration write.
 
-use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -47,26 +46,14 @@ pub(super) async fn install(
     let Ok(request) = serde_json::from_slice::<InstallRequest>(&body) else {
         return problem::malformed();
     };
-    let refusal = |status: StatusCode, code: &str, message: String| {
-        problem::problem(
-            status,
-            code,
-            vec![Diagnostic {
-                code: code.to_owned(),
-                path: String::new(),
-                step_id: None,
-                message,
-            }],
-        )
-    };
     match state.updates.install(&request.version).await {
         Ok(status) => (StatusCode::ACCEPTED, Json(status)).into_response(),
-        Err(InstallRefusal::Unavailable) => refusal(
+        Err(InstallRefusal::Unavailable) => problem::issue(
             StatusCode::CONFLICT,
             "update_unavailable",
             "updates are disabled on this host; GET /api/v1/admin/update says why".to_owned(),
         ),
-        Err(InstallRefusal::NotOffered) => refusal(
+        Err(InstallRefusal::NotOffered) => problem::issue(
             StatusCode::CONFLICT,
             "update_not_offered",
             format!(
@@ -74,12 +61,12 @@ pub(super) async fn install(
                 request.version
             ),
         ),
-        Err(InstallRefusal::Running) => refusal(
+        Err(InstallRefusal::Running) => problem::issue(
             StatusCode::CONFLICT,
             "update_running",
             "an update is already running".to_owned(),
         ),
-        Err(InstallRefusal::Launch(error)) => refusal(
+        Err(InstallRefusal::Launch(error)) => problem::issue(
             StatusCode::SERVICE_UNAVAILABLE,
             "update_launch_failed",
             error,

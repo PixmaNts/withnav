@@ -3,8 +3,6 @@
 //! read again and remove one. A refresh is answered at once and goes on by itself: the model may
 //! take minutes, longer than a proxy waits.
 
-use std::sync::Arc;
-
 use assistant_api::web::{AnswerRef, KeepRequest, KeptChange, KeptDisplay};
 use assistant_engine::ChangeKept;
 use axum::Json;
@@ -15,28 +13,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
-use super::conversations::params;
+use super::conversations::{host, params};
 use super::{
     HostState,
     problem::{self, Refusal},
 };
 use crate::displays::refresh::Refresh;
 use crate::displays::{Kept, keep, offer};
-use crate::persona_host::HostCore;
-
-fn host(state: &HostState) -> Result<Arc<HostCore>, Refusal> {
-    let conversations = state.conversations.as_ref();
-    conversations
-        .map(|conversations| Arc::clone(&conversations.host))
-        .ok_or_else(|| {
-            problem::problem(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "conversations_unavailable",
-                vec![],
-            )
-            .into()
-        })
-}
 
 fn parsed<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refusal> {
     let body = body.map_err(|_| Refusal::from(problem::malformed()))?;
@@ -88,15 +71,10 @@ pub(super) async fn offered(
 
 /// The conversation of the answer could not be read: nothing was done.
 fn unread() -> Response {
-    problem::problem(
+    problem::issue(
         StatusCode::SERVICE_UNAVAILABLE,
         "conversation_unread",
-        vec![assistant_api::web::Diagnostic {
-            code: "conversation_unread".into(),
-            path: String::new(),
-            step_id: None,
-            message: "the conversation could not be read: try again".into(),
-        }],
+        "the conversation could not be read: try again",
     )
 }
 

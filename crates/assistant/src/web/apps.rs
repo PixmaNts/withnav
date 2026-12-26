@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use assistant_api::apps::{AppsBadges, AppsSeen, AppsWrite};
-use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -50,23 +49,14 @@ pub(super) async fn put(
     let Some(write) = read::<AppsWrite>(body) else {
         return problem::malformed();
     };
-    let told = |status, code: &str, message: &str| {
-        let why = Diagnostic {
-            code: code.to_owned(),
-            path: String::new(),
-            step_id: None,
-            message: message.to_owned(),
-        };
-        problem::problem(status, code, vec![why])
-    };
     match crate::apps::write(data, write) {
         Ok(Written::Applied(apps)) => Json(apps).into_response(),
-        Ok(Written::Stale) => told(
+        Ok(Written::Stale) => problem::issue(
             StatusCode::CONFLICT,
             "apps_changed",
             "the bar changed since it was read; read it again before writing",
         ),
-        Ok(Written::Refused(why)) => told(StatusCode::BAD_REQUEST, "invalid", why),
+        Ok(Written::Refused(why)) => problem::issue(StatusCode::BAD_REQUEST, "invalid", why),
         Err(error) => failed(error),
     }
 }

@@ -66,12 +66,9 @@ fn answer<T: serde::Serialize>(result: Result<T, SetupError>) -> Response {
         Err(SetupError::Invalid { path, message }) => {
             refused(StatusCode::BAD_REQUEST, "invalid", path, message)
         }
-        Err(SetupError::Stale(current)) => refused(
-            StatusCode::CONFLICT,
-            "settings_changed",
-            "",
-            format!("the Telegram setup is at revision {current}; read it again before writing"),
-        ),
+        Err(SetupError::Stale(current)) => problem::settings_changed(format!(
+            "the Telegram setup is at revision {current}; read it again before writing"
+        )),
         Err(SetupError::FileInvalid(message)) => {
             refused(StatusCode::CONFLICT, "telegram_file_invalid", "", message)
         }

@@ -195,14 +195,10 @@ impl From<ServerError> for Refusal {
 }
 
 pub(super) fn conversations(state: &HostState) -> Result<&Conversations, Refusal> {
-    state.conversations.as_ref().ok_or_else(|| {
-        problem::problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "conversations_unavailable",
-            vec![],
-        )
-        .into()
-    })
+    state
+        .conversations
+        .as_ref()
+        .ok_or_else(|| problem::conversations_unavailable().into())
 }
 
 /// The running host, for what concerns a whole persona.
@@ -223,15 +219,10 @@ async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refusal>
     if !paused {
         return Ok(());
     }
-    Err(problem::problem(
+    Err(problem::issue(
         StatusCode::CONFLICT,
         "persona_paused",
-        vec![assistant_api::web::Diagnostic {
-            code: "persona_paused".to_owned(),
-            path: String::new(),
-            step_id: None,
-            message: crate::persona_lifecycle::PAUSED.to_owned(),
-        }],
+        crate::persona_lifecycle::PAUSED.to_owned(),
     )
     .into())
 }

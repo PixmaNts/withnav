@@ -1045,15 +1045,10 @@ async fn name_full_disk(State(state): State<HostState>, request: Request, next: 
     }
     let sentence = crate::disk::sentence(folder);
     tracing::error!("{sentence}");
-    problem::problem(
+    problem::issue(
         axum::http::StatusCode::INSUFFICIENT_STORAGE,
         "disk_full",
-        vec![assistant_api::web::Diagnostic {
-            code: "disk_full".to_owned(),
-            path: String::new(),
-            step_id: None,
-            message: "the disk of Bosco is full".to_owned(),
-        }],
+        "the disk of Bosco is full".to_owned(),
     )
 }
 

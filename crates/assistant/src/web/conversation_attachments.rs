@@ -31,19 +31,6 @@ use super::{
 };
 use crate::persona_files;
 
-fn refused(status: StatusCode, code: &str, message: String) -> Response {
-    problem::problem(
-        status,
-        code,
-        vec![assistant_api::web::Diagnostic {
-            code: code.to_owned(),
-            path: String::new(),
-            step_id: None,
-            message,
-        }],
-    )
-}
-
 /// An image's refusal; one of another conversation is as unknown as one that never existed.
 pub(super) fn image_problem(error: AttachmentError) -> Response {
     let (status, code) = match &error {
@@ -63,7 +50,7 @@ pub(super) fn image_problem(error: AttachmentError) -> Response {
             return problem::internal();
         }
     };
-    refused(status, code, error.to_string())
+    problem::issue(status, code, error.to_string())
 }
 
 /// How long one upload may take to arrive: 20 MB over a slow phone connection. A stalled one
@@ -266,7 +253,7 @@ pub(super) async fn attach_file(
     let id = chat.reachable(raw).await?;
     chat.service.ensure_not_archived(id).await?;
     if !served.host.reads_files(&chat.persona) {
-        return Err(refused(
+        return Err(problem::issue(
             StatusCode::CONFLICT,
             "files_not_readable",
             format!("{} is not granted read", chat.persona.id()),
@@ -289,7 +276,7 @@ pub(super) async fn attach_file(
             confirmed.confirm(chat.persona.id(), id, &folder.path);
         }
         if !confirmed.holds(chat.persona.id(), id, &folder.path) {
-            return Err(refused(
+            return Err(problem::issue(
                 StatusCode::CONFLICT,
                 "outside_folder",
                 folder.path.display().to_string(),
@@ -338,7 +325,7 @@ fn folder_problem(persona: &crate::personas::Persona, error: &std::io::Error) ->
         error.kind(),
         ErrorKind::NotADirectory | ErrorKind::NotFound | ErrorKind::PermissionDenied
     ) {
-        return refused(
+        return problem::issue(
             StatusCode::CONFLICT,
             "folder_unavailable",
             error.to_string(),

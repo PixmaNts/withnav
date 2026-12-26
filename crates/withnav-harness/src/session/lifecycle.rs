@@ -394,7 +394,6 @@ mod tests {
     use super::*;
     use crate::agent::actor::AgentActor;
     use crate::bus::SessionBus;
-    use crate::bus::event::ROOT_ACTOR_ID;
     use crate::bus::sequencer::Sequencer;
     use crate::session::actor::start_candidate;
     use crate::session::service::tests::test_service;
@@ -452,7 +451,6 @@ mod tests {
                 idle_actor()
             })))),
             mcp_tools: Default::default(),
-            actor_id: ROOT_ACTOR_ID.to_string(),
             lifecycle: Lifecycle::Active,
             workspace: PathBuf::from("/w"),
             selected: Arc::new(std::sync::Mutex::new(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::bus::event::ROOT_ACTOR_ID;
 
 #[tokio::test]
 async fn admitted_message_routes_flow_effect_before_consumption() {

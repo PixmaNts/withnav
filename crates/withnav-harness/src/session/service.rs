@@ -56,7 +56,6 @@ use crate::agent::skills::Skills;
 use crate::bus::SessionBus;
 use crate::bus::command::Command;
 use crate::bus::event::EventKind;
-use crate::bus::event::ROOT_ACTOR_ID;
 use crate::bus::inbox::ActorInbox;
 use crate::bus::runtime;
 use crate::bus::sequencer::Candidate;
@@ -97,8 +96,6 @@ pub struct SessionHandle {
     /// fence. Shared so the registry's handle clones stay
     /// `Clone`; the fence races to take the same `Option`.
     pub runtime_task: Arc<Mutex<Option<tokio::task::JoinHandle<AgentActor>>>>,
-    /// Always `agent:main` this slice (the single root actor).
-    pub actor_id: String,
     pub lifecycle: Lifecycle,
     pub workspace: PathBuf,
     /// The alias and saved resolution the session talks to now: they change
@@ -229,11 +226,6 @@ impl SessionHandle {
         self.lock_selected().clone()
     }
 
-    /// The alias the session talks to now.
-    pub fn model(&self) -> String {
-        self.selected().alias
-    }
-
     /// What the actor reports as doing in summaries and message acks:
     /// `"stopped"` once stopping has begun (new commands and subscriptions
     /// are rejected from there on), otherwise the runtime's live view of
@@ -260,11 +252,10 @@ impl std::fmt::Debug for SessionHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionHandle")
             .field("incarnation", &self.incarnation)
-            .field("actor_id", &self.actor_id)
             .field("lifecycle", &self.lifecycle)
             .field("actor_state", &self.actor_state())
             .field("workspace", &self.workspace)
-            .field("model", &self.model())
+            .field("model", &self.selected().alias)
             .finish_non_exhaustive()
     }
 }
@@ -3895,7 +3886,6 @@ impl Service {
             sequencer,
             session_cancel,
             runtime_task,
-            actor_id: ROOT_ACTOR_ID.to_string(),
             lifecycle: Lifecycle::Active,
             workspace: workspace.clone(),
             selected: selected_model,

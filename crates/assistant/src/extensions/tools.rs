@@ -841,9 +841,9 @@ impl ExtensionTool {
         };
         let id = draft.id.clone();
         let run_writes = meeting.writes;
-        let run = extensions.trial_run(draft, meeting, path)?;
+        let run = extensions.trial_run(draft, meeting, path);
         let mut seen = Seen::default();
-        let outcome = extensions.run_meeting(&run, None, &mut seen).await;
+        let outcome = extensions.run_meeting(&run, &mut seen).await;
         let came = match &outcome {
             Ok(Outcome::Nothing) => {
                 "rien à publier : la collecte n’a rien rendu, aucun modèle n’a été appelé."

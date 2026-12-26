@@ -156,32 +156,12 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     let draft = rdv.home.extensions.draft("garden").unwrap();
     let meeting = draft.manifest.meeting("digest").unwrap().clone();
     let path = rdv.home.extensions.trial(&draft, true).await.unwrap();
-    let run = rdv.home.extensions.trial_run(draft, meeting, path).unwrap();
+    let run = rdv.home.extensions.trial_run(draft, meeting, path);
     let mut seen = crate::extensions::meetings::Seen::default();
-    let outcome = rdv.home.extensions.run_meeting(&run, None, &mut seen).await;
+    let outcome = rdv.home.extensions.run_meeting(&run, &mut seen).await;
     assert_eq!(outcome, Ok(Outcome::Published));
     assert!(seen.published.unwrap()["message"]["title"] == "Essai");
     assert_eq!(rdv.messages(), [first]);
-}
-
-// Given a stop inside the publication, then one right after it
-// When Bosco starts again and takes the runs up
-// Then there is neither publication nor message after the first, one of each after the second,
-//   and handing over again adds nothing
-#[tokio::test]
-async fn a_message_and_its_publication_are_kept_together_and_sent_once() {
-    let mut rdv = Rdv::writing().await;
-    rdv.home.extensions.die(Dies::DuringAfter);
-    rdv.run().await.unwrap_err();
-    assert!(rdv.editions().await.is_empty() && rdv.messages().is_empty());
-    rdv.again();
-    rdv.home.extensions.die(Dies::BeforeHandOver);
-    rdv.run().await.unwrap();
-    assert_eq!((rdv.editions().await.len(), rdv.messages().len()), (1, 0));
-    rdv.again();
-    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
-    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
-    assert_eq!((rdv.editions().await.len(), rdv.messages().len()), (1, 1));
 }
 
 // Given a title over 80 characters
@@ -467,90 +447,6 @@ async fn words_already_said_of_the_same_facts_are_not_said_again() {
     assert_eq!(said, ["A", "B"]);
 }
 
-// Given data set aside before a message was written
-// When it is brought back
-// Then what Bosco remembers having said, and what waits, are those of the present data
-#[tokio::test]
-async fn data_brought_back_keeps_what_was_said_since() {
-    let rdv = Rdv::writing().await;
-    telegram_set_up(&rdv);
-    let live = rdv.home.extensions.live("garden").unwrap();
-    let old = live.with_file_name("old.sqlite");
-    let copy = || {
-        let db = rusqlite::Connection::open(&live).unwrap();
-        db.execute("VACUUM INTO ?1", [old.to_string_lossy()])
-            .unwrap();
-    };
-    copy();
-    rdv.home.extensions.die(Dies::BeforeHandOver);
-    rdv.run().await.unwrap();
-    crate::extensions::data::Data::open(&old)
-        .unwrap()
-        .keep_bookkeeping(&live)
-        .unwrap();
-    let count = |path: &std::path::Path, table: &str| -> i64 {
-        let db = rusqlite::Connection::open(path).unwrap();
-        let sql = format!("SELECT count(*) FROM {table}");
-        db.query_row(&sql, [], |row| row.get(0)).unwrap()
-    };
-    for table in ["_bosco_said", "_bosco_message"] {
-        assert_eq!((count(&live, table), count(&old, table)), (1, 1), "{table}");
-    }
-}
-
-// Given a backup taken after a publication and before its hand over
-// When the home restored from it starts and takes its runs up
-// Then the message is not sent
-#[tokio::test]
-async fn a_restored_home_drops_what_waited_in_an_extensions_file() {
-    let mut rdv = Rdv::writing().await;
-    telegram_set_up(&rdv);
-    rdv.home.extensions.die(Dies::BeforeHandOver);
-    rdv.run().await.unwrap();
-    let dirs = &rdv.home.dirs;
-    let backup = dirs.data_dir.parent().unwrap();
-    crate::restored::mark(&dirs.data_dir, backup, "2026-01-01T00:00:00Z").unwrap();
-    crate::restored::settle(dirs, &rdv.home.engine)
-        .await
-        .unwrap();
-    rdv.again();
-    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
-    assert_eq!(waiting(&rdv), 0);
-}
-
-// Given a publication a stop left in the extension's file
-// When it is handed over more than a day later, or once another version serves
-// Then it is not to be sent
-#[tokio::test]
-async fn a_late_hand_over_sends_nothing_old_nor_of_a_replaced_version() {
-    for replaced in [false, true] {
-        let mut rdv = Rdv::writing().await;
-        telegram_set_up(&rdv);
-        rdv.home.extensions.die(Dies::BeforeHandOver);
-        rdv.run().await.unwrap();
-        rdv.again();
-        if replaced {
-            rdv.home
-                .approve(writes(&rdv.feed.origin, "v3", "Humeur"))
-                .await;
-        } else {
-            rdv.at("2026-03-04T09:00:00Z");
-        }
-        let (server, send) = bot(&rdv, 200).await;
-        Arc::clone(&rdv.home.extensions).take_up_meetings().await;
-        if replaced {
-            // Out of the quiet hours, where nothing would leave whatever its version.
-            rdv.at("2026-03-02T09:00:00Z");
-        }
-        send().await;
-        let sent = received(&server).await;
-        let stale = sent
-            .iter()
-            .filter(|m| m["text"].as_str().unwrap().contains("Notez alpha"));
-        assert_eq!(stale.count(), 0, "replaced: {replaced}");
-    }
-}
-
 // Given a message waiting for the quiet hours to end
 // When meanwhile its rendez-vous is paused, a new version no longer writes, or the extension is
 //   removed and installed again
@@ -806,49 +702,4 @@ async fn a_delayed_retry_checks_again_that_the_message_may_leave() {
         send().await;
         assert_eq!(received(&server).await.len(), 1, "{change}");
     }
-}
-
-// Given a restored home whose extension's file is locked at its first start
-// When it starts, then takes its runs up while the file is still locked, then once it is free
-// Then it starts, and what waited in the file never leaves for Telegram
-#[tokio::test]
-async fn a_restore_that_cannot_reach_a_locked_file_tries_again_before_anything_leaves() {
-    let mut rdv = Rdv::writing().await;
-    telegram_set_up(&rdv);
-    rdv.home.extensions.die(Dies::BeforeHandOver);
-    rdv.run().await.unwrap();
-    let data = rdv.home.extensions.live("garden").unwrap();
-    let lock = rusqlite::Connection::open(data).unwrap();
-    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let dirs = &rdv.home.dirs;
-    let backup = dirs.data_dir.parent().unwrap();
-    crate::restored::mark(&dirs.data_dir, backup, "2026-01-01T00:00:00Z").unwrap();
-    crate::restored::settle(dirs, &rdv.home.engine)
-        .await
-        .unwrap();
-    rdv.again();
-    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
-    assert_eq!(waiting(&rdv), 0);
-    lock.execute_batch("ROLLBACK").unwrap();
-    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
-    assert_eq!((waiting(&rdv), rdv.messages().len()), (0, 1));
-}
-
-// Given a restored home where the folder of an extension cannot be looked into
-// When its waiting messages are kept from Telegram
-// Then the restore is told that it failed: taken for an empty folder, it would write again later
-#[cfg(unix)]
-#[tokio::test]
-async fn a_folder_that_cannot_be_looked_into_is_not_taken_for_empty() {
-    use std::os::unix::fs::PermissionsExt;
-    let rdv = Rdv::writing().await;
-    let folder = rdv.home.extensions.live("garden").unwrap();
-    let folder = folder.parent().unwrap();
-    let open_to = |mode| {
-        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    open_to(0o000);
-    let told = crate::extensions::keep_messages_from_telegram(&rdv.home.dirs);
-    open_to(0o700);
-    assert!(told.is_err());
 }

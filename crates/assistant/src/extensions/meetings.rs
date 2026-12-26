@@ -1,10 +1,9 @@
 //! A rendez-vous: `before` collects, at most one request to a model answers in a closed form, and
 //! `after` publishes. The engine's mission clock starts it; here is what a run does.
 //!
-//! Where a run stands is kept in the extension's own file, each step in the transaction of the
-//! program's own rows: a stop leaves nothing written twice and no stored answer asked again. A
-//! collection stays until `after` published it with a model that answered, so a silent source or a
-//! model out of reach loses nothing.
+//! A collection is kept in the extension's own file until `after` published it with a model that
+//! answered: a silent source, a model out of reach or a stop loses nothing, and the next run takes
+//! it up.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,11 +15,12 @@ use assistant_core::extension::{Meeting, ModelStep, reader};
 use assistant_engine::Posted;
 use assistant_engine::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use serde_json::{Value, json};
+use sha2::Digest;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::call::{Done, ForHim, PATIENCE, Then, Writes, silence};
-use super::data::{Data, MeetingState};
+use super::call::{Done, PATIENCE, Then, Writes, silence};
+use super::data::{Collected, Data};
 use super::given::From;
 use super::{Extensions, Running, blocking, drafts, holding};
 use crate::delegation::TURN_TIMEOUT;
@@ -44,16 +44,6 @@ pub enum Outcome {
     Paused,
 }
 
-/// Where a test stops a run, as a killed process would.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Dies {
-    BeforeAfter,
-    DuringAfter,
-    /// The message is published and Bosco does not have it yet.
-    BeforeHandOver,
-}
-
 /// A run of one rendez-vous under way, until dropped.
 struct Busy {
     extensions: Arc<Extensions>,
@@ -67,7 +57,7 @@ impl Drop for Busy {
     }
 }
 
-/// One run: the version it follows, the installation whose data it works on, and its bounds.
+/// One run: the version it follows, the data it works on, and its bounds.
 pub(super) struct Run {
     pub version: Running,
     pub meeting: Meeting,
@@ -77,7 +67,6 @@ pub(super) struct Run {
     blank: bool,
     /// The owner launched it himself: a pause lets it pass.
     forced: bool,
-    install: String,
     /// Every wait of the run ends by then, and each program leaves its own time before it.
     deadline: Instant,
     program: Duration,
@@ -101,13 +90,6 @@ async fn within<T>(deadline: Instant, wait: impl Future<Output = T>) -> Result<T
     tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), wait)
         .await
         .map_err(|_| "L’extension est restée occupée trop longtemps.".to_owned())
-}
-
-/// Whether what a run began with is still in service.
-enum Since {
-    Same,
-    Superseded,
-    Gone,
 }
 
 /// What came of asking the model.
@@ -148,11 +130,6 @@ impl Extensions {
         let _ = self.agents.set(agents);
     }
 
-    #[cfg(test)]
-    pub(super) fn die(&self, at: Dies) {
-        *self.dies.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
-    }
-
     /// Shortens the time of a run and of each of its programs.
     #[cfg(test)]
     pub(super) fn set_budget(&self, lease: Duration, program: Duration) {
@@ -166,11 +143,6 @@ impl Extensions {
             return budget;
         }
         (TURN_TIMEOUT, PATIENCE)
-    }
-
-    #[cfg(test)]
-    fn dies_at(&self, at: Dies) -> bool {
-        *self.dies.lock().unwrap_or_else(PoisonError::into_inner) == Some(at)
     }
 
     fn busy(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<(String, String)>> {
@@ -210,16 +182,15 @@ impl Extensions {
             return Err(format!("elle n’a pas de rendez-vous « {name} »"));
         }
         let busy = self.take(id, name)?;
-        let install = Data::existing(&self.data(id)).and_then(|mut data| data.install());
+        let launched = version.version;
         let (this, id, name) = (Arc::clone(self), id.to_owned(), name.to_owned());
         tokio::spawn(async move {
             let _busy = busy;
             if let Err(why) = this.meet_taken(&id, &name, true).await {
                 tracing::warn!(id, name, why, "a rendez-vous did not run");
                 // In memory only: the meeting's own column is what its next run reads as its trouble.
-                // An installation made since the launch is told nothing.
-                let now = Data::existing(&this.data(&id)).and_then(|mut data| data.install());
-                if this.running(&id).is_ok() && (now.is_err() || now == install) {
+                // A version approved since the launch is told nothing.
+                if this.running(&id).is_ok_and(|now| now.version == launched) {
                     this.troubles().insert((id.clone(), name.clone()), why);
                 }
             }
@@ -264,73 +235,18 @@ impl Extensions {
             .is_ok_and(|all| all.iter().any(|(of, paused, _)| of == name && *paused))
     }
 
-    /// Takes up, once at the start, the runs a stop left between `before` and `after`, those of the
-    /// version still in service.
-    pub async fn take_up_meetings(self: Arc<Self>) {
-        let Ok(known) = self.engine.known_extensions() else {
-            return;
-        };
-        for known in known.iter().filter(|known| !known.suspended) {
-            let Ok(version) = self.running(&known.id) else {
-                continue;
-            };
-            self.hand_over(&known.id).await;
-            for meeting in &version.manifest.meetings {
-                let deadline = Instant::now() + self.budget().0;
-                let data = self.data(&known.id);
-                let state = self.standing(deadline, &known.id, data, &meeting.name);
-                if state
-                    .await
-                    .is_ok_and(|state| pending(&state) && state.version == Some(version.version))
-                    && let Err(why) = self.meet(&known.id, &meeting.name).await
-                {
-                    tracing::warn!(id = known.id, why, "a rendez-vous was not taken up");
-                }
-            }
-        }
+    /// Whether the version `run` began with is still the one in service: a new one, a removal or
+    /// another installation ends it. It holds only while the file of the extension is held.
+    fn in_service(&self, run: &Run) -> bool {
+        let now = || self.running(&run.version.id);
+        run.trial || now().is_ok_and(|now| now.version == run.version.version)
     }
 
-    async fn standing(
-        self: &Arc<Self>,
-        deadline: Instant,
-        id: &str,
-        path: PathBuf,
-        name: &str,
-    ) -> Result<MeetingState, String> {
-        let name = name.to_owned();
-        let file = within(deadline, self.locks(id).file.read_owned()).await?;
-        holding(file, async {
-            blocking(move || Data::existing(&path)?.meeting(&name))
-                .await
-                .map_err(|_| "le rendez-vous s’est arrêté".to_owned())?
-        })
-        .await
-    }
-
-    /// Whether the version and the installation `run` began with are those in service. It holds
-    /// only while the file of the extension is held: no approval can then come in between.
-    fn since(&self, run: &Run) -> Since {
-        if run.trial {
-            return Since::Same;
-        }
-        let Ok(now) = self.running(&run.version.id) else {
-            return Since::Gone;
-        };
-        let install = Data::existing(&run.path).and_then(|mut data| data.install());
-        if install.as_ref() != Ok(&run.install) {
-            Since::Gone
-        } else if now.version != run.version.version {
-            Since::Superseded
-        } else {
-            Since::Same
-        }
-    }
-
-    /// How a run ends once what it began with is no longer in service: it writes nothing more.
+    /// How a run ends once its version left service: it writes nothing more.
     fn halted(&self, run: &Run) -> Result<Outcome, String> {
-        match self.since(run) {
-            Since::Gone => Err("L’extension a été retirée : ce passage n’a rien écrit.".to_owned()),
-            _ => Ok(Outcome::Superseded),
+        match self.running(&run.version.id) {
+            Ok(_) => Ok(Outcome::Superseded),
+            Err(_) => Err("L’extension a été retirée : ce passage n’a rien écrit.".to_owned()),
         }
     }
 
@@ -342,7 +258,7 @@ impl Extensions {
     ) -> Result<Option<T>, String> {
         let file = within(run.deadline, self.locks(&run.version.id).file.read_owned()).await?;
         holding(file, async {
-            if !matches!(self.since(run), Since::Same) {
+            if !self.in_service(run) {
                 return Ok(None);
             }
             let path = run.path.clone();
@@ -354,23 +270,17 @@ impl Extensions {
     }
 
     /// The run of a trial of `draft` on the data at `path`. The caller holds the draft.
-    pub(super) fn trial_run(
-        &self,
-        draft: Running,
-        meeting: Meeting,
-        path: PathBuf,
-    ) -> Result<Run, String> {
-        Ok(Run {
+    pub(super) fn trial_run(&self, draft: Running, meeting: Meeting, path: PathBuf) -> Run {
+        Run {
             version: draft,
             meeting,
             blank: path.ends_with(drafts::BLANK),
-            install: Data::existing(&path)?.install()?,
             path,
             trial: true,
             forced: true,
             deadline: Instant::now() + self.budget().0,
             program: self.budget().1,
-        })
+        }
     }
 
     /// What Bosco knows of the trial now: a call just before may have read something private.
@@ -393,7 +303,6 @@ impl Extensions {
         let (lease, program) = self.budget();
         let deadline = Instant::now() + lease;
         within(deadline, self.catch_up(id)).await??;
-        self.hand_over(id).await;
         if !forced && self.paused(id, name) {
             return Ok(Outcome::Paused);
         }
@@ -403,26 +312,17 @@ impl Extensions {
             .meeting(name)
             .ok_or_else(|| format!("elle n’a pas de rendez-vous « {name} »"))?
             .clone();
-        let path = self.live(id)?;
-        let state = self.standing(deadline, id, path.clone(), name).await?;
-        // A stored answer is published as it is. A collection a stop left before its answer is
-        // taken up as it is, unless the owner asks for a run: that one collects again too.
-        let resume = (pending(&state)
-            && state.version == Some(version.version)
-            && (state.stage == "answered" || !forced))
-            .then_some(state);
         let run = Run {
             version,
             meeting,
             blank: false,
-            install: Data::existing(&path)?.install()?,
-            path,
+            path: self.live(id)?,
             trial: false,
             forced,
             deadline,
             program,
         };
-        self.run_meeting(&run, resume, &mut Seen::default()).await
+        self.run_meeting(&run, &mut Seen::default()).await
     }
 
     /// One function of a run, on its data; `None` when the run may no longer go on.
@@ -459,7 +359,7 @@ impl Extensions {
         });
         let held = held.await?;
         let done = holding(held, async {
-            if !matches!(self.since(run), Since::Same) {
+            if !self.in_service(run) {
                 return Ok::<_, String>(None);
             }
             if !run.trial {
@@ -488,129 +388,80 @@ impl Extensions {
         }))
     }
 
-    /// The run itself. `resume` is where a stopped one stood.
+    /// The run itself.
     pub(super) async fn run_meeting(
         self: &Arc<Self>,
         run: &Run,
-        resume: Option<MeetingState>,
         seen: &mut Seen,
     ) -> Result<Outcome, String> {
         let name = run.meeting.name.clone();
-        let (number, trouble) = match &resume {
-            Some(state) => (state.run, state.trouble.clone()),
-            None => {
-                let of = name.clone();
-                let number = self.kept_state(run, move |data| data.reserve(&of)).await?;
-                let Some(number) = number else {
-                    return self.halted(run);
-                };
-                let then = Then::Collect {
-                    name: name.clone(),
-                    run: number,
-                    version: run.version.version,
-                    trouble: None,
-                };
-                let before = self.step(run, &run.meeting.before, json!({}), then, number, seen);
-                let Some(before) = before.await? else {
-                    return self.halted(run);
-                };
-                let trouble = match &before.result {
-                    Ok(_) => silence(&before.silent),
-                    Err(why) => Some(format!("La collecte a échoué : {}", told(why))),
-                };
-                (number, trouble)
-            }
+        let of = name.clone();
+        let number = self.kept_state(run, move |data| data.reserve(&of)).await?;
+        let Some(number) = number else {
+            return self.halted(run);
+        };
+        let then = Then::Collect {
+            name: name.clone(),
+            run: number,
+            trouble: None,
+        };
+        let before = self.step(run, &run.meeting.before, json!({}), then, number, seen);
+        let Some(before) = before.await? else {
+            return self.halted(run);
+        };
+        let mut trouble = match &before.result {
+            Ok(_) => silence(&before.silent),
+            Err(why) => Some(format!("La collecte a échoué : {}", told(why))),
         };
         let of = name.clone();
         let waiting = self
             .kept_state(run, move |data| data.collected(&of))
             .await?;
-        let Some(mut waiting) = waiting else {
+        let Some(waiting) = waiting else {
             return self.halted(run);
         };
         if waiting.is_empty() {
             return self.ran(run, trouble).await;
         }
-        let stored = resume.filter(|state| state.stage == "answered");
-        let (upto, answer, consume, trouble) = match stored {
-            Some(state) => (
-                state.upto.unwrap_or_default(),
-                state
-                    .answer
-                    .and_then(|answer| serde_json::from_str(&answer).ok()),
-                state.consume.unwrap_or_default(),
-                trouble,
-            ),
-            None => {
-                let (upto, answer, consume, trouble) = match run.meeting.model.as_ref() {
-                    None => (last(&waiting), None, true, trouble),
-                    Some(step) => {
-                        let batch = fitting(&waiting);
-                        let values: Vec<&Value> = batch.iter().map(|(_, seen)| seen).collect();
-                        match self.ask(run, step, &values, seen).await? {
-                            Asked::Answer(answer) => (last(batch), Some(answer), true, trouble),
-                            // Published with its trouble, and all of it given again next time.
-                            Asked::Failed(why) => {
-                                let why = match trouble {
-                                    Some(before) => format!("{before} {why}"),
-                                    None => why,
-                                };
-                                (last(&waiting), None, false, Some(why))
-                            }
-                            Asked::Halted => return self.halted(run),
-                            Asked::Paused => return Ok(Outcome::Paused),
-                        }
+        let (batch, answer, consume) = match run.meeting.model.as_ref() {
+            None => (&waiting[..], None, true),
+            Some(step) => {
+                let batch = fitting(&waiting);
+                let values: Vec<&Value> = batch.iter().map(|one| &one.seen).collect();
+                match self.ask(run, step, &values, seen).await? {
+                    Asked::Answer(answer) => (batch, Some(answer), true),
+                    // Published with its trouble, and all of it given again next time.
+                    Asked::Failed(why) => {
+                        trouble = Some(match trouble {
+                            Some(before) => format!("{before} {why}"),
+                            None => why,
+                        });
+                        (&waiting[..], None, false)
                     }
-                };
-                let (of, kept, why) = (name.clone(), answer.clone(), trouble.clone());
-                let stored = self.kept_state(run, move |data| {
-                    data.answered(&of, upto, kept.as_ref(), consume, why.as_deref())
-                });
-                if stored.await?.is_none() {
-                    return self.halted(run);
+                    Asked::Halted => return self.halted(run),
+                    Asked::Paused => return Ok(Outcome::Paused),
                 }
-                (upto, answer, consume, trouble)
             }
         };
-        waiting.retain(|(n, _)| *n <= upto);
-        seen.collected = waiting.into_iter().map(|(_, seen)| seen).collect();
+        seen.collected = batch.iter().map(|one| one.seen.clone()).collect();
         seen.answer = answer.clone();
-        #[cfg(test)]
-        if self.dies_at(Dies::BeforeAfter) {
-            return Err("stopped by the test".to_owned());
-        }
         let args = json!({"seen": seen.collected, "answer": answer, "trouble": trouble});
-        let message = run.meeting.writes.then(|| ForHim {
-            // A paused one « Lancer maintenant » runs publishes and writes nothing to him.
-            keep: !run.trial && !self.paused(&run.version.id, &name),
-            send: crate::telegram::reaches_him(&self.dirs.config_dir),
-            version: run.version.version,
-            at: self.engine.current_time_ms(),
-        });
         let then = Then::Publish {
             name: name.clone(),
-            upto,
+            upto: batch.last().map_or(0, |one| one.n),
             consume,
-            message,
-        };
-        #[cfg(test)]
-        let then = if self.dies_at(Dies::DuringAfter) {
-            Then::Die
-        } else {
-            then
+            message: run.meeting.writes,
         };
         let published = self.step(run, &run.meeting.after, args, then, number, seen);
-        let published = published.await?;
-        #[cfg(test)]
-        if self.dies_at(Dies::DuringAfter) {
-            return Err("stopped by the test".to_owned());
-        }
-        let Some(published) = published else {
+        let Some(published) = published.await? else {
             return self.halted(run);
         };
         seen.published = published.result.as_ref().ok().cloned();
-        if !run.trial {
-            self.hand_over(&run.version.id).await;
+        if let Some(result) = &seen.published
+            && run.meeting.writes
+            && !run.trial
+        {
+            self.tell(run, batch, result).await;
         }
         let late = match published.result {
             Ok(_) => silence(&published.silent),
@@ -629,9 +480,7 @@ impl Extensions {
     /// Records the end of a run: [`Outcome::Nothing`] or its trouble.
     async fn ran(self: &Arc<Self>, run: &Run, trouble: Option<String>) -> Result<Outcome, String> {
         let (name, now, kept) = (run.meeting.name.clone(), self.now(), trouble.clone());
-        let recorded = self.kept_state(run, move |data| {
-            data.ran(&name, &now, kept.as_deref(), true)
-        });
+        let recorded = self.kept_state(run, move |data| data.ran(&name, &now, kept.as_deref()));
         if recorded.await?.is_none() {
             return self.halted(run);
         }
@@ -701,20 +550,6 @@ impl Extensions {
             if request.timeout.is_zero() {
                 return failed("Le modèle n’a pas fini à temps.");
             }
-            // Under one guard: the version and installation are checked, the request counted and
-            // started. An approval that takes the model away then comes before or after, never
-            // in between. The guard goes before the answer is awaited.
-            let guard = match run.trial {
-                false => {
-                    Some(within(run.deadline, self.locks(&run.version.id).file.read_owned()).await?)
-                }
-                true => None,
-            };
-            // Read again: the wait for the guard is taken from the model's time, not added to it.
-            request.timeout = until.saturating_duration_since(Instant::now());
-            if request.timeout.is_zero() {
-                return failed("Le modèle n’a pas fini à temps.");
-            }
             let day = self.now()[..10].to_owned();
             if run.trial {
                 match drafts::count_call(&self.dirs, &run.version.id, &day) {
@@ -728,36 +563,22 @@ impl Extensions {
                     Err(why) => return failed(&why),
                 }
             } else {
-                if !matches!(self.since(run), Since::Same) {
-                    return Ok(Asked::Halted);
-                }
                 let (name, most) = (run.meeting.name.clone(), run.meeting.calls_a_day());
-                let path = run.path.clone();
-                let counted =
-                    blocking(move || Data::existing(&path)?.count_call(&name, &day, most));
-                if !counted
-                    .await
-                    .map_err(|_| "le rendez-vous s’est arrêté".to_owned())??
-                {
-                    return failed(&format!(
-                        "La limite de {most} appels au modèle est atteinte pour aujourd’hui."
-                    ));
+                let counted = self
+                    .kept_state(run, move |data| data.count_call(&name, &day, most))
+                    .await?;
+                match counted {
+                    None => return Ok(Asked::Halted),
+                    Some(true) => {}
+                    Some(false) => {
+                        return failed(&format!(
+                            "La limite de {most} appels au modèle est atteinte pour aujourd’hui."
+                        ));
+                    }
                 }
             }
             seen.calls += 1;
-            let mut asked = std::pin::pin!(tokio::time::timeout_at(
-                until.into(),
-                agents.run(request.clone())
-            ));
-            let started = std::future::poll_fn(|context| {
-                std::task::Poll::Ready(asked.as_mut().poll(context))
-            })
-            .await;
-            drop(guard);
-            let answered = match started {
-                std::task::Poll::Ready(answered) => answered,
-                std::task::Poll::Pending => asked.await,
-            };
+            let answered = tokio::time::timeout_at(until.into(), agents.run(request.clone())).await;
             let said = match answered.unwrap_or(Err(AgentFailure::TimedOut)) {
                 Ok(said) => said,
                 Err(
@@ -777,60 +598,36 @@ impl Extensions {
         failed("Le modèle a répondu deux fois hors du format demandé.")
     }
 
-    /// Gives Bosco the messages published in the file of `id`. Done again after a stop: a message
-    /// keeps its key, so it is written once whatever happened in between.
-    async fn hand_over(self: &Arc<Self>, id: &str) {
-        #[cfg(test)]
-        if self.dies_at(Dies::BeforeHandOver) {
-            return;
-        }
-        let Ok(version) = self.running(id) else {
+    /// Gives Bosco the message `after` returned, unless he paused the rendez-vous. Its key is
+    /// what it says and the collections it says it of: a model that stays out of reach has the same
+    /// ones published again and he is told once, while the same words another day come from another
+    /// collection.
+    async fn tell(&self, run: &Run, batch: &[Collected], result: &Value) {
+        let Ok(Some((title, text))) = assistant_core::extension::message(result) else {
             return;
         };
-        let path = self.data(id);
-        if !path.is_file() {
+        let (id, name) = (run.version.id.clone(), run.meeting.name.clone());
+        if self.paused(&id, &name) {
             return;
         }
-        // Waited for as long as a run waits for anything: what is left here is taken up later.
-        let until = Instant::now() + self.budget().1;
-        let Ok(file) = within(until, self.locks(id).file.read_owned()).await else {
-            return;
+        let facts: Vec<Value> = batch
+            .iter()
+            .map(|one| json!([one.n, one.at, one.seen]))
+            .collect();
+        let said = json!([id, name, facts, title, text]).to_string();
+        let posted = Posted {
+            key: hex::encode(sha2::Sha256::digest(said.as_bytes())),
+            extension: id.clone(),
+            extension_title: run.version.manifest.title.clone(),
+            meeting: name,
+            title,
+            text,
+            published: self.engine.current_time_ms(),
+            version: run.version.version,
+            send: crate::telegram::reaches_him(&self.dirs.config_dir),
         };
-        let done = holding(file, async {
-            let read = path.clone();
-            let waiting = blocking(move || {
-                if let Some(folder) = read.parent() {
-                    super::release(folder)?;
-                }
-                Data::existing(&read)?.messages()
-            })
-            .await
-            .map_err(|_| "the reading stopped".to_owned())??;
-            for message in waiting {
-                let key = message.key;
-                let posted = Posted {
-                    key: key.clone(),
-                    extension: id.to_owned(),
-                    extension_title: version.manifest.title.clone(),
-                    meeting: message.meeting,
-                    title: message.title,
-                    text: message.text,
-                    published: message.at,
-                    version: message.version,
-                    send: message.send,
-                };
-                let posted = self.engine.post_message(posted).await;
-                posted.map_err(|error| error.to_string())?;
-                let path = path.clone();
-                blocking(move || Data::existing(&path)?.handed_over(&key))
-                    .await
-                    .map_err(|_| "the writing stopped".to_owned())??;
-            }
-            Ok::<_, String>(())
-        })
-        .await;
-        if let Err(why) = done {
-            tracing::warn!(id, why, "a message of an extension was not handed over");
+        if let Err(why) = self.engine.post_message(posted).await {
+            tracing::warn!(id, %why, "a message of an extension was not kept");
         }
     }
 
@@ -926,21 +723,13 @@ impl Extensions {
     }
 }
 
-fn pending(state: &MeetingState) -> bool {
-    matches!(state.stage.as_str(), "collected" | "answered")
-}
-
-fn last(waiting: &[(i64, Value)]) -> i64 {
-    waiting.last().map_or(0, |(n, _)| *n)
-}
-
 /// The oldest collections a model is given at once, at least one.
-fn fitting(waiting: &[(i64, Value)]) -> &[(i64, Value)] {
+fn fitting(waiting: &[Collected]) -> &[Collected] {
     let mut size = 0;
     let fit = waiting
         .iter()
-        .take_while(|(_, seen)| {
-            size += seen.to_string().len();
+        .take_while(|one| {
+            size += one.seen.to_string().len();
             size <= INPUT
         })
         .count();

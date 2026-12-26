@@ -14,7 +14,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Cell, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::call::{Then, Writes};
 use super::files::Moment;
@@ -128,18 +128,12 @@ impl Data {
                    n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, what TEXT NOT NULL,
                    result TEXT NOT NULL, at TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_meeting(
-                   name TEXT PRIMARY KEY, run INTEGER NOT NULL DEFAULT 0, version INTEGER,
-                   stage TEXT NOT NULL DEFAULT 'idle', upto INTEGER, answer TEXT, consume INTEGER,
-                   trouble TEXT, last TEXT, published TEXT, dropped INTEGER NOT NULL DEFAULT 0);
+                   name TEXT PRIMARY KEY, run INTEGER NOT NULL DEFAULT 0, trouble TEXT,
+                   last TEXT, published TEXT, dropped INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE IF NOT EXISTS _bosco_model_call(
                    name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
                    PRIMARY KEY(name, day));
                  CREATE TABLE IF NOT EXISTS _bosco_install(id TEXT NOT NULL);
-                 CREATE TABLE IF NOT EXISTS _bosco_message(
-                   key TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-                   at INTEGER NOT NULL, version INTEGER NOT NULL, send INTEGER NOT NULL);
-                 CREATE TABLE IF NOT EXISTS _bosco_said(
-                   name TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(name, digest));
                  CREATE TABLE IF NOT EXISTS _bosco_collected(
                    n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);",
             )?;
@@ -374,10 +368,7 @@ impl Data {
                 COLLECTION >> 10
             ));
         }
-        if let Some(Then::Publish {
-            message: Some(_), ..
-        }) = &writes.then
-        {
+        if let Some(Then::Publish { message: true, .. }) = &writes.then {
             assistant_core::extension::message(result)
                 .map_err(|why| format!("nothing was kept: {why}"))?;
         }
@@ -424,14 +415,7 @@ impl Data {
     fn settle(&self, then: &Then, result: &Value, now: &str) -> rusqlite::Result<()> {
         match then {
             Then::Step { .. } => {}
-            #[cfg(test)]
-            Then::Die => return Err(rusqlite::Error::InvalidQuery),
-            Then::Collect {
-                name,
-                run,
-                version,
-                trouble,
-            } => {
+            Then::Collect { name, run, trouble } => {
                 if !result.is_null() {
                     self.db.execute(
                         "INSERT INTO _bosco_collected(name, seen, at) VALUES (?1, ?2, ?3)",
@@ -444,46 +428,18 @@ impl Data {
                     (name, WAITING),
                 )?;
                 self.db.execute(
-                    "INSERT INTO _bosco_meeting(name, run, version, stage, dropped, trouble)
-                     VALUES (?1, ?2, ?3, CASE WHEN EXISTS(SELECT 1 FROM _bosco_collected WHERE name = ?1) THEN 'collected' ELSE 'idle' END, ?4, ?5)
-                     ON CONFLICT(name) DO UPDATE SET version = excluded.version,
-                       stage = excluded.stage, dropped = dropped + excluded.dropped,
-                       trouble = excluded.trouble, upto = NULL, answer = NULL, consume = NULL",
-                    (name, run, version, i64::try_from(dropped).unwrap_or_default(), trouble),
+                    "INSERT INTO _bosco_meeting(name, run, dropped, trouble) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(name) DO UPDATE SET dropped = dropped + excluded.dropped,
+                       trouble = excluded.trouble",
+                    (name, run, i64::try_from(dropped).unwrap_or_default(), trouble),
                 )?;
             }
             Then::Publish {
                 name,
                 upto,
                 consume,
-                message,
+                message: _,
             } => {
-                // Written with the publication: a stop leaves both or neither.
-                if let Some(for_him) = message
-                    && for_him.keep
-                    && let Ok(Some((title, text))) = assistant_core::extension::message(result)
-                {
-                    let said = self.identity(name, *upto, &title, &text)?;
-                    let new = self.db.execute(
-                        "INSERT OR IGNORE INTO _bosco_said(name, digest) VALUES (?1, ?2)",
-                        (name, said),
-                    )?;
-                    self.db.execute(
-                        "DELETE FROM _bosco_said WHERE name = ?1 AND rowid NOT IN
-                           (SELECT rowid FROM _bosco_said WHERE name = ?1
-                            ORDER BY rowid DESC LIMIT ?2)",
-                        (name, SAID),
-                    )?;
-                    if new > 0 {
-                        self.db
-                            .execute("DELETE FROM _bosco_message WHERE name = ?1", [name])?;
-                        self.db.execute(
-                            "INSERT INTO _bosco_message(key, name, title, body, at, version, send)
-                             VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6)",
-                            (name, title, text, for_him.at, for_him.version, for_him.send),
-                        )?;
-                    }
-                }
                 if *consume {
                     self.db.execute(
                         "DELETE FROM _bosco_collected WHERE name = ?1 AND n <= ?2",
@@ -491,83 +447,12 @@ impl Data {
                     )?;
                 }
                 self.db.execute(
-                    "UPDATE _bosco_meeting SET stage = 'idle', upto = NULL, answer = NULL,
-                       consume = NULL, published = ?2 WHERE name = ?1",
+                    "UPDATE _bosco_meeting SET published = ?2 WHERE name = ?1",
                     (name, now),
                 )?;
             }
         }
         Ok(())
-    }
-
-    /// What makes a message the same one: its words and the collections it was published from,
-    /// each by its number, its instant and its content. A retry or a late model publishes the same
-    /// collections again; the same words at another run have another collection, so a daily
-    /// reminder is sent every day.
-    fn identity(&self, name: &str, upto: i64, title: &str, text: &str) -> rusqlite::Result<String> {
-        use sha2::Digest;
-        let collected = self
-            .db
-            .prepare(
-                "SELECT n, at, seen FROM _bosco_collected
-                 WHERE name = ?1 AND n <= ?2 ORDER BY n",
-            )?
-            .query_map((name, upto), |row| {
-                Ok(json!([
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?
-                ]))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let said = json!([collected, title, text]).to_string();
-        Ok(hex::encode(sha2::Sha256::digest(said.as_bytes())))
-    }
-
-    /// The messages published and not handed to Bosco yet.
-    pub(super) fn messages(&mut self) -> Result<Vec<Unsent>, String> {
-        let words = |error: rusqlite::Error| format!("the messages cannot be read: {error}");
-        self.guarded(None).map_err(words)?;
-        let mut statement = self
-            .db
-            .prepare(
-                "SELECT key, name, title, body, at, version, send FROM _bosco_message
-                 ORDER BY rowid",
-            )
-            .map_err(words)?;
-        statement
-            .query_map([], |row| {
-                Ok(Unsent {
-                    key: row.get(0)?,
-                    meeting: row.get(1)?,
-                    title: row.get(2)?,
-                    text: row.get(3)?,
-                    at: row.get(4)?,
-                    version: row.get(5)?,
-                    send: row.get(6)?,
-                })
-            })
-            .and_then(Iterator::collect)
-            .map_err(words)
-    }
-
-    /// What was published and not handed over reaches the page alone.
-    pub(super) fn keep_from_telegram(&mut self) -> Result<(), String> {
-        let words = |error: rusqlite::Error| format!("the message cannot be kept: {error}");
-        self.guarded(None).map_err(words)?;
-        self.db
-            .execute("UPDATE _bosco_message SET send = 0", [])
-            .map(|_| ())
-            .map_err(words)
-    }
-
-    pub(super) fn handed_over(&mut self, key: &str) -> Result<(), String> {
-        let words = |error: rusqlite::Error| format!("the message cannot be kept: {error}");
-        self.guarded(None).map_err(words)?;
-        self.db
-            .execute("DELETE FROM _bosco_message WHERE key = ?1", [key])
-            .map(|_| ())
-            .map_err(words)
     }
 
     /// Where the rendez-vous `name` stands; a new one stands at the start.
@@ -577,21 +462,14 @@ impl Data {
         let row = self
             .db
             .query_row(
-                "SELECT run, version, stage, upto, answer, consume, trouble, last, published,
-                        dropped FROM _bosco_meeting WHERE name = ?1",
+                "SELECT trouble, last, published, dropped FROM _bosco_meeting WHERE name = ?1",
                 [name],
                 |row| {
                     Ok(MeetingState {
-                        run: row.get(0)?,
-                        version: row.get(1)?,
-                        stage: row.get(2)?,
-                        upto: row.get(3)?,
-                        answer: row.get(4)?,
-                        consume: row.get(5)?,
-                        trouble: row.get(6)?,
-                        last: row.get(7)?,
-                        published: row.get(8)?,
-                        dropped: row.get(9)?,
+                        trouble: row.get(0)?,
+                        last: row.get(1)?,
+                        published: row.get(2)?,
+                        dropped: row.get(3)?,
                         waiting: 0,
                     })
                 },
@@ -611,22 +489,21 @@ impl Data {
     }
 
     /// What waits for the rendez-vous `name`, oldest first.
-    pub(super) fn collected(&mut self, name: &str) -> Result<Vec<(i64, Value)>, String> {
+    pub(super) fn collected(&mut self, name: &str) -> Result<Vec<Collected>, String> {
         let words = |error: rusqlite::Error| format!("the rendez-vous cannot be read: {error}");
         self.guarded(None).map_err(words)?;
-        let rows: Vec<(i64, String)> = self
+        let rows: Vec<(i64, String, String)> = self
             .db
-            .prepare("SELECT n, seen FROM _bosco_collected WHERE name = ?1 ORDER BY n")
+            .prepare("SELECT n, at, seen FROM _bosco_collected WHERE name = ?1 ORDER BY n")
             .and_then(|mut rows| {
-                rows.query_map([name], |row| Ok((row.get(0)?, row.get(1)?)))?
+                rows.query_map([name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect()
             })
             .map_err(words)?;
         rows.into_iter()
-            .map(|(n, seen)| {
-                serde_json::from_str(&seen)
-                    .map(|seen| (n, seen))
-                    .map_err(|error| error.to_string())
+            .map(|(n, at, seen)| {
+                let seen = serde_json::from_str(&seen).map_err(|error| error.to_string())?;
+                Ok(Collected { n, at, seen })
             })
             .collect()
     }
@@ -673,44 +550,20 @@ impl Data {
             .map_err(words)
     }
 
-    /// Keeps what the model said, or why it said nothing, before `after` runs on it.
-    pub(super) fn answered(
-        &mut self,
-        name: &str,
-        upto: i64,
-        answer: Option<&Value>,
-        consume: bool,
-        trouble: Option<&str>,
-    ) -> Result<(), String> {
-        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
-        self.guarded(None).map_err(words)?;
-        self.db
-            .execute(
-                "UPDATE _bosco_meeting SET stage = 'answered', upto = ?2, answer = ?3, consume = ?4,
-                   trouble = ?5 WHERE name = ?1",
-                (name, upto, answer.map(Value::to_string), consume, trouble),
-            )
-            .map(|_| ())
-            .map_err(words)
-    }
-
-    /// The end of a run, whatever came of it. A run that failed to publish starts over from what
-    /// waits, so `over` forgets the answer it had.
+    /// The end of a run, whatever came of it.
     pub(super) fn ran(
         &mut self,
         name: &str,
         now: &str,
         trouble: Option<&str>,
-        over: bool,
     ) -> Result<(), String> {
         let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
         self.guarded(None).map_err(words)?;
         self.db
             .execute(
                 "INSERT INTO _bosco_meeting(name, last, trouble) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET last = excluded.last, trouble = excluded.trouble,
-                   stage = CASE WHEN ?4 THEN 'idle' ELSE stage END",
-                (name, now, trouble, over),
+                 ON CONFLICT(name) DO UPDATE SET last = excluded.last, trouble = excluded.trouble",
+                (name, now, trouble),
             )
             .map(|_| ())
             .map_err(words)
@@ -732,8 +585,8 @@ impl Data {
     }
 
     /// For data brought back: Bosco's own records are those of the data at `present`, and nothing
-    /// collected waits. Older run numbers would be taken for calls already made, older counts
-    /// would give the day's model calls again, and an old answer would be published at once.
+    /// collected waits. Older run numbers would be taken for calls already made, and older counts
+    /// would give the day's model calls again.
     pub(super) fn keep_bookkeeping(self, present: &Path) -> Result<(), String> {
         let words = |error: rusqlite::Error| format!("the data cannot be brought back: {error}");
         let path = self.db.path().unwrap_or_default().to_owned();
@@ -748,8 +601,6 @@ impl Data {
             "_bosco_meeting",
             "_bosco_model_call",
             "_bosco_install",
-            "_bosco_said",
-            "_bosco_message",
         ] {
             all.push_str(&format!(
                 "DELETE FROM main.{table}; INSERT INTO main.{table} SELECT * FROM present.{table};"
@@ -757,8 +608,7 @@ impl Data {
         }
         all.push_str(
             "DELETE FROM main._bosco_collected;
-             UPDATE main._bosco_meeting SET stage = 'idle', version = NULL, upto = NULL,
-               answer = NULL, consume = NULL, trouble = NULL;
+             UPDATE main._bosco_meeting SET trouble = NULL;
              COMMIT;",
         );
         db.execute_batch(&all).map_err(words)
@@ -945,36 +795,21 @@ impl Data {
     }
 }
 
-/// How many identities of messages a rendez-vous keeps.
-const SAID: i64 = 50;
-
-/// A message published and not handed to Bosco yet.
-pub(super) struct Unsent {
-    pub key: String,
-    pub meeting: String,
-    pub title: String,
-    pub text: String,
-    pub at: i64,
-    pub version: i64,
-    pub send: bool,
-}
-
 /// Where one rendez-vous stands, as the extension's own file keeps it.
 #[derive(Debug, Default)]
 pub(super) struct MeetingState {
-    pub run: i64,
-    /// The version that collected; a run follows it to its end.
-    pub version: Option<i64>,
-    /// `idle`, `collected` (nothing asked yet) or `answered` (`after` has not ended).
-    pub stage: String,
-    pub upto: Option<i64>,
-    pub answer: Option<String>,
-    pub consume: Option<bool>,
     pub trouble: Option<String>,
     pub last: Option<String>,
     pub published: Option<String>,
     pub dropped: i64,
     pub waiting: u32,
+}
+
+/// What `before` returned once, waiting to be published.
+pub(super) struct Collected {
+    pub n: i64,
+    pub at: String,
+    pub seen: Value,
 }
 
 /// The rows of one table, and the columns of its key.

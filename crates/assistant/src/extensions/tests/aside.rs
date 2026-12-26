@@ -260,8 +260,7 @@ fn replace_away(from: &Path, to: &Path) {
     }
 }
 
-// Given set-aside data holding a collection waiting and an answer stored, and a present data that
-//   ran later
+// Given set-aside data holding a collection waiting, and a present data that ran later
 // When it is brought back
 // Then nothing of the past waits to be published, the runs go on from the highest number, the
 //   day's model calls stay counted, and it is the same installation, so his pages keep what he saw
@@ -273,8 +272,7 @@ async fn nothing_of_the_past_waits_to_be_told() {
     old.reserve("morning").unwrap();
     let db = rusqlite::Connection::open(home.extensions.data("garden")).unwrap();
     db.execute_batch(
-        "INSERT INTO _bosco_collected(name, seen, at) VALUES ('morning', '1', '2026-01-01');
-         UPDATE _bosco_meeting SET stage = 'answered', upto = 1, answer = '{}', consume = 1",
+        "INSERT INTO _bosco_collected(name, seen, at) VALUES ('morning', '1', '2026-01-01')",
     )
     .unwrap();
     drop((old, db));
@@ -291,12 +289,8 @@ async fn nothing_of_the_past_waits_to_be_told() {
     assert!(said(&home, &card).contains("ne sera pas publiée"));
     home.answer(&card, APPROVE).await;
     let mut data = Data::existing(&home.extensions.data("garden")).unwrap();
-    let state = data.meeting("morning").unwrap();
-    assert_eq!(
-        (state.stage.as_str(), state.waiting, state.run),
-        ("idle", 0, 3)
-    );
-    assert_eq!(state.answer, None);
+    assert_eq!(data.meeting("morning").unwrap().waiting, 0);
+    assert_eq!(data.reserve("morning").unwrap(), 4);
     assert!(data.count_call("morning", "2026-12-24", 2).unwrap());
     assert!(!data.count_call("morning", "2026-12-24", 2).unwrap());
     assert_eq!(data.install().unwrap(), install);

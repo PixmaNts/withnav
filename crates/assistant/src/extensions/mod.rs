@@ -156,8 +156,6 @@ pub struct Extensions {
     /// Why a launched run stopped, for the page: until the next run, a removal or a restart.
     launch_troubles: Mutex<HashMap<(String, String), String>>,
     #[cfg(test)]
-    dies: Mutex<Option<meetings::Dies>>,
-    #[cfg(test)]
     budget: Mutex<Option<(Duration, Duration)>>,
 }
 
@@ -207,8 +205,6 @@ impl Extensions {
             agents: OnceLock::new(),
             running_meetings: Mutex::default(),
             launch_troubles: Mutex::default(),
-            #[cfg(test)]
-            dies: Mutex::default(),
             #[cfg(test)]
             budget: Mutex::default(),
         }
@@ -692,48 +688,6 @@ impl Extensions {
 /// Where every extension's data is.
 pub(crate) fn root(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extensions")
-}
-
-/// Beside the data of an extension: what waits in that file may not have been kept from Telegram.
-/// Nothing of it is handed to Bosco while this is there.
-const UNSURE: &str = "messages-held";
-
-/// For a restored home: the source home may have sent since the backup what waits in the files of
-/// the extensions. A file that cannot be reached now stays marked, and is tried again before
-/// anything of it is handed over; a mark that cannot be written fails the settling of the restore.
-pub(crate) fn keep_messages_from_telegram(dirs: &AssistantDirs) -> std::io::Result<()> {
-    let all = match std::fs::read_dir(root(dirs)) {
-        Ok(all) => all,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for entry in all {
-        let entry = entry?;
-        // The lock of the backups is a file beside them.
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let folder = entry.path();
-        // A folder that cannot be looked into is no proof that nothing waits there.
-        if folder.join("data.sqlite").try_exists()? {
-            std::fs::File::create(folder.join(UNSURE))?.sync_all()?;
-            std::fs::File::open(&folder)?.sync_all()?;
-            if let Err(why) = release(&folder) {
-                tracing::warn!(why, "the restored messages of an extension are held");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Keeps what waits in the marked file of `folder` from Telegram, then takes the mark away.
-fn release(folder: &Path) -> Result<(), String> {
-    let marked = folder.join(UNSURE).try_exists();
-    if !marked.map_err(|error| error.to_string())? {
-        return Ok(());
-    }
-    data::Data::existing(&folder.join("data.sqlite"))?.keep_from_telegram()?;
-    std::fs::remove_file(folder.join(UNSURE)).map_err(|error| error.to_string())
 }
 
 /// Where the data of a removed extension goes when the owner keeps it.

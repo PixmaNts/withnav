@@ -1034,18 +1034,17 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   missed hours, pause and the task of each firing are not written twice. A run is
   `extensions/meetings.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
   same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
-  `after`. Where a run stands and what waits for it are
+  `after`. What a run collected and how the last one went are
   in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the
   program's rows; a collection leaves only when `after` published it with a model that answered, or with
-  none declared; until then it is offered again at the next scheduled run. At most fourteen wait, then the
-  oldest goes and the page says so. A run is
-  tied to the version and the installation (`_bosco_install`) it began with: another one in service ends it
-  without `after`. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
+  none declared; until then, after a stop too, it is offered again at the next scheduled run. At most
+  fourteen wait, then the oldest goes and the page says so. A run is
+  tied to the version it began with: another one in service, or a removal, ends it
+  without writing more. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
-- A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): kept in the
-  extension's file (`_bosco_message`; `_bosco_said`, the identities: words and collections published) in
-  the publication's transaction, both Bosco's records that data brought back does not roll back, then handed to
-  `engine.db` (`extension_message`, migration 37) under its key, again after a stop. The page reads it with
+- A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): given to
+  `engine.db` (`extension_message`, migration 37) once the publication is kept, under a key made of its
+  words and the collections it was published from, so the same ones are never said twice. The page reads it with
   the reminders' notices; `telegram/messages.rs` sends it, marked before it leaves, within the hourly budget
   of the automatic messages (never its last place) and 2 per extension, outside the quiet hours; the claim
   checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.

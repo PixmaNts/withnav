@@ -7441,6 +7441,65 @@ async fn a_lasting_answer_to_an_unknown_request_is_once_only() {
     host.personas.close().await;
 }
 
+// Given a stored Coordinator conversation whose history holds one permission request for every
+//   tool the server allows once only, and one for a read
+// When the page reads that conversation's event stream
+// Then every once-only card it receives carries no always_label, while the read keeps its own
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_never_receives_an_always_label_for_a_once_only_tool() {
+    use withnav_harness::bus::event::{EventEnvelope, EventKind};
+    let host = Host::new().await;
+    let workspace = host
+        .personas
+        .workspace(Persona::Coordinator)
+        .display()
+        .to_string();
+    let id = ulid::Ulid::generate();
+    let binding = host.service();
+    let history = binding.history();
+    history
+        .record_session(id, &workspace, "mock/mock-model", false)
+        .await
+        .unwrap();
+    let once_only: Vec<&str> = assistant::engine_tools::WRITES
+        .iter()
+        .copied()
+        .chain(assistant::personas::OUTSIDE_TOOLS.iter().copied())
+        .chain(assistant::note_runs::TOOLS.iter().copied())
+        .chain(assistant::extensions::OWNER_ASKED.iter().copied())
+        .collect();
+    let tools: Vec<&str> = once_only.iter().copied().chain(["tasks_read"]).collect();
+    for (seq, tool) in tools.iter().enumerate() {
+        let payload = json!({
+            "request_id": ulid::Ulid::generate().to_string(),
+            "tool_call_id": format!("call-{seq}"),
+            "tool": tool,
+            "arguments": "{}",
+            "reason": "test",
+            "always_label": format!("Always (project): {tool} *"),
+        });
+        history
+            .append_event_acked(
+                id,
+                EventEnvelope::new(id, seq as u64, EventKind::PermissionRequested, payload),
+            )
+            .await
+            .unwrap();
+    }
+    let frames = host.frames(&id.to_string(), None, |_| false).await;
+    let asked = payloads(&frames, "permission.requested");
+    assert_eq!(asked.len(), tools.len(), "{asked:?}");
+    for payload in asked {
+        let tool = payload["tool"].as_str().unwrap();
+        if tool == "tasks_read" {
+            assert!(payload["always_label"].is_string(), "{payload}");
+        } else {
+            assert!(payload["always_label"].is_null(), "{tool}: {payload}");
+        }
+    }
+    host.personas.close().await;
+}
+
 /// Grants that the test revokes by exact name while a conversation runs.
 #[derive(Debug, Default)]
 struct Revocable(std::sync::Mutex<std::collections::BTreeSet<String>>);

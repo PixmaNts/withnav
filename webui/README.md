@@ -21,7 +21,8 @@ npm run dev
 - The server always wants its token. It writes it to
   `/tmp/opencode/withnav-webui-data/withnav/server/owner.json`; pass it as `WITHNAV_TOKEN`:
   `WITHNAV_TOKEN=$(jq -r .token <that file>) npm run dev`. The dev server adds it as
-  `Authorization: Bearer` to every proxied `/v1` call. Dev only: it never reaches the built app.
+  `Authorization: Bearer` to the `/v1` calls of its own page, never to another site's. Dev only:
+  it never reaches the built app.
 - The server answers only its own address, so the proxy in `vite.config.ts` rewrites `Host` and
   `Origin`: every page works in development against a real server.
 - `WITHNAV_SERVER` changes the proxied server (default `http://127.0.0.1:7311`).

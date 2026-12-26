@@ -25,7 +25,8 @@ export default defineConfig({
     proxy: {
       // SSE streams through untouched: http-proxy pipes the body as it comes.
       // The server answers only its own address and its owner: the proxy presents the dev page as
-      // both. A request from another site keeps its origin and gets no token, so it is refused.
+      // both. A request from another site gets no token, so it is refused: it names its origin, or,
+      // for an image or a `no-cors` GET that sends none, the browser says so in `Sec-Fetch-Site`.
       "/v1": {
         target,
         changeOrigin: true,
@@ -33,7 +34,9 @@ export default defineConfig({
         configure: (proxy) =>
           proxy.on("proxyReq", (request, incoming) => {
             const { origin, host } = incoming.headers;
+            const site = incoming.headers["sec-fetch-site"] ?? "same-origin";
             if (origin && origin !== `http://${host}`) return;
+            if (site !== "same-origin" && site !== "none") return;
             request.setHeader("origin", target);
             if (token) request.setHeader("authorization", `Bearer ${token}`);
           }),

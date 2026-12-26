@@ -1985,22 +1985,10 @@ impl Service {
             .await
     }
 
-    /// [`create_session`] with the variant to start on: the alias default,
-    /// none, or a variant the alias offers (anything else is an error). The
-    /// variant is saved with the session.
-    pub async fn create_session_with_variant(
-        &self,
-        workspace: &Path,
-        model: Option<&str>,
-        editor: bool,
-        variant: VariantChoice,
-    ) -> Result<SessionId, ServerError> {
-        self.create_session_with(workspace, model, editor, variant, None)
-            .await
-    }
-
-    /// [`create_session_with_variant`](Self::create_session_with_variant)
-    /// running as the primary agent `agent` (`build` when `None`).
+    /// [`create_session`] with the variant to start on — the alias default,
+    /// none, or a variant the alias offers (anything else is an error), saved
+    /// with the session — running as the primary agent `agent` (`build` when
+    /// `None`).
     pub async fn create_session_with(
         &self,
         workspace: &Path,

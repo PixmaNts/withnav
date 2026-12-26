@@ -889,16 +889,18 @@ async fn a_review_allowed_call_interrupted_by_a_restart_is_not_run_again() {
     let body = s.provider.bodies().pop().unwrap();
     assert!(body.contains("\"tool_call_id\":\"b1\""), "{body}");
     assert!(body.contains("carry on"), "{body}");
-    // The first incarnation's dispatch, released now, is the only one: one line, never two.
+    // The first incarnation's dispatch, released now, is the only one: one line, never two. On
+    // Windows a command ends with the task that runs it, and leaves none.
+    let dispatched = usize::from(cfg!(unix));
     std::fs::write(&gate, "").unwrap();
-    for _ in 0..400 {
+    for _ in 0..if cfg!(unix) { 400 } else { 40 } {
         if marker.exists() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let lines = std::fs::read_to_string(&marker).unwrap_or_default();
-    assert_eq!(lines.lines().count(), 1, "{lines}");
+    assert_eq!(lines.lines().count(), dispatched, "{lines}");
 }
 
 // Given a conversation with an earlier request carried out, a tool output in the current request

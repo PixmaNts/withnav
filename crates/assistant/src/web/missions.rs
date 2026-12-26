@@ -12,7 +12,8 @@ use serde::Deserialize;
 
 use assistant_engine::{EngineError, NewMission, StopMission};
 
-use super::conversations::params;
+use super::request::params;
+use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -70,13 +71,8 @@ pub(super) async fn list(
 pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    let Ok(mission) = serde_json::from_slice::<OwnerMission>(&body) else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let mission: OwnerMission = object_or_array(body, ROUTER_LIMIT)?;
     let mission = NewMission {
         persona: mission.persona,
         title: mission.title,
@@ -85,10 +81,10 @@ pub(super) async fn create(
         at: mission.at,
         every_minutes: mission.every_minutes,
     };
-    match state.engine.create_mission(mission).await {
+    Ok(match state.engine.create_mission(mission).await {
         Ok(mission) => (StatusCode::CREATED, Json(mission)).into_response(),
         Err(error) => problem::engine_failure(error, "scheduling a mission failed"),
-    }
+    })
 }
 
 /// `POST /api/v1/missions/{id}/stop`, empty body: no further firing; a task already started
@@ -100,7 +96,7 @@ pub(super) async fn stop(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    super::conversations::empty_body(body)?;
+    empty_body(body)?;
     Ok(match state.engine.stop_mission(&id).await {
         Ok(StopMission::Stopped(mission)) => Json(mission).into_response(),
         Ok(StopMission::NotActive(_)) => {

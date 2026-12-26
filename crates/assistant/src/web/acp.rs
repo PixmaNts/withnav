@@ -18,9 +18,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::redact;
 
-use super::conversations::params;
-use super::mcp_install::body;
+use super::mcp_install::MAX_BODY_BYTES;
 use super::problem::issue;
+use super::request::object;
+use super::request::params;
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -248,9 +249,7 @@ pub(super) async fn create(
     State(state): State<HostState>,
     request: Body,
 ) -> Result<Response, Refusal> {
-    let Some(Save { revision, agent }) = body(request) else {
-        return Err(problem::malformed().into());
-    };
+    let Save { revision, agent } = object::<Save>(request, MAX_BODY_BYTES)?;
     let tries = Arc::clone(&state.acp);
     write(&state, &revision, StatusCode::CREATED, |agents| {
         if agents.agents.iter().any(|old| old.id == agent.id) {
@@ -279,9 +278,7 @@ pub(super) async fn replace(
     request: Body,
 ) -> Result<Response, Refusal> {
     let id = params(target)?;
-    let Some(Save { revision, agent }) = body(request) else {
-        return Err(problem::malformed().into());
-    };
+    let Save { revision, agent } = object::<Save>(request, MAX_BODY_BYTES)?;
     if agent.id != id {
         return Err(problem::malformed().into());
     }
@@ -300,9 +297,7 @@ pub(super) async fn toggle(
     request: Body,
 ) -> Result<Response, Refusal> {
     let id = params(target)?;
-    let Some(Toggle { revision, enabled }) = body(request) else {
-        return Err(problem::malformed().into());
-    };
+    let Toggle { revision, enabled } = object::<Toggle>(request, MAX_BODY_BYTES)?;
     write(&state, &revision, StatusCode::OK, |agents| {
         found(agents, &id)?.enabled = enabled;
         Ok(())
@@ -316,9 +311,7 @@ pub(super) async fn remove(
     request: Body,
 ) -> Result<Response, Refusal> {
     let id = params(target)?;
-    let Some(Remove { revision }) = body(request) else {
-        return Err(problem::malformed().into());
-    };
+    let Remove { revision } = object::<Remove>(request, MAX_BODY_BYTES)?;
     let dir = state.config_dir.clone();
     write(&state, &revision, StatusCode::OK, |agents| {
         let old = found(agents, &id)?;
@@ -357,23 +350,23 @@ fn failed(dir: &Path, start: &str, problem: &str, detail: &str) -> Response {
 
 /// `POST /api/v1/admin/acp-agents-test`: `200` with `{ok: true, path, tried}` or
 /// `{ok: false, problem, detail}`. The declaration is not written; a failure is kept for its card.
-pub(super) async fn test(State(state): State<HostState>, request: Body) -> Response {
+pub(super) async fn test(
+    State(state): State<HostState>,
+    request: Body,
+) -> Result<Response, Refusal> {
     let Some(dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Some(Start {
+    let Start {
         command,
         folder,
         env,
-    }) = body(request)
-    else {
-        return problem::malformed();
-    };
+    } = object::<Start>(request, MAX_BODY_BYTES)?;
     if let Err(why) = check_start(&command, &folder, &env) {
-        return invalid(why);
+        return Ok(invalid(why));
     }
     let Ok(_one) = state.acp.busy.try_lock() else {
-        return issue(StatusCode::CONFLICT, "acp_busy", "another try is under way");
+        return Err(issue(StatusCode::CONFLICT, "acp_busy", "another try is under way").into());
     };
     let now = started(&command, &folder, &env);
     state.acp.keep(now.clone(), None);
@@ -382,20 +375,20 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
         Ok(agent) => agent,
         Err(Unready::SecretMissing(secret)) => {
             record_failure(dir, &now, "secret_missing", &secret);
-            return issue(StatusCode::CONFLICT, "secret_missing", secret);
+            return Err(issue(StatusCode::CONFLICT, "secret_missing", secret).into());
         }
         Err(Unready::VaultLocked) => {
             record_failure(dir, &now, "vault_locked", "");
             let why = "the secrets vault is locked";
-            return issue(StatusCode::CONFLICT, "vault_locked", why);
+            return Err(issue(StatusCode::CONFLICT, "vault_locked", why).into());
         }
         Err(Unready::EnvMissing(variable)) => {
-            return failed(dir, &now, "env_missing", &variable);
+            return Ok(failed(dir, &now, "env_missing", &variable));
         }
         Err(Unready::FolderMissing(folder)) => {
-            return failed(dir, &now, "folder_missing", &folder);
+            return Ok(failed(dir, &now, "folder_missing", &folder));
         }
-        Err(Unready::NotFound(program)) => return failed(dir, &now, "not_found", &program),
+        Err(Unready::NotFound(program)) => return Ok(failed(dir, &now, "not_found", &program)),
     };
     let program = agent.argv[0].clone();
     if let Some(startup) = state.acp.startup {
@@ -405,9 +398,9 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     let probed = match probe(&agent, CancellationToken::new()).await {
         Ok(probed) => probed,
         Err(why) if why.starts_with(crate::acp::TOO_SLOW) => {
-            return failed(dir, &now, "no_answer", &why);
+            return Ok(failed(dir, &now, "no_answer", &why));
         }
-        Err(why) => return failed(dir, &now, "not_acp", &why),
+        Err(why) => return Ok(failed(dir, &now, "not_acp", &why)),
     };
     let tried = Tried {
         agent: probed.agent_name,
@@ -424,7 +417,7 @@ pub(super) async fn test(State(state): State<HostState>, request: Body) -> Respo
     };
     record_try(dir, &now, None);
     state.acp.keep(now, Some(tried.clone()));
-    Json(json!({"ok": true, "path": program, "tried": tried})).into_response()
+    Ok(Json(json!({"ok": true, "path": program, "tried": tried})).into_response())
 }
 
 #[cfg(all(test, unix))]
@@ -453,7 +446,7 @@ mod tests {
         });
         let asked = json!({"command": ["sleep", "60"], "folder": dir.path()});
         let response = test(State(state), Ok(Bytes::from(asked.to_string()))).await;
-        let body = axum::body::to_bytes(response.into_body(), 4096)
+        let body = axum::body::to_bytes(response.into_response().into_body(), 4096)
             .await
             .unwrap();
         let answer: Value = serde_json::from_slice(&body).unwrap();

@@ -14,7 +14,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::conversations::{Params, empty_body, host, owner_only, params, served};
+use super::conversations::{host, owner_only, served};
+use super::request::{Params, params};
+use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -190,12 +192,7 @@ pub(super) async fn delete(
     owner_only(caller)?;
     let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
     let core = host(&state)?;
-    let Some(confirmation) = body
-        .ok()
-        .and_then(|body| serde_json::from_slice::<Confirmation>(&body).ok())
-    else {
-        return Err(problem::malformed().into());
-    };
+    let confirmation: Confirmation = object_or_array(body, ROUTER_LIMIT)?;
     Ok(to_the_end(async move {
         let folder = confirmation.folder.as_deref();
         match lifecycle::request(&core, &persona, &confirmation.confirm, folder).await {

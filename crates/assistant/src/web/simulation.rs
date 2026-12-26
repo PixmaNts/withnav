@@ -20,7 +20,10 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+use super::problem::Refusal;
 use super::request::is_digest;
+use super::request::object;
+use super::request::params;
 use super::{Caller, HostState, problem};
 
 /// Default number of most recent retained events a preview replays.
@@ -38,37 +41,20 @@ pub(super) async fn preview(
     Extension(caller): Extension<Caller>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     // The Owner class already refuses a bearer; kept here so a preview is never built without it.
     if matches!(caller, Caller::Bearer) {
-        return problem::forbidden("owner_only");
+        return Err(problem::forbidden("owner_only").into());
     }
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_PREVIEW_BYTES {
-        return problem::malformed();
-    }
-    // One JSON object: serde would also fill the struct from a positional array. Unknown and
-    // duplicate fields are refused by the closed body type, read from the bytes so a duplicate is
-    // never folded first.
-    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return problem::malformed();
-    }
-    let Ok(CardPreviewRequest { binding, limit }) =
-        serde_json::from_slice::<CardPreviewRequest>(&body)
-    else {
-        return problem::malformed();
-    };
+    let id = params(id)?;
+    let CardPreviewRequest { binding, limit } =
+        object::<CardPreviewRequest>(body, MAX_PREVIEW_BYTES)?;
     if !is_digest(&binding) {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     let limit = limit.unwrap_or(DEFAULT_PREVIEW_LIMIT);
     let Ok(permit) = state.previews.clone().try_acquire_owned() else {
-        return problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![]);
+        return Err(problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![]).into());
     };
     let response = match state
         .engine
@@ -79,7 +65,7 @@ pub(super) async fn preview(
         Err(error) => problem::engine_failure(error, "previewing a pending modification failed"),
     };
     drop(permit);
-    response
+    Ok(response)
 }
 
 /// The answer for a preview outcome; refusals use stable problem codes.
@@ -253,32 +239,19 @@ pub(super) async fn test_cases(
     Extension(caller): Extension<Caller>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     if matches!(caller, Caller::Bearer) {
-        return problem::forbidden("owner_only");
+        return Err(problem::forbidden("owner_only").into());
     }
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_TEST_CASES_BYTES
-        || body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
-    {
-        return problem::malformed();
-    }
-    let Ok(TestCasesRequest { cases, rerun }) = serde_json::from_slice::<TestCasesRequest>(&body)
-    else {
-        return problem::malformed();
-    };
+    let id = params(id)?;
+    let TestCasesRequest { cases, rerun } = object::<TestCasesRequest>(body, MAX_TEST_CASES_BYTES)?;
     // Exactly one of the two: cases to run, or the kept cases to run again.
     if rerun == cases.is_some() {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     let cases = cases.unwrap_or_default();
     if !rerun && (cases.is_empty() || cases.len() > MAX_TEST_CASES) {
-        return problem::problem(
+        return Err(problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid",
             vec![Diagnostic {
@@ -287,14 +260,15 @@ pub(super) async fn test_cases(
                 step_id: None,
                 message: "between 1 and 20".to_owned(),
             }],
-        );
+        )
+        .into());
     }
     let outcome = if rerun {
         state.engine.rerun_test_cases(&id).await
     } else {
         state.engine.test_proposal(&id, &cases).await
     };
-    match outcome {
+    Ok(match outcome {
         Ok(TestCasesOutcome::Ran(report)) => Json(*report).into_response(),
         Ok(TestCasesOutcome::MissingCard) => problem::not_found(),
         Ok(TestCasesOutcome::NotChangeCard | TestCasesOutcome::NotWorkflowChange) => {
@@ -323,5 +297,5 @@ pub(super) async fn test_cases(
             problem::problem(StatusCode::CONFLICT, "no_kept_cases", vec![])
         }
         Err(error) => problem::engine_failure(error, "running test cases failed"),
-    }
+    })
 }

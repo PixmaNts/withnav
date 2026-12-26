@@ -10,7 +10,9 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 
-use super::conversations::{Params, owner_only, params, served_memory};
+use super::conversations::{owner_only, served_memory};
+use super::request::{Params, params};
+use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -103,12 +105,7 @@ pub(super) async fn add(
 ) -> Result<Response, Refusal> {
     owner_only(caller)?;
     let (persona, memory) = params(raw).and_then(|p| served_memory(&state, &p))?;
-    let Some(fact) = body
-        .ok()
-        .and_then(|body| serde_json::from_slice::<NewFact>(&body).ok())
-    else {
-        return Err(problem::malformed().into());
-    };
+    let fact: NewFact = object_or_array(body, ROUTER_LIMIT)?;
     Ok(match memory.add(&persona, fact.text).await {
         Ok(fact) => (StatusCode::CREATED, Json(fact)).into_response(),
         Err(error) => memory_problem(error),
@@ -127,7 +124,7 @@ pub(super) async fn remove(
     owner_only(caller)?;
     let (persona, id) = params(raw)?;
     let (persona, memory) = served_memory(&state, &persona)?;
-    super::conversations::empty_body(body)?;
+    empty_body(body)?;
     Ok(super::persona_lifecycle::to_the_end(async move {
         match memory.remove(&persona, id).await {
             Ok(fact) => {

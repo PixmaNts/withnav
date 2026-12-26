@@ -22,8 +22,9 @@ use axum::{Extension, Json};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use super::conversations::params;
 use super::no_authentication::no_session;
+use super::request::params;
+use super::request::{ROUTER_LIMIT, empty_body, object, object_or_array};
 use super::request::{if_match, is_digest};
 use super::{
     Caller, HostState, browser, foreign_origin,
@@ -67,30 +68,25 @@ pub(super) async fn exchange(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     if foreign_origin(&headers, &state.origins) {
-        return problem::origin(&headers);
+        return Err(problem::origin(&headers).into());
     }
     if state.open_as.is_some() {
-        return no_session();
+        return Err(no_session().into());
     }
     // A body over the limit or cut short is malformed input, like bad JSON.
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    let Ok(PairExchange { code }) = serde_json::from_slice(&body) else {
-        return problem::malformed();
-    };
+    let PairExchange { code } = object_or_array::<PairExchange>(body, ROUTER_LIMIT)?;
     let newcomer = super::devices::newcomer(&headers, client.address);
     let revocations = state.revocations.clone();
-    match browser::browser_operation(state.browser_db.clone(), move |store| {
+    let outcome = browser::browser_operation(state.browser_db.clone(), move |store| {
         let paired = store.exchange_for(&code, &newcomer, now_ms())?;
         // A new browser may have taken the place of the oldest one.
         revocations.send_replace(());
         Ok(paired)
     })
-    .await
-    {
+    .await;
+    Ok(match outcome {
         Ok(Some((secret, _))) => cookie(
             &secret,
             SESSION_TTL / 1000,
@@ -98,7 +94,7 @@ pub(super) async fn exchange(
         ),
         Ok(None) => problem::unauthenticated(),
         Err(_) => problem::internal(),
-    }
+    })
 }
 
 /// `204` setting the session cookie; an empty secret with age 0 clears it.
@@ -411,16 +407,6 @@ struct OwnerTaskEdit {
 /// The most bytes a task body may take: the longest description is 4000 characters.
 const MAX_TASK_BODY: usize = 64 * 1024;
 
-fn task_body<T: serde::de::DeserializeOwned>(
-    body: Result<Bytes, BytesRejection>,
-) -> Result<T, Refusal> {
-    let body = body.map_err(|_| Refusal::from(problem::malformed()))?;
-    if body.len() > MAX_TASK_BODY {
-        return Err(problem::malformed().into());
-    }
-    serde_json::from_slice(&body).map_err(|_| problem::malformed().into())
-}
-
 /// The task's `ETag`: the revision an edit names.
 fn etag(task: &assistant_api::web::TaskDetail) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{}\"", task.item.revision)).expect("a revision is digits")
@@ -437,7 +423,7 @@ pub(super) async fn create_task(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let task: OwnerTask = task_body(body)?;
+    let task: OwnerTask = object_or_array(body, MAX_TASK_BODY)?;
     let after = task.after.unwrap_or_default();
     let task = assistant_engine::NewTask {
         title: task.title,
@@ -471,7 +457,7 @@ pub(super) async fn edit_task(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     let expected = if_match(&headers)?;
-    let edit: OwnerTaskEdit = task_body(body)?;
+    let edit: OwnerTaskEdit = object_or_array(body, MAX_TASK_BODY)?;
     let edit = assistant_engine::TaskEdit {
         title: edit.title,
         description: edit.description,
@@ -742,7 +728,7 @@ pub(super) async fn finish_task(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     let expected = if_match(&headers)?;
-    super::conversations::empty_body(body)?;
+    empty_body(body)?;
     let finished = state.engine.finish_task_as_owner(&id, expected).await;
     Ok(match finished {
         Ok(Finish::Done(task)) => with_etag(StatusCode::OK, &task),
@@ -802,45 +788,29 @@ pub(super) async fn answer_card(
     Extension(caller): Extension<Caller>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     // The Owner class already refuses a bearer; kept here so consent is never built without it.
     if matches!(caller, Caller::Bearer) {
-        return problem::forbidden("owner_only");
+        return Err(problem::forbidden("owner_only").into());
     }
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_RESTORING_BYTES {
-        return problem::malformed();
-    }
-    // One JSON object: serde would also fill the struct from a positional array. Unknown and
-    // duplicate fields are refused by the closed body type, read from the bytes so a duplicate is
-    // never folded first.
-    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return problem::malformed();
-    }
-    let Ok(CardAnswer {
+    let id = params(id)?;
+    let length = body.as_ref().map_or(0, Bytes::len);
+    let CardAnswer {
         option,
         binding,
         restores,
-    }) = serde_json::from_slice::<CardAnswer>(&body)
-    else {
-        return problem::malformed();
-    };
-    if restores.is_empty() && body.len() > MAX_ANSWER_BYTES {
-        return problem::malformed();
+    } = object::<CardAnswer>(body, MAX_RESTORING_BYTES)?;
+    if restores.is_empty() && length > MAX_ANSWER_BYTES {
+        return Err(problem::malformed().into());
     }
     if !is_digest(&binding) {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
-    match state
+    let outcome = state
         .engine
         .answer_card_restoring(&id, &binding, &option, Surface::Web, restores)
-        .await
-    {
+        .await;
+    Ok(match outcome {
         Ok(CardAnswered::Answered(card)) => Json(card).into_response(),
         Ok(CardAnswered::Changed(card)) => problem::card_conflict("card_changed", Some(*card)),
         Ok(CardAnswered::Withdrawn(card)) => problem::card_conflict("card_withdrawn", Some(*card)),
@@ -869,7 +839,7 @@ pub(super) async fn answer_card(
             tracing::error!(%error, "answering a card failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// The most bytes a sample invoice body takes: four short fields.
@@ -881,28 +851,18 @@ pub(super) async fn submit_demo_invoice(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     if matches!(caller, Caller::Bearer) {
-        return problem::forbidden("owner_only");
+        return Err(problem::forbidden("owner_only").into());
     }
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_INVOICE_BYTES
-        || body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
-    {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<DemoInvoiceRequest>(&body) else {
-        return problem::malformed();
-    };
+    let request: DemoInvoiceRequest = object(body, MAX_INVOICE_BYTES)?;
     let invoice = DemoInvoice {
         reference: request.reference,
         supplier: request.supplier,
         amount_cents: request.amount_cents,
         issued_on: request.issued_on,
     };
-    match state.engine.submit_demo_invoice(&invoice).await {
+    Ok(match state.engine.submit_demo_invoice(&invoice).await {
         Ok(InvoiceSubmitted::Admitted {
             admission_id,
             runs_finished,
@@ -929,7 +889,7 @@ pub(super) async fn submit_demo_invoice(
         }
         Ok(InvoiceSubmitted::NotDemo) => problem::not_found(),
         Err(error) => problem::engine_failure(error, "submitting a sample invoice failed"),
-    }
+    })
 }
 
 pub(super) async fn workflows(

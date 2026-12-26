@@ -872,6 +872,11 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   are pinned by `tests/server_session_pins.rs` and the `error_response` test in
   `src/server/routes.rs`.
 
+- A route of Bosco's page reads its request with `crates/assistant/src/web/request.rs` (path,
+  `If-Match`, and a JSON body through `object` or `empty_body`; `object_or_array` is only for the
+  routes that already take an array), stops short of its work with `?` or `Err` (`Refusal`), and
+  takes the answers several routes share from `web/problem.rs`.
+
 - Chat UI shared by nav web and Bosco's page goes in `webui/src`, exported from
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
   product-only action (nav's bypass, secrets, commands) stays in that product's wrapper

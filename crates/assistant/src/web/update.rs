@@ -11,6 +11,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
+use super::problem::Refusal;
+use super::request::object;
 use super::{HostState, problem};
 use crate::update::check::InstallRefusal;
 
@@ -36,17 +38,9 @@ struct InstallRequest {
 pub(super) async fn install(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_INSTALL_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<InstallRequest>(&body) else {
-        return problem::malformed();
-    };
-    match state.updates.install(&request.version).await {
+) -> Result<Response, Refusal> {
+    let request: InstallRequest = object(body, MAX_INSTALL_BODY_BYTES)?;
+    Ok(match state.updates.install(&request.version).await {
         Ok(status) => (StatusCode::ACCEPTED, Json(status)).into_response(),
         Err(InstallRefusal::Unavailable) => problem::issue(
             StatusCode::CONFLICT,
@@ -75,7 +69,7 @@ pub(super) async fn install(
             tracing::error!(%error, "writing the update status failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// The current update's progress, `{"step": "idle"}` when none was started.

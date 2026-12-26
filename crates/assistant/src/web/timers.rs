@@ -13,7 +13,8 @@ use serde::Deserialize;
 
 use assistant_engine::{CancelTimer, EngineError, NewTimer, TimerCreator};
 
-use super::conversations::params;
+use super::request::params;
+use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -95,23 +96,20 @@ pub(super) async fn notices(
 pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    let Ok(timer) = serde_json::from_slice::<OwnerTimer>(&body) else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let timer: OwnerTimer = object_or_array(body, ROUTER_LIMIT)?;
     let timer = NewTimer {
         label: timer.label,
         in_minutes: timer.in_minutes,
         at: timer.at,
         every_minutes: timer.every_minutes,
     };
-    match state.engine.create_timer(TimerCreator::Owner, timer).await {
-        Ok(timer) => (StatusCode::CREATED, Json(timer)).into_response(),
-        Err(error) => problem::engine_failure(error, "setting a timer failed"),
-    }
+    Ok(
+        match state.engine.create_timer(TimerCreator::Owner, timer).await {
+            Ok(timer) => (StatusCode::CREATED, Json(timer)).into_response(),
+            Err(error) => problem::engine_failure(error, "setting a timer failed"),
+        },
+    )
 }
 
 /// `POST /api/v1/timers/{id}/cancel`, empty body: stops any timer, the owner's or a persona's.
@@ -122,7 +120,7 @@ pub(super) async fn cancel(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    super::conversations::empty_body(body)?;
+    empty_body(body)?;
     Ok(match state.engine.cancel_timer(&id, None).await {
         Ok(CancelTimer::Cancelled(timer)) => Json(timer).into_response(),
         Ok(CancelTimer::NotActive(_)) => {
@@ -152,7 +150,7 @@ pub(super) async fn acknowledge(
     else {
         return Err(problem::not_found().into());
     };
-    super::conversations::empty_body(body)?;
+    empty_body(body)?;
     let read = if message {
         state.engine.acknowledge_message(id).await
     } else {

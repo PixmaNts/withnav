@@ -2,6 +2,7 @@
 //! route is an Owner route. No answer, log line or error carries the bot token.
 
 use super::admin::{Confirm, secrets_in_service, unconfirmed_change};
+use super::request::object;
 use assistant_api::admin::{
     AdminTelegramChannelWrite, AdminTelegramDetectRequest, AdminTelegramTokenRequest,
 };
@@ -98,15 +99,6 @@ fn answer<T: serde::Serialize>(result: Result<T, SetupError>) -> Response {
     }
 }
 
-fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refusal> {
-    let malformed = || problem::malformed().into();
-    let body = body.map_err(|_| malformed())?;
-    if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
-        return Err(malformed());
-    }
-    serde_json::from_slice(&body).map_err(|_| malformed())
-}
-
 /// `GET /api/v1/admin/telegram`.
 pub(super) async fn get(State(state): State<HostState>) -> Result<Response, Refusal> {
     let (runtime, config_dir) = setup(&state)?;
@@ -119,7 +111,7 @@ pub(super) async fn put(
     request: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let (runtime, config_dir) = setup(&state)?;
-    let request: AdminTelegramChannelWrite = body(request)?;
+    let request: AdminTelegramChannelWrite = object(request, MAX_BODY_BYTES)?;
     // The settings save writes the same file.
     let _guard = state.settings_lock.lock().await;
     let written = runtime.write(config_dir, &request, &personas(&state));
@@ -149,7 +141,7 @@ pub(super) async fn put_token(
     let Ok(Query(Confirm { confirm })) = query else {
         return Err(problem::malformed().into());
     };
-    let request: AdminTelegramTokenRequest = body(request)?;
+    let request: AdminTelegramTokenRequest = object(request, MAX_BODY_BYTES)?;
     let secret = crate::telegram::TOKEN_SECRET;
     if let Some(refused) = unconfirmed_change(&state, config_dir, secret, confirm, Some("telegram"))
     {
@@ -218,7 +210,7 @@ pub(super) async fn detect(
     let (runtime, config_dir) = setup(&state)?;
     let request: AdminTelegramDetectRequest = match request {
         Ok(bytes) if bytes.is_empty() => AdminTelegramDetectRequest { code: None },
-        request => body(request)?,
+        request => object(request, MAX_BODY_BYTES)?,
     };
     Ok(answer(
         runtime.detect(config_dir, request.code.as_deref()).await,

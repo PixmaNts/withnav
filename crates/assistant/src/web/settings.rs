@@ -23,6 +23,8 @@ use axum::response::{IntoResponse, Response};
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
+use super::problem::Refusal;
+use super::request::object;
 use super::{HostState, direct_origins, problem};
 use crate::public_access::PublicAccess;
 use crate::settings::{
@@ -54,21 +56,13 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
 pub(super) async fn put(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(config_dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminSettingsWrite>(&body) else {
-        return problem::malformed();
-    };
+    let request: AdminSettingsWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
     let _guard = state.settings_lock.lock().await;
-    match crate::settings::write(config_dir, &request) {
+    Ok(match crate::settings::write(config_dir, &request) {
         Ok(SettingsWriteOutcome::Applied(settings)) => {
             // In effect at once: cards follow the new quiet hours, the channel is replaced.
             match crate::telegram::configured_quiet_hours(config_dir) {
@@ -91,7 +85,7 @@ pub(super) async fn put(
             tracing::error!(%error, "writing the owner's settings failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// The zone, every zone the owner may choose with its offset now, and the active schedules
@@ -160,37 +154,31 @@ pub(super) async fn get_time_zone(State(state): State<HostState>) -> Response {
 pub(super) async fn put_time_zone(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(config_dir) = state.config_dir.clone() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminTimeZoneWrite>(&body) else {
-        return problem::malformed();
-    };
+    let request: AdminTimeZoneWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
     let _guard = state.settings_lock.lock().await;
-    match crate::settings::write_time_zone(&config_dir, &request) {
-        Ok(TimeZoneWriteOutcome::Applied(zone)) => {
-            if let Err(error) = state.engine.set_owner_zone(zone).await {
-                tracing::error!(%error, "applying the time zone failed; it applies at next start");
-                return problem::internal();
+    Ok(
+        match crate::settings::write_time_zone(&config_dir, &request) {
+            Ok(TimeZoneWriteOutcome::Applied(zone)) => {
+                if let Err(error) = state.engine.set_owner_zone(zone).await {
+                    tracing::error!(%error, "applying the time zone failed; it applies at next start");
+                    return Err(problem::internal().into());
+                }
+                time_zone_response(state.engine.clone(), config_dir).await
             }
-            time_zone_response(state.engine.clone(), config_dir).await
-        }
-        Ok(TimeZoneWriteOutcome::Stale { current }) => bosco_changed(current),
-        Ok(TimeZoneWriteOutcome::Refused(errors)) => {
-            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "writing the time zone failed");
-            problem::internal()
-        }
-    }
+            Ok(TimeZoneWriteOutcome::Stale { current }) => bosco_changed(current),
+            Ok(TimeZoneWriteOutcome::Refused(errors)) => {
+                problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+            }
+            Err(error) => {
+                tracing::error!(%error, "writing the time zone failed");
+                problem::internal()
+            }
+        },
+    )
 }
 
 /// `PUT /api/v1/admin/backups`: when the nightly backups are written and how many are kept,
@@ -199,27 +187,19 @@ pub(super) async fn put_time_zone(
 pub(super) async fn put_backups(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let (Some(config_dir), Some(backups)) = (state.config_dir.clone(), state.automatic_backups())
     else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminAutomaticBackupsWrite>(&body) else {
-        return problem::malformed();
-    };
+    let request: AdminAutomaticBackupsWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
     let _guard = state.settings_lock.lock().await;
     let written = tokio::task::spawn_blocking(move || {
         let outcome = crate::settings::write_backups(&config_dir, &request)?;
         Ok::<_, String>((outcome, backups.view()?))
     })
     .await;
-    match written {
+    Ok(match written {
         Ok(Ok((BackupsWriteOutcome::Applied, view))) => Json(view).into_response(),
         Ok(Ok((BackupsWriteOutcome::Stale { current }, _))) => bosco_changed(current),
         Ok(Ok((BackupsWriteOutcome::Refused(errors), _))) => {
@@ -230,7 +210,7 @@ pub(super) async fn put_backups(
             problem::internal()
         }
         Err(_) => problem::internal(),
-    }
+    })
 }
 
 /// The two settings as saved, beside what this host runs with and what the command line holds.
@@ -305,31 +285,25 @@ pub(super) async fn get_public_access(State(state): State<HostState>) -> Respons
 pub(super) async fn put_public_access(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(config_dir) = state.config_dir.clone() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminPublicAccessWrite>(&body) else {
-        return problem::malformed();
-    };
+    let request: AdminPublicAccessWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
     let _guard = state.settings_lock.lock().await;
-    match crate::settings::write_public_access(&config_dir, &request) {
-        Ok(AccessWriteOutcome::Applied) => public_access_response(&state, &config_dir),
-        Ok(AccessWriteOutcome::Stale { current }) => bosco_changed(current),
-        Ok(AccessWriteOutcome::Refused(errors)) => {
-            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "writing the public address setting failed");
-            problem::internal()
-        }
-    }
+    Ok(
+        match crate::settings::write_public_access(&config_dir, &request) {
+            Ok(AccessWriteOutcome::Applied) => public_access_response(&state, &config_dir),
+            Ok(AccessWriteOutcome::Stale { current }) => bosco_changed(current),
+            Ok(AccessWriteOutcome::Refused(errors)) => {
+                problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+            }
+            Err(error) => {
+                tracing::error!(%error, "writing the public address setting failed");
+                problem::internal()
+            }
+        },
+    )
 }
 
 /// `GET /api/v1/admin/conversations`: the settings of `config.json` each conversation reads.
@@ -352,25 +326,17 @@ pub(super) async fn get_conversations(State(state): State<HostState>) -> Respons
 pub(super) async fn put_conversations(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(config_dir) = state.config_dir.clone() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminConversationWrite>(&body) else {
-        return problem::malformed();
-    };
+    let request: AdminConversationWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
     // Off the runtime: the file's lock may be held by another process.
     let written = tokio::task::spawn_blocking(move || {
         crate::settings::write_conversations(&config_dir, &request)
     })
     .await;
-    match written {
+    Ok(match written {
         Ok(Ok(ConversationWriteOutcome::Applied(settings))) => {
             // Open conversations take it up at their next message.
             if let Some(conversations) = &state.conversations {
@@ -390,7 +356,7 @@ pub(super) async fn put_conversations(
         }
         Ok(Err(error)) => unreadable(&error.to_string()),
         Err(_) => problem::internal(),
-    }
+    })
 }
 
 /// `409 settings_changed` for a `bosco.json` now at `revision`.
@@ -437,17 +403,9 @@ fn conflict(code: &str, path: &str, message: String) -> Response {
 pub(super) async fn put_retention(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminRetentionWrite>(&body) else {
-        return problem::malformed();
-    };
-    match state.engine.save_retention(&request).await {
+) -> Result<Response, Refusal> {
+    let request: AdminRetentionWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    Ok(match state.engine.save_retention(&request).await {
         Ok(RetentionSaved::Applied(retention)) => Json(retention).into_response(),
         Ok(RetentionSaved::Stale(current)) => problem::settings_changed(format!(
             "the retention setting is at revision {}; read it again before writing",
@@ -463,7 +421,7 @@ pub(super) async fn put_retention(
             tracing::error!(%error, "saving the retention setting failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `POST /api/v1/admin/retention/resume`: the owner confirms the machine's date he was shown, and
@@ -471,17 +429,9 @@ pub(super) async fn put_retention(
 pub(super) async fn resume_retention(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminClockConfirmation>(&body) else {
-        return problem::malformed();
-    };
-    match state.engine.confirm_clock(&request.clock_at).await {
+) -> Result<Response, Refusal> {
+    let request: AdminClockConfirmation = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    Ok(match state.engine.confirm_clock(&request.clock_at).await {
         Ok(ClockConfirmed::Resumed(retention)) => Json(retention).into_response(),
         Ok(ClockConfirmed::Moved) => conflict(
             "clock_moved",
@@ -493,5 +443,5 @@ pub(super) async fn resume_retention(
             tracing::error!(%error, "confirming the machine's date failed");
             problem::internal()
         }
-    }
+    })
 }

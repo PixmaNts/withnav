@@ -9,19 +9,14 @@ use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::de::DeserializeOwned;
 
+use super::problem::Refusal;
+use super::request::object_or_array;
 use super::{HostState, problem};
 use crate::apps::Written;
 
 /// Five hundred pages and their looks fit; anything larger is not this body.
 const MOST_BYTES: usize = 256 * 1024;
-
-fn read<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Option<T> {
-    body.ok()
-        .filter(|body| body.len() <= MOST_BYTES)
-        .and_then(|body| serde_json::from_slice(&body).ok())
-}
 
 fn failed(error: String) -> Response {
     tracing::error!(error, "the bar of pages could not be read or written");
@@ -42,14 +37,12 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
 pub(super) async fn put(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(data) = state.data_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Some(write) = read::<AppsWrite>(body) else {
-        return problem::malformed();
-    };
-    match crate::apps::write(data, write) {
+    let write: AppsWrite = object_or_array(body, MOST_BYTES)?;
+    Ok(match crate::apps::write(data, write) {
         Ok(Written::Applied(apps)) => Json(apps).into_response(),
         Ok(Written::Stale) => problem::issue(
             StatusCode::CONFLICT,
@@ -58,7 +51,7 @@ pub(super) async fn put(
         ),
         Ok(Written::Refused(why)) => problem::issue(StatusCode::BAD_REQUEST, "invalid", why),
         Err(error) => failed(error),
-    }
+    })
 }
 
 /// For each page whose view names what is new, how many of those he has not seen.
@@ -91,13 +84,11 @@ pub(super) async fn badges(State(state): State<HostState>) -> Response {
 pub(super) async fn seen(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(data) = state.data_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Some(opened) = read::<AppsSeen>(body) else {
-        return problem::malformed();
-    };
+    let opened: AppsSeen = object_or_array(body, MOST_BYTES)?;
     let there = || {
         let mut pages: BTreeSet<String> = state
             .engine
@@ -118,9 +109,9 @@ pub(super) async fn seen(
         Some(conversations) => conversations.extensions().seen(&opened, there).await,
         None => crate::apps::mark_seen(data, &opened, there),
     };
-    match kept {
+    Ok(match kept {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::malformed(),
         Err(error) => failed(error),
-    }
+    })
 }

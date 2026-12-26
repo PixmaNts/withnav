@@ -34,7 +34,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::handlers::{engine_read, json};
-use super::pause::json_object;
+use super::problem::Refusal;
+use super::request::object;
+use super::request::params;
 use super::{HostState, problem};
 
 /// A whole catalogue document fits well under this; anything larger is not that document.
@@ -53,17 +55,9 @@ pub(super) async fn state(State(state): State<HostState>) -> Response {
 pub(super) async fn write_catalogue(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_DOCUMENT_BYTES || !json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminCatalogueRequest>(&body) else {
-        return problem::malformed();
-    };
-    applied(
+) -> Result<Response, Refusal> {
+    let request: AdminCatalogueRequest = object(body, MAX_DOCUMENT_BYTES)?;
+    Ok(applied(
         state
             .engine
             .write_catalogue(
@@ -75,29 +69,21 @@ pub(super) async fn write_catalogue(
                 },
             )
             .await,
-    )
+    ))
 }
 
 /// `POST /api/v1/admin/assignments`: replace the assignments document.
 pub(super) async fn write_assignments(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_DOCUMENT_BYTES || !json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminAssignmentsRequest>(&body) else {
-        return problem::malformed();
-    };
-    applied(
+) -> Result<Response, Refusal> {
+    let request: AdminAssignmentsRequest = object(body, MAX_DOCUMENT_BYTES)?;
+    Ok(applied(
         state
             .engine
             .write_assignments(request.revision, request.assignments)
             .await,
-    )
+    ))
 }
 
 /// `POST /api/v1/admin/providers/{id}/key`: store one connection's key once.
@@ -105,20 +91,10 @@ pub(super) async fn store_key(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_KEY_BYTES || !json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminKeyRequest>(&body) else {
-        return problem::malformed();
-    };
-    match state.engine.store_admin_key(&id, &request.api_key) {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let request: AdminKeyRequest = object(body, MAX_KEY_BYTES)?;
+    Ok(match state.engine.store_admin_key(&id, &request.api_key) {
         Ok(AdminKeyOutcome::Stored {
             credential,
             replaced,
@@ -140,7 +116,7 @@ pub(super) async fn store_key(
             tracing::error!(%error, "storing an administration key failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key; with a body
@@ -149,21 +125,13 @@ pub(super) async fn clear_key(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let only = match body {
         Ok(body) if body.is_empty() => None,
-        Ok(body) if body.len() <= MAX_KEY_BYTES && json_object(&body) => {
-            match serde_json::from_slice::<AdminKeyRequest>(&body) {
-                Ok(request) => Some(request.api_key),
-                Err(_) => return problem::malformed(),
-            }
-        }
-        _ => return problem::malformed(),
+        body => Some(object::<AdminKeyRequest>(body, MAX_KEY_BYTES)?.api_key),
     };
-    match state.engine.clear_admin_key(&id, only.as_deref()) {
+    Ok(match state.engine.clear_admin_key(&id, only.as_deref()) {
         Ok(AdminKeyOutcome::Changed) => {
             problem::problem(StatusCode::CONFLICT, "key_changed", vec![])
         }
@@ -179,7 +147,7 @@ pub(super) async fn clear_key(
             tracing::error!(%error, "clearing an administration key failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `GET /api/v1/admin/secrets`: the owner's named secrets (names and set times only, available
@@ -216,45 +184,43 @@ pub(super) async fn put_secret(
     State(state): State<HostState>,
     name: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(config_dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
     let Ok(Path(name)) = name else {
-        return invalid_secret_field("name", "the secret name is not valid");
+        return Err(invalid_secret_field("name", "the secret name is not valid").into());
     };
     if !crate::secrets::valid_name(&name) {
-        return invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}");
+        return Err(
+            invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}").into(),
+        );
     }
     if let Some(why) = crate::secrets::reserved(&name) {
-        return invalid_secret_field("name", why);
+        return Err(invalid_secret_field("name", why).into());
     }
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_SECRET_BODY_BYTES || !json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<AdminSecretRequest>(&body) else {
-        return problem::malformed();
-    };
+    let request: AdminSecretRequest = object(body, MAX_SECRET_BODY_BYTES)?;
     if !crate::secrets::valid_value(&request.value) {
-        return invalid_secret_field("value", "the secret value must be 1 to 4096 bytes");
+        return Err(
+            invalid_secret_field("value", "the secret value must be 1 to 4096 bytes").into(),
+        );
     }
-    match crate::secrets::set(config_dir, &name, &request.value) {
-        Ok(()) => apply_secret(&state).await,
-        Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
-        Err(crate::secrets::SecretError::InvalidName) => {
-            invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
-        }
-        Err(crate::secrets::SecretError::InvalidValue) => {
-            invalid_secret_field("value", "the secret value must be 1 to 4096 bytes")
-        }
-        Err(error) => {
-            tracing::error!(%error, "storing a named secret failed");
-            problem::internal()
-        }
-    }
+    Ok(
+        match crate::secrets::set(config_dir, &name, &request.value) {
+            Ok(()) => apply_secret(&state).await,
+            Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
+            Err(crate::secrets::SecretError::InvalidName) => {
+                invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
+            }
+            Err(crate::secrets::SecretError::InvalidValue) => {
+                invalid_secret_field("value", "the secret value must be 1 to 4096 bytes")
+            }
+            Err(error) => {
+                tracing::error!(%error, "storing a named secret failed");
+                problem::internal()
+            }
+        },
+    )
 }
 
 /// Connects the Telegram channel and the MCP servers again with the secrets now stored, and
@@ -495,6 +461,8 @@ pub(super) struct ReplacementChoice {
     variant: Option<String>,
 }
 
+/// Its body and the replacement's are read by `Json`, which asks for `Content-Type:
+/// application/json` and also takes the positional array.
 pub(super) async fn replace_preview(
     State(state): State<HostState>,
     alias: Result<Path<String>, PathRejection>,

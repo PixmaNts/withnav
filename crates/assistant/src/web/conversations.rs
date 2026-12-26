@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::State;
+use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, extract::Query};
@@ -35,6 +35,7 @@ use withnav_session_http::request::{
 };
 
 use super::conversation_attachments::image_problem;
+use super::request::{Params, ROUTER_LIMIT, empty_body, object_or_array, params};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -304,21 +305,6 @@ fn json<T: serde::Serialize>(result: Result<T, ServerError>) -> Response {
     }
 }
 
-/// A strict JSON body: anything unreadable, over the limit, or with an unknown field is
-/// `400 malformed`.
-fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refusal> {
-    let body = body.map_err(|_| Refusal::from(problem::malformed()))?;
-    serde_json::from_slice(&body).map_err(|_| problem::malformed().into())
-}
-
-/// The path's parameters; an unreadable path is `404 not_found`.
-pub(super) type Params<T> = Result<UrlPath<T>, PathRejection>;
-
-pub(super) fn params<T>(raw: Params<T>) -> Result<T, Refusal> {
-    raw.map(|UrlPath(params)| params)
-        .map_err(|_| problem::not_found().into())
-}
-
 /// The persona the path names, among those served, and the editor of its definition.
 pub(super) fn served(
     state: &HostState,
@@ -586,7 +572,7 @@ pub(super) async fn create(
     owner(caller)?;
     let persona = params(persona)?;
     let chat = chat(&state, &persona)?;
-    let request: CreateConversation = body(raw)?;
+    let request: CreateConversation = object_or_array(raw, ROUTER_LIMIT)?;
     let start = match request.resume {
         Some(resume) => {
             if request.model.is_some() || request.variant.is_some() {
@@ -732,19 +718,6 @@ struct ImageBlock {
     attachment_id: Ulid,
 }
 
-/// A body that must be empty: no bytes, or the empty JSON object `{}`. Anything else (a field,
-/// an array, text) is malformed, refused before the operation acts.
-pub(super) fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refusal> {
-    let raw = raw.map_err(|_| Refusal::from(problem::malformed()))?;
-    if raw.is_empty() {
-        return Ok(());
-    }
-    match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&raw) {
-        Ok(object) if object.is_empty() => Ok(()),
-        _ => Err(problem::malformed().into()),
-    }
-}
-
 /// `POST /api/v1/personas/{persona}/conversations/{id}/messages`: the owner's message,
 /// acknowledged once the conversation has recorded it; never waits for the reply.
 pub(super) async fn send(
@@ -756,7 +729,7 @@ pub(super) async fn send(
     owner(caller)?;
     let (persona, raw_id) = params(raw_id)?;
     let chat = chat(&state, &persona)?;
-    let request: OwnerMessage = body(raw)?;
+    let request: OwnerMessage = object_or_array(raw, ROUTER_LIMIT)?;
     let id = chat.reachable(raw_id).await?;
     chat.service.routable_handle(id).await?;
     // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
@@ -938,7 +911,7 @@ pub(super) async fn select_model(
     owner(caller)?;
     let (persona, raw_id) = params(raw_id)?;
     let chat = chat(&state, &persona)?;
-    let choice: ModelChoice = body(raw)?;
+    let choice: ModelChoice = object_or_array(raw, ROUTER_LIMIT)?;
     let (name, argument) = match (&choice.model, &choice.variant) {
         (Some(model), None) => ("model", model.as_str()),
         (None, Some(Some(variant))) => ("variant", variant.as_str()),
@@ -1012,7 +985,7 @@ pub(super) async fn answer_permission(
     let Ok(request_id) = request_id.parse::<Ulid>() else {
         return Err(ServerError::PermissionStale.into());
     };
-    let request: AnswerPermissionRequest = body(raw)?;
+    let request: AnswerPermissionRequest = object_or_array(raw, ROUTER_LIMIT)?;
     if lasting(request.decision) {
         let waiting = handle
             .status

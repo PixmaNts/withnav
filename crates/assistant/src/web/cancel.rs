@@ -11,7 +11,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::conversations::params;
+use super::request::empty_body;
+use super::request::params;
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -45,7 +46,7 @@ pub(super) async fn cancel(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    super::conversations::empty_body(body)?;
+    empty_body(body)?;
     Ok(match state.engine.cancel_run(&id).await {
         Ok(RunCancelOutcome::Accepted(run)) => Json(run).into_response(),
         Ok(RunCancelOutcome::Finished) => {

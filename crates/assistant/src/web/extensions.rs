@@ -11,9 +11,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use super::request::{ROUTER_LIMIT, object_or_array};
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -55,12 +55,6 @@ fn found<T: serde::Serialize>(read: Result<Option<T>, Refusal>) -> Response {
     }
 }
 
-fn read<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refusal> {
-    body.ok()
-        .and_then(|body| serde_json::from_slice(&body).ok())
-        .ok_or_else(|| problem::malformed().into())
-}
-
 pub(super) async fn list(State(state): State<HostState>) -> Response {
     let items = blocking(&state, |extensions| extensions.list()).await;
     found(items.map(|items| Some(json!({"items": items}))))
@@ -85,7 +79,7 @@ pub(super) async fn open_page(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let asked = read::<OfPage>(body)?;
+    let asked = object_or_array::<OfPage>(body, ROUTER_LIMIT)?;
     let session = auth::session_cookie(&headers).map(str::to_owned);
     let address = blocking(&state, move |extensions| {
         extensions.open_page(&id, &asked.view, asked.version, session)
@@ -139,7 +133,7 @@ pub(super) async fn view(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let open: Open = read(body)?;
+    let open: Open = object_or_array(body, ROUTER_LIMIT)?;
     let done = extensions
         .view(&id, &open.view, &open.with, open.again)
         .await;
@@ -179,7 +173,7 @@ pub(super) async fn press(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let press: Press = read(body)?;
+    let press: Press = object_or_array(body, ROUTER_LIMIT)?;
     if !(8..=64).contains(&press.call.len()) {
         return Err(problem::malformed().into());
     }
@@ -250,7 +244,7 @@ pub(super) async fn messages(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let asked: OfMessages = read(body)?;
+    let asked: OfMessages = object_or_array(body, ROUTER_LIMIT)?;
     Ok(match extensions.silence(&id, asked.silenced).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => refused(why),
@@ -272,7 +266,7 @@ pub(super) async fn meeting(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let asked: OfMeeting = read(body)?;
+    let asked: OfMeeting = object_or_array(body, ROUTER_LIMIT)?;
     let done = match asked.action {
         Ask::Run => extensions.launch(&id, &asked.name),
         Ask::Pause => extensions.pause(&id, &asked.name, true).await,
@@ -304,7 +298,7 @@ pub(super) async fn back(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let back: Back = read(body)?;
+    let back: Back = object_or_array(body, ROUTER_LIMIT)?;
     Ok(proposed(extensions.propose_back(&id, back.version).await))
 }
 

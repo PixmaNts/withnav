@@ -32,6 +32,7 @@ use super::devices::{as_owner, newcomer};
 use super::handlers::{cookie, now_ms};
 use super::limit::Slowdown;
 use super::no_authentication::no_session;
+use super::request::{ROUTER_LIMIT, object_or_array};
 use super::{
     HostState, browser, client_address, origin_allowed,
     problem::{self, Refusal},
@@ -212,11 +213,7 @@ fn plausible(email: &str) -> bool {
 }
 
 async fn read_body<T: DeserializeOwned>(request: Request) -> Result<T, Refusal> {
-    let malformed = || problem::malformed().into();
-    let body = Bytes::from_request(request, &())
-        .await
-        .map_err(|_| malformed())?;
-    serde_json::from_slice(&body).map_err(|_| malformed())
+    object_or_array(Bytes::from_request(request, &()).await, ROUTER_LIMIT)
 }
 
 /// The account a browser may sign in with now, from where it asks: `allowed` is

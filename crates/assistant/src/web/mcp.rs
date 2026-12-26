@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::problem::issue;
+use super::request::object;
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -597,15 +598,7 @@ async fn write(
         return Err(problem::internal().into());
     }
     let current = read(dir)?;
-    let edit = match body {
-        Ok(body) if body.len() <= MAX_BODY_BYTES && super::pause::json_object(&body) => {
-            serde_json::from_slice::<Edit>(&body).ok()
-        }
-        _ => None,
-    };
-    let Some(mut edit) = edit else {
-        return Err(problem::malformed().into());
-    };
+    let mut edit: Edit = object(body, MAX_BODY_BYTES)?;
     let mut entries = current.entries.clone();
     if edit.revision != current.revision() {
         return Err(issue(

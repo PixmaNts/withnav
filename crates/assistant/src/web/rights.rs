@@ -25,7 +25,9 @@ use withnav_harness::session::Service;
 use withnav_harness::tools::{canonical_path, path_key};
 
 use super::handlers::engine_read;
-use super::pause::json_object;
+use super::problem::Refusal;
+use super::request::params;
+use super::request::{ROUTER_LIMIT, object};
 use super::{HostState, problem};
 use crate::persona_host::HostCore;
 
@@ -300,29 +302,20 @@ pub(super) async fn withdraw_right(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if !json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(WorkflowRightWithdrawal { kind, target }) = serde_json::from_slice(&body) else {
-        return problem::malformed();
-    };
-    match state
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let WorkflowRightWithdrawal { kind, target } =
+        object::<WorkflowRightWithdrawal>(body, ROUTER_LIMIT)?;
+    let outcome = state
         .engine
         .withdraw_workflow_right(&id, kind, &target)
-        .await
-    {
+        .await;
+    Ok(match outcome {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "withdrawing a workflow right failed");
             problem::unavailable()
         }
-    }
+    })
 }

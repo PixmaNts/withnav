@@ -10,7 +10,9 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::conversations::{Params, owner_only, params, served};
+use super::conversations::{owner_only, served};
+use super::request::{Params, params};
+use super::request::{ROUTER_LIMIT, object_or_array, object_or_array_told_why};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -82,25 +84,7 @@ pub(super) async fn put(
 ) -> Result<Response, Refusal> {
     owner_only(caller)?;
     let id = params(raw)?;
-    let Ok(body) = body else {
-        return Err(problem::malformed().into());
-    };
-    let edit: DefinitionEdit = match serde_json::from_slice(&body) {
-        Ok(edit) => edit,
-        Err(error) => {
-            return Err(problem::problem(
-                StatusCode::BAD_REQUEST,
-                "malformed",
-                vec![assistant_api::web::Diagnostic {
-                    code: "malformed".to_owned(),
-                    path: String::new(),
-                    step_id: None,
-                    message: error.to_string(),
-                }],
-            )
-            .into());
-        }
-    };
+    let edit: DefinitionEdit = object_or_array_told_why(body)?;
     Ok(match served(&state, &id) {
         Ok((persona, editor)) if edit.revision != NEW => match editor.save(&persona, edit).await {
             Ok(view) => Json(view).into_response(),
@@ -145,12 +129,7 @@ pub(super) async fn answer_update(
 ) -> Result<Response, Refusal> {
     owner_only(caller)?;
     let (persona, editor) = params(raw).and_then(|persona| served(&state, &persona))?;
-    let Some(answer) = body
-        .ok()
-        .and_then(|body| serde_json::from_slice::<UpdateAnswer>(&body).ok())
-    else {
-        return Err(problem::malformed().into());
-    };
+    let answer: UpdateAnswer = object_or_array(body, ROUTER_LIMIT)?;
     match editor.answer_update(&persona, answer).await {
         Ok(()) => updates(State(state), Extension(caller)).await,
         Err(error) => Ok(edit_problem(error)),

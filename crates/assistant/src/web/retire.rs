@@ -15,7 +15,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::{HostState, pause::json_object, problem};
+use super::problem::Refusal;
+use super::request::params;
+use super::request::{ROUTER_LIMIT, object};
+use super::{HostState, problem};
 
 /// `GET /api/v1/workflows/{id}/retirement`: `200`, `404` when no such workflow exists, `503
 /// unavailable`.
@@ -43,7 +46,7 @@ pub(super) async fn retire(
     state: State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     confirm(state, id, body, WorkflowRetirementAction::Retire).await
 }
 
@@ -52,7 +55,7 @@ pub(super) async fn restore(
     state: State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     confirm(state, id, body, WorkflowRetirementAction::Restore).await
 }
 
@@ -64,24 +67,14 @@ async fn confirm(
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
     action: WorkflowRetirementAction,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if !json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(read) = serde_json::from_slice::<WorkflowRetirementRequest>(&body) else {
-        return problem::malformed();
-    };
-    match state
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let read: WorkflowRetirementRequest = object(body, ROUTER_LIMIT)?;
+    let outcome = state
         .engine
         .apply_workflow_retirement(&id, action, read)
-        .await
-    {
+        .await;
+    Ok(match outcome {
         Ok(WorkflowRetirementOutcome::Applied(state)) => {
             Json(WorkflowRetirementApplied { state }).into_response()
         }
@@ -93,7 +86,7 @@ async fn confirm(
             tracing::error!(%error, "confirming a workflow retirement failed");
             problem::unavailable()
         }
-    }
+    })
 }
 
 /// `POST /api/v1/workflows/{id}/run`: the owner starts a scheduled workflow before its hour.

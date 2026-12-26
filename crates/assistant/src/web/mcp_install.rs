@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use withnav_harness::mcp::probe::{ProbeFailure, ProbedTool, probe};
 
 use super::problem::issue as refused;
+use super::request::object;
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -29,7 +30,7 @@ use crate::persona_host::HostCore;
 use crate::personas::Persona;
 
 /// A token, a few references and a list of tool names; anything larger is not this body.
-const MAX_BODY_BYTES: usize = 64 * 1024;
+pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
 /// How long a server has to answer and list its tools.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -68,15 +69,6 @@ fn incomplete(workflows: &[String]) -> Response {
         "mcp_rights_withdrawn",
         workflows.join(", "),
     )
-}
-
-pub(super) fn body<T: for<'de> Deserialize<'de>>(body: Result<Bytes, BytesRejection>) -> Option<T> {
-    let body = body.ok()?;
-    if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
-        return None;
-    }
-    // The parser's error may quote a value: it is dropped.
-    serde_json::from_slice(&body).ok()
 }
 
 /// The server as asked, checked: its token cleaned, its references well formed, its address an
@@ -259,9 +251,7 @@ pub(super) async fn test(
     let Some(dir) = state.config_dir.as_deref() else {
         return Err(problem::internal().into());
     };
-    let Some(server) = body::<Server>(request) else {
-        return Err(problem::malformed().into());
-    };
+    let server: Server = object(request, MAX_BODY_BYTES)?;
     let checked = check(&server)?;
     Ok(match connect(dir, &checked).await {
         Ok(tools) => {
@@ -386,9 +376,7 @@ async fn save(
     else {
         return Err(problem::internal().into());
     };
-    let Some(request) = body::<Install>(request) else {
-        return Err(problem::malformed().into());
-    };
+    let request: Install = object(request, MAX_BODY_BYTES)?;
     let Install {
         server,
         revision,

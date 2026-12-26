@@ -18,6 +18,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
+use super::problem::Refusal;
+use super::request::params;
+use super::request::{ROUTER_LIMIT, object};
 use super::{HostState, problem};
 
 #[derive(Clone, Copy, Deserialize)]
@@ -75,7 +78,7 @@ pub(super) async fn pause(
     state: State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     confirm(state, id, body, WorkflowPauseAction::Pause).await
 }
 
@@ -84,18 +87,8 @@ pub(super) async fn resume(
     state: State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     confirm(state, id, body, WorkflowPauseAction::Resume).await
-}
-
-/// The body's first JSON token opens an object. A derived struct otherwise also deserializes
-/// from a positional array (`["<token>", "<ack>"]`), which the contract does not accept; checked
-/// on the bytes rather than through `serde_json::Value`, whose map keeps one of two duplicate
-/// keys silently.
-pub(super) fn json_object(body: &[u8]) -> bool {
-    body.iter()
-        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        == Some(&b'{')
 }
 
 /// `{"preview_token", "acknowledge"}` with the endpoint's acknowledgement: `200
@@ -107,32 +100,20 @@ async fn confirm(
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
     action: WorkflowPauseAction,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if !json_object(&body) {
-        return problem::malformed();
-    }
-    // A derived struct also rejects a field given twice.
-    let Ok(WorkflowPauseRequest {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let WorkflowPauseRequest {
         preview_token,
         acknowledge,
-    }) = serde_json::from_slice(&body)
-    else {
-        return problem::malformed();
-    };
+    } = object::<WorkflowPauseRequest>(body, ROUTER_LIMIT)?;
     if acknowledge != action.acknowledgement() {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
-    match state
+    let outcome = state
         .engine
         .apply_workflow_pause(&id, action, &preview_token.0)
-        .await
-    {
+        .await;
+    Ok(match outcome {
         Ok(WorkflowPauseOutcome::Applied(applied)) => Json(applied).into_response(),
         Ok(WorkflowPauseOutcome::Stale(preview)) => {
             let refused = |code: &str| preview.blockers.iter().any(|b| b.code == code);
@@ -149,5 +130,5 @@ async fn confirm(
             tracing::error!(%error, "confirming a workflow pause failed");
             problem::unavailable()
         }
-    }
+    })
 }

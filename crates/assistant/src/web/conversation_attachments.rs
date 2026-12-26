@@ -22,9 +22,9 @@ use ulid::Ulid;
 use withnav_harness::error::ServerError;
 use withnav_harness::session::attachments::{AttachmentError, inspect, svg};
 
-use super::conversations::{
-    Conversations, Params, chat, conversations, empty_body, owner_only, params,
-};
+use super::conversations::{Conversations, chat, conversations, owner_only};
+use super::request::empty_body;
+use super::request::{Params, params};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},

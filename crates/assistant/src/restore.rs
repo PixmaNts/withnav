@@ -4,8 +4,8 @@
 //! recorded size and SHA-256, and an engine schema newer than this binary can migrate is
 //! refused. `bosco.json`'s `personas_dir` and `persona_roots` overrides are dropped from
 //! the restored file because the backup already holds those trees at the new home's default
-//! `config/personas` and `personas` locations. Directories are created 0700 and secret files
-//! and databases 0600. No browser stays signed in.
+//! `config/personas` and `personas` locations. Directories are created 0700, and files 0600, or 0700
+//! for those their owner may run. No browser stays signed in.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -13,8 +13,11 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
+use withnav_harness::permission::store::PermissionStore;
+use withnav_harness::session::store::HistoryStore;
+use withnav_harness::tools::path_key;
 
 use crate::backup::{MANIFEST_FILE, Manifest, digest_file, set_dir_mode, set_file_mode};
 use crate::dirs::{AssistantDirs, create_private};
@@ -115,60 +118,13 @@ fn unfinished_runs(home: &Path) -> u64 {
     .unwrap_or(0)
 }
 
-/// Rewrites every `scope='project'` rule under the recorded source persona roots or source home
-/// to the same relative path under the restored home's corresponding location, in one
-/// transaction. Rules outside the recorded paths are left untouched and counted.
+/// Points the permission rules bound to a folder of the recorded persona roots or source home
+/// at the same relative path of the restored home. Rules outside the recorded paths are left
+/// untouched and counted.
 fn rewrite_project_rules(home: &Path, manifest: &Manifest) -> anyhow::Result<(usize, usize)> {
-    let db_path = home.join("data").join("withnav.db");
-    if !db_path.is_file() {
-        return Ok((0, 0));
-    }
-    let mut connection = Connection::open(&db_path)
-        .with_context(|| format!("open permission database {}", db_path.display()))?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    let has_table: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='permission_rules')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(false);
-    if !has_table {
-        return Ok((0, 0));
-    }
-    let new_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    let source_home = manifest.source_home.as_deref().map(Path::new);
-    let persona_roots = manifest.persona_roots.as_deref().map(Path::new);
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let rows: Vec<(i64, String)> = {
-        let mut statement = transaction.prepare(
-            "SELECT id, scope_value FROM permission_rules WHERE scope='project' ORDER BY id",
-        )?;
-        statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let mut rewritten = 0;
-    let mut unchanged = 0;
-    for (id, value) in rows {
-        let Some(mapped) = map_project_path(&value, source_home, persona_roots, &new_home) else {
-            unchanged += 1;
-            continue;
-        };
-        let mapped = mapped.to_str().ok_or_else(|| {
-            anyhow::anyhow!(
-                "restored permission path is not valid UTF-8: {}",
-                mapped.display()
-            )
-        })?;
-        transaction.execute(
-            "UPDATE permission_rules SET scope_value=?1 WHERE id=?2",
-            params![mapped, id],
-        )?;
-        rewritten += 1;
-    }
-    transaction.commit()?;
-    Ok((rewritten, unchanged))
+    let data = home.join("data");
+    PermissionStore::relocate_workspaces(&data, moved_into(home, manifest))
+        .with_context(|| format!("rewrite the permission rules in {}", data.display()))
 }
 
 /// Attaches the restored conversations to their persona's folder in the new home. A conversation
@@ -179,64 +135,53 @@ fn move_conversations(home: &Path, manifest: &Manifest) -> anyhow::Result<()> {
     if !folder.is_dir() {
         return Ok(());
     }
-    let new_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    let source_home = manifest.source_home.as_deref().map(Path::new);
-    let persona_roots = manifest.persona_roots.as_deref().map(Path::new);
+    let moved = moved_into(home, manifest);
     for entry in fs::read_dir(&folder)? {
         let path = entry?.path();
         if !path.is_file() || path.extension().is_none_or(|extension| extension != "db") {
             continue;
         }
-        let mut connection = Connection::open(&path)
-            .with_context(|| format!("open conversation database {}", path.display()))?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for (table, column) in [("sessions", "workspace"), ("hidden_workspaces", "path")] {
-            let exists: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-                [table],
-                |row| row.get(0),
-            )?;
-            if !exists {
-                continue;
-            }
-            let recorded: Vec<String> = transaction
-                .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?
-                .query_map([], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
-            for old in recorded {
-                let mapped = map_project_path(&old, source_home, persona_roots, &new_home);
-                let Some(new) = mapped.as_deref().and_then(Path::to_str) else {
-                    continue;
-                };
-                transaction.execute(
-                    &format!("UPDATE {table} SET {column}=?1 WHERE {column}=?2"),
-                    params![new, old],
-                )?;
-            }
-        }
-        transaction.commit()?;
+        HistoryStore::relocate_workspaces(&path, &moved)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("move the conversations of {}", path.display()))?;
     }
     Ok(())
 }
 
+/// Where a folder the source home recorded is in the restored one.
+fn moved_into(home: &Path, manifest: &Manifest) -> impl Fn(&Path) -> Option<PathBuf> {
+    let new_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let source_home = manifest.source_home.as_deref().map(PathBuf::from);
+    let persona_roots = manifest.persona_roots.as_deref().map(PathBuf::from);
+    move |value| {
+        map_project_path(
+            value,
+            source_home.as_deref(),
+            persona_roots.as_deref(),
+            &new_home,
+        )
+    }
+}
+
 fn map_project_path(
-    value: &str,
+    value: &Path,
     source_home: Option<&Path>,
     persona_roots: Option<&Path>,
     new_home: &Path,
 ) -> Option<PathBuf> {
-    let value = Path::new(value);
-    if let Some(base) = persona_roots
-        && let Ok(relative) = value.strip_prefix(base)
-    {
+    // A rule may hold the folder as its path key, which Windows writes unlike the manifest.
+    let under = |base: &Path| {
+        value
+            .strip_prefix(base)
+            .or_else(|_| value.strip_prefix(path_key(base)))
+            .ok()
+    };
+    if let Some(relative) = persona_roots.and_then(under) {
         return Some(new_home.join("personas").join(relative));
     }
-    if let Some(base) = source_home
-        && let Ok(relative) = value.strip_prefix(base)
-    {
-        return Some(new_home.join(relative));
-    }
-    None
+    source_home
+        .and_then(under)
+        .map(|relative| new_home.join(relative))
 }
 
 /// Refuses a backup tree that is a symlink or holds a symlink anywhere, before reading any
@@ -367,11 +312,7 @@ fn verify_files(backup_dir: &Path, manifest: &Manifest) -> anyhow::Result<Vec<Ve
         } else {
             None
         };
-        let mode = if is_private(&entry.path) {
-            0o600
-        } else {
-            backup_mode(&backup_path)?
-        };
+        let mode = backup_mode(&backup_path)?;
         // Another home's mark, left there by a release that copied it.
         if entry.path == crate::restored::MARK_IN_BACKUP {
             continue;
@@ -425,17 +366,6 @@ fn settings_without_overrides(backup_path: &Path) -> anyhow::Result<Option<Vec<u
     Ok(Some(rewritten))
 }
 
-fn is_private(relative: &str) -> bool {
-    matches!(
-        relative,
-        "config/auth.json"
-            | "config/secrets.json"
-            | "config/secrets.vault"
-            | "config/telegram.json"
-            | "data/credentials/secrets.json"
-    ) || (relative.starts_with("data/") && relative.ends_with(".db"))
-}
-
 fn write_files(home: &Path, files: Vec<VerifiedFile>) -> anyhow::Result<()> {
     for file in files {
         let destination = home.join(&file.relative_path);
@@ -475,7 +405,9 @@ fn write_files(home: &Path, files: Vec<VerifiedFile>) -> anyhow::Result<()> {
 fn backup_mode(path: &Path) -> anyhow::Result<u32> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = fs::metadata(path).with_context(|| format!("inspect {}", path.display()))?;
-    Ok(metadata.permissions().mode() & 0o777)
+    // Whatever a disk or an archive made of the backup's modes, a restored file is its owner's
+    // alone and Bosco can write it.
+    Ok(0o600 | (metadata.permissions().mode() & 0o100))
 }
 
 #[cfg(not(unix))]

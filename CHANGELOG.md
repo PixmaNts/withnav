@@ -20,6 +20,11 @@ requests land in `develop`.
   ending in `None` is no longer reported as crashed; a workflow's graph names its `call` and
   `schedule` steps; the card of a workflow test no longer offers « Toujours autoriser »; and an
   outside agent you turned off is no longer offered to its persona.
+- Bosco: after a restore, a script in a persona's folder can still be run, and what you allowed
+  « Toujours » still holds when the home is restored into another folder. A backup made before this
+  version gives scripts back without their right to run: make a new one. From the update after this
+  one on, a power cut while a failed update is put back no longer leaves Bosco starting on an empty
+  database.
 - Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
   sent again and again, and the failures of a workflow you retired or paused are no longer recalled
   every six hours.

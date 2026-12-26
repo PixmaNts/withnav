@@ -67,8 +67,6 @@ pub enum ConfigError {
     Read(#[from] std::io::Error),
     #[error("config JSON parse error: {0}")]
     ParseJson(#[from] serde_json::Error),
-    #[error("config TOML parse error: {0}")]
-    ParseToml(#[from] toml::de::Error),
     #[error("missing provider in config: {0}")]
     MissingProvider(String),
     #[error("invalid models.json: {0}")]

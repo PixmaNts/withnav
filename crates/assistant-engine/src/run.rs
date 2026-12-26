@@ -206,18 +206,6 @@ impl Run {
         Ok(token)
     }
 
-    /// Renew only a live claim, without changing its generation.
-    pub fn renew(&mut self, token: &ClaimToken, now: i64, lease_ms: i64) -> Result<i64, RunError> {
-        if lease_ms <= 0 {
-            return Err(RunError::InvalidExpiry);
-        }
-        let expires_at = now.checked_add(lease_ms).ok_or(RunError::InvalidExpiry)?;
-        self.check_claim(token, now)?;
-        let claim = self.claim.as_mut().ok_or(RunError::StaleClaim)?;
-        claim.expires_at = claim.expires_at.max(expires_at);
-        Ok(claim.expires_at)
-    }
-
     /// Return an expired running claim to the queue; effects are not modeled here.
     pub fn reclaim_expired(&mut self, now: i64) -> Result<(), RunError> {
         let claim = self.claim.as_ref().ok_or(RunError::InvalidTransition)?;
@@ -356,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_resume_restore_and_renew_keep_fences() {
+    fn wait_resume_and_restore_keep_fences() {
         let mut run = Run::new("one".into(), true);
         assert_eq!(
             run.claim("w".into(), 0, 10),
@@ -364,8 +352,6 @@ mod tests {
         );
         run.transition(RunEvent::Release).unwrap();
         let first = run.claim("w".into(), 0, 10).unwrap();
-        assert_eq!(run.renew(&first, 9, 1), Ok(10));
-        assert_eq!(run.renew(&first, 9, 11), Ok(20));
         assert_eq!(run.reclaim_expired(10), Err(RunError::InvalidTransition));
         run.advance(&first, 10, RunEvent::Wait).unwrap();
         assert_eq!(
@@ -511,23 +497,4 @@ mod tests {
         assert_eq!(run.advance(&token, 1, RunEvent::Checkpoint), Ok(()));
     }
 
-    #[test]
-    fn renew_rejects_expired_superseded_and_foreign_tokens() {
-        let mut run = Run::new("one".into(), false);
-        let old = run.claim("w".into(), 0, 10).unwrap();
-        assert_eq!(run.renew(&old, 10, 20), Err(RunError::StaleClaim));
-        run.reclaim_expired(10).unwrap();
-        let current = run.claim("w".into(), 10, 20).unwrap();
-        assert_eq!(run.renew(&old, 11, 30), Err(RunError::StaleClaim));
-        let mut other = Run::new("two".into(), false);
-        let foreign = other.claim("w".into(), 10, 20).unwrap();
-        assert_eq!(run.renew(&foreign, 11, 30), Err(RunError::StaleClaim));
-        let wrong_owner = ClaimToken {
-            run_id: "one".into(),
-            owner: "other".into(),
-            generation: current.generation,
-        };
-        assert_eq!(run.renew(&wrong_owner, 11, 30), Err(RunError::StaleClaim));
-        assert_eq!(run.renew(&current, 11, 30), Ok(41));
-    }
 }

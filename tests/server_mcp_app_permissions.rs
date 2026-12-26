@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, request_json, wait_for};
+use common::server::{TestServerConfig, clients, request_json, temp_workspace, wait_for};
+use common::talk::Talk;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py");
 const TOOL: &str = "mcp__fixture__echo";
@@ -32,9 +33,7 @@ impl Fixture {
 
     /// A server whose `config.json` also holds `settings` (dotted keys), with one session.
     async fn with(settings: Value) -> Self {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).expect("workspace");
+        let (tmp, ws) = temp_workspace();
         let log = tmp.path().join("calls.log");
         let cfg = TestServerConfig::unreachable(tmp.path()).config();
         let mut saved = withnav::settings::load(&cfg.config_dir).expect("settings");
@@ -49,11 +48,7 @@ impl Fixture {
             saved.set_dotted(key, value.clone());
         }
         withnav::settings::save(&cfg.config_dir, &saved).expect("save settings");
-        let state = AppState::new(
-            cfg,
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        )
-        .expect("state");
+        let state = AppState::new(cfg, clients()).expect("state");
         wait_for("MCP discovery", || {
             state
                 .service()
@@ -62,11 +57,7 @@ impl Fixture {
                 .any(|s| s.server_id == "fixture" && s.state == "ready")
         })
         .await;
-        let session = state
-            .create_session(&ws, None, false)
-            .await
-            .expect("session")
-            .to_string();
+        let session = state.open(&ws).await.to_string();
         Self {
             app: withnav::server::app(state.clone()),
             _tmp: tmp,

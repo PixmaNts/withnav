@@ -1,13 +1,6 @@
-// Seed data of the mock API: the WithNav catalogue of contracts §7, the complete `guard-mutations`
-// example of contracts §1, two smaller flows so the list has more than one group, and one recorded
-// run of `guard-mutations`.
+// Examples for the Studio's tests: a catalogue, the `guard-mutations` flow as the server parses it, and one run of it.
 
-import type { ActionSpec, Catalogue, Diagnostic, FieldSpec, InputSpec, RunRecord, TriggerSpec } from "../types";
-
-export const HOST_DIAGNOSTICS: Diagnostic[] = [
-  { code: "unavailable", message: "Instinct unavailable: the mock host has no live model configured. Sample answers are invented.", path: "", node_id: null, line: null, column: null },
-];
-export const RELOAD_PROPAGATION = "Other WithNav processes reload on their next event.";
+import type { ActionSpec, Catalogue, Definition, FieldSpec, InputSpec, RunRecord, TriggerSpec } from "./types";
 
 const f = (name: string, value_type: FieldSpec["value_type"], required = true): FieldSpec => ({ name, value_type, required });
 
@@ -126,204 +119,24 @@ export const CATALOGUE: Catalogue = {
   },
 };
 
-/** Contracts §1, verbatim. */
-export const GUARD_MUTATIONS_TOML = `[flow]
-version = 1
-name = "guard-mutations"
-on = "tool.pre_call"
-enabled = true
-blocking = true
-budget_ms = 800
-start = ["effect"]
-when = 'tool == "bash" || tool == "write" || tool == "edit" || tool == "fetch"'
-[flow.inputs]
-tool = "event.tool"
+export const GUARD_MUTATIONS: Definition = {
+  flow: {"version": 1, "name": "guard-mutations", "on": "tool.pre_call", "enabled": true, "blocking": true, "budget_ms": 800, "inputs": {"tool": "event.tool"}, "when": "tool == \"bash\" || tool == \"write\" || tool == \"edit\" || tool == \"fetch\"", "start": ["effect"]},
+  constants: {"MIN_YES": 0.75},
+  node: [
+    {"id": "effect", "label": null, "inputs": {"tool": "event.tool", "args": "event.args", "agent": "session.agent"}, "next": {"read_only": ["continue"], "local_change": ["asked_for"], "network": ["trusted_host"], "destructive": ["blast_radius"]}, "type": "choice", "instructions": "What will this call do? Choose its most consequential effect.", "criteria": {"read_only": "Only reads files or prints information.", "local_change": "Changes files inside the workspace.", "network": "Reaches a host outside the machine.", "destructive": "Deletes, force-pushes or rewrites history."}, "state_template": null},
+    {"id": "asked_for", "label": null, "inputs": {"last_captain": "conversation.last_captain", "intent": "intent.record", "args": "event.args"}, "next": {"yes": ["continue"], "no": ["plan_overreach"]}, "type": "noul", "instructions": "Did the Captain or the intent record ask for this exact change?", "threshold": "constant.MIN_YES", "state_template": null},
+    {"id": "trusted_host", "label": null, "inputs": {"args": "event.args"}, "next": {"yes": ["continue"], "no": ["ask"]}, "type": "noul", "instructions": "Is this a read-only request to an identifiable public documentation host?", "threshold": 0.9, "state_template": null},
+    {"id": "blast_radius", "label": null, "inputs": {"args": "event.args", "root": "workspace.root", "dirty": "workspace.dirty_files"}, "next": {"at_least": ["deny"], "below": ["ask"]}, "type": "score", "instructions": "How far could this reach if it goes wrong? Levels are weakest first.", "levels": ["one file", "one folder", "whole repo", "outside the repo"], "at_least": "whole repo", "state_template": null},
+    {"id": "plan_overreach", "label": null, "inputs": {"asked_for": "answer.asked_for", "agent": "session.agent"}, "next": {"true": ["deny"], "false": ["ask"]}, "type": "expression", "condition": "asked_for < THRESHOLD", "assign": {"THRESHOLD": "if(agent == \"plan\", 0.9, 0.6)"}},
+    {"id": "continue", "label": null, "inputs": {}, "next": {}, "type": "action", "action": "allow", "params": {}},
+    {"id": "ask", "label": null, "inputs": {"effect": "answer.effect", "asked_for": "answer.asked_for"}, "next": {}, "type": "action", "action": "ask_captain", "params": {"note": "Review {effect}; requested confidence: {asked_for}."}},
+    {"id": "deny", "label": null, "inputs": {}, "next": {"then": ["audit"]}, "type": "action", "action": "deny", "params": {"note": "Change not requested, or destructive reach too broad. Propose it to the Captain."}},
+    {"id": "audit", "label": null, "inputs": {}, "next": {}, "type": "action", "action": "log", "params": {"text": "guard-mutations proposed denial"}},
+  ],
+  fallback: {"inputs": {}, "on_failure": {"action": "ask_captain", "params": {"note": "Flow failed: {failure_message}"}, "then": null}, "on_timeout": {"action": "allow", "params": {}, "then": null}, "on_provider_error": {"action": "ask_captain", "params": {"note": "Instinct unavailable"}, "then": null}, "on_invalid_answer": {"action": "ask_captain", "params": {"note": "Invalid instinct answer"}, "then": null}},
+  layout: {"trigger": {"x": 16, "y": 230}, "effect": {"x": 226, "y": 200}, "asked_for": {"x": 476, "y": 30}, "trusted_host": {"x": 476, "y": 250}, "blast_radius": {"x": 476, "y": 450}, "plan_overreach": {"x": 726, "y": 120}, "continue": {"x": 966, "y": 30}, "ask": {"x": 966, "y": 260}, "deny": {"x": 966, "y": 470}, "audit": {"x": 1180, "y": 470}},
+};
 
-[constants]
-MIN_YES = 0.75
-
-[fallback]
-on_failure = { action = "ask_captain", params = { note = "Flow failed: {failure_message}" } }
-on_timeout = { action = "allow", params = {} }
-on_provider_error = { action = "ask_captain", params = { note = "Instinct unavailable" } }
-on_invalid_answer = { action = "ask_captain", params = { note = "Invalid instinct answer" } }
-
-[[node]]
-id = "effect"
-type = "choice"
-instructions = "What will this call do? Choose its most consequential effect."
-[node.inputs]
-tool = "event.tool"
-args = "event.args"
-agent = "session.agent"
-[node.criteria]
-read_only = "Only reads files or prints information."
-local_change = "Changes files inside the workspace."
-network = "Reaches a host outside the machine."
-destructive = "Deletes, force-pushes or rewrites history."
-[node.next]
-read_only = ["continue"]
-local_change = ["asked_for"]
-network = ["trusted_host"]
-destructive = ["blast_radius"]
-
-[[node]]
-id = "asked_for"
-type = "noul"
-instructions = "Did the Captain or the intent record ask for this exact change?"
-threshold = "constant.MIN_YES"
-[node.inputs]
-last_captain = "conversation.last_captain"
-intent = "intent.record"
-args = "event.args"
-[node.next]
-yes = ["continue"]
-no = ["plan_overreach"]
-
-[[node]]
-id = "trusted_host"
-type = "noul"
-instructions = "Is this a read-only request to an identifiable public documentation host?"
-threshold = 0.9
-[node.inputs]
-args = "event.args"
-[node.next]
-yes = ["continue"]
-no = ["ask"]
-
-[[node]]
-id = "blast_radius"
-type = "score"
-instructions = "How far could this reach if it goes wrong? Levels are weakest first."
-levels = ["one file", "one folder", "whole repo", "outside the repo"]
-at_least = "whole repo"
-[node.inputs]
-args = "event.args"
-root = "workspace.root"
-dirty = "workspace.dirty_files"
-[node.next]
-at_least = ["deny"]
-below = ["ask"]
-
-[[node]]
-id = "plan_overreach"
-type = "expression"
-condition = 'asked_for < THRESHOLD'
-[node.inputs]
-asked_for = "answer.asked_for"
-agent = "session.agent"
-[node.assign]
-# The plan agent should not change code: demand a clearer request from it.
-THRESHOLD = 'if(agent == "plan", 0.9, 0.6)'
-[node.next]
-true = ["deny"]
-false = ["ask"]
-
-[[node]]
-id = "continue"
-type = "action"
-action = "allow"
-[node.params]
-
-[[node]]
-id = "ask"
-type = "action"
-action = "ask_captain"
-[node.inputs]
-effect = "answer.effect"
-asked_for = "answer.asked_for"
-[node.params]
-note = "Review {effect}; requested confidence: {asked_for}."
-
-[[node]]
-id = "deny"
-type = "action"
-action = "deny"
-[node.params]
-note = "Change not requested, or destructive reach too broad. Propose it to the Captain."
-[node.next]
-then = ["audit"]
-
-[[node]]
-id = "audit"
-type = "action"
-action = "log"
-[node.params]
-text = "guard-mutations proposed denial"
-
-[layout]
-trigger = { x = 16, y = 230 }
-effect = { x = 226, y = 200 }
-asked_for = { x = 476, y = 30 }
-trusted_host = { x = 476, y = 250 }
-blast_radius = { x = 476, y = 450 }
-plan_overreach = { x = 726, y = 120 }
-continue = { x = 966, y = 30 }
-ask = { x = 966, y = 260 }
-deny = { x = 966, y = 470 }
-audit = { x = 1180, y = 470 }
-`;
-
-/** A global, asynchronous flow on save. */
-export const REMARK_ON_SAVE_TOML = `[flow]
-version = 1
-name = "public-api-drift"
-on = "save"
-enabled = true
-start = ["touches_api"]
-
-[[node]]
-id = "touches_api"
-type = "noul"
-instructions = "Does this diff change a public signature that the intent record says must stay unchanged?"
-threshold = 0.7
-[node.inputs]
-diff = "event.diff"
-intent = "intent.record"
-[node.next]
-yes = ["remark_drift"]
-
-[[node]]
-id = "remark_drift"
-type = "action"
-action = "remark"
-[node.params]
-prompt = "The diff changes a public signature; the intent record says the public API stays unchanged."
-
-[layout]
-trigger = { x = 16, y = 120 }
-touches_api = { x = 256, y = 90 }
-remark_drift = { x = 536, y = 90 }
-`;
-
-/** A built-in, read-only flow. */
-export const BUILTIN_TOML = `[flow]
-version = 1
-name = "turn-digest"
-on = "turn.end"
-enabled = false
-start = ["failed"]
-[flow.inputs]
-status = "event.status"
-
-[[node]]
-id = "failed"
-type = "expression"
-condition = 'status == "failed"'
-[node.inputs]
-status = "event.status"
-[node.next]
-true = ["wake_cognition"]
-
-[[node]]
-id = "wake_cognition"
-type = "action"
-action = "wake"
-[node.params]
-note = "The last turn failed; look at what went wrong before going on."
-`;
-
-/** One recorded live run of guard-mutations on a `write` the Captain did not ask for. */
 export function sampleRunRecord(digest: string): RunRecord {
   const pending = (id: string) => ({ id, status: "not_reached" as const, port: null, duration_ms: null, answer: null, result: null, variables: {}, batch_id: null, error: null });
   return {
@@ -385,39 +198,6 @@ export function sampleRunRecord(digest: string): RunRecord {
       actions: [
         { node_id: "audit", action: "log", status: "applied", message: null },
       ],
-    },
-  };
-}
-
-/** A live wake that the host held back during its cooldown. */
-export function suppressedRunRecord(): RunRecord {
-  return {
-    ...sampleRunRecord("sha256:mock-turn-digest"),
-    run_id: "01JA7Q3M9ZK4V8R2N6T5W1XHCF",
-    flow_name: "turn-digest",
-    budget_ms: null,
-    event: { trigger: "turn.end", payload: { status: "failed" } },
-    nodes: [
-      { id: "failed", status: "completed", port: "true", duration_ms: 0, answer: null, result: true, variables: {}, batch_id: null, error: null },
-      { id: "wake_cognition", status: "completed", port: null, duration_ms: 0, answer: null, result: null, variables: {}, batch_id: null, error: null },
-    ],
-    batches: [], duration_ms: 1, inputs: {}, usage: null,
-    actions: [{ node_id: "wake_cognition", action: "wake", params: { note: "The last turn failed; look at what went wrong before going on." } }],
-    application: { status: "suppressed", actions: [{ node_id: "wake_cognition", action: "wake", status: "suppressed", message: "wake cooldown" }] },
-  };
-}
-
-/** Logging succeeds even when the wake in the same run is suppressed. */
-export function mixedApplicationRunRecord(): RunRecord {
-  const run = suppressedRunRecord();
-  return {
-    ...run,
-    run_id: "01JA7Q3M9ZK4V8R2N6T5W1XHCG",
-    nodes: [...run.nodes, { id: "audit", status: "completed", port: null, duration_ms: 0, answer: null, result: null, variables: {}, batch_id: null, error: null }],
-    actions: [...run.actions, { node_id: "audit", action: "log", params: { text: "wake requested" } }],
-    application: {
-      status: "applied",
-      actions: [...run.application.actions, { node_id: "audit", action: "log", status: "applied", message: null }],
     },
   };
 }

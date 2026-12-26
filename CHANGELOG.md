@@ -33,7 +33,9 @@ requests land in `develop`.
   database.
 - Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
   sent again and again, and the failures of a workflow you retired or paused are no longer recalled
-  every six hours.
+  every six hours; a task that ends long after it was created is announced even when fifty newer
+  ones ended before it; a question that expired or was withdrawn says so when you press it; and
+  the channel no longer rewrites its state file every few seconds when nothing happened.
 - Bosco, extensions: the page says why « Lancer maintenant » did not run, a refused button keeps the
   file you dropped, a draft survives a stop while it is saved, and approval cards and the
   Coordinator write hours in your time zone.
@@ -48,6 +50,12 @@ requests land in `develop`.
   the command); a search in a large project no longer waits for a second walk of the tree; a
   conversation opened with an image is named after the next message, and one opened with a server's
   prompt after its command, not the server's text.
+- nav and Bosco: stopping a command no longer always takes five seconds, only the time the command
+  needs to end; the command of a Bosco workflow step that exceeds its time limit is killed instead of
+  going on after the step has failed; and a model you add at your provider is found within a minute,
+  not the next day.
+- nav: `nav doctor` reads the provider's model list when only a model's image support is left to it,
+  and no longer reports `skills` in `config.json` and `images` in `models.json` as unknown keys.
 - nav, VS Code: the conversation tabs come back when nav's server restarts, and are no longer
   forgotten when the window closes before the server answers; a conversation stopped from another
   client resumes with your next message instead of refusing it; your favorite models and agents show

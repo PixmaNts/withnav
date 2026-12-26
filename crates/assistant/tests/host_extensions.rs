@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use withnav_harness::permission::rules::RuleFilter;
 use withnav_harness::permission::store::PermissionStore;
 
+#[path = "support/eventually.rs"]
+mod eventually;
 #[path = "support/personas.rs"]
 mod support;
 #[path = "support/vault.rs"]

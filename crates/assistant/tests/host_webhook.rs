@@ -21,6 +21,8 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "support/eventually.rs"]
+mod eventually;
 #[path = "support/webhook.rs"]
 mod webhook_support;
 use webhook_support::*;
@@ -629,15 +631,25 @@ fn serve(home: &Path) -> (Child, String) {
         .spawn()
         .unwrap();
     let stderr = child.stderr.take().unwrap();
-    let mut lines = std::io::BufReader::new(stderr).lines();
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            // Read on once the address is known and nobody takes the lines: a server whose stderr
+            // is full waits, and one whose stderr is closed fails at its next message.
+            let _ = sender.send(line);
+        }
+    });
     let address = loop {
-        let line = lines.next().expect("serve printed its address").unwrap();
+        let line = received
+            .recv_timeout(Duration::from_secs(30))
+            .expect("serve printed its address");
         if let Some(address) = line.strip_prefix("Bosco listening on http://") {
             break address.to_owned();
         }
     };
-    // Keep reading so the server never blocks on a full pipe.
-    std::thread::spawn(move || for _ in lines {});
     (child, address)
 }
 

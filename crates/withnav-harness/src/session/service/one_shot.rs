@@ -492,5 +492,38 @@ mod tests {
             last.contains(&format!("seen:{}", env!("CARGO_MANIFEST_DIR"))),
             "{last}"
         );
+
+        // When the host brings its own bash, that bash replaces the harness one and its
+        // environment is the only one the command sees.
+        let settled = Settled::default();
+        let answer = service
+            .bounded_turn(
+                BoundedTurn {
+                    turn: OneShotTurn {
+                        workspace: dir,
+                        agent: "build",
+                        model: None,
+                        host: HostComposition::withnav(),
+                        goal: "Run it.",
+                        data: "{}",
+                        max_output_tokens: 50,
+                        max_answer_bytes: 100,
+                        deadline: Duration::from_secs(20),
+                    },
+                    native_tools: &native,
+                    host_tools: vec![Box::new(crate::tools::bash::BashWithEnv::new(
+                        std::collections::BTreeMap::new(),
+                    ))],
+                    max_turns: 3,
+                    observer: &settled,
+                },
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(answer, Ok("done".into()));
+        assert_eq!(*settled.0.lock().unwrap(), [ToolStatus::Ok]);
+        let requests = provider.received_requests().await.unwrap();
+        let last = String::from_utf8_lossy(&requests.last().unwrap().body).into_owned();
+        assert!(last.contains("seen:absent"), "{last}");
     }
 }

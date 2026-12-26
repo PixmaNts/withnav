@@ -2,6 +2,7 @@
 use serde_json::{Value, json};
 mod common;
 use common::server::{TestServerConfig, spawn_server};
+use common::talk::Talk;
 
 async fn command(
     client: &reqwest::Client,
@@ -205,7 +206,7 @@ async fn http_selection_catalog_events_and_assignments_share_canonical_identity(
         "mock/direct",
         "override",
     );
-    state.close_session(id.parse().unwrap()).await.unwrap();
+    state.close(id.parse().unwrap()).await;
     let stopped: Value = client
         .get(format!("{base}/v1/sessions/{id}"))
         .send()
@@ -245,7 +246,7 @@ async fn http_selection_catalog_events_and_assignments_share_canonical_identity(
                 .editor
         );
         identity(&summary, "plan", "mock/direct", "override");
-        state.close_session(id.parse().unwrap()).await.unwrap();
+        state.close(id.parse().unwrap()).await;
     }
     let obsolete = client
         .post(format!("{base}/v1/sessions"))

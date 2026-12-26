@@ -2197,7 +2197,7 @@ impl Inner {
         let answerable = matches!(card.subject, CardSubject::Step { .. }) || of_extension(&card);
         if card.state != "pending" || !answerable {
             self.clear_keyboard(message).await;
-            self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+            self.answer_callback(&query_id, Some(settled_card_fr(&card)))
                 .await;
             return Ok(());
         }
@@ -2237,9 +2237,13 @@ impl Inner {
                 self.answer_callback(&query_id, None).await;
                 self.clear_keyboard(message).await;
             }
-            CardAnswered::NotPending(_) => {
+            // Nothing was approved. Silent, it would look like an approval that was recorded.
+            CardAnswered::NotPending(card)
+            | CardAnswered::Withdrawn(card)
+            | CardAnswered::StaleBase(card)
+            | CardAnswered::Invalidated(card) => {
                 self.clear_keyboard(message).await;
-                self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+                self.answer_callback(&query_id, Some(settled_card_fr(&card)))
                     .await;
             }
             CardAnswered::UnknownOption | CardAnswered::Missing => {
@@ -2375,11 +2379,16 @@ impl Inner {
     }
 
     fn load(&self) -> Result<State, ChannelError> {
-        let mut state: State = match std::fs::read_to_string(&self.state) {
-            Ok(text) => serde_json::from_str(&text)
+        self.decode(self.state_bytes()?.as_deref())
+    }
+
+    /// The state `bytes` holds, or a first start's when there is no file. An empty file is a damaged
+    /// one: read as a first start, it would drop the messages waiting at Telegram.
+    fn decode(&self, bytes: Option<&[u8]>) -> Result<State, ChannelError> {
+        let mut state: State = match bytes {
+            Some(bytes) => serde_json::from_slice(bytes)
                 .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(error) => return Err(ChannelError::State(self.state.clone(), error.to_string())),
+            None => State::default(),
         };
         if let Some(session) = state.thread.take() {
             state.threads.entry(PRIVATE.to_owned()).or_insert(Thread {
@@ -2397,15 +2406,30 @@ impl Inner {
     }
 
     /// Reads the state, applies `change` and writes it back, as one step no other turn can
-    /// interleave with.
+    /// interleave with. The file is written only when the content changed: the notification and
+    /// ask sweeps run at every turn of the loop, and rewriting an unchanged file synced it to
+    /// the disk twice each time, some seven thousand times a day on an idle Bosco, which kept a
+    /// NAS disk from ever sleeping (measured 2026-12-26).
     fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self.load()?;
+        let before = self.state_bytes()?;
+        let mut state = self.decode(before.as_deref())?;
         let result = change(&mut state);
         let bytes = serde_json::to_vec(&state).expect("the state serializes");
-        crate::persona_editor::write_atomically(&self.state, &bytes)
-            .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
+        if before.as_ref() != Some(&bytes) {
+            crate::persona_editor::write_atomically(&self.state, &bytes)
+                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
+        }
         Ok(result)
+    }
+
+    /// The state file as it is on disk, `None` when there is none yet.
+    fn state_bytes(&self) -> Result<Option<Vec<u8>>, ChannelError> {
+        match std::fs::read(&self.state) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(ChannelError::State(self.state.clone(), error.to_string())),
+        }
     }
 }
 
@@ -3470,10 +3494,6 @@ fn of_extension(card: &CardItem) -> bool {
         .is_some_and(|change| change.target_kind == assistant_engine::extensions::KIND)
 }
 
-/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
-/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
-/// one of these does not fit whole, the message names none of them and offers no approval: a right
-/// cut in half would be approved unread (review of 2026-12-23).
 /// The text of an extension's card as Telegram sends it.
 #[cfg(test)]
 pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
@@ -3483,6 +3503,20 @@ pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
         .unwrap_or_default()
 }
 
+/// What a press on a card that no longer waits is answered with. Nobody answered an expired card or
+/// a withdrawn one: said to be answered, they would tell the owner of a decision he never took.
+fn settled_card_fr(card: &CardItem) -> &'static str {
+    match card.state.as_str() {
+        "expired" => "Trop tard, cette question a expiré.",
+        "withdrawn" => "Cette question a été retirée.",
+        _ => "Cette question a déjà reçu une réponse.",
+    }
+}
+
+/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
+/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
+/// one of these does not fit whole, the message names none of them and offers no approval: a right
+/// cut in half would be approved unread (review of 2026-12-23).
 fn format_extension(
     engine: &Engine,
     card: &CardItem,
@@ -5299,9 +5333,62 @@ mod tests {
         );
     }
 
-    // Given sixty problem lines longer than a screenful
+    // Given a card answered, one whose deadline passed and one a newer proposal replaced
+    // When the owner presses a button of each
+    // Then each is answered with what happened to it, and none is told it got an answer it
+    //   never got
+    #[test]
+    fn a_press_on_a_settled_card_names_what_became_of_it() {
+        let mut card = ask_card();
+        assert_eq!(card.state, "pending");
+        card.state = "approved".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Cette question a déjà reçu une réponse."
+        );
+        card.state = "refused".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Cette question a déjà reçu une réponse."
+        );
+        card.state = "expired".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Trop tard, cette question a expiré."
+        );
+        card.state = "withdrawn".into();
+        assert_eq!(settled_card_fr(&card), "Cette question a été retirée.");
+    }
+
+    // Given a state file already saved, and two sweeps that change nothing
+    // When the state is updated without a change
+    // Then the file keeps its inode and its bytes: an idle loop writes nothing
+    #[cfg(unix)]
+    #[test]
+    fn a_state_that_did_not_change_is_not_rewritten() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let inner = test_inner(dir.path().join(STATE_FILE));
+        inner.update_state(|state| state.offset = Some(5)).unwrap();
+        let first = std::fs::metadata(&inner.state).unwrap();
+        let bytes = std::fs::read(&inner.state).unwrap();
+        inner.update_state(|_| ()).unwrap();
+        inner.update_state(|state| state.offset).unwrap();
+        let second = std::fs::metadata(&inner.state).unwrap();
+        assert_eq!(first.ino(), second.ino(), "the file was replaced");
+        assert_eq!(std::fs::read(&inner.state).unwrap(), bytes);
+        // A change still reaches the disk.
+        inner.update_state(|state| state.offset = Some(6)).unwrap();
+        assert_ne!(std::fs::read(&inner.state).unwrap(), bytes);
+        assert_eq!(inner.load().unwrap().offset, Some(6));
+        // An emptied file is damaged, never a first start.
+        std::fs::write(&inner.state, b"").unwrap();
+        assert!(inner.load().is_err());
+    }
+
+    // Given a workflow invalidated after failures and one the owner retired
     // When the digest is rendered
-    // Then it fits in one Telegram message
+    // Then the first is reported as a problem and the second is not
     #[test]
     fn a_digest_reports_an_invalidated_workflow_and_not_a_retired_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -5325,6 +5412,9 @@ mod tests {
         assert!(!digest.message.contains("retraite"), "{}", digest.message);
     }
 
+    // Given sixty problem lines longer than a screenful
+    // When the digest is rendered
+    // Then it fits in one Telegram message
     #[test]
     fn a_digest_with_many_problems_fits_in_one_message() {
         let rows = (0..60)

@@ -65,7 +65,7 @@ The key must equal `<provider>/<model>`. WithNav refuses a catalogue where they 
 | `provider` | The gateway name. |
 | `model` | The upstream id. |
 | `api` | `chat` (default), `fim` or `systemone`. Each [layer](layers.md) needs a specific one. |
-| `context_window` | Tokens the model accepts. A usable chat model needs one, from here or from the gateway's own model list, which WithNav keeps for a day. |
+| `context_window` | Tokens the model accepts. A usable chat model needs one, from here or from the gateway's own model list, which WithNav keeps for a day. For a model missing from it, WithNav reads the list again, at most once a minute. |
 | `max_input_tokens`, `max_output_tokens` | Optional limits. |
 | `max_message_tokens` | Optional. Bound for one serialised compaction message. Must be positive. |
 | `supports_tools` | Whether the model can call tools. Default `false`. |

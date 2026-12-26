@@ -388,10 +388,11 @@ impl Engine {
         })
     }
 
-    /// Terminal tasks a Telegram notification may tell the owner about, at most `limit`, newest
-    /// created first, each with the lock generation of its last attempt: the tasks whose last
-    /// attempt the board started (with `board_start` carrying that generation) and the tasks
-    /// whose creation asked for their result on Telegram.
+    /// Terminal tasks a Telegram notification may tell the owner about: the `limit` newest created
+    /// and the `limit` whose last attempt ended last, newest created first, each with the lock
+    /// generation of its last attempt: the tasks whose last attempt the board started (with
+    /// `board_start` carrying that generation) and the tasks whose creation asked for their
+    /// result on Telegram.
     pub fn terminal_notice_tasks(&self, limit: u32) -> Result<Vec<(TaskItem, u64)>, EngineError> {
         Ok(self.store.terminal_notice_tasks(limit)?)
     }

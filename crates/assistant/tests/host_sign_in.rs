@@ -2,11 +2,10 @@
 //! turning it off, and what a home that never turned it on answers. Through the router, as a
 //! browser or a script reaches it. Clocks are paused, so that waits are measured and not slept.
 
-use std::io::Write;
 use std::net::SocketAddr;
-use std::sync::{Mutex, Once};
 use std::time::Duration;
 
+use assistant::AssistantDirs;
 use assistant::pairing::{PairingStore, SESSION_TTL};
 use assistant::web::{HostConfig, HostState, router};
 use assistant_engine::Engine;
@@ -20,6 +19,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 use tower::ServiceExt;
+
+#[path = "support/logs.rs"]
+mod logs;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
@@ -53,6 +55,14 @@ const OLD_TABLES: [(&str, &str); 4] = [
         "CREATE TABLE pairing_links (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, minted_by TEXT)",
     ),
 ];
+
+/// The directories of a test home whose database and settings sit at `root`.
+fn host_dirs(root: &std::path::Path) -> AssistantDirs {
+    let mut dirs = AssistantDirs::under(root).unwrap();
+    dirs.data_dir = root.to_path_buf();
+    dirs.config_dir = root.join("config");
+    dirs
+}
 
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
@@ -88,7 +98,8 @@ impl Home {
             TOKEN.into(),
             config,
         )
-        .unwrap();
+        .unwrap()
+        .with_assistant_dirs(&host_dirs(dir.path()));
         Self {
             app: router(state),
             engine,
@@ -371,21 +382,19 @@ async fn a_password_session_is_disconnected_like_any_other() {
 
 // Given the password on
 // When a wrong e-mail and a wrong password are tried
-// Then nothing in the answers tells one from the other, and the wrong e-mail takes as long
+// Then nothing in the answers tells one from the other, and the password is checked against the
+//   stored hash in both cases, so that a wrong e-mail takes as long
 #[tokio::test(start_paused = true)]
 async fn a_wrong_email_and_a_wrong_password_answer_alike() {
     let (home, owner) = Home::with_password().await;
     let mut answers = Vec::new();
-    let mut fastest = [Duration::MAX; 2];
     for round in 0..4 {
         for (which, (email, password)) in [("someone@example.org", PASSWORD), (EMAIL, OTHER)]
             .into_iter()
             .enumerate()
         {
             let from = [198, 51, 100, round * 2 + u8::try_from(which).unwrap()];
-            let start = std::time::Instant::now();
             let refused = home.sign_in_from(from, email, password).await;
-            fastest[which] = fastest[which].min(start.elapsed());
             let status = refused.status();
             let headers = format!("{:?}", refused.headers());
             answers.push((status, headers, text(refused).await));
@@ -394,12 +403,19 @@ async fn a_wrong_email_and_a_wrong_password_answer_alike() {
     assert_eq!(answers[0].0, StatusCode::UNAUTHORIZED);
     assert!(answers[0].2.contains("unauthenticated"));
     assert!(answers.iter().all(|answer| *answer == answers[0]));
-    let (email, password) = (fastest[0].as_secs_f64(), fastest[1].as_secs_f64());
-    assert!(
-        (0.6..1.7).contains(&(email / password)),
-        "wrong e-mail {email} s, wrong password {password} s"
-    );
     assert_eq!(home.devices(&owner).await.len(), 1);
+
+    // Checking a password against a stored hash nobody can read is an internal error. A wrong
+    // e-mail must meet it too: its password is checked like any other.
+    let changed = Connection::open(home.dir.path().join("browser.db"))
+        .unwrap()
+        .execute("UPDATE password_account SET hash = 'unreadable'", [])
+        .unwrap();
+    assert_eq!(changed, 1);
+    for (last, email) in [(98, "someone@example.org"), (99, EMAIL)] {
+        let ended = home.sign_in_from([198, 51, 100, last], email, OTHER).await;
+        assert_code(ended, StatusCode::INTERNAL_SERVER_ERROR, "internal").await;
+    }
 }
 
 // Given repeated failures from one address
@@ -744,6 +760,7 @@ async fn password_tries_never_use_up_the_links_budget() {
         &config,
     )
     .unwrap()
+    .with_assistant_dirs(&host_dirs(dir.path()))
     .with_public_budget(3, Duration::from_secs(60));
     let home = Home {
         app: router(state),
@@ -1048,38 +1065,12 @@ async fn health_says_only_whether_the_password_is_on() {
     }
 }
 
-static LOGGED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-struct Log;
-
-impl Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        LOGGED.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Everything this test binary logs from here on, whatever the level.
-fn capture_logs() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        tracing_subscriber::fmt()
-            .with_env_filter("trace")
-            .with_writer(|| Log)
-            .init();
-    });
-}
-
 // Given every route of the feature, used well and badly, with all logs kept
 // When their answers, the logs and the stored file are searched
 // Then the password is nowhere, and neither the e-mail nor the hash is answered or logged
 #[tokio::test(start_paused = true)]
 async fn the_account_is_never_answered_or_logged() {
-    capture_logs();
+    let logs = logs::Capture::start();
     let (home, owner) = Home::with_password().await;
     let phone = cookie_of(&home.sign_in(EMAIL, PASSWORD).await);
     let mut answered = String::new();
@@ -1111,7 +1102,7 @@ async fn the_account_is_never_answered_or_logged() {
         answered.push_str(&format!("{:?}", answer.headers()));
         answered.push_str(&text(answer).await);
     }
-    let logged = String::from_utf8_lossy(&LOGGED.lock().unwrap()).into_owned();
+    let logged = logs.text();
     for (what, said) in [("answers", &answered), ("logs", &logged)] {
         let said = said.to_lowercase();
         for hidden in ["marker", "argon2id"] {

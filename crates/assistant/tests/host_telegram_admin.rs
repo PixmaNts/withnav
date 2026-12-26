@@ -19,6 +19,8 @@ use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[path = "support/logs.rs"]
+mod logs;
 #[path = "support/vault.rs"]
 mod vault_support;
 
@@ -563,29 +565,9 @@ async fn detection_is_refused_while_the_channel_polls() {
     assert_eq!(host.state().await["channel_running"], true);
 }
 
-#[derive(Clone, Default)]
-struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn no_log_line_carries_the_token() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let log = logs::Capture::start();
     let bot = fake_bot(
         401,
         json!({"ok": false, "error_code": 401, "description": format!("no {BOT_TOKEN}")}),
@@ -603,7 +585,7 @@ async fn no_log_line_carries_the_token() {
     host.send("POST", DETECT_PATH, None).await;
     host.send("DELETE", TOKEN_PATH, None).await;
     tracing::warn!("the log is captured");
-    let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    let text = log.text();
     assert!(text.contains("the log is captured"), "{text}");
     assert!(!text.contains("never-shown"), "{text}");
 }

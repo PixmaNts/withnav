@@ -426,9 +426,12 @@ async fn a_grant_withdrawn_between_two_turns_stops_the_next_call() {
     let withdraw = withdrawal(&w.talk);
     let mcp = &w.mcp;
     let withdraw = async {
-        while support::calls(mcp).await.is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        eventually::eventually(
+            Duration::from_secs(10),
+            "the first tool call to arrive",
+            || async { !support::calls(mcp).await.is_empty() },
+        )
+        .await;
         withdraw.await;
     };
     w.started = 1;
@@ -823,9 +826,12 @@ async fn during_the_first_answer(w: &mut Watch, path: impl Fn(&str) -> String) -
     let (client, origin) = (w.talk.bosco.client.clone(), w.talk.bosco.address.clone());
     let script = Arc::clone(&w.script);
     let act = async {
-        while script.lock().unwrap().asked.is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        eventually::eventually(
+            Duration::from_secs(10),
+            "the model's first answer to start",
+            || async { !script.lock().unwrap().asked.is_empty() },
+        )
+        .await;
         let runs = client
             .get(format!("{origin}/api/v1/runs"))
             .header("x-assistant-request", "1");

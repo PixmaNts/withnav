@@ -5,16 +5,10 @@ import {
   renameOption, topoOrder, TRIGGER_ID, wiresOf,
 } from "./graph";
 import { badUpstreamReads, inputGroups, renderState, toggleInput } from "./inputs";
-import { CATALOGUE, GUARD_MUTATIONS_TOML, sampleRunRecord } from "./mock/fixtures";
-import { flowToToml, parseFlowToml } from "./mock/toml";
-import { validateDefinition } from "./mock/validate";
+import { CATALOGUE, GUARD_MUTATIONS, sampleRunRecord } from "./fixtures";
 import type { Definition } from "./types";
 
-function guard(): Definition {
-  const { definition, errors } = parseFlowToml(GUARD_MUTATIONS_TOML);
-  expect(errors).toEqual([]);
-  return definition!;
-}
+const guard = (): Definition => structuredClone(GUARD_MUTATIONS);
 
 describe("definition → canvas", () => {
   it("derives one card per node plus the trigger, placed by the layout", () => {
@@ -183,42 +177,5 @@ describe("node edits", () => {
     expect(next.type === "choice" && Object.keys(next.criteria)).toEqual(["read_only", "local_change", "remote", "destructive"]);
     expect(next.next.remote).toEqual(["trusted_host"]);
     expect(renameOption(node, "network", "read_only")).toBeNull();
-  });
-});
-
-describe("mock round trip and validation", () => {
-  it("parse → to_toml → parse gives the same definition", () => {
-    const first = guard();
-    const again = parseFlowToml(flowToToml(first));
-    expect(again.errors).toEqual([]);
-    expect(again.definition).toEqual(first);
-  });
-
-  it("accepts guard-mutations", () => {
-    expect(validateDefinition(guard(), CATALOGUE)).toEqual([]);
-  });
-
-  it("refuses two verdicts reachable in one run", () => {
-    const def = connect(guard(), { source: "trusted_host", port: "yes", target: "deny" });
-    const errors = validateDefinition(def, CATALOGUE);
-    expect(errors.map((e) => e.code)).toContain("conflicting_verdicts");
-  });
-
-  it("refuses a non-upstream read and a verdict in an async flow", () => {
-    const def = guard();
-    const broken: Definition = {
-      ...def,
-      flow: { ...def.flow, blocking: false, budget_ms: null },
-      node: def.node.map((n) => (n.id === "asked_for" ? { ...n, inputs: { ...n.inputs, x: "answer.blast_radius" } } : n)),
-    };
-    const codes = validateDefinition(broken, CATALOGUE).map((e) => e.code);
-    expect(codes).toContain("not_upstream");
-    expect(codes).toContain("action_not_allowed");
-  });
-
-  it("reports TOML syntax errors with a line", () => {
-    const { definition, errors } = parseFlowToml("[flow]\nname = = 1\n");
-    expect(definition).toBeNull();
-    expect(errors[0]).toMatchObject({ code: "parse", line: 2 });
   });
 });

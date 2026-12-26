@@ -54,6 +54,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ripgrep
           sudo install -m 0755 /usr/bin/true /usr/bin/mise
+      # Ubuntu refuses a private mount to an ordinary user. The test that starts Bosco on a full
+      # disk mounts a small one of its own, and fails here when it cannot.
+      - name: Allow private mounts for the full disk test
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: python scripts/ci/check_assistant_boundaries.py
       - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v

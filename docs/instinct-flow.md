@@ -637,10 +637,9 @@ audit = { x = 1180, y = 470 }
 ## 10. Testing and records
 
 - **Run sample** uses the current valid draft or saved definition and editable
-  catalogue payload. On the real API it makes real instinct calls when decisions
-  are reached, but **never applies actions**. Host context can be absent: Studio
-  samples currently send no session id. A **mock API** banner means in-memory
-  files and invented answers instead; nothing is saved to disk.
+  catalogue payload. It makes real instinct calls when decisions are reached, but
+  **never applies actions**. Host context can be absent: Studio samples currently
+  send no session id.
 - **View run** reads the original record, including live application results;
   it neither calls the model nor runs the definition.
 - **Replay** uses captured inputs and answers, never live context or model calls,

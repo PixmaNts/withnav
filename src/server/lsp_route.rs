@@ -93,12 +93,14 @@ async fn lsp_handler(
     }
 
     let config_dir = &state.config().config_dir;
+    let data_dir = &state.config().data_dir;
     let models_path = state.config().models_path.as_deref();
     let rules_roots = &state.config().rules_roots;
     let clients = navigator.clients.clone();
 
     let preflight = match crate::session::preflight::Preflight::capture(
         config_dir,
+        data_dir,
         models_path,
         &canonical,
         rules_roots,

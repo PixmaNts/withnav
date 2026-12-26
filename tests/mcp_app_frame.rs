@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use withnav::server::{AppState, ServerConfig};
 
 mod common;
-use common::server::{TestServerConfig, spawn_server, wait_for};
+use common::server::{TestServerConfig, clients, spawn_server, wait_for};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py");
 const TOKEN: &str = "test-bearer-token";
@@ -34,11 +34,7 @@ async fn app_server(
     }
     let cfg = config.config();
     with_mcp(&cfg, env);
-    let state = AppState::new(
-        cfg,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = AppState::new(cfg, clients()).unwrap();
     wait_for("MCP discovery", || {
         state
             .service()

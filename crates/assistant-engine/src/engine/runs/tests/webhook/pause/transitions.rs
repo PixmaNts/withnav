@@ -1131,7 +1131,7 @@ async fn without_a_random_source_only_pause_is_unavailable() {
 
 /// Holds the writer, then queues `first`, then `second`, each only once the previous one is
 /// counted in the writer's queue, and releases: the writer runs them in that order.
-async fn in_writer_order<A, B>(
+pub(super) async fn in_writer_order<A, B>(
     engine: &Engine,
     first: impl Future<Output = A> + Send + 'static,
     second: impl Future<Output = B> + Send + 'static,

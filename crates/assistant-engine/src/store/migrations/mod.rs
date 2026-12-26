@@ -1,6 +1,7 @@
 //! Forward-only schema upgrades. An interrupted upgrade requires manual recovery.
 
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     fs::{self, OpenOptions},
     io::Write,
@@ -241,6 +242,31 @@ pub(super) fn migrate_to_for_test(connection: &mut Connection, path: &Path, vers
     apply(connection, path, &MIGRATIONS[..version]).unwrap();
 }
 
+/// The file that stays beside the database at `path` while a migration runs, and after it failed.
+pub fn migration_marker(path: &Path) -> PathBuf {
+    sidecar(path, ".migration-in-progress")
+}
+
+/// The names of the copies taken beside the database at `path` before a migration.
+pub fn pre_migration_copies(path: &Path) -> BTreeSet<OsString> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return BTreeSet::new();
+    };
+    let mut prefix = name.to_owned();
+    prefix.push(".pre-migration-");
+    let prefix = prefix.to_string_lossy().into_owned();
+    std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|file| {
+            let file = file.to_string_lossy();
+            file.starts_with(&prefix) && file.ends_with(".db")
+        })
+        .collect()
+}
+
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name: OsString = path.as_os_str().to_owned();
     name.push(suffix);
@@ -293,7 +319,7 @@ fn apply_with_before_commit(
         }
         last = migration.version;
     }
-    let marker = sidecar(path, ".migration-in-progress");
+    let marker = migration_marker(path);
     // A marker is deliberately retained after an error or process death.
     if marker.try_exists().map_err(|e| file_error(&marker, e))? {
         return Err(MigrationError::Recovery { marker });

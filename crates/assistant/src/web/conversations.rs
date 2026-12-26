@@ -22,11 +22,12 @@ use axum::{Extension, extract::Query};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use withnav_client_api::attachment::ImageRef;
+use withnav_harness::bus::ResumeOutcome;
 use withnav_harness::bus::command::ContentBlock;
-use withnav_harness::bus::event::ROOT_ACTOR_ID;
+use withnav_harness::bus::event::{EventEnvelope, ROOT_ACTOR_ID};
 use withnav_harness::error::ServerError;
 use withnav_harness::session::attachments::AttachmentError;
-use withnav_harness::session::{AnswerOutcome, Service};
+use withnav_harness::session::{AnswerOutcome, Service, Subscription};
 use withnav_session_http::create::{SessionStart, create_session};
 use withnav_session_http::permission::{AnswerPermissionRequest, DecisionKind, captain_answer};
 use withnav_session_http::request::{
@@ -1158,12 +1159,59 @@ pub(super) async fn events(
     .await;
     match subscription {
         Ok(subscription) => {
-            let stream =
-                withnav_session_http::sse::sse_from_subscription(subscription).into_response();
+            let stream = withnav_session_http::sse::sse_from_subscription(for_page(subscription))
+                .into_response();
             super::devices::until_revoked(&state, caller, &headers, stream)
         }
         Err(error) => session_problem(error),
     }
+}
+
+/// One page event: a permission card that allows one call only carries no `always_label`, so the
+/// page never offers an Always the server would refuse. Everything else passes untouched.
+fn page_event(mut event: EventEnvelope) -> EventEnvelope {
+    if event.kind == "permission.requested"
+        && let Some(payload) = event.payload.as_object_mut()
+        && let Some(tool) = payload
+            .get("tool")
+            .and_then(|tool| tool.as_str())
+            .map(str::to_owned)
+        && payload
+            .get("always_label")
+            .is_some_and(|label| !label.is_null())
+        && !always_may_answer(&tool, true)
+    {
+        payload.remove("always_label");
+    }
+    event
+}
+
+/// The subscription the page reads, its replay and live events alike going through [`page_event`].
+fn for_page(subscription: Subscription) -> Subscription {
+    let replay = match subscription.replay {
+        ResumeOutcome::Replay(events) => {
+            ResumeOutcome::Replay(events.into_iter().map(page_event).collect())
+        }
+        other => other,
+    };
+    let live = subscription.live.map(|mut live| {
+        let (tx, rx) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(async move {
+            loop {
+                let event = tokio::select! {
+                    // The page left: a conversation at rest would keep this task until its next event.
+                    () = tx.closed() => break,
+                    event = live.recv() => event,
+                };
+                let Some(event) = event else { break };
+                if tx.send(page_event(event)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    });
+    Subscription { replay, live }
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}/skills`: the skills a message may name.

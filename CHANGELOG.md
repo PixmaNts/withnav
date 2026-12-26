@@ -6,8 +6,20 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### After updating
+
+- Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
+  day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
+
 ### Fixed
 
+- Bosco: a failed task of a persona starts again only through « Relancer », now on the board too,
+  which warns when the first attempt may already have acted; a display the model wrote wrongly no
+  longer closes the conversation; a persona's turn that ends without a word is a failure, also for
+  the Coordinator and for a mission; a finished task no longer says why it was blocked; a program
+  ending in `None` is no longer reported as crashed; a workflow's graph names its `call` and
+  `schedule` steps; the card of a workflow test no longer offers « Toujours autoriser »; and an
+  outside agent you turned off is no longer offered to its persona.
 - Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
   sent again and again, and the failures of a workflow you retired or paused are no longer recalled
   every six hours.

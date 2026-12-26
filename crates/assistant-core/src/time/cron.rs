@@ -1,10 +1,10 @@
 //! Recurring schedules in classic five-field cron syntax, read in a zone's local time.
 //!
 //! `minute hour day-of-month month day-of-week`, numbers only: lists (`1,15`), ranges (`9-17`),
-//! steps (`*/5`, `0-30/10`) and `*`. Day-of-week is 0-6 from Sunday, and 7 is Sunday too. When
-//! both day fields are restricted a day matches if either does, as in every cron. The finest
-//! step is one minute: there is no seconds field, and `@hourly`-style macros, names (`mon`) and
-//! `L`/`?`/`#` are refused rather than guessed.
+//! steps (`*/5`, `0-30/10`) and `*`. Day-of-week is 0-6 from Sunday, and 7 is Sunday too. As in
+//! every cron, a day must match both day fields when one of them starts with `*`, a step such as
+//! `*/2` included, and either one otherwise. The finest step is one minute: there is no seconds
+//! field, and `@hourly`-style macros, names (`mon`) and `L`/`?`/`#` are refused rather than guessed.
 //!
 //! Daylight saving, in a zone that has it (the same rules as [`super::schedule::Daily`] and the
 //! product specification: a 02:30 event on a day where 02:30 does not exist runs at 03:00):
@@ -35,7 +35,8 @@ pub const MAX_CATCH_UP: usize = 24;
 pub const ON_TIME: Duration = Duration::minutes(2);
 
 /// Days walked before a schedule is taken to never fire: past the longest gap between two
-/// matches of any expression [`Cron::parse`] accepts, which is 29 February between 2096 and 2104.
+/// matches of any usual expression, which is 29 February between 2096 and 2104. A step that leaves
+/// one date for one weekday (`0 0 */31 2 1`) can wait longer: it is taken to never fire then.
 const MAX_WALK_DAYS: u32 = 366 * 9;
 
 /// Why an expression, a zone name or a policy is refused.
@@ -100,7 +101,7 @@ pub fn named_zone(name: &str) -> Option<&'static dyn Zone> {
 /// One field's accepted values, as bits.
 struct Field {
     mask: u64,
-    /// Written with a leading `*`: the field does not restrict.
+    /// Written with a leading `*`, a step included: a day must then match both day fields.
     star: bool,
 }
 
@@ -243,11 +244,10 @@ impl Cron {
         }
         let in_month = self.days >> day.day() & 1 == 1;
         let in_week = self.weekdays >> day.weekday().number_days_from_sunday() & 1 == 1;
-        match (self.day_star, self.weekday_star) {
-            (true, true) => true,
-            (false, true) => in_month,
-            (true, false) => in_week,
-            (false, false) => in_month || in_week,
+        if self.day_star || self.weekday_star {
+            in_month && in_week
+        } else {
+            in_month || in_week
         }
     }
 
@@ -725,6 +725,52 @@ mod tests {
                 "2026-12-13T00:00:00Z",
                 "2026-12-18T00:00:00Z",
                 "2026-12-25T00:00:00Z"
+            ]
+        );
+        // `*/2` on a day field keeps its step: until 26 December 2026 it was read as `*`, and
+        // `0 8 */2 * *` fired every day. 2026-12-28 is a Monday.
+        assert_eq!(
+            texts(
+                "0 8 */2 * *",
+                &Utc,
+                "2026-12-28T00:00:00Z",
+                "2027-01-07T00:00:00Z"
+            ),
+            [
+                "2026-12-29T08:00:00Z",
+                "2026-12-31T08:00:00Z",
+                "2027-01-01T08:00:00Z",
+                "2027-01-03T08:00:00Z",
+                "2027-01-05T08:00:00Z"
+            ]
+        );
+        assert_eq!(
+            texts(
+                "0 8 * * */2",
+                &Utc,
+                "2026-12-28T00:00:00Z",
+                "2027-01-07T00:00:00Z"
+            ),
+            [
+                "2026-12-29T08:00:00Z",
+                "2026-12-31T08:00:00Z",
+                "2027-01-02T08:00:00Z",
+                "2027-01-03T08:00:00Z",
+                "2027-01-05T08:00:00Z"
+            ]
+        );
+        assert_eq!(
+            texts(
+                "0 8 */2 * 1-5",
+                &Utc,
+                "2026-12-28T00:00:00Z",
+                "2027-01-07T00:00:00Z"
+            ),
+            [
+                "2026-12-29T08:00:00Z",
+                "2026-12-31T08:00:00Z",
+                "2027-01-01T08:00:00Z",
+                "2027-01-05T08:00:00Z"
             ]
         );
         // 0 and 7 are both Sunday.

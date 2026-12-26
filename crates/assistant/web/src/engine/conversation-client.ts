@@ -144,15 +144,6 @@ export type SearchAnswer = { results: FoundConversation[]; truncated: "count" | 
 export const searchConversations = (q: string, onUnauthorized: () => void, signal?: AbortSignal) =>
   request<SearchAnswer>(onUnauthorized, "GET", `/api/v1/conversations/search?q=${encodeURIComponent(q)}`, undefined, signal)
 
-/**
- * The engine writes a permission card allows once only (`WRITES` in crates/assistant/src/engine_tools.rs): the server
- * answers a lasting decision on them `409 permission_once_only`, since an Always rule would let every later write pass
- * without the owner. Their cards therefore do not offer Always. A file write's card offers Always only when the server
- * sent it an Always label (a file in the persona's root), and is shown as it came. bash and fetch reach past the
- * persona's files; the server refuses a lasting decision on them the same way (`OUTSIDE_TOOLS` in personas.rs).
- */
-export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose", "source_propose", "timer_create", "timer_cancel", "bash", "fetch", "workflow_run_note", "workflow_start", "extension_allow"]
-
 /** An MCP tool as the owner reads it: `mcp__searxng__search` is « search (searxng) ». */
 export const toolName = (name: string) => name.replace(/^mcp__(.+?)__(.+)$/, "$2 ($1)")
 
@@ -163,8 +154,9 @@ function alwaysFr(label: string, tool: string): string {
 }
 
 /**
- * One SSE line as the page shows it: a permission card names its tool and its answers as the owner reads them, without
- * Always for a once-only tool, and a server's own change of tools is the page's one line of tools. Any other as it came.
+ * One SSE line as the page shows it: a permission card names its tool and its answers as the owner reads them, and a
+ * server's own change of tools is the page's one line of tools. Any other as it came; the server decides which cards
+ * offer Always.
  */
 function asShown(line: string): string {
   if (!line.startsWith("data:")) return line
@@ -176,8 +168,7 @@ function asShown(line: string): string {
     else if (event.kind === "permission.requested" && typeof payload.tool === "string") {
       const tool = payload.tool
       const label = payload.always_label
-      if (ONCE_ONLY_TOOLS.includes(tool)) delete payload.always_label
-      else if (typeof label === "string") payload.always_label = alwaysFr(label, tool)
+      if (typeof label === "string") payload.always_label = alwaysFr(label, tool)
       payload.tool = toolName(tool)
       if (payload.tool === tool && payload.always_label === label) return line
     } else return line

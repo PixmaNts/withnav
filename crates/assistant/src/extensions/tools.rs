@@ -40,7 +40,7 @@ pub(crate) const ALLOW: &str = "extension_allow";
 pub(crate) const TOOLS: [&str; 8] = [SOURCES, LOOK, READ, WRITE, TRY, PROPOSE, USE, ALLOW];
 /// The one that needs the owner's answer each time: it lets a trial reach his home network or
 /// carry a secret before any card. The others only read, or write a draft nobody runs.
-pub(crate) const OWNER_ASKED: [&str; 1] = [ALLOW];
+pub const OWNER_ASKED: [&str; 1] = [ALLOW];
 
 pub(crate) fn install(extensions: &Arc<Extensions>, conversation: &str, actor: &mut AgentActor) {
     for name in TOOLS {

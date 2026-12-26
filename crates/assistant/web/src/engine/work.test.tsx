@@ -231,6 +231,8 @@ describe("Travail", () => {
     expect(dragHandle("t-failed")).toBeNull()
     openMoves("t-failed")
     expect(within(card("t-failed")).queryByRole("button", { name: "Fait : terminer" })).toBeNull()
+    expect(within(card("t-failed")).getByRole("button", { name: "Relancer" })).toBeTruthy()
+    expect(within(card("t-failed")).queryByRole("button", { name: /rouvrir/ })).toBeNull()
     fireEvent.click(within(card("t-failed")).getByRole("button", { name: "Fait : annuler la tâche" }))
     await settle()
     expect(columnCards("closed")).toContain("t-failed")
@@ -758,6 +760,15 @@ describe("Automatic task reporting", () => {
     expect(within(line).getByRole("link", { name: "désactivé pour ce persona" }).getAttribute("href")).toBe("#personas/budget")
   })
 
+  it("does not show a block reason on a finished task that still stores one", async () => {
+    const tasks = host()
+    tasks.push(t("t-done-reason", { title: "Ancienne tâche bloquée", state: "done", block_reason: "Ancien motif" }))
+    await open("taches/t-done-reason")
+    expect(await screen.findByRole("heading", { level: 1, name: "Ancienne tâche bloquée" })).toBeTruthy()
+    expect(screen.queryByText("Ancien motif")).toBeNull()
+    expect(screen.queryByText("Bloquée parce que")).toBeNull()
+  })
+
   it("shows the requested Telegram result on a task's detail only when asked", async () => {
     const tasks = host()
     const marked = t("t-asked", { title: "Tâche avec résultat demandé", result_request: true })
@@ -861,6 +872,31 @@ describe("Explicit task launch", () => {
     expect(screen.getByRole("button", { name: "Relancer" })).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
     expect(startCalls()).toHaveLength(1)
+  })
+
+  it("offers Relancer on the board for a failed persona task and opens the same confirmation window", async () => {
+    host()
+    await open("taches")
+    openMoves("t-failed")
+    expect(within(card("t-failed")).queryByRole("button", { name: /rouvrir/ })).toBeNull()
+    fireEvent.click(within(card("t-failed")).getByRole("button", { name: "Relancer" }))
+    await waitFor(() => expect(confirm().disabled).toBe(false))
+    expect(launchBox().getByText(/modèle de ce persona en arrière-plan/)).toBeTruthy()
+    expect(writes()).toEqual([])
+    fireEvent.click(launchBox().getByRole("button", { name: "Annuler" }))
+    await settle()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
+  it("never offers to relaunch work given to an outside agent", async () => {
+    host().push(t("t-agent", { title: "Ranger l’étagère", category: "agent", state: "failure", assignee: { kind: "persona", id: "coordinator" }, agent: { id: "helper", name: "Helper" } }))
+    await open("taches")
+    openMoves("t-agent")
+    expect(within(card("t-agent")).queryByRole("button", { name: "Relancer" })).toBeNull()
+    await go("taches/t-agent")
+    expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
+    expect(screen.queryByText(/vous pouvez la relancer/)).toBeNull()
   })
 
   it("relaunches a failed persona task only after the owner confirms the start", async () => {
@@ -990,7 +1026,7 @@ describe("Explicit task launch", () => {
     })
   })
 
-  it("offers Relancer only for an eligible failed persona task and keeps Rouvrir otherwise", async () => {
+  it("offers Relancer only for an eligible failed persona task and says why otherwise", async () => {
     const tasks = host()
     const eligible = t("relaunch-ok", { title: "À relancer", assignee: assigned, state: "failure", revision: 4, result: { error: "Échec réseau." },
       after: [{ id: "t-done", title: "Classer les relevés", state: "done" }] })
@@ -1007,13 +1043,19 @@ describe("Explicit task launch", () => {
     expect(screen.getByText("Échouée")).toBeTruthy()
     expect(screen.getByRole("button", { name: "Relancer" })).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
-    for (const [id, title] of [["relaunch-dep", "Dépend d’une tâche"], ["relaunch-rights", "Avec droits"],
-      ["relaunch-away", "Persona absent"], ["relaunch-owner", "Tâche à moi"]] as const) {
+    for (const [id, title, reason] of [["relaunch-dep", "Dépend d’une tâche", /tâche précédente/],
+      ["relaunch-rights", "Avec droits", /droits/], ["relaunch-away", "Persona absent", /n’est pas servi/]] as const) {
       await go(`taches/${id}`)
       expect(await screen.findByRole("heading", { level: 1, name: title })).toBeTruthy()
       expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
-      expect(screen.getByRole("button", { name: "Rouvrir" })).toBeTruthy()
+      expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
+      expect(document.querySelector('[data-section="relaunch-refusal"]')?.textContent).toMatch(reason)
     }
+    await go("taches/relaunch-owner")
+    expect(await screen.findByRole("heading", { level: 1, name: "Tâche à moi" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Rouvrir" })).toBeTruthy()
+    expect(document.querySelector('[data-section="relaunch-refusal"]')).toBeNull()
     await go("taches/relaunch-incident")
     expect(await screen.findByRole("heading", { level: 1, name: "Incident" })).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()

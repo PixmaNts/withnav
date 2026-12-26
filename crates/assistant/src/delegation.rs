@@ -571,15 +571,6 @@ pub(crate) async fn run_owner_task(
             evidence: vec![],
         },
     };
-    let end = match end {
-        DelegationEnd::Done { answer, evidence } if answer.trim().is_empty() => {
-            DelegationEnd::Failed {
-                reason: "the persona ended the turn without an answer".into(),
-                evidence,
-            }
-        }
-        end => end,
-    };
     match engine
         .close_delegated_task(&task.id, &lock, started.generation, end)
         .await
@@ -769,6 +760,17 @@ async fn run_turn_inner(
             files.settle(&turn.id.to_string(), target, end, &hide)
         }
         None => end,
+    };
+    // Judged after the refusals: a turn they stopped is blocked with what was refused, even when
+    // the persona ends it without a word.
+    let end = match end {
+        DelegationEnd::Done { answer, evidence } if answer.trim().is_empty() => {
+            DelegationEnd::Failed {
+                reason: "the persona ended the turn without an answer".into(),
+                evidence,
+            }
+        }
+        end => end,
     };
     if !closed
         && !matches!(end, DelegationEnd::Done { .. })

@@ -1192,6 +1192,26 @@ fn record_detached(actor: &AgentActor, row: decisions::Decision) {
     });
 }
 
+/// Closes the pending question a bypass answer opened when the path the call
+/// took never settled it: allowed when the call was dispatched, cancelled
+/// when it was refused or interrupted before running.
+pub(super) fn settle_bypass_answer(actor: &AgentActor, id: i64, dispatched: bool) {
+    let Some(store) = actor.permission_store.clone() else {
+        return;
+    };
+    let answer = dispatched.then(|| json!({"answer": "bypass"}));
+    store.detach(move |store| {
+        let (outcome, approved_by) = if dispatched {
+            (Outcome::Allowed, Some("bypass"))
+        } else {
+            (Outcome::Cancelled, None)
+        };
+        if let Err(error) = store.settle_if_pending(id, outcome, answer.as_ref(), approved_by) {
+            tracing::warn!(%error, "permission decision outcome not recorded");
+        }
+    });
+}
+
 /// Writes the `pending` row of a question before the turn yields: its id is
 /// what the Captain's answer settles, so this one is awaited. No tool runs on
 /// this path.

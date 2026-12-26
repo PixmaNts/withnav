@@ -632,11 +632,13 @@ impl AgentActor {
         Ok(())
     }
 
-    /// Re-derives the pending `ask` from a restored transcript: the `ask` call
-    /// of the last assistant message that has no `Tool` message after it. The
-    /// transcript is used (not the stored `agent.yield` event) because that
-    /// event does not carry the tool call id, and a dangling `ask` needs its
-    /// result whatever the events say.
+    /// Re-derives the pending `ask` from a restored transcript: the human
+    /// call (`response::is_human_call`) of the last assistant message that
+    /// has no `Tool` message after it. The transcript is used (not the stored
+    /// `agent.yield` event) because that event does not carry the tool call
+    /// id, and a dangling `ask` needs its result whatever the events say. A
+    /// malformed `request_secret` is not a human call and stays unanswered for
+    /// `settle_unanswered_calls`.
     ///
     /// Returns whether a waiting question was settled with the host's refusal instead: the
     /// transcript then changed, and the caller stores it.
@@ -660,38 +662,33 @@ impl AgentActor {
         let Some(waiting) = tool_calls
             .iter()
             .rev()
-            .find(|tc| {
-                matches!(
-                    tc.function.name.as_str(),
-                    "ask" | crate::tools::secret::REQUEST_SECRET_TOOL
-                ) && !answered(&tc.id)
+            .filter(|tc| !answered(&tc.id))
+            .map(|tc| crate::provider::ToolCall {
+                id: tc.id.clone(),
+                name: tc.function.name.clone(),
+                args: serde_json::from_str(&tc.function.arguments)
+                    .unwrap_or(serde_json::Value::Null),
+                args_valid: true,
             })
-            .cloned()
+            .find(crate::agent::response::is_human_call)
         else {
             return false;
         };
         // A host that gates every action is asked again: a question it refuses now is settled
         // with that refusal under its own id and never waits for an answer.
         if self.host.gate.is_some() {
-            let call = crate::provider::ToolCall {
-                id: waiting.id.clone(),
-                name: waiting.function.name.clone(),
-                args: serde_json::from_str(&waiting.function.arguments)
-                    .unwrap_or(serde_json::Value::Null),
-                args_valid: true,
-            };
-            let refusal = if self.tool_allowed(&call.name) {
-                self.gate_refusal(super::host::GatePoint::Yield, &call, None)
+            let refusal = if self.tool_allowed(&waiting.name) {
+                self.gate_refusal(super::host::GatePoint::Yield, &waiting, None)
             } else {
                 Some(format!(
                     "tool '{}' is disabled by this session's policy",
-                    call.name
+                    waiting.name
                 ))
             };
             if let Some(message) = refusal {
                 super::run_loop::append_tool_result(
                     self,
-                    &call.id,
+                    &waiting.id,
                     &crate::tools::ToolResult::error("tool_error", message),
                 );
                 return true;

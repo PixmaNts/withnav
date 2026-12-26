@@ -23,6 +23,12 @@ requests land in `develop`.
 - Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
   sent again and again, and the failures of a workflow you retired or paused are no longer recalled
   every six hours.
+- nav and Bosco: a file changed by `write` or `edit` keeps its permissions, so a script stays
+  executable and a new file follows the umask; deleting a conversation removes a subagent being
+  created; a host without the `skill` tool lists no skills; a subagent's watchdog survives a
+  failed read of the history database; after a restart an invalid `request_secret` is no longer
+  restored as an empty question; and a permission question answered by bypass no longer stays
+  pending in the history.
 
 ## [0.16.0] - 2026-12-25
 

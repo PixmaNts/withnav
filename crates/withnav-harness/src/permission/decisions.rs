@@ -844,6 +844,32 @@ impl PermissionStore {
         )? != 0)
     }
 
+    /// Settles a decision that is still pending, and only then: one a later
+    /// decision already settled keeps its outcome.
+    pub fn settle_if_pending(
+        &self,
+        id: i64,
+        outcome: Outcome,
+        captain_answer: Option<&Value>,
+        approved_by: Option<&str>,
+    ) -> Result<bool, Error> {
+        Ok(self.db().execute(
+            "UPDATE permission_decisions SET outcome=?1,
+             captain_answer=COALESCE(?2,captain_answer), approved_by=COALESCE(?3,approved_by)
+             WHERE id=?4 AND outcome='pending'",
+            params![
+                outcome.as_str(),
+                captain_answer
+                    .map(bound_answer)
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                approved_by,
+                id
+            ],
+        )? != 0)
+    }
+
     /// A session that restarts cannot answer the questions its previous
     /// process asked: they end as `expired`. Returns how many rows changed.
     pub fn expire_pending(&self, session_id: &str) -> Result<usize, Error> {

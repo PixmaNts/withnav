@@ -8,8 +8,6 @@ use withnav_client_api::provider::AssistantMessage;
 pub enum SseError {
     #[error("invalid UTF-8 in SSE stream")]
     Utf8,
-    #[error("unexpected EOF in SSE stream")]
-    UnexpectedEof,
     #[error("malformed SSE frame: {0}")]
     MalformedFrame(String),
     /// The response body failed while streaming (connection reset, timeout, decompression).

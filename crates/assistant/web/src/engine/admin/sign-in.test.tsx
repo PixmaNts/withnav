@@ -172,6 +172,22 @@ describe("Administration › Connexion", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(said)
   })
 
+  it.each([
+    ["account_changed", 409, "Le compte a changé ailleurs entre-temps. Rien n’a été enregistré : vérifiez l’état ci-dessous.", 2],
+    ["plain_http", 403, "Refusé : Bosco ne prend pas de mot de passe à cette adresse. Rien n’a changé.", 1],
+    ["brand_new", 409, /^Refusé : /, 1],
+  ])("says exactly what became of a refused change: %s", async (code, status, said, reads) => {
+    serve(() => ON, (call) => (call.method === "PUT" ? { status, code } : undefined))
+    await open()
+    type("Mot de passe actuel", "not the one")
+    type("Nouveau mot de passe", NEW)
+    click("Changer le mot de passe")
+    const alert = (await screen.findByRole("alert")).textContent!
+    if (typeof said === "string") expect(alert).toBe(said)
+    else expect(alert).toMatch(said)
+    expect(calls.filter((call) => call.path === "/api/v1/admin/sign-in" && call.method === "GET")).toHaveLength(reads)
+  })
+
   it("turns the password off only after a confirmation that says what stays", async () => {
     let password: unknown = ON
     serve(() => password, (call) => { if (call.method !== "POST") return undefined; password = OFF; return { status: 204 } })

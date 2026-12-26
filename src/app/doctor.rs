@@ -380,6 +380,7 @@ pub async fn inspect(
                     "goal_watch",
                     "yolo",
                     "mcp",
+                    "skills",
                 ],
             ),
             ("layers", &["reflex", "instinct", "metacognition"]),
@@ -388,6 +389,7 @@ pub async fn inspect(
             ("agent", &["watchdog_interval_secs"]),
             ("compaction", &["writer", "chunk_tokens"]),
             ("goal_watch", &["notes"]),
+            ("skills", &["paths"]),
             ("tui", &["theme", "favorite_models"]),
         ],
     );
@@ -823,9 +825,7 @@ async fn verify_chat(
     cache: &ClientCache,
 ) -> Option<Option<Variant>> {
     let resolved = &assigned.resolved;
-    let needs_metadata = resolved.model.context_window.is_none()
-        || (resolved.model.variants.is_none() && resolved.provider.catalog_format.is_some());
-    let data = if offline || !needs_metadata {
+    let data = if offline || !crate::provider::catalog::needs_list(resolved) {
         catalog.cached(resolved)
     } else if let Some(key) = key {
         catalog.lookup(resolved, key, cache).await
@@ -986,6 +986,7 @@ fn catalogue_unknown_keys(report: &mut Report, value: &Value) {
                 "variants",
                 "default_variant",
                 "reasoning_history",
+                "images",
             ][..],
         ),
     ] {

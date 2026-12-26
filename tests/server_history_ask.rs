@@ -12,8 +12,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use withnav::bus::event::EventEnvelope;
 
 mod common;
-use common::server::{TestServerConfig, post_create_session, post_message_ok, spawn_server};
+use common::server::{
+    TestServerConfig, collect_until, post_create_session, post_message_ok, spawn_server,
+};
 use common::sse::{http_sse, sse_body};
+use common::talk::Talk;
 
 type Requests = Arc<Mutex<Vec<String>>>;
 
@@ -47,30 +50,6 @@ fn state(tmp: &Path, url: &str, db: &Path) -> withnav::server::AppState {
         .assigned_navigator_state()
 }
 
-async fn collect_until(
-    sub: withnav::session::Subscription,
-    pred: impl Fn(&EventEnvelope) -> bool,
-) -> Vec<EventEnvelope> {
-    let mut out = Vec::new();
-    if let withnav::bus::ResumeOutcome::Replay(replay) = sub.replay {
-        out.extend(replay);
-    }
-    if let Some(mut live) = sub.live {
-        while let Some(env) = tokio::time::timeout(Duration::from_secs(5), live.recv())
-            .await
-            .ok()
-            .flatten()
-        {
-            let matched = pred(&env);
-            out.push(env);
-            if matched {
-                break;
-            }
-        }
-    }
-    out
-}
-
 // Given a cognition that yielded on `ask` and a conversation resumed in a
 //      fresh AppState on the same database
 // When the Captain sends a message
@@ -98,10 +77,7 @@ async fn resumed_ask_is_answered_as_a_tool_result() {
         .await
         .expect("json");
     let id = created["session_id"].as_str().expect("id").to_string();
-    let sub = state1
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .expect("sub");
+    let sub = state1.follow(id.parse().unwrap()).await;
     post_message_ok(&base1, &id, "remove an auth scope").await;
     let events = collect_until(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
@@ -137,7 +113,7 @@ async fn resumed_ask_is_answered_as_a_tool_result() {
     assert!(resumed);
     let (addr2, _task2) = spawn_server(state2.clone()).await;
     let base2 = format!("http://{addr2}");
-    let sub2 = state2.subscribe(resumed_id, None).await.expect("sub2");
+    let sub2 = state2.follow(resumed_id).await;
     let answer = json!({"question_call_id":"ask_1", "selected":[0]});
     assert_eq!(
         common::server::post_message_body(
@@ -207,4 +183,21 @@ async fn resumed_ask_is_answered_as_a_tool_result() {
     let users: Vec<&Value> = messages.iter().filter(|m| m["role"] == "user").collect();
     assert_eq!(users.len(), 1, "no stray user message: {users:?}");
     assert_eq!(users[0]["content"], "remove an auth scope");
+}
+
+#[tokio::test]
+async fn collect_until_matches_an_event_already_in_the_replay() {
+    use withnav::bus::ResumeOutcome;
+    use withnav::bus::event::EventKind;
+
+    let session = ulid::Ulid::generate();
+    let event = EventEnvelope::new(session, 1, EventKind::TurnEnd, json!({}));
+    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let sub = withnav::session::Subscription {
+        replay: ResumeOutcome::Replay(vec![event]),
+        live: Some(rx),
+    };
+    let events = common::server::collect_until(sub, |e| e.kind == "turn.end").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "turn.end");
 }

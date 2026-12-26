@@ -441,6 +441,49 @@ async fn concurrent_resolutions_share_one_failed_request() {
 }
 
 #[tokio::test]
+async fn a_model_missing_from_a_fresh_list_is_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve(FIXTURE).await;
+    let base = format!("{}/v1", server.uri());
+    let catalog = ModelCatalog::new(Some(dir.path().into()));
+    seed(&catalog, &base, 3600, "another", limits(1000));
+    let found = lookup(&catalog, &base, OPUS).await;
+    assert_eq!(found.limits.unwrap().context_length, Some(1_000_000));
+    assert_eq!(requests(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_model_nobody_lists_is_asked_for_once_a_minute() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve(FIXTURE).await;
+    let base = format!("{}/v1", server.uri());
+    let catalog = ModelCatalog::new(Some(dir.path().into()));
+    seed(&catalog, &base, 3600, "another", limits(1000));
+    for _ in 0..2 {
+        assert!(
+            lookup(&catalog, &base, "nobody/nothing")
+                .await
+                .limits
+                .is_none()
+        );
+    }
+    assert_eq!(requests(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_missing_model_is_not_asked_for_again_right_after_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve("not a list").await;
+    let base = format!("{}/v1", server.uri());
+    let catalog = ModelCatalog::new(Some(dir.path().into()));
+    seed(&catalog, &base, 3600, "another", limits(1000));
+    lookup(&catalog, &base, OPUS).await;
+    catalog.expire_failures();
+    lookup(&catalog, &base, OPUS).await;
+    assert_eq!(requests(&server).await, 1);
+}
+
+#[tokio::test]
 async fn a_cache_past_the_ttl_is_refreshed() {
     let (dir, server) = (tempfile::tempdir().unwrap(), serve(FIXTURE).await);
     let catalog = ModelCatalog::new(Some(dir.path().to_path_buf()));

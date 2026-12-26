@@ -495,7 +495,9 @@ impl TelegramRuntime {
         bot_call(&client, &api, &token, method, body)
             .await
             .map_err(|error| match error {
-                BotError::Request(_) => TelegramProbeFailure::Unreachable,
+                BotError::Request(_) | BotError::Unreachable(_) => {
+                    TelegramProbeFailure::Unreachable
+                }
                 BotError::RateLimited(_) => TelegramProbeFailure::RateLimited,
                 BotError::Refused { code, .. } => match code {
                     401 | 404 => TelegramProbeFailure::Unauthorized,

@@ -1641,7 +1641,7 @@ function receive(event: HostToWebview): void {
       readOnly = event.readOnly;
       agentSeg.setDisabled(readOnly); renderStrip();
       if (event.archiveReason) { childHeader.hidden = false; childHeader.replaceChildren(el("strong", "", "Read-only archive"), el("p", "", event.archiveReason)); form.hidden = true; }
-      for (const control of document.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(".control-card button, .control-card textarea")) control.disabled = readOnly;
+      for (const control of root.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(".control-card button, .control-card textarea")) control.disabled = readOnly;
       updateControls(); break;
     }
     case "childView": {
@@ -1704,7 +1704,7 @@ function receive(event: HostToWebview): void {
       // The history knows a secret's name and expiry, not its last characters or a revocation.
       if (sessionId && !readOnly && [...secretCards.values()].some(card => card.state() === "saved")) post({ type: "listSecrets", sessionId });
       renderSecretsButton(); updateControls();
-      if (readOnly) { agentSeg.setDisabled(true); modelBtn.disabled = true; for (const control of document.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(".control-card button, .control-card textarea")) control.disabled = true; }
+      if (readOnly) { agentSeg.setDisabled(true); modelBtn.disabled = true; for (const control of root.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(".control-card button, .control-card textarea")) control.disabled = true; }
       if (state === "connecting") setStatus("ready");
       follow();
       break;

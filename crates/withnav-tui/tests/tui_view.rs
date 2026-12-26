@@ -86,7 +86,7 @@ fn choice_question_requires_explicit_selection_and_replays_answered() {
     )
     .unwrap();
     assert!(
-        matches!(action, Action::AnswerQuestion(AskAnswer { selected, .. }) if selected == vec![1])
+        matches!(action, Action::AnswerQuestion { answer: AskAnswer { selected, .. }, .. } if selected == vec![1])
     );
     handle_action(&mut s, &mut ui, Action::QuestionMove(1));
     assert_eq!(
@@ -98,6 +98,96 @@ fn choice_question_requires_explicit_selection_and_replays_answered() {
         ),
         Some(Action::QuestionCustom)
     );
+}
+
+/// A typed answer goes through the keyboard as the Captain sends it: the text stays in the editor
+/// until the server took the answer, so a refused one is sent again with the same key.
+#[test]
+fn a_typed_answer_stays_in_the_editor_until_the_server_takes_it() {
+    use withnav_client_api::protocol::SubmitResponse;
+    use withnav_client_api::tools::{AskChoices, AskOption};
+    use withnav_tui::{
+        protocol::{ClientEvent, Effect},
+        reducer::{handle_action, update},
+        state::QuestionPrompt,
+    };
+    let mut s = state();
+    s.conversation.blocks.push(Block {
+        id: "ask".into(),
+        kind: BlockKind::Question(QuestionPrompt {
+            text: "Where next?".into(),
+            call_id: "call".into(),
+            choices: AskChoices {
+                header: None,
+                options: vec![AskOption {
+                    label: "Develop".into(),
+                    description: None,
+                }],
+                multiple: false,
+                allow_custom: true,
+                recommended: None,
+            },
+            answer: None,
+            cursor: 0,
+            selected: vec![],
+            sending: false,
+            dismissed: false,
+            custom: false,
+            error: None,
+        }),
+    });
+    let mut ui = UiState::default();
+    let mut editor = Editor::new();
+    handle_action(&mut s, &mut ui, Action::QuestionCustom);
+    editor.set_text("my own answer");
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    for accepted in [false, true] {
+        let action = route_key(enter, &s, &mut ui, &mut editor).unwrap();
+        assert_eq!(editor.text(), "my own answer", "cleared before it was sent");
+        let effects = handle_action(&mut s, &mut ui, action);
+        let [
+            Effect::AnswerQuestion {
+                answer, revision, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(answer.custom.as_deref(), Some("my own answer"));
+        let revision = *revision;
+        // A second key while the first answer travels sends nothing more.
+        if let Some(again) = route_key(enter, &s, &mut ui, &mut editor) {
+            assert!(handle_action(&mut s, &mut ui, again).is_empty());
+        }
+        let result = if accepted {
+            Ok(SubmitResponse {
+                command_id: "c".into(),
+                accepted: true,
+                actor_state: "running".into(),
+                notice: None,
+            })
+        } else {
+            Err("server down".into())
+        };
+        let generation = s.generation.clone();
+        let effects = update(
+            &mut s,
+            ClientEvent::QuestionAnswered {
+                generation,
+                call_id: "call".into(),
+                revision,
+                result,
+            },
+        )
+        .unwrap();
+        for effect in effects {
+            if let Effect::ClearEditor { revision } = effect {
+                editor.clear_if_revision(revision);
+            }
+        }
+        let left = if accepted { "" } else { "my own answer" };
+        assert_eq!(editor.text(), left);
+    }
 }
 
 #[test]

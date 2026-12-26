@@ -632,21 +632,29 @@ async fn a_non_forced_close_waits_for_admitted_work() {
 }
 
 // Given a session start admitted before shutdown
-// When the shutdown drain runs
-// Then it waits for that start to finish (and register) before draining
-#[tokio::test]
+// When the shutdown drain runs, and a minute passes
+// Then it still waits for that start to finish (and register) before draining
+#[tokio::test(start_paused = true)]
 async fn the_drain_waits_for_admitted_session_starts() {
     let (_dir, service) = test_service();
     let ticket = service.admit_work().expect("admitted");
-    let draining = {
+    let mut draining = {
         let service = service.clone();
         tokio::spawn(async move { service.close_all().await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The paused clock moves on only once every task waits: the minute is up when nothing but the
+    // admitted start holds the drain, however slow the machine.
     assert!(
-        !draining.is_finished(),
+        tokio::time::timeout(std::time::Duration::from_secs(60), &mut draining)
+            .await
+            .is_err(),
         "the drain must wait for the admitted start"
     );
+    assert!(matches!(
+        service.admit_work(),
+        Err(ServerError::ShuttingDown)
+    ));
+    tokio::time::resume();
     drop(ticket);
     tokio::time::timeout(std::time::Duration::from_secs(10), draining)
         .await
@@ -730,7 +738,15 @@ async fn a_folder_moved_while_a_session_starts_takes_it_along() {
         let (service, from, to) = (service.clone(), from.clone(), to.clone());
         async move { service.move_workspace(&from, &to).await }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // A move that waits for the folders keeps new readers out: it is then behind the start, which
+    // still holds them.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while service.folders.try_read().is_ok() && !moving.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the move reaches the folders");
     barrier.release.notify_one();
     let during = starting.await.unwrap().expect("session");
     moving.await.unwrap().expect("moved");

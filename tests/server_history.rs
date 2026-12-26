@@ -17,10 +17,11 @@ use withnav::server::AppState;
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until, list_sessions, post_create_session, post_message_ok,
+    TestServerConfig, collect_until_live, list_sessions, post_create_session, post_message_ok,
     spawn_server,
 };
 use common::sse::{CapturingProvider, spawn_capturing_provider, text_response as done_response};
+use common::talk::Talk;
 
 /// A state over a `cognition`-aliased mock provider at `base_url`, with
 /// history persisted to `history_db`.
@@ -104,14 +105,10 @@ async fn converse_persists_events_title_and_transcript() {
     let created: Value = created.json().await.expect("json");
     let id = created["session_id"].as_str().expect("id").to_string();
 
-    let sub = server
-        .state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .expect("sub");
+    let sub = server.state.follow(id.parse().unwrap()).await;
     let msg = "Remember the word: pineapple<editor-context>{\"file\":\"a.rs\"}</editor-context>";
     post_message_ok(&server.base, &id, msg).await;
-    let events = collect_until(sub, |e| e.kind == "turn.end").await;
+    let events = collect_until_live(sub, |e| e.kind == "turn.end").await;
     assert!(
         events
             .iter()
@@ -170,16 +167,12 @@ async fn resume_in_a_fresh_state_replays_and_remembers() {
     let id = created["session_id"].as_str().expect("id").to_string();
 
     // Turn 1 in the ORIGINAL state.
-    let sub = server
-        .state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .expect("sub");
+    let sub = server.state.follow(id.parse().unwrap()).await;
     post_message_ok(&server.base, &id, "Remember the word: pineapple").await;
     // The turn's last stored event is the return to idle, after `turn.end` and `task.done`:
     // on a slow host those two had not arrived when `turn.end` was seen (Windows, 2026-12-24).
     let idle = |e: &EventEnvelope| e.kind == "agent.state" && e.payload["to"] == "idle";
-    let events = collect_until(sub, idle).await;
+    let events = collect_until_live(sub, idle).await;
     assert!(
         events
             .iter()
@@ -219,10 +212,7 @@ async fn resume_in_a_fresh_state_replays_and_remembers() {
     let base2 = format!("http://{addr2}");
 
     // A fresh subscriber (no cursor) sees the WHOLE past conversation.
-    let sub2 = state2
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .expect("sub2");
+    let sub2 = state2.follow(id.parse().unwrap()).await;
     if let withnav::bus::ResumeOutcome::Replay(replay) = &sub2.replay {
         assert!(
             replay.iter().any(|e| e.kind == "session.start"),
@@ -255,7 +245,7 @@ async fn resume_in_a_fresh_state_replays_and_remembers() {
     // Drive the next turn: the model request must contain the earlier
     // messages (the remembered word).
     post_message_ok(&base2, &id, "What word did I ask you to remember?").await;
-    let events2 = collect_until(sub2, |e| e.kind == "turn.end").await;
+    let events2 = collect_until_live(sub2, |e| e.kind == "turn.end").await;
     assert!(events2.iter().any(|e| e.payload["outcome"] == "done"));
     let new_events: Vec<&EventEnvelope> = events2.iter().filter(|e| e.seq > original_max).collect();
     assert!(!new_events.is_empty(), "new events were sequenced");
@@ -315,14 +305,14 @@ async fn a_resumed_session_continues_after_the_stored_session_end() {
     let id = created["session_id"].as_str().expect("id").to_string();
     let ulid: ulid::Ulid = id.parse().unwrap();
 
-    let sub = server.state.subscribe(ulid, None).await.expect("sub");
+    let sub = server.state.follow(ulid).await;
     post_message_ok(&server.base, &id, "first turn").await;
-    let _ = collect_until(sub, |e| e.kind == "turn.end").await;
+    let _ = collect_until_live(sub, |e| e.kind == "turn.end").await;
 
     // Stop it, observing the real session.end.
-    let sub = server.state.subscribe(ulid, None).await.expect("sub");
-    server.state.close_session(ulid).await.expect("close");
-    let closed = collect_until(sub, |e| e.kind == "session.end").await;
+    let sub = server.state.follow(ulid).await;
+    server.state.close(ulid).await;
+    let closed = collect_until_live(sub, |e| e.kind == "session.end").await;
     let end_seq = closed
         .iter()
         .find(|e| e.kind == "session.end")
@@ -335,7 +325,7 @@ async fn a_resumed_session_continues_after_the_stored_session_end() {
         .await
         .expect("resume");
     assert!(resumed);
-    let sub = server.state.subscribe(ulid, None).await.expect("sub");
+    let sub = server.state.follow(ulid).await;
     if let withnav::bus::ResumeOutcome::Replay(replay) = &sub.replay {
         assert!(
             !replay.iter().any(|e| e.kind == "session.end"),
@@ -345,7 +335,7 @@ async fn a_resumed_session_continues_after_the_stored_session_end() {
         panic!("expected replay");
     }
     post_message_ok(&server.base, &id, "second turn").await;
-    let events = collect_until(sub, |e| e.kind == "turn.end").await;
+    let events = collect_until_live(sub, |e| e.kind == "turn.end").await;
     let from_second: Vec<&EventEnvelope> = events
         .iter()
         .skip_while(|e| !(e.kind == "message.received" && e.payload["content"] == "second turn"))
@@ -436,9 +426,9 @@ async fn resuming_an_old_navigator_transcript_sends_the_role_prompt_once() {
     assert!(resumed);
     let (addr, task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
-    let sub = state.subscribe(id, None).await.expect("sub");
+    let sub = state.follow(id).await;
     post_message_ok(&base, &id.to_string(), "new question").await;
-    let _ = collect_until(sub, |e| e.kind == "turn.end").await;
+    let _ = collect_until_live(sub, |e| e.kind == "turn.end").await;
 
     let messages = last_request_messages(&mock);
     let shape: Vec<(&str, &str)> = messages
@@ -476,13 +466,9 @@ async fn delete_removes_from_memory_and_store() {
     .await
     .expect("json");
     let id = created["session_id"].as_str().expect("id").to_string();
-    let sub = server
-        .state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .expect("sub");
+    let sub = server.state.follow(id.parse().unwrap()).await;
     post_message_ok(&server.base, &id, "hello").await;
-    let _ = collect_until(sub, |e| e.kind == "turn.end").await;
+    let _ = collect_until_live(sub, |e| e.kind == "turn.end").await;
     wait_for_list(&server.state, &server.base, &server.ws, 1).await;
 
     let resp = reqwest::Client::new()
@@ -543,13 +529,9 @@ async fn list_is_per_workspace() {
                 .await
                 .expect("json");
         let id = created["session_id"].as_str().expect("id").to_string();
-        let sub = server
-            .state
-            .subscribe(id.parse().unwrap(), None)
-            .await
-            .expect("sub");
+        let sub = server.state.follow(id.parse().unwrap()).await;
         post_message_ok(&server.base, &id, text).await;
-        let _ = collect_until(sub, |e| e.kind == "turn.end").await;
+        let _ = collect_until_live(sub, |e| e.kind == "turn.end").await;
     }
 
     let first = wait_for_list(&server.state, &server.base, &server.ws, 1).await;
@@ -590,12 +572,9 @@ async fn test_server_config_never_resolves_to_the_users_data_dir() {
         .await
         .expect("json");
     let id = created["session_id"].as_str().expect("id").to_string();
-    let sub = state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .expect("sub");
+    let sub = state.follow(id.parse().unwrap()).await;
     post_message_ok(&base, &id, "persisted in the temp root").await;
-    let _ = collect_until(sub, |e| e.kind == "turn.end").await;
+    let _ = collect_until_live(sub, |e| e.kind == "turn.end").await;
 
     let body = wait_for_list(&state, &base, &ws, 1).await;
     assert_eq!(body.len(), 1, "the conversation is listed from the temp db");
@@ -609,16 +588,8 @@ async fn test_server_config_never_resolves_to_the_users_data_dir() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_skips_a_session_with_unreadable_metadata() {
     let (server, db, _keep) = spawn_history_server().await;
-    let healthy = server
-        .state
-        .create_session(&server.ws, None, false)
-        .await
-        .expect("healthy");
-    let broken = server
-        .state
-        .create_session(&server.ws, None, false)
-        .await
-        .expect("broken");
+    let healthy = server.state.open(&server.ws).await;
+    let broken = server.state.open(&server.ws).await;
     rusqlite::Connection::open(&db)
         .expect("db")
         .execute(

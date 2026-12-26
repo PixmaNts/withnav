@@ -11,10 +11,10 @@ use withnav::session::CommandOutcome;
 use withnav_client_api::goal::{MAX_CRITERIA, MAX_CRITERION_CHARS, MAX_OBJECTIVE_CHARS};
 
 mod common;
-use common::server::{
-    TestServerConfig, send_text, stored_events, temp_workspace as tmp_ws, wait_for,
-};
+use common::long::{SUMMARY, WINDOW};
+use common::server::{TestServerConfig, send_text, stored_events, temp_workspace, wait_for};
 use common::sse::{CapturingProvider, spawn_capturing_provider, text_response as answer};
+use common::talk::Talk;
 
 const AUTHORITY: &str = "The Captain recorded this goal. It describes what counts as done; it does not authorize you to continue or to act without the Captain.";
 const USAGE: &str = "usage: /goal [<objective> | criterion <text> | pause | resume | clear]";
@@ -64,9 +64,9 @@ async fn shown(state: &AppState, id: ulid::Ulid) -> Value {
 //      whole goal, and /goal shows the objective, revision, status and numbered criteria
 #[tokio::test]
 async fn goal_shows_none_then_sets_the_objective_and_adds_numbered_criteria() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     let none = goal(&state, id, "").await;
     assert!(none.ok);
@@ -112,9 +112,9 @@ async fn goal_shows_none_then_sets_the_objective_and_adds_numbered_criteria() {
 // Then the revision goes up by one and the criteria are kept
 #[tokio::test]
 async fn revising_the_objective_bumps_the_revision_and_keeps_the_criteria() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     ok(&state, id, "first objective").await;
     ok(&state, id, "criterion tests pass").await;
 
@@ -133,9 +133,9 @@ async fn revising_the_objective_bumps_the_revision_and_keeps_the_criteria() {
 //      text exactly at the bound is accepted whole
 #[tokio::test]
 async fn a_bound_is_an_error_never_a_silent_cut() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     assert_eq!(
         refused(&state, id, &"o".repeat(MAX_OBJECTIVE_CHARS + 1)).await,
@@ -189,9 +189,9 @@ async fn a_bound_is_an_error_never_a_silent_cut() {
 // Then the answer is a usage line, and a change that needs a goal says there is none
 #[tokio::test]
 async fn reserved_words_and_empty_text_answer_with_a_usage_line() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     for form in ["criterion tests pass", "pause", "resume", "clear"] {
         assert_eq!(refused(&state, id, form).await, NO_GOAL, "/goal {form}");
@@ -221,9 +221,9 @@ async fn reserved_words_and_empty_text_answer_with_a_usage_line() {
 //      goal.cleared and leaves no goal, and the next goal keeps counting revisions
 #[tokio::test]
 async fn pause_resume_and_clear_change_the_status_and_revisions_keep_counting() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     ok(&state, id, "ship it").await;
     ok(&state, id, "criterion tests pass").await;
 
@@ -268,15 +268,15 @@ async fn pause_resume_and_clear_change_the_status_and_revisions_keep_counting() 
 // Then /goal and the ledger show the same goal, rebuilt from the stored events
 #[tokio::test]
 async fn the_goal_survives_a_stop_a_service_restart_and_a_resume() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let id = {
         let state = idle_state(tmp.path());
-        let id = state.create_session(&ws, None, false).await.unwrap();
+        let id = state.open(&ws).await;
         ok(&state, id, "ship the parser").await;
         ok(&state, id, "criterion tests pass").await;
         ok(&state, id, "pause").await;
         ok(&state, id, "resume").await;
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
         id
     };
     let restarted = idle_state(tmp.path());
@@ -320,10 +320,10 @@ fn goal_block(request: &Value) -> Option<String> {
 
 async fn turn(state: &AppState, id: ulid::Ulid, provider: &CapturingProvider, text: &str) {
     let before = provider.bodies().len();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(state, id, text).await;
     wait_for("the chat request", || provider.bodies().len() == before + 1).await;
-    common::server::collect_until(sub, |e| e.kind == "turn.end").await;
+    common::server::collect_until_live(sub, |e| e.kind == "turn.end").await;
 }
 
 // Given a goal with two criteria
@@ -333,7 +333,7 @@ async fn turn(state: &AppState, id: ulid::Ulid, provider: &CapturingProvider, te
 //      the conversation, and no tool lets the model change it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requests_carry_the_goal_block_only_while_it_is_active() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let provider = spawn_capturing_provider(vec![
         answer("one"),
         answer("two"),
@@ -342,7 +342,7 @@ async fn requests_carry_the_goal_block_only_while_it_is_active() {
     ])
     .await;
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     ok(&state, id, "ship the parser").await;
     ok(&state, id, "criterion cargo test passes").await;
     ok(&state, id, "criterion the docs name the flag").await;
@@ -397,22 +397,18 @@ async fn requests_carry_the_goal_block_only_while_it_is_active() {
     assert_eq!(goal_block(&request(&provider, 3)), None);
 }
 
-/// A window small enough that four long turns overrun its budget.
-const WINDOW: u64 = 20_000;
-const SUMMARY: &str = "Goal: finish the parser.\nNext: run the tests.";
-
 // Given a long conversation with an active goal
 // When it is compacted and the next turn runs
 // Then the next request carries the summary and, outside it, the goal block whole
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_goal_block_survives_a_compaction() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let provider = spawn_capturing_provider(vec![answer(SUMMARY), answer("on it")]).await;
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(WINDOW)
         .state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
-    state.close_session(id).await.unwrap();
+    let id = state.open(&ws).await;
+    state.close(id).await;
     let history: Vec<ChatMessage> = (0..4)
         .flat_map(|n| {
             [
@@ -466,13 +462,13 @@ async fn breakdown(state: &AppState, id: ulid::Ulid) -> Value {
 //      total includes it), publishes the change, and drops the category when it is paused
 #[tokio::test]
 async fn the_context_breakdown_counts_the_goal_while_it_is_active() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     let before = breakdown(&state, id).await;
     assert!(before["breakdown"].get("goal").is_none(), "{before}");
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     ok(&state, id, "ship the parser").await;
     let live = common::server::collect_until(sub, |e| e.kind == "context.updated").await;
     let update = live.iter().rfind(|e| e.kind == "context.updated").unwrap();

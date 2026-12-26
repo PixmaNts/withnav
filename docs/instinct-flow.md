@@ -73,7 +73,7 @@ quotes above are TOML's way of keeping those double quotes intact. There is no
 | Right: inspector | Select the trigger or a node to edit its fields, declared inputs, instructions, parameters and ports. Inspect rendered state and run detail. |
 | Centre: TOML | Edit the same definition as text. Errors show locations; invalid text leaves the last valid canvas visible and locked. |
 | Bottom: run bar | Edit sample JSON, Run sample, choose a record, View run, Replay, Clear run. Inspect path, proposed actions, failure, fallback and application status. |
-| Health | Header/list counters for the last 24 hours of live runs: runs, failures, fallbacks applied, cost. Samples and replay do not count. The flows `health` endpoint also counts, per flow, `rejections` (requests the provider refused, HTTP 4xx) and `timeouts` apart from other failures. |
+| Health | Header/list counters for the last 24 hours of live runs: runs, failures, fallbacks applied, cost. Samples and replay do not count. The flows `health` endpoint also counts, per flow, `rejections` (requests the provider refused, HTTP 4xx other than 408 and 429) and `timeouts` apart from other failures. |
 | Gesture | Result |
 | --- | --- |
 | Click a card | Select its node and open its inspector. |
@@ -414,7 +414,7 @@ The matching fallback replaces them:
 | --- | --- |
 | `on_failure` | General failure; expression, input, cancelled and limit failures. |
 | `on_timeout` | Exhausted deadline. |
-| `on_provider_error` | Provider unreachable, rejected the request (HTTP 4xx) or failed (HTTP 5xx). |
+| `on_provider_error` | Provider unreachable, rejected the request (HTTP 4xx) or failed (HTTP 408, 429 or 5xx). |
 | `on_invalid_answer` | Missing/wrong/out-of-range answer or malformed probability set. |
 
 A specific key overrides `on_failure`. Each value is `{ action, params, then? }`;
@@ -475,9 +475,10 @@ disabled and shadowed files, are validated. Any invalid file prevents replacing
 the whole running set; the previous set stays. Startup failure uses validated
 built-ins only. In-flight runs keep their old immutable definition/templates.
 
-A successful reload changes this process immediately and signals other WithNav
-processes to reload **on their next event**. It is not simultaneous application
-across processes: inspect the propagation message and diagnostics in each process.
+A successful reload changes this project immediately. Every other open project, in
+this process or another, reloads **on its next event**: a global flow edited but not
+yet validated is unloaded there too. Inspect the propagation message and the
+diagnostics of each project.
 An unsaved draft is not part of reload.
 
 Format essentials: one UTF-8 file per flow, version `1`; name must match filename
@@ -636,10 +637,9 @@ audit = { x = 1180, y = 470 }
 ## 10. Testing and records
 
 - **Run sample** uses the current valid draft or saved definition and editable
-  catalogue payload. On the real API it makes real instinct calls when decisions
-  are reached, but **never applies actions**. Host context can be absent: Studio
-  samples currently send no session id. A **mock API** banner means in-memory
-  files and invented answers instead; nothing is saved to disk.
+  catalogue payload. It makes real instinct calls when decisions are reached, but
+  **never applies actions**. Host context can be absent: Studio samples currently
+  send no session id.
 - **View run** reads the original record, including live application results;
   it neither calls the model nor runs the definition.
 - **Replay** uses captured inputs and answers, never live context or model calls,
@@ -702,7 +702,7 @@ machine-readable report. `--flows` is accepted for compatibility and changes not
 | --- | --- | --- |
 | Validation error "a decision needs at least one input" | The decision sends no evidence; instructions alone are not state. | Select meaningful inputs on that decision (State section), inspect the rendered state, Save and Reload. |
 | `provider rejected the request (HTTP 4xx)` | The instinct endpoint refused the request (model id, malformed state). Not an outage: no outage window, no "instinct unavailable" notice; the Captain gets one "instinct rejected" notice with the status and the provider's reason. | Check the instinct layer's model in Settings, then the rendered state of the failing decision. The next call tries Instinct again. |
-| `provider unreachable` / `provider error (HTTP 5xx)` | Instinct endpoint down or failing. The Captain is told once per outage. | Check the gateway; blocking flows apply their fallback meanwhile. |
+| `provider unreachable` / `provider error (HTTP 408, 429 or 5xx)` | Instinct endpoint down, failing, too slow or over its quota. Instinct is not asked for 30 seconds; the Captain is told once per outage. | Check the gateway; blocking flows apply their fallback meanwhile. |
 | `skipped: when is false` | Payload does not satisfy exact comparison. | Inspect text, case and whitespace; edit sample JSON or correct the condition. |
 | Unknown name in `when` | Alias not declared in `[flow.inputs]`, or dotted reference used as expression name. | Select the input chip first; bind `text = "event.text"`, then use `text`. Node inputs do not declare flow inputs. |
 | `in [...]` / single-quoted expression string fails | Unsupported expression syntax. | Use double-quoted string literals and `||`: `text == "test" || text == "hello"`. |

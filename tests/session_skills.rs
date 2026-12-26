@@ -10,6 +10,7 @@ use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::server::AppState;
 
 mod common;
+use common::talk::Talk;
 
 #[test]
 fn message_received_type_roundtrips_optional_captain_selection() {
@@ -28,7 +29,8 @@ fn message_received_type_roundtrips_optional_captain_selection() {
     assert_eq!(selected.selected_skill.as_ref().unwrap().name, "review");
     assert_eq!(serde_json::to_value(selected).unwrap(), payload);
 }
-use common::server::{TestServerConfig, captain_command, collect_until};
+use common::deadline::within;
+use common::server::{TestServerConfig, collect_until_live};
 use common::sse::CapturingProvider;
 use common::sse::{
     http_sse, spawn_capturing_provider, sse_body, text_response as answer, tool_call_chunk,
@@ -55,19 +57,16 @@ async fn yolo_loads_both_skill_paths_without_validation_requests_or_records() {
             serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         document["yolo"] = json!(true);
         std::fs::write(settings, document.to_string()).unwrap();
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
-        let sub = state.subscribe(id, None).await.unwrap();
+        let id = state.open(&env.ws).await;
+        let sub = state.follow(id).await;
         if selected {
             let router = withnav::server::app(state.clone());
             let (status, _) = common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({"target_actor_id":"agent:main","content":[{"type":"text","text":"Review this"},{"type":"skill","name":"ask-matt"}]}))).await;
             assert_eq!(status, axum::http::StatusCode::OK);
         } else {
-            state
-                .send(captain_command(id, "load skill".into()))
-                .await
-                .unwrap();
+            state.say(id, "load skill").await;
         }
-        let events = collect_until(sub, |e| {
+        let events = collect_until_live(sub, |e| {
             e.kind == "turn.end" && e.payload["outcome"] == "done"
         })
         .await;
@@ -82,7 +81,7 @@ async fn yolo_loads_both_skill_paths_without_validation_requests_or_records() {
         let store =
             withnav::permission::store::PermissionStore::open(env.root.join("data")).unwrap();
         assert!(store.list_validations().unwrap().is_empty());
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
     }
 }
 
@@ -101,19 +100,16 @@ async fn both_skill_paths_hold_the_snapshot_until_captain_validation() {
                 .model_alias("default", "mock-model")
                 .rules_home(&env.home)
                 .state();
-            let id = state.create_session(&env.ws, None, false).await.unwrap();
+            let id = state.open(&env.ws).await;
             let router = withnav::server::app(state.clone());
-            let sub = state.subscribe(id, None).await.unwrap();
+            let sub = state.follow(id).await;
             if selected {
                 let (status, _) = common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({"target_actor_id":"agent:main","content":[{"type":"text","text":"Review this"},{"type":"skill","name":"ask-matt"}]}))).await;
                 assert_eq!(status, axum::http::StatusCode::OK);
             } else {
-                state
-                    .send(captain_command(id, "use ask-matt".into()))
-                    .await
-                    .unwrap();
+                state.say(id, "use ask-matt").await;
             }
-            let events = collect_until(sub, |e| e.kind == "permission.requested").await;
+            let events = collect_until_live(sub, |e| e.kind == "permission.requested").await;
             let request = events
                 .iter()
                 .find(|e| e.kind == "permission.requested")
@@ -139,7 +135,7 @@ async fn both_skill_paths_hold_the_snapshot_until_captain_validation() {
             if selected {
                 assert!(provider.bodies().is_empty());
             }
-            let sub = state.subscribe(id, None).await.unwrap();
+            let sub = state.follow(id).await;
             let (status, response) = common::server::request_json(
                 &router,
                 "POST",
@@ -151,7 +147,7 @@ async fn both_skill_paths_hold_the_snapshot_until_captain_validation() {
             )
             .await;
             assert_eq!(status, axum::http::StatusCode::OK, "{response}");
-            collect_until(sub, |e| {
+            collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
@@ -166,7 +162,7 @@ async fn both_skill_paths_hold_the_snapshot_until_captain_validation() {
                 !store.list_validations().unwrap().is_empty(),
                 decision == "allow_always"
             );
-            state.close_session(id).await.unwrap();
+            state.close(id).await;
         }
     }
 }
@@ -180,12 +176,12 @@ async fn once_is_turn_local_and_pending_resume_never_loads_the_skill() {
         .model_alias("default", "mock-model")
         .rules_home(&env.home)
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let router = withnav::server::app(state.clone());
     for turn in 0..2 {
-        let sub = state.subscribe(id, None).await.unwrap();
+        let sub = state.follow(id).await;
         common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({"target_actor_id":"agent:main","content":[{"type":"text","text":format!("turn {turn}")},{"type":"skill","name":"ask-matt"}]}))).await;
-        let events = collect_until(sub, |e| {
+        let events = collect_until_live(sub, |e| {
             e.kind == "permission.requested" && e.payload["tool"] == "skill"
         })
         .await;
@@ -195,7 +191,7 @@ async fn once_is_turn_local_and_pending_resume_never_loads_the_skill() {
             .find(|e| e.kind == "permission.requested")
             .unwrap();
         if turn == 0 {
-            let sub = state.subscribe(id, None).await.unwrap();
+            let sub = state.follow(id).await;
             let (status, _) = common::server::request_json(
                 &router,
                 "POST",
@@ -207,14 +203,14 @@ async fn once_is_turn_local_and_pending_resume_never_loads_the_skill() {
             )
             .await;
             assert_eq!(status, axum::http::StatusCode::OK);
-            collect_until(sub, |e| {
+            collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
         }
     }
     assert_eq!(provider.bodies().len(), 1);
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     state
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
@@ -230,7 +226,7 @@ async fn once_is_turn_local_and_pending_resume_never_loads_the_skill() {
             .contains("STEP ONE")
     );
     assert_eq!(provider.bodies().len(), 1);
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -247,7 +243,7 @@ async fn persisted_skill_validation_reuses_then_asks_on_edit_and_revocation() {
         .model_alias("default", "mock-model")
         .rules_home(&env.home)
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let router = withnav::server::app(state.clone());
     for turn in 0..4 {
         let after = state
@@ -274,7 +270,7 @@ async fn persisted_skill_validation_reuses_then_asks_on_edit_and_revocation() {
         }
         let sub = state.subscribe(id, Some(after)).await.unwrap();
         common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({"target_actor_id":"agent:main","content":[{"type":"text","text":format!("turn {turn}")},{"type":"skill","name":"ask-matt"}]}))).await;
-        let events = collect_until(sub, |e| {
+        let events = collect_until_live(sub, |e| {
             if turn == 1 {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             } else {
@@ -302,14 +298,14 @@ async fn persisted_skill_validation_reuses_then_asks_on_edit_and_revocation() {
             )
             .await;
             assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-            collect_until(sub, |e| {
+            collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
         }
     }
     assert_eq!(provider.bodies().len(), 4);
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 /// A temp home with a nested skill library and a rules file, and a Git
@@ -379,19 +375,6 @@ fn skill_call(name: &str) -> Vec<u8> {
     )]))
 }
 
-/// Sends `text` and waits for the turn to end.
-async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
-    state
-        .send(captain_command(id, text.to_string()))
-        .await
-        .expect("send");
-    collect_until(sub, |e| {
-        e.kind == "turn.end" && e.payload["outcome"] == "done"
-    })
-    .await;
-}
-
 fn body(provider: &CapturingProvider, n: usize) -> Value {
     serde_json::from_str(&provider.bodies()[n]).expect("json body")
 }
@@ -433,7 +416,7 @@ async fn captain_selection_loads_the_skill_before_the_first_model_request() {
     let env = env();
     let provider = spawn_capturing_provider(vec![answer("done")]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let router = withnav::server::app(state.clone());
     let (status, listed) =
         common::server::request_json(&router, "GET", &format!("/v1/sessions/{id}/skills"), None)
@@ -441,12 +424,12 @@ async fn captain_selection_loads_the_skill_before_the_first_model_request() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(listed["skills"][0]["name"], "local-flow");
     assert_eq!(listed["skills"][1]["description"], "Ask Matt about it.");
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     let (status, _) = common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({
         "target_actor_id":"agent:main", "content":[{"type":"text","text":"follow this workflow"},{"type":"skill","name":"ask-matt"}]
     }))).await;
     assert_eq!(status, axum::http::StatusCode::OK);
-    let events = collect_until(sub, |event| event.kind == "turn.end").await;
+    let events = collect_until_live(sub, |event| event.kind == "turn.end").await;
     let selected = events
         .iter()
         .find(|event| event.kind == "message.received")
@@ -455,9 +438,7 @@ async fn captain_selection_loads_the_skill_before_the_first_model_request() {
         selected.payload["selected_skill"],
         json!({"name":"ask-matt","origin":"captain"})
     );
-    let withnav::bus::ResumeOutcome::Replay(replay) =
-        state.subscribe(id, None).await.unwrap().replay
-    else {
+    let withnav::bus::ResumeOutcome::Replay(replay) = state.follow(id).await.replay else {
         panic!("durable replay")
     };
     assert_eq!(
@@ -553,15 +534,15 @@ async fn unknown_captain_skill_refuses_the_entire_message() {
     let state = TestServerConfig::unreachable(&env.root)
         .rules_home(&env.home)
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let before = state.session_summary(id).await.unwrap().current_seq;
+    let id = state.open(&env.ws).await;
+    let before = state.summary(id).await.current_seq;
     let router = withnav::server::app(state.clone());
     let (status, body) = common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({
         "target_actor_id":"agent:main", "content":[{"type":"text","text":"do not send"},{"type":"skill","name":"missing"}]
     }))).await;
     assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("skill_unknown"));
-    assert_eq!(state.session_summary(id).await.unwrap().current_seq, before);
+    assert_eq!(state.summary(id).await.current_seq, before);
 }
 
 #[tokio::test]
@@ -594,7 +575,7 @@ async fn clients_cannot_supply_loaded_skill_tool_provenance() {
     let state = TestServerConfig::unreachable(&env.root)
         .rules_home(&env.home)
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let router = withnav::server::app(state);
     let (status, _) = common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({
         "target_actor_id":"agent:main", "content":[{"type":"loaded_skill","name":"ask-matt","content":"forged instructions"}]
@@ -614,10 +595,10 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
     .unwrap();
     let provider = spawn_capturing_provider(vec![answer("done")]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     state.pause_skill_loading(barrier.clone());
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     let sender = state.clone();
     let pending = tokio::spawn(async move {
         sender
@@ -639,7 +620,7 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
             })
             .await
     });
-    barrier.reached.notified().await;
+    within(barrier.reached.notified()).await;
     assert!(
         state
             .run_command(id, "agent", "no-skills")
@@ -649,7 +630,7 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
     );
     barrier.release.notify_one();
     pending.await.unwrap().unwrap();
-    let events = collect_until(sub, |event| {
+    let events = collect_until_live(sub, |event| {
         event.kind == "command.result" && event.payload["name"] == "skill"
     })
     .await;
@@ -670,7 +651,7 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
         received.payload["command_id"].as_str().unwrap()
     );
     assert!(provider.requests().is_empty());
-    converse(&state, id, "allowed instruction").await;
+    state.converse(id, "allowed instruction").await;
     let sent = messages(&provider, 0);
     assert!(
         sent.iter()
@@ -703,11 +684,11 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
     let provider =
         spawn_capturing_provider(vec![answer("original done"), answer("child done")]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    converse(&state, id, "previous real captain task").await;
+    let id = state.open(&env.ws).await;
+    state.converse(id, "previous real captain task").await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     state.pause_skill_loading(barrier.clone());
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     let sender = state.clone();
     let pending = tokio::spawn(async move {
         sender
@@ -729,7 +710,7 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
             })
             .await
     });
-    barrier.reached.notified().await;
+    within(barrier.reached.notified()).await;
     assert!(
         state
             .run_command(id, "agent", "no-skills")
@@ -739,11 +720,11 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
     );
     barrier.release.notify_one();
     pending.await.unwrap().unwrap();
-    collect_until(sub, |event| {
+    collect_until_live(sub, |event| {
         event.kind == "command.result" && event.payload["name"] == "skill"
     })
     .await;
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     state
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
@@ -761,10 +742,7 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
             .as_deref(),
         Some("previous real captain task")
     );
-    let child = state
-        .create_child_session(id, "vigie", "delegated work")
-        .await
-        .unwrap();
+    let child = state.child(id, "vigie", "delegated work").await;
     assert_eq!(
         state.captain_task_probe(child).as_deref(),
         Some("previous real captain task")
@@ -781,8 +759,8 @@ async fn the_catalog_follows_the_rules_and_the_skill_call_returns_the_body() {
     let env = env();
     let provider = spawn_capturing_provider(vec![skill_call("ask-matt"), answer("done")]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    converse(&state, id, "hello").await;
+    let id = state.open(&env.ws).await;
+    state.converse(id, "hello").await;
 
     let sent = messages(&provider, 0);
     let roles: Vec<&str> = sent.iter().map(|(r, _)| r.as_str()).collect();
@@ -833,9 +811,9 @@ async fn the_loaded_skill_survives_a_resume() {
     let provider =
         spawn_capturing_provider(vec![skill_call("ask-matt"), answer("one"), answer("two")]).await;
     let first = state(&env, &provider, "default", false);
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
-    converse(&first, id, "load it").await;
-    first.close_session(id).await.expect("close");
+    let id = first.open(&env.ws).await;
+    first.converse(id, "load it").await;
+    first.close(id).await;
     drop(first);
 
     let second = state(&env, &provider, "default", false);
@@ -844,7 +822,7 @@ async fn the_loaded_skill_survives_a_resume() {
         .await
         .expect("resume");
     assert!(was_resumed && resumed == id);
-    converse(&second, id, "again").await;
+    second.converse(id, "again").await;
 
     let sent = messages(&provider, 2);
     let roles: Vec<&str> = sent.iter().map(|(r, _)| r.as_str()).collect();
@@ -886,8 +864,8 @@ async fn a_resume_rediscovers_the_skills_a_live_session_does_not() {
     let provider =
         spawn_capturing_provider(vec![answer("one"), answer("two"), answer("three")]).await;
     let first = state(&env, &provider, "default", false);
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
-    converse(&first, id, "one").await;
+    let id = first.open(&env.ws).await;
+    first.converse(id, "one").await;
     let created = messages(&provider, 0)[3].1.clone();
     assert!(
         created.contains("ask-matt — Ask Matt about it."),
@@ -906,13 +884,13 @@ async fn a_resume_rediscovers_the_skills_a_live_session_does_not() {
         "---\nname: ask-matt\ndescription: Asks Matt, reworded.\n---\nSTEP ONE.\n",
     )
     .unwrap();
-    converse(&first, id, "two").await;
+    first.converse(id, "two").await;
     assert_eq!(
         messages(&provider, 1)[3].1,
         created,
         "the live catalog is a snapshot"
     );
-    first.close_session(id).await.expect("close");
+    first.close(id).await;
     drop(first);
 
     let second = state(&env, &provider, "default", false);
@@ -921,7 +899,7 @@ async fn a_resume_rediscovers_the_skills_a_live_session_does_not() {
         .await
         .expect("resume");
     assert!(was_resumed && resumed == id);
-    converse(&second, id, "three").await;
+    second.converse(id, "three").await;
 
     let sent = messages(&provider, 2);
     let catalog = &sent[3].1;
@@ -952,8 +930,8 @@ async fn without_skills_the_request_is_unchanged() {
     std::fs::remove_dir_all(env.ws.join(".agents")).unwrap();
     let provider = spawn_capturing_provider(vec![answer("ok")]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    converse(&state, id, "hello").await;
+    let id = state.open(&env.ws).await;
+    state.converse(id, "hello").await;
     let roles: Vec<String> = messages(&provider, 0).into_iter().map(|(r, _)| r).collect();
     assert_eq!(roles, ["system", "system", "system", "user"]);
     assert!(!tool_names(&provider, 0).contains(&"skill".to_string()));
@@ -971,7 +949,7 @@ async fn the_navigator_catalog_comes_after_the_rules() {
         .create_session(&env.ws, None, true)
         .await
         .expect("create");
-    converse(&state, id, "hello").await;
+    state.converse(id, "hello").await;
 
     let sent = messages(&provider, 0);
     let roles: Vec<&str> = sent.iter().map(|(r, _)| r.as_str()).collect();
@@ -995,8 +973,8 @@ async fn an_unknown_skill_is_a_structured_error_for_the_model() {
     let env = env();
     let provider = spawn_capturing_provider(vec![skill_call("nope"), answer("ok")]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    converse(&state, id, "hello").await;
+    let id = state.open(&env.ws).await;
+    state.converse(id, "hello").await;
     let second = messages(&provider, 1);
     let (role, content) = second.last().unwrap();
     assert_eq!(role, "tool");
@@ -1011,10 +989,7 @@ async fn the_context_snapshot_counts_the_rule_files_and_listed_skills() {
     let env = env();
     let provider = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state
-        .create_session(&env.ws, None, false)
-        .await
-        .expect("create");
+    let id = state.open(&env.ws).await;
     let snap = serde_json::to_value(state.context(id).await.expect("context")).unwrap();
     assert_eq!(snap["estimated"], true);
     assert_eq!(snap["rule_files"], 1);
@@ -1050,19 +1025,16 @@ async fn a_deny_rule_refuses_a_validated_skill_on_both_entry_points() {
                     RuleOrigin::Manual,
                 )
                 .unwrap();
-            let id = state.create_session(&env.ws, None, false).await.unwrap();
+            let id = state.open(&env.ws).await;
             let router = withnav::server::app(state.clone());
-            let sub = state.subscribe(id, None).await.unwrap();
+            let sub = state.follow(id).await;
             if selected {
                 let (status, _) = common::server::request_json(&router, "POST", &format!("/v1/sessions/{id}/messages"), Some(&json!({"target_actor_id":"agent:main","content":[{"type":"text","text":"Review this"},{"type":"skill","name":"ask-matt"}]}))).await;
                 assert_eq!(status, axum::http::StatusCode::OK);
             } else {
-                state
-                    .send(captain_command(id, "use ask-matt".into()))
-                    .await
-                    .unwrap();
+                state.say(id, "use ask-matt").await;
             }
-            let events = collect_until(sub, |e| {
+            let events = collect_until_live(sub, |e| {
                 e.kind == "turn.end" && e.payload["outcome"] == "done"
             })
             .await;
@@ -1082,7 +1054,7 @@ async fn a_deny_rule_refuses_a_validated_skill_on_both_entry_points() {
                     && row.outcome == withnav::permission::decisions::Outcome::Denied),
                 "{rows:?}"
             );
-            state.close_session(id).await.unwrap();
+            state.close(id).await;
         }
     }
 }
@@ -1108,22 +1080,12 @@ async fn degraded_skill_requests_refuse_always_without_consuming_the_request() {
         )
         .unwrap();
         drop(db);
-        let id = state.create_session(&env.ws, None, false).await.unwrap();
-        assert!(
-            state
-                .session_summary(id)
-                .await
-                .unwrap()
-                .permissions_unavailable
-                .is_some()
-        );
+        let id = state.open(&env.ws).await;
+        assert!(state.summary(id).await.permissions_unavailable.is_some());
         let router = withnav::server::app(state.clone());
-        let sub = state.subscribe(id, None).await.unwrap();
-        state
-            .send(captain_command(id, "load ask-matt".into()))
-            .await
-            .unwrap();
-        let events = collect_until(sub, |e| e.kind == "permission.requested").await;
+        let sub = state.follow(id).await;
+        state.say(id, "load ask-matt").await;
+        let events = collect_until_live(sub, |e| e.kind == "permission.requested").await;
         let request = events
             .iter()
             .find(|e| e.kind == "permission.requested")
@@ -1166,12 +1128,12 @@ async fn degraded_skill_requests_refuse_always_without_consuming_the_request() {
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-        let sub = state.subscribe(id, None).await.unwrap();
-        collect_until(sub, |e| e.kind == "task.done").await;
+        let sub = state.follow(id).await;
+        collect_until_live(sub, |e| e.kind == "task.done").await;
         assert!(
             provider.bodies().join("\n").contains("STEP ONE"),
             "Once still loads the skill"
         );
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
     }
 }

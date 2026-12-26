@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use withnav::server::{AppState, app};
 
 mod common;
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, temp_workspace};
 
 fn test_state(tmp: &std::path::Path, bearer_token: Option<String>) -> AppState {
     let mut config = TestServerConfig::unreachable(tmp);
@@ -81,9 +81,7 @@ async fn with_a_token_missing_header_is_401() {
 // Then 200 with the frozen create body (the gate is transparent)
 #[tokio::test]
 async fn with_a_token_the_bearer_header_is_accepted() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("ws dir");
+    let (tmp, ws) = temp_workspace();
     let state = test_state(tmp.path(), Some("secret-token".to_string()));
 
     let response = request_with_auth(
@@ -145,9 +143,7 @@ async fn with_a_token_health_answers_without_the_header() {
 // Then 200 as before: the gate is opt-in
 #[tokio::test]
 async fn without_a_token_behaviour_is_unchanged() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("ws dir");
+    let (tmp, ws) = temp_workspace();
     let state = test_state(tmp.path(), None);
 
     let response = request_with_auth(
@@ -270,9 +266,7 @@ async fn shutdown_route_requires_owner_token() {
 
 #[tokio::test]
 async fn shutdown_busy_returns_409_unless_forced() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("create ws");
+    let (tmp, ws) = temp_workspace();
     let state = test_state(tmp.path(), Some("owner-token".into()));
 
     let resp = request_with_auth(
@@ -321,9 +315,7 @@ async fn shutdown_busy_returns_409_unless_forced() {
 // Then the request is refused with 503 while health and the owner proof still answer
 #[tokio::test]
 async fn after_shutdown_is_accepted_new_work_is_refused() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("create ws");
+    let (tmp, ws) = temp_workspace();
     let state = test_state(tmp.path(), Some("owner-token".into()));
 
     let resp = request_with_auth(
@@ -372,9 +364,7 @@ async fn a_relative_session_workspace_is_refused() {
 // Then it is refused with 503 instead of appearing after the drain
 #[tokio::test]
 async fn a_conversation_reaching_registration_after_the_drain_is_refused() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("create ws");
+    let (tmp, ws) = temp_workspace();
     let state = test_state(tmp.path(), Some("owner-token".into()));
     state.close_all().await;
     let resp = request_with_auth(

@@ -1602,11 +1602,30 @@ async fn run_decided(
         }
         return one;
     }
+    let (one, dispatched) = decide_and_run(actor, call, observe, repeats, previous).await;
+    if let Some(id) = previous {
+        // A question answered by bypass must not stay pending when the call's
+        // own path never settled it: the call is now a free read inside the
+        // roots, or it was refused or interrupted before running.
+        authorize::settle_bypass_answer(actor, id, dispatched);
+    }
+    one
+}
+
+/// Runs a non-skill call and reports whether it was dispatched, so a bypass
+/// answer can still settle the question it resolved on every exit path.
+async fn decide_and_run(
+    actor: &mut AgentActor,
+    call: &ToolCall,
+    observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
+    repeats: usize,
+    previous: Option<i64>,
+) -> (One, bool) {
     // A gated host decides on the target the call names now, and runs it on that one alone.
     let bound = bind_target(actor, call);
     if let Err(message) = preflight(actor, call, bound.as_deref()) {
         reject_call(actor, call, message, observe);
-        return One::Settled;
+        return (One::Settled, false);
     }
     if actor.yolo {
         // Nothing was decided, so the decision table gets no row; the call's own
@@ -1627,7 +1646,10 @@ async fn run_decided(
                 "task" | "steer_subagent" | "decide_subagent" | "intent" | "reveal"
             ))
     {
-        return execute_and_settle(actor, call, None, None, observe).await;
+        return (
+            execute_and_settle(actor, call, None, None, observe).await,
+            true,
+        );
     }
     let note =
         match authorize::authorize_bound(actor, call, repeats, previous, false, bound.as_deref())
@@ -1636,7 +1658,7 @@ async fn run_decided(
             Authorized::Run(note) => note,
             Authorized::Denied { message, note } => {
                 deny_call(actor, call, message, note, observe);
-                return One::Settled;
+                return (One::Settled, false);
             }
             Authorized::Ask(mut request) => {
                 request.repeats = repeats;
@@ -1650,30 +1672,33 @@ async fn run_decided(
                                 authorize::update(actor, id, Outcome::Cancelled, None, None);
                             }
                             reject_call(actor, call, message, observe);
-                            return One::Settled;
+                            return (One::Settled, false);
                         }
                     },
                     None => decided_target(actor, call),
                 };
-                return One::Ask(request, target);
+                return (One::Ask(request, target), false);
             }
-            Authorized::Interrupted => return One::Interrupted,
+            Authorized::Interrupted => return (One::Interrupted, false),
             Authorized::Refused(message) => {
                 reject_call(actor, call, message, observe);
-                return One::Settled;
+                return (One::Settled, false);
             }
         };
     if actor.cancel.is_cancelled() {
-        return One::Interrupted;
+        return (One::Interrupted, false);
     }
     let destination = match rebind(actor, call, bound) {
         Ok(destination) => destination,
         Err(message) => {
             reject_call(actor, call, message, observe);
-            return One::Settled;
+            return (One::Settled, false);
         }
     };
-    execute_and_settle(actor, call, destination.as_deref(), Some(note), observe).await
+    (
+        execute_and_settle(actor, call, destination.as_deref(), Some(note), observe).await,
+        true,
+    )
 }
 
 /// Runs a call the Captain allowed, on the target the request named.
@@ -1824,28 +1849,31 @@ async fn run_yolo(
     actor: &mut AgentActor,
     call: &ToolCall,
     observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
-) -> One {
+) -> (One, bool) {
     if call.name == "skill" {
-        return run_skill(actor, call, observe, None, None).await;
+        return (run_skill(actor, call, observe, None, None).await, true);
     }
     let target = bind_target(actor, call);
     if let Err(message) = preflight(actor, call, target.as_deref()) {
         reject_call(actor, call, message, observe);
-        return One::Settled;
+        return (One::Settled, false);
     }
     if actor.cancel.is_cancelled() {
-        return One::Interrupted;
+        return (One::Interrupted, false);
     }
     // Searches get their target too, so the host tells the tool the root is trusted.
     let destination = decided_target(actor, call);
-    execute_and_settle(
-        actor,
-        call,
-        destination.as_deref(),
-        Some(yolo_approval()),
-        observe,
+    (
+        execute_and_settle(
+            actor,
+            call,
+            destination.as_deref(),
+            Some(yolo_approval()),
+            observe,
+        )
+        .await,
+        true,
     )
-    .await
 }
 
 /// Dispatches `call` and appends its result to the transcript.

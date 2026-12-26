@@ -3021,3 +3021,114 @@ async fn a_bound_call_s_card_names_its_bound_folder() {
         crate::agent::permissions::Scope::Folder(actor.tool_context.workspace.clone())
     );
 }
+
+// Given a restored transcript whose last assistant message holds a write call
+//   and a malformed request_secret under a reserved name, neither with a result
+// When the pending question is restored and unanswered calls are settled
+// Then nothing waits as a question: both calls are settled as unanswered
+#[tokio::test]
+async fn malformed_secret_request_does_not_restore_as_a_pending_question() {
+    let mut actor = actor_with(None);
+    actor.transcript = vec![
+        crate::provider::openai::ChatMessage::User {
+            content: "do it".into(),
+            provenance: Default::default(),
+            images: Vec::new(),
+        },
+        crate::provider::openai::ChatMessage::Assistant {
+            content: None,
+            reasoning_content: None,
+            tool_calls: vec![
+                crate::provider::openai::RequestToolCall {
+                    id: "w1".into(),
+                    kind: "function".into(),
+                    function: crate::provider::openai::RequestFunction {
+                        name: "write".into(),
+                        arguments: json!({"path": "x.txt", "content": "x"}).to_string(),
+                    },
+                },
+                crate::provider::openai::RequestToolCall {
+                    id: "s1".into(),
+                    kind: "function".into(),
+                    function: crate::provider::openai::RequestFunction {
+                        name: "request_secret".into(),
+                        arguments: json!({
+                            "name": "PATH",
+                            "label": "Path",
+                            "reason": "needed"
+                        })
+                        .to_string(),
+                    },
+                },
+            ],
+            opaque: None,
+        },
+    ];
+    assert!(!actor.restore_pending_ask());
+    assert!(
+        actor.pending.is_none(),
+        "a malformed secret request must not wait as a question"
+    );
+    assert_eq!(actor.settle_unanswered_calls(), 2);
+    for id in ["w1", "s1"] {
+        assert!(
+            tool_result_of(&actor, id).is_some(),
+            "{id} has no settled result"
+        );
+    }
+}
+
+fn read_call(id: &str, path: &std::path::Path) -> (String, String, serde_json::Value) {
+    (id.into(), "read".into(), json!({"path": path}))
+}
+
+// Given a question waiting on a read outside the project
+// When the folder becomes a worktree of the project (the call is now a free
+//   read inside the roots) and bypass answers the question
+// Then the bypass answer runs the call and settles the question as allowed
+#[tokio::test]
+async fn bypass_answer_settles_a_question_whose_call_became_a_free_read() {
+    let mut actor = actor_with(Some(Arc::new(FakeFlows::new("ask"))));
+    let ws = actor.tool_context.workspace.clone();
+    git(&ws, &["init", "--quiet"]);
+    git(&ws, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
+    let sibling = ws.with_file_name(format!("{}-wt", ws.file_name().unwrap().to_string_lossy()));
+    let worktree = sibling.join("feature");
+    script(
+        &mut actor,
+        vec![
+            owned(&[read_call("r1", &worktree.join("a.txt"))]),
+            done("ok"),
+        ],
+    )
+    .await;
+    let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
+        panic!("a read outside the project asks");
+    };
+    git(
+        &ws,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    actor.bypass.lock().unwrap().enabled = true;
+    let outcome = resolve_permission_with_origin(
+        &mut actor,
+        request.id,
+        PermissionDecision::AllowOnce,
+        PermissionOrigin::Bypass,
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, RunOutcome::Done(_)), "{outcome:?}");
+    let rows = decisions(&actor);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].outcome, Outcome::Allowed, "{rows:?}");
+    let _ = std::fs::remove_dir_all(&sibling);
+}

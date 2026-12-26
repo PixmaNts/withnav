@@ -61,6 +61,51 @@ fn chart() -> Value {
 }
 
 #[test]
+fn a_list_entry_that_is_not_an_object_is_reported_not_crashing() {
+    let found = faults(json!([{"type": "list", "items": ["Total"],
+        "from": {"read": "tasks_read", "values": ["result.total"]}}]));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "blocks[0].items[0]");
+    assert!(
+        found[0].1.contains("must be an object with a title"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_chart_series_that_is_not_an_object_is_reported_not_crashing() {
+    let found = faults(json!([{"type": "chart", "kind": "bar", "series": ["a"],
+        "from": {"read": "tasks_read", "rows": "result.items", "x": "month", "y": ["shop.sum"]}}]));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "blocks[0].series[0]");
+    assert!(
+        found[0].1.contains("must be an object with a name"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_address_longer_than_a_link_allows_is_left_out_whole() {
+    let long = format!("https://a.test/{}", "x".repeat(2100));
+    let value = json!([
+        {"title": "Long", "link": long},
+        {"title": "Court", "link": "https://a.test/x"}
+    ]);
+    let block =
+        json!({"type": "list", "from": {"read": "r", "rows": "", "title": "title", "url": "link"}});
+    let reads = [Read {
+        name: "r",
+        held: Held::Own(&value),
+    }];
+    let filled = fill(&shown(json!([block])), &reads).expect("filled");
+    let Block::List(list) = &filled.display.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(list.items[0].url, None);
+    assert_eq!(list.items[1].url.as_deref(), Some("https://a.test/x"));
+}
+
+#[test]
 fn a_chart_takes_its_values_from_the_read_it_names() {
     let filled = filled(json!([chart(), {"type": "text", "text": "Le pain."}]));
     assert_eq!(filled.reads, [Some("tasks_read".to_owned()), None]);

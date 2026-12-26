@@ -6,6 +6,83 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### After updating
+
+- Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
+  day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
+
+### Fixed
+
+- nav and Bosco: a long conversation can be compacted even when one round of tool results is
+  larger than a summary chunk, the estimate counts what is really sent, and a subagent's report no
+  longer reads as your own message in the summary.
+- nav: reloading flows applies the global ones in every open project; a flow run that left the rule
+  in force says « not applied » and is no longer counted in « Fallbacks applied »; and an Instinct
+  provider answering 408 or 429 is treated as not answering instead of as a configuration error.
+- Bosco: a failed task of a persona starts again only through « Relancer », now on the board too,
+  which warns when the first attempt may already have acted; a display the model wrote wrongly no
+  longer closes the conversation; a persona's turn that ends without a word is a failure, also for
+  the Coordinator and for a mission; a finished task no longer says why it was blocked; a program
+  ending in `None` is no longer reported as crashed; a workflow's graph names its `call` and
+  `schedule` steps; the card of a workflow test no longer offers « Toujours autoriser »; and an
+  outside agent you turned off is no longer offered to its persona.
+- Bosco: after a restore, a script in a persona's folder can still be run, and what you allowed
+  « Toujours » still holds when the home is restored into another folder. A backup made before this
+  version gives scripts back without their right to run: make a new one. From the update after this
+  one on, a power cut while a failed update is put back no longer leaves Bosco starting on an empty
+  database.
+- Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
+  sent again and again, and the failures of a workflow you retired or paused are no longer recalled
+  every six hours; a task that ends long after it was created is announced even when fifty newer
+  ones ended before it; a question that expired or was withdrawn says so when you press it; and
+  the channel no longer rewrites its state file every few seconds when nothing happened.
+- Bosco, extensions: the page says why « Lancer maintenant » did not run, a refused button keeps the
+  file you dropped, a draft survives a stop while it is saved, and approval cards and the
+  Coordinator write hours in your time zone.
+- nav and Bosco: a file changed by `write` or `edit` keeps its permissions, so a script stays
+  executable and a new file follows the umask; deleting a conversation removes a subagent being
+  created; a host without the `skill` tool lists no skills; a subagent's watchdog survives a
+  failed read of the history database; after a restart an invalid `request_secret` is no longer
+  restored as an empty question; and a permission question answered by bypass no longer stays
+  pending in the history.
+- nav and Bosco: a command that leaves a program running, or that exceeds its time limit, gives the
+  agent what it had written, and the program it left goes on writing (on Windows it still ends with
+  the command); a search in a large project no longer waits for a second walk of the tree; a
+  conversation opened with an image is named after the next message, and one opened with a server's
+  prompt after its command, not the server's text.
+- nav and Bosco: stopping a command no longer always takes five seconds, only the time the command
+  needs to end; the command of a Bosco workflow step that exceeds its time limit is killed instead of
+  going on after the step has failed; and a model you add at your provider is found within a minute,
+  not the next day.
+- nav: `nav doctor` reads the provider's model list when only a model's image support is left to it,
+  and no longer reports `skills` in `config.json` and `images` in `models.json` as unknown keys.
+- nav, VS Code: the conversation tabs come back when nav's server restarts, and are no longer
+  forgotten when the window closes before the server answers; a conversation stopped from another
+  client resumes with your next message instead of refusing it; your favorite models and agents show
+  their star again when VS Code reopens, and a click no longer removes one that looked empty; opening
+  a tab no longer makes the answered questions of the others clickable; and a read-only archive opens
+  as one instead of an error.
+- nav: the goal check calls a criterion contradicted only on a quoted command or file change, and
+  takes no status for a criterion it did not send; with several folders open, the remark model reads
+  a file of any of them; `nav acp` says when a permission answer or a cancel failed; in the terminal,
+  an answer you typed stays in the field until the server takes it.
+
+## [0.16.0] - 2026-12-25
+
+### After updating
+
+- Bosco: a persona that already holds « Shell » or `fetch` can now use them with nobody there: in work
+  the Coordinator hands it, in a task you start, and in an automatic task if they are on for it.
+  A task you wrote counts as your request, so what it asks for may run without a card, a deletion
+  included. To prevent it, untick the right or write a `deny` rule; turning off its automatic tasks
+  stops only those.
+  With no model set for « Décision » (Administration › Rôles), only your written rules let such a call
+  run.
+- Bosco: version 0.15.0 cannot open the database once 0.16.0 has started. Make a backup
+  first: going back needs it, and what happened since is lost. The NixOS module makes one itself.
+- Bosco: new permissions of the Coordinator are offered on Aujourd'hui. To let it entrust work to an
+  outside agent, tick the agent in its sheet, then open a new conversation.
+
 ### Added
 
 - Bosco: the Coordinator can entrust a work to a declared outside agent you tick in its sheet

@@ -101,7 +101,7 @@ async fn mcp_definitions_reach_provider_with_safe_names_and_normalized_schema() 
 }
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::{soon, within};
 use common::sse::{
     http_sse, spawn_capturing_provider, spawn_gated_provider, spawn_holding_provider,
     spawn_streaming_provider, sse_body, text_chunk,
@@ -114,10 +114,7 @@ async fn connect(url: &str) -> tokio::net::TcpStream {
         .split('/')
         .next()
         .unwrap();
-    tokio::net::TcpStream::connect(address)
-        .bounded(file!(), line!())
-        .await
-        .unwrap()
+    soon(tokio::net::TcpStream::connect(address)).await
 }
 
 async fn cancelled_connections(url: &str) {
@@ -127,22 +124,15 @@ async fn cancelled_connections(url: &str) {
         "POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}",
     ] {
         let mut stream = connect(url).await;
-        stream
-            .write_all(partial.as_bytes())
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
-        stream.shutdown().bounded(file!(), line!()).await.unwrap();
+        soon(stream.write_all(partial.as_bytes())).await;
+        soon(stream.shutdown()).await;
     }
 }
 
 async fn complete_connection(url: &str) -> tokio::net::TcpStream {
     let mut stream = connect(url).await;
-    stream
-        .write_all(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(stream.write_all(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"))
+        .await;
     stream
 }
 
@@ -166,15 +156,11 @@ async fn partial_connections_do_not_consume_captured_response_or_hold_indices() 
         cancelled_connections(&provider.url).await;
         let mut stream = complete_connection(&provider.url).await;
         if kind == 2 {
-            reached.notified().bounded(file!(), line!()).await;
+            within(reached.notified()).await;
         }
         release.notify_one();
         let mut response = String::new();
-        stream
-            .read_to_string(&mut response)
-            .bounded(file!(), line!())
-            .await
-            .unwrap();
+        soon(stream.read_to_string(&mut response)).await;
         assert!(response.contains("first complete request"));
         assert_eq!(provider.requests().len(), 1);
         assert_eq!(provider.bodies(), vec!["{}"]);
@@ -183,23 +169,14 @@ async fn partial_connections_do_not_consume_captured_response_or_hold_indices() 
 
 #[tokio::test]
 async fn streaming_provider_never_forwards_cancelled_partial_requests() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     cancelled_connections(&provider.url).await;
     let mut stream = complete_connection(&provider.url).await;
-    let (request, chunks) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let (request, chunks) = provider.next().await;
     assert_eq!(request.split_once("\r\n\r\n").unwrap().1, "{}");
     drop(chunks);
     let mut response = String::new();
-    stream
-        .read_to_string(&mut response)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    soon(stream.read_to_string(&mut response)).await;
     assert!(response.contains("[DONE]"));
     assert!(
         tokio::time::timeout(Duration::from_millis(50), provider.requests.recv())

@@ -19,6 +19,7 @@ use withnav::tools::native::ReadTool;
 use withnav::tools::{Registry, ToolContext};
 
 mod common;
+use common::server::clients;
 use common::sse::{http_sse, spawn_capturing_provider, sse_body};
 
 const FIXTURE_DIR: &str = "tests/fixtures/phase1_wire";
@@ -61,7 +62,7 @@ async fn make_actor(base_url: String, registry: Registry) -> TestActor {
         ReasoningHistory::Preserve,
         Some(256),
         CancellationToken::new(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     );
     // The wire is the subject here, not permissions: every call may run.
     actor

@@ -37,7 +37,7 @@ export function StudioPage({ route, navigate }: Props) {
     document.title = route.flow ? `${route.flow} · Studio · WithNav` : "Studio · WithNav";
   }, [route.flow]);
 
-  const apiQ = useQuery({ queryKey: ["studio-api", workspace, !!route.mock], queryFn: () => studioApi(workspace!, !!route.mock), enabled: !!workspace, staleTime: Infinity, retry: false });
+  const apiQ = useQuery({ queryKey: ["studio-api", workspace], queryFn: () => studioApi(workspace!), enabled: !!workspace, staleTime: Infinity, retry: false });
   // Narrow screens: the inspector, then the flow list, become drawers opened from the top bar.
   const flowsDrawer = useDrawer(MOBILE);
   const inspectorDrawer = useDrawer(TABLET);
@@ -46,7 +46,7 @@ export function StudioPage({ route, navigate }: Props) {
   return (
     <div className="sf-shell">
       <header className="topbar sf-top">
-        <button type="button" className="sf-back" onClick={() => navigate({ page: "chat", flow: null, loc: null, mock: false })} title="Back to the sessions">
+        <button type="button" className="sf-back" onClick={() => navigate({ page: "chat", flow: null, loc: null })} title="Back to the sessions">
           <ArrowLeft size={13} aria-hidden />
         </button>
         {ready && (
@@ -62,11 +62,6 @@ export function StudioPage({ route, navigate }: Props) {
           {workspace ? workspace.split("/").filter(Boolean).pop() : "WithNav"} / InstinctFlow
         </span>
         <div className="topbar-right">
-          {apiQ.data?.mocked && (
-            <span className="sf-mock" title="The server has no flows routes yet: the Studio uses an in-memory stand-in. Nothing is written to disk and sample answers are invented.">
-              mock API · nothing is saved to disk
-            </span>
-          )}
           <span className="muted sf-top-instinct">
             <Lightning size={12} aria-hidden /> instinct · System One API
           </span>
@@ -86,7 +81,7 @@ export function StudioPage({ route, navigate }: Props) {
         <Center title="">Loading the flows…</Center>
       ) : (
         <ReactFlowProvider>
-          <Studio key={`${workspace}:${apiQ.data.mocked}`} api={apiQ.data} route={route} navigate={navigate} flowsDrawer={flowsDrawer} inspectorDrawer={inspectorDrawer} />
+          <Studio key={workspace} api={apiQ.data} route={route} navigate={navigate} flowsDrawer={flowsDrawer} inspectorDrawer={inspectorDrawer} />
         </ReactFlowProvider>
       )}
     </div>
@@ -105,7 +100,7 @@ function Center({ title, children }: { title: string; children: ReactNode }) {
 function Studio({ api, route, navigate, flowsDrawer, inspectorDrawer }: { api: StudioApi; route: Route; flowsDrawer: DrawerState; inspectorDrawer: DrawerState } & Pick<Props, "navigate">) {
   const qc = useQueryClient();
   const ws = route.workspace!;
-  const k = (...parts: unknown[]) => ["studio", ws, api.mocked, ...parts];
+  const k = (...parts: unknown[]) => ["studio", ws, ...parts];
 
   const list = useQuery({ queryKey: k("list"), queryFn: () => api.list() });
   const catalogue = useQuery({ queryKey: k("catalogue"), queryFn: () => api.catalogue(), staleTime: Infinity });
@@ -137,7 +132,7 @@ function Studio({ api, route, navigate, flowsDrawer, inspectorDrawer }: { api: S
   const [busy, setBusy] = useState<"sample" | "replay" | "view" | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [reload, setReload] = useState<{ busy: boolean; ok: boolean | null; message: string; propagation?: string; errors: Diagnostic[] }>({ busy: false, ok: null, message: "", errors: [] });
-  const dismissalKey = `studio-diagnostics:${ws}:${api.mocked}`;
+  const dismissalKey = `studio-diagnostics:${ws}`;
   const [dismissedDiagnostics, setDismissedDiagnostics] = useState<Set<string>>(() => {
     try {
       const stored: unknown = JSON.parse(sessionStorage.getItem(dismissalKey) ?? "[]");
@@ -192,7 +187,7 @@ function Studio({ api, route, navigate, flowsDrawer, inspectorDrawer }: { api: S
   const untrusted = doc && doc.location !== "builtin";
   const blockedReason = null;
 
-  const refreshList = useCallback(() => qc.invalidateQueries({ queryKey: ["studio", ws, api.mocked] }), [qc, ws, api.mocked]);
+  const refreshList = useCallback(() => qc.invalidateQueries({ queryKey: ["studio", ws] }), [qc, ws]);
 
   const onSave = async () => {
     const saved = await editor.save();

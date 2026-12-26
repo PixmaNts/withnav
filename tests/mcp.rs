@@ -1,6 +1,9 @@
 #![cfg(feature = "test-support")]
 use serde_json::json;
 mod common;
+use common::mcp::{context, ready};
+use common::server::clients;
+use common::talk::Talk;
 #[cfg(windows)]
 use std::path::Path;
 use std::time::Duration;
@@ -8,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use withnav::{
     mcp::McpManager,
     settings::Settings,
-    tools::{Registry, ToolContext, ToolStatus},
+    tools::{Registry, ToolStatus},
 };
 
 fn settings(timeout: u64) -> Settings {
@@ -44,16 +47,6 @@ async fn extensionless_command_resolves_cmd_shim_from_child_path() {
             .contains(&"mcp__fixture__echo".into())
     );
     manager.shutdown().await;
-}
-
-async fn ready(manager: &McpManager) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !manager.statuses().iter().any(|s| s.state == "ready") {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("fixture must initialize: {:?}", manager.statuses()));
 }
 
 fn registry(manager: &McpManager) -> Registry {
@@ -102,16 +95,6 @@ async fn startup_cancel_and_timeout_allow_sigterm_cleanup() {
             .expect("hanging initialization must time out");
         }
         manager.shutdown().await;
-    }
-}
-
-fn context() -> ToolContext {
-    ToolContext {
-        secrets: None,
-        binding: None,
-        workspace: std::env::temp_dir(),
-        writable_roots: vec![],
-        readable_roots: vec![],
     }
 }
 
@@ -387,11 +370,7 @@ async fn service_session_creation_does_not_wait_for_initialization() {
     let mut settings = withnav::settings::load(&config.config_dir).unwrap();
     settings.set_dotted("mcp", json!({"hang":{"command":[common::python(),concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py"),"hang"],"startup_timeout_ms":60000}}));
     withnav::settings::save(&config.config_dir, &settings).unwrap();
-    let state = withnav::server::AppState::new(
-        config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .unwrap();
+    let state = withnav::server::AppState::new(config, clients()).unwrap();
     // Far below the 60 s initialization a blocking creation would wait for, and loose enough for
     // a slow Windows runner (2 s timed out there on 2026-11-08).
     tokio::time::timeout(
@@ -534,11 +513,7 @@ async fn service_mcp_paths_report_unknown_disconnected_and_unknown_servers() {
     );
     withnav::settings::save(&cfg.config_dir, &settings).expect("save settings");
     let (session_config, _) = cfg.split();
-    let service = Service::new(
-        session_config,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-    )
-    .expect("service");
+    let service = Service::new(session_config, clients()).expect("service");
 
     // The fixture must be ready before the positive controls.
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -565,10 +540,7 @@ async fn service_mcp_paths_report_unknown_disconnected_and_unknown_servers() {
     assert_eq!(resource["mime_type"], "text/html;profile=mcp-app");
     let mut arguments = serde_json::Map::new();
     arguments.insert("text".into(), json!("hi"));
-    let session = service
-        .create_session(tmp.path(), None, false)
-        .await
-        .expect("session");
+    let session = service.open(tmp.path()).await;
     let approved = |server, arguments| withnav::session::McpAppCall {
         session,
         server,

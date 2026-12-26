@@ -336,6 +336,33 @@ test('review2 immediate creation omits unselected agent while assignment respons
   const loading=b.refreshAssignments().catch(()=>{});send('immediate');await tick();assert.equal(bodies[0].agent,undefined);
   finishAgents(new Response(JSON.stringify({default_agent:'plan',agents:[]})));finishLayers(new Response(JSON.stringify({layers:[]})));await loading;
 });
+test('an archived conversation the server reports as not promptable opens as read-only history',async t=>{
+  const {b,dom,event}=fullChat(t);
+  t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({current_seq:10,read_only:true,promptable:false,resume_disabled_reason:'identity unproven',title:'Old history',agent:'plan'})));
+  await b.openConversation('archive');
+  assert.equal(b.isReadOnly(),true);
+  assert.equal(b.state.session,'archive');
+  assert.equal(dom.window.document.querySelector('.composer').hidden,true);
+  assert.match(dom.window.document.querySelector('.child-header').textContent,/archive/);
+  assert.doesNotMatch(dom.window.document.querySelector('.child-header').textContent,/subagent of/);
+  event('session.end',{});
+  assert.equal(b.state.session,'archive','the end its history replays leaves it an archive');
+  assert.equal(b.isReadOnly(),true);
+});
+test('an archive opens without asking for its context, whose refusal would mark the tab as an error',async t=>{
+  const {b,dom,tick}=fullChat(t);delete b.fetchContext;
+  const asked=[];
+  t.mock.method(globalThis,'fetch',async url=>{asked.push(url);return new Response(JSON.stringify({current_seq:10,read_only:true,promptable:false,resume_disabled_reason:'identity unproven'}));});
+  await b.openConversation('archive');await b.fetchContext();await tick();
+  assert.equal(asked.some(url=>url.endsWith('/context')),false);
+  assert.equal(dom.window.document.querySelector('.status').dataset.state,'ready');
+});
+test('a subagent session is refused before anything resumes it',async t=>{
+  const {b}=fullChat(t);const posts=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{if(init.method==='POST')posts.push(url);return new Response(JSON.stringify({current_seq:1,parent_session_id:'P',promptable:false}));});
+  await assert.rejects(b.openConversation('C'),/Open subagents from their parent/);
+  assert.deepEqual(posts,[]);
+});
 test('review3 archive mode persists on ready and list refresh, inert history and new root lifecycle',async t=>{
   const {b,dom,tick,event}=fullChat(t);let posts=0;
   t.mock.method(globalThis,'fetch',async(_url,init)=>{if(init.method==='POST')posts++;return new Response(JSON.stringify({current_seq:10,read_only:true,resume_disabled_reason:'identity unproven',title:'Old history',agent:'plan',model:'gw/history',source:'config'}));});
@@ -400,6 +427,92 @@ test('round2 archive terminal flag resets on saved open and restart, rollback re
   });
   await b.openConversation('saved');assert.equal(b.terminalChild,false);await new Promise(resolve=>setTimeout(resolve,650));assert(streams>=2);b.abortStream();
   b.terminalChild=true;b.setServerInfo({port:5678,token:'restart'});assert.equal(b.terminalChild,false);b.dispose();await tick();
+});
+test('an end received live stops reconnecting the stream', async t => {
+  const { b, tick, event } = fullChat(t);
+  delete b.connect;
+  b.fetchContext = async () => {};
+  b.refreshCommands = async () => {};
+  b.state.session = 'P';
+  let streams = 0;
+  let controller;
+  const encoder = new TextEncoder();
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/events')) {
+      streams++;
+      return new Response(new ReadableStream({ start(c) { controller = c; } }));
+    }
+    return new Response(JSON.stringify({ current_seq: 1, actor_state: 'idle' }));
+  });
+  const streaming = b.connect();
+  await tick();
+  controller.enqueue(encoder.encode(`id: 7\ndata: ${JSON.stringify({ seq: 7, kind: 'session.end', payload: {} })}\n\n`));
+  await tick();
+  controller.close();
+  await streaming;
+  await new Promise(resolve => setTimeout(resolve, 650));
+  assert.equal(streams, 1, 'no new stream request after the conversation ended elsewhere');
+  assert.equal(b.state.resumeId, 'P');
+  b.dispose();
+});
+test('the message after session.end resumes the conversation before sending', async t => {
+  const { b, send, tick, event } = fullChat(t);
+  b.state.session = 'P';
+  b.refreshCommands = async () => {};
+  event('session.end', {});
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (url.endsWith('/v1/sessions')) { calls.push(['resume', JSON.parse(init.body)]); return new Response(JSON.stringify({ session_id: 'P' })); }
+    if (url.endsWith('/messages')) { calls.push(['message']); return new Response(JSON.stringify({ accepted: true })); }
+    return new Response(JSON.stringify({ current_seq: 1, actor_state: 'idle' }));
+  });
+  send('next');
+  for (let i = 0; i < 8; i++) await tick();
+  assert.deepEqual(calls.map(call => call[0]), ['resume', 'message']);
+  assert.deepEqual(calls[0][1], { workspace: process.cwd(), resume: 'P' });
+});
+for (const ended of [true, false]) test(`a message refused with resume_required resumes the conversation and sends once more, ${ended ? 'its end already received' : 'its end not received'}`, async t => {
+  const { b, send, tick, event } = fullChat(t);
+  b.state.session = 'P';
+  b.refreshCommands = async () => {};
+  let resumed = false;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (url.endsWith('/v1/sessions')) { resumed = true; calls.push(['resume', JSON.parse(init.body)]); return new Response(JSON.stringify({ session_id: 'P' })); }
+    if (url.endsWith('/messages')) {
+      calls.push(['message', resumed]);
+      if (!resumed) {
+        // The server ends the stream before it refuses: the end usually arrives first.
+        if (ended) event('session.end', {});
+        return new Response(JSON.stringify({ error: 'conversation is stopped; resume it first', reason: 'resume_required' }), { status: 409 });
+      }
+      return new Response(JSON.stringify({ accepted: true }));
+    }
+    return new Response(JSON.stringify({ current_seq: 1, actor_state: 'idle' }));
+  });
+  send('after stop');
+  for (let i = 0; i < 12; i++) await tick();
+  assert.deepEqual(calls.map(call => call[0]), ['message', 'resume', 'message']);
+  assert.deepEqual(calls[1][1], { workspace: process.cwd(), resume: 'P' });
+  assert.equal(calls[2][1], true, 'the message is sent only after the resume');
+});
+for (const [name, answer] of [
+  ['refused for another reason', () => new Response(JSON.stringify({ error: 'session is stopping; command rejected' }), { status: 409 })],
+  ['whose answer is lost', () => { throw new TypeError('fetch failed'); }],
+]) test(`a message ${name} is not sent again and its draft stays`, async t => {
+  const { b, send, prompt, tick } = fullChat(t);
+  b.state.session = 'P';
+  b.refreshCommands = async () => {};
+  const posts = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (init.method === 'POST') posts.push(url.replace(/^.*\/v1/, ''));
+    if (url.endsWith('/messages')) return answer();
+    return new Response(JSON.stringify({ session_id: 'P', current_seq: 1, actor_state: 'idle' }));
+  });
+  send('only once');
+  for (let i = 0; i < 12; i++) await tick();
+  assert.deepEqual(posts, ['/sessions/P/messages']);
+  assert.equal(prompt.value, 'only once');
 });
 for(const choice of ['high','off'])test(`round2 initial ${choice} variant preview survives async assignment refresh`,async t=>{
   const {b,dom,send,tick}=fullChat(t);b.state.session=undefined;b.models=[{name:'gw/A',gateway:'gw',provider_group:'gw',upstream_id:'A',api:'chat',variants:['high'],defaultVariant:'high'}];b.state.selectedModel='gw/A';b.commands.push({name:'variant',description:'Variant',args_hint:''});
@@ -590,14 +703,16 @@ test('R3.2 end-to-end populated picker locks at nonzero opening generation and u
   await b.newConversation();
   const picker=dom.window.document.querySelector('.model-btn');
   assert(b.currentGeneration()>=1); assert.equal(picker.disabled,false);
-  let finish;
-  t.mock.method(globalThis,'fetch',url => url.endsWith('/v1/sessions') ? Promise.resolve(new Response(JSON.stringify({session_id:'B'}))) : new Promise(resolve => finish=resolve));
+  // Every read waits here: keeping the last one only left an earlier one unanswered for ever on a
+  // slow machine, and GitHub's Windows run hung for 90 minutes (2026-12-25).
+  const waiting=[];
+  const answer=()=>{for(const resolve of waiting.splice(0))resolve(new Response(JSON.stringify({current_seq:1,model:'a',agent:'build',actor_state:'idle'})));};
+  let held=true;
+  t.mock.method(globalThis,'fetch',url => url.endsWith('/v1/sessions') ? Promise.resolve(new Response(JSON.stringify({session_id:'B'}))) : new Promise(resolve => {waiting.push(resolve);if(!held)answer();}));
   const opening=b.openConversation('B');
   await tick(); assert.equal(picker.disabled,true);
-  finish(new Response(JSON.stringify({current_seq:1,model:'a',agent:'build',actor_state:'idle'})));
+  held=false; answer();
   await opening; assert.equal(picker.disabled,false);
-  // Settle the independent model-summary read started after opening.
-  finish(new Response(JSON.stringify({current_seq:1,model:'a',agent:'build',actor_state:'idle'})));
   await tick();
 });
 for (const resume of [false,true]) test(`R2.1 end-to-end ordinary ${resume ? 'resume' : 'create'} clears composer at destination generation`, async t => {

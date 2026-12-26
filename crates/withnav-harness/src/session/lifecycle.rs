@@ -493,10 +493,12 @@ mod tests {
             .sequencer
             .publish(start_candidate(Path::new("/w")))
             .expect("start");
+        let observer = handle.sequencer.subscribe_since(None).await.unwrap();
         state.lock_sessions().insert(id, handle.clone());
 
         state.close_session(id).await.expect("close");
 
+        assert_eq!(collect_session_end_seq(observer).await, 1);
         let reply = handle.sequencer.subscribe_since(None).await;
         assert!(reply.is_err(), "the backstop fence closed the sequencer");
         assert!(state.handle(id).is_none());

@@ -51,7 +51,7 @@ Declaring an agent is not enough.
 2. In **« Droits (outils) »** (permissions, tools), under **« Agents extérieurs »**, tick the agent.
 3. Click **« Enregistrer »**.
 
-Only the Coordinator can have this right. If **« N’utiliser que ce modèle »** (use only this model) is ticked for it, nothing is given out: the agent calls its own model.
+The Coordinator sees it in conversations opened afterwards, not in those already open. Only the Coordinator can have this right. If **« N’utiliser que ce modèle »** (use only this model) is ticked for it, nothing is given out: the agent calls its own model.
 
 ## Give work and follow it
 

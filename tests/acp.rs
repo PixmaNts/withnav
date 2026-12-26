@@ -1553,7 +1553,10 @@ async fn a_prompt_already_started_with_another_message_is_not_said_cancelled() {
 
 /// Stands between `nav acp` and the server, to fail the event stream on demand.
 struct Proxy {
-    /// 0 forwards, 1 closes every event stream at once, 2 refuses it for good.
+    /// 0 forwards; 1 closes every event stream at once; 2 refuses it for good;
+    /// 3 and 5 let a permission answer settle the permission and tell the client
+    /// it was stale, or already started; 4 refuses a cancel request; 6 refuses a
+    /// permission answer.
     mode: std::sync::Arc<tokio::sync::watch::Sender<u8>>,
     task: tokio::task::JoinHandle<()>,
     real: Vec<u8>,
@@ -1562,7 +1565,7 @@ struct Proxy {
 impl Proxy {
     /// Takes the server's place in its own record.
     async fn install(home: &Home) -> Self {
-        use tokio::io::AsyncReadExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let path = home.env.root.join("data/withnav/server/owner.json");
         let real = std::fs::read(&path).unwrap();
         let mut record = record(home);
@@ -1587,12 +1590,58 @@ impl Proxy {
                         head.push(byte[0]);
                     }
                     let head = String::from_utf8(head).unwrap();
-                    let events = head.lines().next().unwrap().contains("/events");
-                    let answer = match *mode.borrow() {
+                    let request = head.lines().next().unwrap_or_default().to_string();
+                    let events = request.contains("/events");
+                    let mut mode_now = *mode.borrow();
+                    if !events
+                        && (mode_now == 4 && request.contains("/cancel")
+                            || mode_now == 6 && request.contains("/permissions/"))
+                    {
+                        let text = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+                        let _ = inbound.write_all(text.as_bytes()).await;
+                        return;
+                    }
+                    if !events && matches!(mode_now, 3 | 5) && request.contains("/permissions/") {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        let mut body = vec![0u8; length];
+                        if inbound.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let mut outbound =
+                            tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                        let forwarded = head
+                            .replace(&format!(":{own}\r\n"), &format!(":{port}\r\n"))
+                            .replacen("\r\n", "\r\nconnection: close\r\n", 1);
+                        outbound.write_all(forwarded.as_bytes()).await.unwrap();
+                        outbound.write_all(&body).await.unwrap();
+                        let mut settled = Vec::new();
+                        let _ = outbound.read_to_end(&mut settled).await;
+                        let reply = if mode_now == 3 {
+                            r#"{"reason":"permission_stale"}"#
+                        } else {
+                            r#"{"reason":"permission_already_started"}"#
+                        };
+                        let text = format!(
+                            "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{reply}",
+                            reply.len()
+                        );
+                        let _ = inbound.write_all(text.as_bytes()).await;
+                        return;
+                    }
+                    mode_now = *mode.borrow();
+                    let answer = match mode_now {
                         1 => "200 OK\r\ncontent-type: text/event-stream",
                         _ => "401 Unauthorized",
                     };
-                    if events && *mode.borrow() != 0 {
+                    if events && matches!(mode_now, 1 | 2) {
                         let text = format!(
                             "HTTP/1.1 {answer}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
                         );
@@ -1610,7 +1659,7 @@ impl Proxy {
                     if events {
                         tokio::select! {
                             _ = copy => {}
-                            _ = mode.wait_for(|mode| *mode != 0) => {}
+                            _ = mode.wait_for(|mode| matches!(*mode, 1 | 2)) => {}
                         }
                     } else {
                         let _ = copy.await;
@@ -1679,4 +1728,95 @@ async fn a_refused_stream_makes_the_next_request_look_for_the_server_again() {
     let seen = client.response(id).await;
     assert_eq!(said(&seen, "agent_message_chunk"), "found", "{seen:?}");
     client.leave().await;
+}
+
+/// Another client, or the review, settled the permission just before this answer reached nav: the
+/// editor is told so, and its prompt still ends with the turn, after the agent's answer.
+#[tokio::test]
+async fn a_permission_settled_elsewhere_is_told_and_the_prompt_ends_with_its_turn() {
+    for (mode, told) in [(3, "settled elsewhere"), (5, "already allowed")] {
+        let home = Home::scripted(vec![bash("touch ran"), text_response("all done")]).await;
+        let (first, _) = home.session(json!({})).await;
+        first.leave().await;
+        let proxy = Proxy::install(&home).await;
+        proxy.mode.send_replace(mode);
+        let (mut client, session) = home.session(json!({})).await;
+        let id = client
+            .request("session/prompt", prompt(&session, "go"))
+            .await;
+        let ask = client
+            .requested("session/request_permission")
+            .await
+            .pop()
+            .unwrap();
+        client.send(allow(&ask["id"])).await;
+        let seen = client.response(id).await;
+        let text = said(&seen, "agent_message_chunk");
+        assert!(text.contains(told), "{text}");
+        assert!(
+            text.ends_with("all done"),
+            "the prompt ended before its turn: {text:?}"
+        );
+        assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+        assert!(home.ws().join("ran").exists());
+        client.leave().await;
+        proxy.remove(&home);
+    }
+}
+
+/// An answer nav could not take: the editor is told that the permission still waits, and its
+/// prompt ends instead of waiting for an answer nobody can give there any more.
+#[tokio::test]
+async fn a_permission_answer_that_fails_ends_the_prompt_and_the_call_does_not_run() {
+    let home = Home::scripted(vec![bash("touch ran"), text_response("ok")]).await;
+    let (first, _) = home.session(json!({})).await;
+    first.leave().await;
+    let proxy = Proxy::install(&home).await;
+    proxy.mode.send_replace(6);
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "go"))
+        .await;
+    let ask = client
+        .requested("session/request_permission")
+        .await
+        .pop()
+        .unwrap();
+    client.send(allow(&ask["id"])).await;
+    let seen = client.response(id).await;
+    let text = said(&seen, "agent_message_chunk");
+    assert!(text.contains("still waits in nav"), "{text}");
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+    assert!(!home.ws().join("ran").exists());
+    client.leave().await;
+    proxy.remove(&home);
+}
+
+/// The server cannot be reached when the editor cancels: the editor is told
+/// the cancel did not happen instead of silence.
+#[tokio::test]
+async fn a_cancel_that_cannot_reach_the_server_is_told_to_the_editor() {
+    let mut provider = spawn_streaming_provider().await;
+    let home = Home::new(&provider.url);
+    let (first, _) = home.session(json!({})).await;
+    first.leave().await;
+    let proxy = Proxy::install(&home).await;
+    let (mut client, session) = home.session(json!({})).await;
+    let id = client
+        .request("session/prompt", prompt(&session, "hello"))
+        .await;
+    let (_, answer) = provider.requests.recv().await.unwrap();
+    proxy.mode.send_replace(4);
+    cancel(&mut client, &session).await;
+    let told = client
+        .until(|m| said(std::slice::from_ref(m), "agent_message_chunk").contains("Not cancelled"))
+        .await;
+    assert!(!told.is_empty());
+    proxy.mode.send_replace(0);
+    answer.send(text_chunk("finished")).unwrap();
+    drop(answer);
+    let seen = client.response(id).await;
+    assert_eq!(seen.last().unwrap()["result"]["stopReason"], "end_turn");
+    client.leave().await;
+    proxy.remove(&home);
 }

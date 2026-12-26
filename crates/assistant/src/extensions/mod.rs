@@ -79,7 +79,8 @@ pub use meetings::Outcome;
 pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::{Agree, Pressed};
 use real::{Grants, Real, Tools};
-pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
+pub use tools::OWNER_ASKED;
+pub(crate) use tools::{TOOLS, install};
 pub(crate) use workflows::Refused;
 
 /// The largest file an owner gives: five years of a bank's statements as CSV.
@@ -152,6 +153,8 @@ pub struct Extensions {
     agents: OnceLock<Arc<dyn PersonaAgents>>,
     /// The rendez-vous under way, by extension and name: two runs of one never overlap.
     running_meetings: Mutex<HashSet<(String, String)>>,
+    /// Why a launched run stopped, for the page: until the next run, a removal or a restart.
+    launch_troubles: Mutex<HashMap<(String, String), String>>,
     #[cfg(test)]
     dies: Mutex<Option<meetings::Dies>>,
     #[cfg(test)]
@@ -203,6 +206,7 @@ impl Extensions {
             folder: OnceLock::new(),
             agents: OnceLock::new(),
             running_meetings: Mutex::default(),
+            launch_troubles: Mutex::default(),
             #[cfg(test)]
             dies: Mutex::default(),
             #[cfg(test)]

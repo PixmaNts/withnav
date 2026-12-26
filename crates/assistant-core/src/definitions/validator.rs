@@ -45,7 +45,7 @@ const REFUSED_IN_LOOP_BODY: [&str; 6] =
     ["output", "find_tasks", "agent", "loop", "call", "schedule"];
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 13] = [
+pub const CHECKED_EXECUTORS: [&str; 13] = [
     "output",
     "task",
     "if",

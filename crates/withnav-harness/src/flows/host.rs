@@ -334,6 +334,96 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn reloading_a_global_flow_reaches_other_loaded_workspaces_on_the_next_event() {
+        use super::super::{runtime::FlowVerdict, store::Location};
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let host = Host::new(
+            temp.path().join("config"),
+            temp.path().join("data"),
+            None,
+            Arc::new(crate::provider::openai::ClientCache::new()),
+        );
+        let other_host = Host::new(
+            host.config.clone(),
+            host.data.clone(),
+            None,
+            host.client_cache.clone(),
+        );
+        let store = host.store(first.clone());
+        let runtimes = [
+            host.runtime(&second).unwrap(),
+            other_host.runtime(&second).unwrap(),
+        ];
+        let denies = async || {
+            let mut denies = vec![];
+            for runtime in &runtimes {
+                denies.push(matches!(verdict(runtime).await, FlowVerdict::Deny { .. }));
+            }
+            denies
+        };
+        let save = |name: &str, revision: Option<&str>, action: &str, note: &str| {
+            let super::super::store::Content::Toml { toml, templates } = content(action) else {
+                unreachable!()
+            };
+            let toml = toml
+                .replace("name='guard'", &format!("name='{name}'"))
+                .replace("note='guard'", &format!("note='{note}'"));
+            store
+                .save(
+                    name,
+                    Location::Global,
+                    revision,
+                    super::super::store::Content::Toml { toml, templates },
+                )
+                .unwrap()
+                .revision
+        };
+        let validate = |name: &str, revision: &str| {
+            store
+                .validate_version(name, Location::Global, revision)
+                .unwrap()
+        };
+
+        let guard = save("guard", None, "deny", "guard");
+        validate("guard", &guard);
+        assert_eq!(denies().await, [false, false], "validated, not reloaded");
+        store.reload().unwrap();
+        assert_eq!(denies().await, [true, true]);
+
+        // The deny flow is reworded and saved, not validated yet: its validated version keeps
+        // deciding whatever happens to another flow, until a reload.
+        let reworded = save("guard", Some(&guard), "deny", "reworded");
+        let other = save("other", None, "no_objection", "");
+        validate("other", &other);
+        assert_eq!(denies().await, [true, true], "another flow was validated");
+        store.delete("other", Location::Global, &other).unwrap();
+        assert_eq!(denies().await, [true, true], "another flow was deleted");
+        validate("guard", &reworded);
+        store.reload().unwrap();
+        assert_eq!(denies().await, [true, true]);
+
+        store.delete("guard", Location::Global, &reworded).unwrap();
+        assert_eq!(denies().await, [true, true], "deleted, not reloaded");
+        store.reload().unwrap();
+        assert_eq!(denies().await, [false, false]);
+
+        let guard = save("guard", None, "deny", "guard");
+        validate("guard", &guard);
+        store.reload().unwrap();
+        assert_eq!(denies().await, [true, true]);
+        let permissions = crate::permission::store::PermissionStore::open(&host.data).unwrap();
+        for approval in permissions.list_validations().unwrap() {
+            permissions.revoke_validation(approval.id).unwrap();
+        }
+        store.reload().unwrap();
+        assert_eq!(denies().await, [false, false], "revoked and reloaded");
+    }
+
+    #[tokio::test]
     async fn independent_hosts_revoke_workspace_runs_even_when_reload_is_invalid() {
         use super::super::{
             runtime::FlowVerdict,

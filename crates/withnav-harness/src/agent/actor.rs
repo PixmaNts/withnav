@@ -544,22 +544,42 @@ impl AgentActor {
     /// history a switch to another model would send.
     pub fn effective_history_at(&self, floor: usize, destination: &Producer) -> Vec<ChatMessage> {
         effective_history(
-            &super::skills::validation::project_skill_history(
-                &project_reasoning(&self.transcript, floor, destination),
-                if self.skill_turn_open {
-                    Some(self.skill_turn_start)
-                } else {
-                    None
-                },
-            ),
+            &self.project_transcript(floor, destination),
             self.compaction.as_ref(),
+        )
+    }
+
+    pub(crate) fn project_transcript(
+        &self,
+        floor: usize,
+        destination: &Producer,
+    ) -> Vec<ChatMessage> {
+        super::skills::validation::project_skill_history(
+            &project_reasoning(&self.transcript, floor, destination),
+            self.skill_turn_open.then_some(self.skill_turn_start),
         )
     }
 
     /// The transcript the compaction machinery plans against: the same
     /// projection the request is built from, index for index the transcript.
     pub fn planning_transcript(&self, floor: usize, destination: &Producer) -> Vec<ChatMessage> {
-        project_reasoning(&self.transcript, floor, destination)
+        self.planning_transcript_for(floor, destination, self.images)
+    }
+
+    pub(crate) fn planning_transcript_for(
+        &self,
+        floor: usize,
+        destination: &Producer,
+        images: Option<bool>,
+    ) -> Vec<ChatMessage> {
+        let history = self.project_transcript(floor, destination);
+        // Past the request limit, which images are sent depends on what a compaction keeps:
+        // removing a recent one lets an older one back in. Every image a model can see counts
+        // here, so the compacted request never outgrows its plan.
+        if images == Some(true) && self.attachment_loader.is_some() {
+            return history;
+        }
+        self.request_history_for(history, images)
     }
 
     /// The estimated size of the request this actor would send now, by
@@ -588,7 +608,15 @@ impl AgentActor {
     /// request budget, replaced by text. Without a loader no image can be sent, so each counts
     /// as its `unavailable` placeholder. Request-scoped: the transcript is never changed.
     pub fn request_history(&self, history: Vec<ChatMessage>) -> Vec<ChatMessage> {
-        let plan = crate::agent::images::plan(&history, self.images);
+        self.request_history_for(history, self.images)
+    }
+
+    pub(crate) fn request_history_for(
+        &self,
+        history: Vec<ChatMessage>,
+        images: Option<bool>,
+    ) -> Vec<ChatMessage> {
+        let plan = crate::agent::images::plan(&history, images);
         if !plan.sends_any() {
             return plan.apply(&history);
         }
@@ -632,11 +660,13 @@ impl AgentActor {
         Ok(())
     }
 
-    /// Re-derives the pending `ask` from a restored transcript: the `ask` call
-    /// of the last assistant message that has no `Tool` message after it. The
-    /// transcript is used (not the stored `agent.yield` event) because that
-    /// event does not carry the tool call id, and a dangling `ask` needs its
-    /// result whatever the events say.
+    /// Re-derives the pending `ask` from a restored transcript: the human
+    /// call (`response::is_human_call`) of the last assistant message that
+    /// has no `Tool` message after it. The transcript is used (not the stored
+    /// `agent.yield` event) because that event does not carry the tool call
+    /// id, and a dangling `ask` needs its result whatever the events say. A
+    /// malformed `request_secret` is not a human call and stays unanswered for
+    /// `settle_unanswered_calls`.
     ///
     /// Returns whether a waiting question was settled with the host's refusal instead: the
     /// transcript then changed, and the caller stores it.
@@ -660,38 +690,33 @@ impl AgentActor {
         let Some(waiting) = tool_calls
             .iter()
             .rev()
-            .find(|tc| {
-                matches!(
-                    tc.function.name.as_str(),
-                    "ask" | crate::tools::secret::REQUEST_SECRET_TOOL
-                ) && !answered(&tc.id)
+            .filter(|tc| !answered(&tc.id))
+            .map(|tc| crate::provider::ToolCall {
+                id: tc.id.clone(),
+                name: tc.function.name.clone(),
+                args: serde_json::from_str(&tc.function.arguments)
+                    .unwrap_or(serde_json::Value::Null),
+                args_valid: true,
             })
-            .cloned()
+            .find(crate::agent::response::is_human_call)
         else {
             return false;
         };
         // A host that gates every action is asked again: a question it refuses now is settled
         // with that refusal under its own id and never waits for an answer.
         if self.host.gate.is_some() {
-            let call = crate::provider::ToolCall {
-                id: waiting.id.clone(),
-                name: waiting.function.name.clone(),
-                args: serde_json::from_str(&waiting.function.arguments)
-                    .unwrap_or(serde_json::Value::Null),
-                args_valid: true,
-            };
-            let refusal = if self.tool_allowed(&call.name) {
-                self.gate_refusal(super::host::GatePoint::Yield, &call, None)
+            let refusal = if self.tool_allowed(&waiting.name) {
+                self.gate_refusal(super::host::GatePoint::Yield, &waiting, None)
             } else {
                 Some(format!(
                     "tool '{}' is disabled by this session's policy",
-                    call.name
+                    waiting.name
                 ))
             };
             if let Some(message) = refusal {
                 super::run_loop::append_tool_result(
                     self,
-                    &call.id,
+                    &waiting.id,
                     &crate::tools::ToolResult::error("tool_error", message),
                 );
                 return true;

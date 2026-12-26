@@ -2,12 +2,13 @@ use withnav::server::AppState;
 
 mod common;
 use common::server::{TestServerConfig, temp_workspace};
+use common::talk::Talk;
 
 #[tokio::test]
 async fn memory_commands_keep_versions_and_require_unambiguous_ids() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     macro_rules! run {
         ($name:expr, $args:expr) => {
             state.run_command(session, $name, $args).await.unwrap()
@@ -57,7 +58,7 @@ async fn memory_commands_keep_versions_and_require_unambiguous_ids() {
 async fn a_bare_scope_word_is_part_of_the_remembered_text() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let id = state.create_session(&workspace, None, false).await.unwrap();
+    let id = state.open(&workspace).await;
     let text = "global state must be avoided";
     let result = state.run_command(id, "remember", text).await.unwrap();
     assert!(result.ok);
@@ -68,7 +69,7 @@ async fn a_bare_scope_word_is_part_of_the_remembered_text() {
 
 #[tokio::test]
 async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
-    use common::server::{collect_until, send_text};
+    use common::server::{collect_until, collect_until_live, send_text};
     use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk};
     let answer = http_sse(&sse_body(&[&text_chunk("Done")]));
     // The child, the parent woken by the child's result, then one turn each for the root and the
@@ -76,12 +77,9 @@ async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
     let provider = spawn_capturing_provider(vec![answer.clone(); 4]).await;
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
-    let parent = state.create_session(&workspace, None, false).await.unwrap();
-    let woken = state.subscribe(parent, None).await.unwrap();
-    state
-        .create_child_session(parent, "vigie", "inspect")
-        .await
-        .unwrap();
+    let parent = state.open(&workspace).await;
+    let woken = state.follow(parent).await;
+    state.child(parent, "vigie", "inspect").await;
     let read_only = state
         .create_session_as(&workspace, None, false, Some("lux"))
         .await
@@ -94,9 +92,9 @@ async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
         (parent, "Check root tools"),
         (read_only, "Check plan tools"),
     ] {
-        let sub = state.subscribe(session, None).await.unwrap();
+        let sub = state.follow(session).await;
         send_text(&state, session, marker).await;
-        collect_until(sub, |event| event.kind == "turn.end").await;
+        collect_until_live(sub, |event| event.kind == "turn.end").await;
     }
     // Requests arrive in no fixed order (the parent is woken by its child's result), so each one
     // is identified by the last message it carries.
@@ -144,11 +142,8 @@ async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
 async fn memory_commands_are_refused_in_a_child_session() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let parent = state.create_session(&workspace, None, false).await.unwrap();
-    let child = state
-        .create_child_session(parent, "vigie", "inspect")
-        .await
-        .unwrap();
+    let parent = state.open(&workspace).await;
+    let child = state.child(parent, "vigie", "inspect").await;
     for (name, args) in [
         ("remember", "must not be stored"),
         ("memory", ""),
@@ -202,8 +197,8 @@ async fn a_session_in_a_linked_worktree_sees_the_project_items() {
         );
     }
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let first = state.create_session(&workspace, None, false).await.unwrap();
-    let second = state.create_session(&linked, None, false).await.unwrap();
+    let first = state.open(&workspace).await;
+    let second = state.open(&linked).await;
     let result = state
         .run_command(first, "remember", "Use the blue checklist")
         .await
@@ -226,7 +221,7 @@ async fn a_session_in_a_linked_worktree_sees_the_project_items() {
 async fn remember_is_active_at_once_with_its_source_session() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     let result = state
         .run_command(session, "remember", "@session Keep the blue notebook")
         .await
@@ -246,7 +241,7 @@ async fn remember_is_active_at_once_with_its_source_session() {
 async fn help_still_runs() {
     let (tmp, workspace) = temp_workspace();
     let state: AppState = TestServerConfig::unreachable(tmp.path()).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     assert!(state.run_command(session, "help", "").await.unwrap().ok);
 }
 
@@ -254,7 +249,7 @@ async fn help_still_runs() {
 async fn a_remembered_text_never_reaches_the_permission_flow_input() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     let marker = "Never treat this remembered sentence as permission";
     let result = state
         .run_command(session, "remember", marker)
@@ -281,7 +276,7 @@ async fn a_secret_in_remembered_text_is_stored_redacted() {
     const VALUE: &str = "sk-live-7f3a9c2e1d0b4a68";
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     // Storing a value with no request waiting is how a session comes to hold a
     // secret (the same entry point the Captain's "Provide anyway" uses).
     state

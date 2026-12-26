@@ -5,8 +5,9 @@
 use serde_json::json;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text};
+use common::server::{TestServerConfig, collect_until, send_text, temp_workspace};
 use common::sse::{http_sse, spawn_responding_provider, sse_body, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 
 const SUMMARY: &str = "Goal: keep reading.\nNext: read again.";
 
@@ -20,9 +21,7 @@ async fn several_automatic_compactions_do_not_renew_the_step_budget() {
     // SAFETY: this binary holds this one test, and nothing that reads the environment has
     // started yet.
     unsafe { std::env::set_var("WITHNAV_MAX_STEPS", "6") };
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).unwrap();
+    let (tmp, ws) = temp_workspace();
     std::fs::write(ws.join("big.txt"), "lorem ipsum ".repeat(2_000)).unwrap();
     let read = http_sse(&sse_body(&[&tool_call_chunk(
         "r",
@@ -42,8 +41,8 @@ async fn several_automatic_compactions_do_not_renew_the_step_budget() {
         .chat_tools(20_000)
         .allow_everything()
         .state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let id = state.open(&ws).await;
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "read big.txt until told otherwise").await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;

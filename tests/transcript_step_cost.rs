@@ -26,6 +26,7 @@ use withnav::provider::openai::ChatMessage;
 mod common;
 use common::server::{TestServerConfig, send_text};
 use common::sse::{http_sse, sse_body, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 
 // ---------------------------------------------------------------------------------------------
 // Heap allocations, counted only on a thread that asked for it.
@@ -648,13 +649,8 @@ async fn step_and_turn_cost_through_the_server() {
         .allow_everything()
         .state();
     let history_db = tmp.path().join("history.db");
-    let id = state.create_session(&ws, None, false).await.unwrap();
-    let mut live = state
-        .subscribe(id, None)
-        .await
-        .unwrap()
-        .live
-        .expect("a live session");
+    let id = state.open(&ws).await;
+    let mut live = state.follow(id).await.live.expect("a live session");
     assert!(
         SqlCount::now().history_statements() > 0,
         "the statement hook saw no history.db statement"

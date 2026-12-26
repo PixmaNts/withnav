@@ -4,38 +4,14 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use withnav::{
     mcp::McpManager,
-    settings::Settings,
-    tools::{Registry, ToolContext, ToolResult, ToolStatus},
+    tools::{Registry, ToolResult, ToolStatus},
 };
 mod common;
+use common::mcp::{context, manager, ready};
 
 const LIST: &str = "mcp__fixture__list_resources";
 const READ: &str = "mcp__fixture__read_resource";
 const SECRET: &str = "resource-secret-sentinel";
-
-fn manager(env: Value, server: Value) -> std::sync::Arc<McpManager> {
-    let mut config = json!({
-        "command": [common::python(), concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py")],
-        "env": env,
-        "call_timeout_ms": 2000,
-    });
-    if let (Some(config), Some(extra)) = (config.as_object_mut(), server.as_object()) {
-        config.extend(extra.clone());
-    }
-    let mut settings = Settings::default();
-    settings.set_dotted("mcp", json!({ "fixture": config }));
-    McpManager::start(&settings)
-}
-
-async fn ready(manager: &McpManager) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !manager.statuses().iter().any(|s| s.state == "ready") {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("fixture must initialize: {:?}", manager.statuses()));
-}
 
 fn registry(manager: &McpManager) -> Registry {
     let mut registry = Registry::new();
@@ -43,16 +19,6 @@ fn registry(manager: &McpManager) -> Registry {
         registry.register(Box::new(tool));
     }
     registry
-}
-
-fn context() -> ToolContext {
-    ToolContext {
-        secrets: None,
-        binding: None,
-        workspace: std::env::temp_dir(),
-        writable_roots: vec![],
-        readable_roots: vec![],
-    }
 }
 
 async fn call(registry: &Registry, name: &str, args: Value) -> ToolResult {

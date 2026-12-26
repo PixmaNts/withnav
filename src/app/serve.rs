@@ -74,7 +74,6 @@ pub(super) async fn serve_command(args: ServeArgs) -> anyhow::Result<i32> {
         bind: bind_addr,
         models_path: canonical_models.clone(),
         config_dir: cfg_dir.clone(),
-        allow_non_loopback: false,
         bearer_token: Some(token.clone()),
         history_db: paths.database.clone(),
         data_dir: paths

@@ -32,8 +32,10 @@
 //! request error is reported without its URL.
 //!
 //! A `sendMessage` the Bot API refuses with 429 is retried after the `retry_after` it names, a
-//! few times at most and only for waits up to [`MAX_RETRY_WAIT`]; past that the answer is
-//! dropped and logged, never retried for long.
+//! few times at most and only for waits up to [`MAX_RETRY_WAIT`]; one that found no connection
+//! is retried as many times. Past that the answer is dropped and logged, never retried for long.
+//! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
+//! is not repeated.
 //!
 //! With `notify` on, the channel also tells the owner's private chat when workflows fail: failed
 //! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
@@ -76,7 +78,7 @@ use assistant_core::display;
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{OwnerZone, Zone, to_local};
 use assistant_engine::cards::Surface;
-use assistant_engine::{CardAnswered, Engine};
+use assistant_engine::{CardAnswered, Engine, WorkflowPauseAction};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -170,9 +172,9 @@ const TURN: Duration = Duration::from_secs(300);
 const STALE: Duration = Duration::from_secs(600);
 /// The most characters of one Telegram message (the API's limit is 4096).
 const CHUNK: usize = 4000;
-/// How long to wait after a failed poll.
+/// How long to wait after a failed poll, or before another try of what did not leave.
 const RETRY: Duration = Duration::from_secs(5);
-/// How many times one `sendMessage` is tried when the Bot API answers 429.
+/// How many times one `sendMessage` is tried when the Bot API answers 429 or cannot be reached.
 const SEND_ATTEMPTS: u32 = 3;
 /// The longest `retry_after` the channel waits for; a longer one drops the answer.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
@@ -680,6 +682,9 @@ struct UnknownScan {
 pub enum ChannelError {
     #[error("Telegram request failed: {0}")]
     Request(String),
+    /// No connection could be made: nothing left.
+    #[error("Telegram request failed: {0}")]
+    Unreachable(String),
     #[error("Telegram answered: {0}")]
     Api(String),
     #[error("Telegram asked to wait {0:?}")]
@@ -801,6 +806,8 @@ struct Inner {
     busy: Arc<Mutex<HashSet<String>>>,
     /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    /// The pause before another try after a failure; [`RETRY`] unless a test shortens it.
+    retry: Duration,
     /// How long one file may take to arrive.
     download_timeout: Duration,
     /// The free space a received file leaves on the disk.
@@ -818,8 +825,20 @@ struct Inner {
 /// Why one Bot API call failed; never holding the token.
 enum BotError {
     Request(String),
+    Unreachable(String),
     RateLimited(Duration),
     Refused { code: u64, description: String },
+}
+
+/// The channel's HTTP client, its reads waiting `poll`.
+fn bot_client(poll: Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(poll + Duration::from_secs(15))
+        // A connection that never completes is one that was not made: nothing left.
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.without_url().to_string())
 }
 
 /// One Bot API call, for the channel and for the setup page's probes.
@@ -831,12 +850,13 @@ async fn bot_call(
     body: &Value,
 ) -> Result<Value, BotError> {
     let url = format!("{api}/bot{token}/{method}");
-    let response = client
-        .post(url)
-        .json(body)
-        .send()
-        .await
-        .map_err(|e| BotError::Request(e.without_url().to_string()))?;
+    let response = client.post(url).json(body).send().await.map_err(|e| {
+        if e.is_connect() {
+            BotError::Unreachable(e.without_url().to_string())
+        } else {
+            BotError::Request(e.without_url().to_string())
+        }
+    })?;
     let status = response.status();
     let answer: Value = response
         .json()
@@ -958,11 +978,7 @@ impl PersonaHost {
         if config.private_chat.is_none() && (config.notify.enabled || config.digest_at.is_some()) {
             tracing::warn!("notifications need chat_id");
         }
-        let client = reqwest::Client::builder()
-            .timeout(poll + Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.without_url().to_string())?;
+        let client = bot_client(poll)?;
         Ok(Some(TelegramChannel {
             inner: Arc::new(Inner {
                 config,
@@ -978,6 +994,7 @@ impl PersonaHost {
                 io: Arc::default(),
                 busy: Arc::default(),
                 now: Arc::new(SystemTime::now),
+                retry: RETRY,
                 download_timeout: Duration::from_secs(30),
                 keep_free: crate::web::KEEP_FREE,
                 before_submit: None,
@@ -1014,6 +1031,16 @@ impl TelegramChannel {
     pub fn with_clock(mut self, now: Arc<dyn Fn() -> SystemTime + Send + Sync>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.now = now;
+        }
+        self
+    }
+
+    /// Shortens the pause before another try (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_retry_pause(mut self, pause: Duration) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.retry = pause;
         }
         self
     }
@@ -1133,13 +1160,19 @@ impl TelegramChannel {
                 _ = stop.wait_for(|stop| *stop) => break,
                 read = self.inner.read_batch(&mut jobs) => read,
             };
+            // With Telegram out of reach nothing is announced: what is marked as said would be
+            // lost. A refusal of the read alone (another reader of the bot) does not hold it.
+            let unreachable = matches!(
+                read,
+                Err(ChannelError::Request(_) | ChannelError::Unreachable(_))
+            );
             let wait = match read {
                 Ok(_) => None,
                 Err(ChannelError::Stopped) => break,
                 Err(ChannelError::RateLimited(wait)) => Some(wait.clamp(RETRY, MAX_RETRY_WAIT)),
                 Err(error) => {
                     tracing::warn!(%error, "Telegram channel");
-                    Some(RETRY)
+                    Some(self.inner.retry)
                 }
             };
             if let Some(wait) = wait {
@@ -1148,6 +1181,9 @@ impl TelegramChannel {
                     _ = stop.wait_for(|stop| *stop) => break,
                     () = tokio::time::sleep(wait) => {}
                 }
+            }
+            if unreachable {
+                continue;
             }
             self.inner.notify().await;
             self.inner.digest().await;
@@ -1608,7 +1644,7 @@ impl Inner {
         let first_time = snapshot.notified.is_none();
         let cursor = snapshot.finished_cursor;
         let backups = self.backups.get().cloned();
-        let (found, latest, runs) = tokio::task::spawn_blocking(move || {
+        let (found, latest, runs, stopped) = tokio::task::spawn_blocking(move || {
             let mut found = alerts(&engine, web_url.as_deref())?;
             if let Some((key, line)) = backups.and_then(|backups| backups.problem()) {
                 found.lines.push(Alert { key, line });
@@ -1625,7 +1661,14 @@ impl Inner {
             } else {
                 finished_runs_after(&engine, cursor)?
             };
-            Ok::<_, ChannelError>((found, latest, runs))
+            let named = snapshot
+                .episodes
+                .iter()
+                .map(|episode| episode.workflow.as_str())
+                .chain(runs.iter().map(|run| run.workflow_id.as_str()));
+            let stopped = stopped_by_owner(&engine, named)
+                .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+            Ok::<_, ChannelError>((found, latest, runs, stopped))
         })
         .await
         .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
@@ -1705,9 +1748,10 @@ impl Inner {
                         line: episode_line(episode, zone),
                     });
                     due_episodes.push(index);
-                } else if episode
-                    .announced_at
-                    .is_some_and(|at| now.saturating_sub(at) >= EPISODE_REMINDER)
+                } else if !stopped.contains(&episode.workflow)
+                    && episode
+                        .announced_at
+                        .is_some_and(|at| now.saturating_sub(at) >= EPISODE_REMINDER)
                 {
                     owed.push(Alert {
                         key: reminder_key(episode),
@@ -1746,7 +1790,7 @@ impl Inner {
             let seen = notified.as_mut().expect("notified checked above");
             notices.retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
             let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
-            let mut outgoing = Vec::new();
+            let mut outgoing: Vec<(String, Marks)> = Vec::new();
             let mut marked = false;
             // Each result or persona incident is a send of its own, oldest first, one budget slot each; the rest
             // wait for a later allowed poll.
@@ -1761,7 +1805,11 @@ impl Inner {
                 mark_seen(seen, &alert.key);
                 notices.push(now);
                 marked = true;
-                outgoing.push(alert.line.clone());
+                let marks = Marks {
+                    keys: vec![alert.key.clone()],
+                    ..Marks::default()
+                };
+                outgoing.push((alert.line.clone(), marks));
             }
             let fresh: Vec<&Alert> = found
                 .lines
@@ -1775,6 +1823,20 @@ impl Inner {
                 for alert in &owed {
                     mark_seen(seen, &alert.key);
                 }
+                let mut marks = Marks {
+                    keys: fresh
+                        .iter()
+                        .copied()
+                        .chain(&owed)
+                        .map(|alert| alert.key.clone())
+                        .collect(),
+                    episodes: due_episodes.iter().map(|&i| episodes[i].clone()).collect(),
+                    unknown: due_unknown
+                        .iter()
+                        .map(|&i| unknown_incidents[i].clone())
+                        .collect(),
+                    recoveries: Vec::new(),
+                };
                 for index in due_episodes {
                     let episode = &mut episodes[index];
                     episode.announced_at = Some(now);
@@ -1785,7 +1847,11 @@ impl Inner {
                     group.announced_at = Some(now);
                     group.announced_count = group.count;
                 }
-                recoveries.retain(|recovery| !recovery_keys.contains(&recovery_key(recovery)));
+                let (told, kept) = std::mem::take(recoveries)
+                    .into_iter()
+                    .partition(|recovery| recovery_keys.contains(&recovery_key(recovery)));
+                *recoveries = kept;
+                marks.recoveries = told;
                 notices.push(now);
                 marked = true;
                 let mut lines: Vec<String> = owed
@@ -1801,7 +1867,7 @@ impl Inner {
                         total - NOTIFY_LINES
                     ));
                 }
-                Some(lines.join("\n"))
+                Some((lines.join("\n"), marks))
             } else {
                 // Over the hour's budget the events stay unannounced; the next message that may
                 // go out carries them all.
@@ -1834,12 +1900,18 @@ impl Inner {
             outgoing
         })?;
         if notify.enabled {
-            for text in outgoing {
+            for (text, marks) in outgoing {
                 let target = Target {
                     chat_id: private_chat,
                     topic: None,
                 };
-                self.send_automatic(&target, &text).await?;
+                // Each one is marked already: a failure must not take the next ones with it.
+                if let Err(error) = self.send_automatic(&target, &text).await {
+                    tracing::warn!(%error, "Telegram notification");
+                    if never_left(&error) {
+                        self.update_state(|state| marks.give_back(state, now))?;
+                    }
+                }
             }
         }
         Ok(())
@@ -1907,25 +1979,37 @@ impl Inner {
             workflows,
         } = built;
         let day_mark = day.clone();
-        let message = self.update_state(move |state| {
+        let marked = self.update_state(move |state| {
             if date_served(state.last_digest_day.as_deref(), date) {
                 return None;
             }
-            state.last_digest_day = Some(day_mark);
-            state.last_digest_at = Some(now_secs);
-            state.digest_tasks = tasks;
-            state.digest_workflows = workflows;
-            Some(message)
+            let former = (
+                state.last_digest_day.replace(day_mark),
+                state.last_digest_at.replace(now_secs),
+                std::mem::replace(&mut state.digest_tasks, tasks),
+                std::mem::replace(&mut state.digest_workflows, workflows),
+            );
+            Some((message, former))
         })?;
-        let Some(message) = message else {
+        let Some((message, former)) = marked else {
             return Ok(());
         };
         let target = Target {
             chat_id: private_chat,
             topic: None,
         };
-        self.send_automatic(&target, &message).await?;
-        Ok(())
+        let sent = self.send_automatic(&target, &message).await;
+        if sent.as_ref().is_err_and(never_left) {
+            self.update_state(|state| {
+                (
+                    state.last_digest_day,
+                    state.last_digest_at,
+                    state.digest_tasks,
+                    state.digest_workflows,
+                ) = former;
+            })?;
+        }
+        sent
     }
 
     /// Sends the ask cards waiting on the owner, each at most once. A card answered (or expired)
@@ -1964,20 +2048,32 @@ impl Inner {
             fresh
         })?;
         for card in to_send {
-            let message = match self.engine.get() {
-                Some(engine) if of_extension(&card) => {
-                    format_extension(engine, &card, self.zone())?
+            let formatted = match self.engine.get() {
+                Some(engine) if of_extension(&card) => format_extension(engine, &card, self.zone()),
+                _ => Ok(format_ask(&card, self.zone())),
+            };
+            // Unread, it is not sent and the next sweep reads it again.
+            let message = match formatted {
+                Ok(message) => message,
+                Err(error) => {
+                    tracing::warn!(%error, "an ask card was not sent to Telegram");
+                    self.update_state(|state| {
+                        state.asks_sent.remove(&card.id);
+                    })?;
+                    continue;
                 }
-                _ => format_ask(&card, self.zone()),
             };
             let silent = !card.urgent && self.quiet_now();
             let body = ask_body(&card, &message, &target, silent);
             if let Err(error) = self.send_ask(&body).await {
                 tracing::warn!(%error, "an ask card was not sent to Telegram");
-                // A failed send must be retried on the next sweep, not remembered as sent.
-                self.update_state(|state| {
-                    state.asks_sent.remove(&card.id);
-                })?;
+                // A failed send must be retried on the next sweep, not remembered as sent; a
+                // refusal would repeat at every sweep, and the card waits on the page.
+                if !matches!(error, ChannelError::Api(_)) {
+                    self.update_state(|state| {
+                        state.asks_sent.remove(&card.id);
+                    })?;
+                }
             }
         }
         Ok(())
@@ -2026,11 +2122,18 @@ impl Inner {
             .is_some_and(|chat_id| self.accepts_chat(chat_id))
     }
 
-    /// Sends one ask card's message ([`ask_body`]), retried like any `sendMessage`.
+    /// One `sendMessage`, tried again when nothing left: [`SEND_ATTEMPTS`] times at most, after
+    /// the wait the Bot API names when it answers 429 (the bot sends too fast), and not at all
+    /// when that wait is longer than [`MAX_RETRY_WAIT`], where the message is dropped instead of
+    /// held, or after [`RETRY`] when no connection could be made.
     async fn send_ask(&self, body: &Value) -> Result<Value, ChannelError> {
         let mut attempt = 1;
         loop {
             match self.call("sendMessage", body).await {
+                Err(ChannelError::Unreachable(_)) if attempt < SEND_ATTEMPTS => {
+                    attempt += 1;
+                    tokio::time::sleep(self.retry).await;
+                }
                 Err(ChannelError::RateLimited(wait))
                     if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
                 {
@@ -2094,7 +2197,7 @@ impl Inner {
         let answerable = matches!(card.subject, CardSubject::Step { .. }) || of_extension(&card);
         if card.state != "pending" || !answerable {
             self.clear_keyboard(message).await;
-            self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+            self.answer_callback(&query_id, Some(settled_card_fr(&card)))
                 .await;
             return Ok(());
         }
@@ -2134,9 +2237,13 @@ impl Inner {
                 self.answer_callback(&query_id, None).await;
                 self.clear_keyboard(message).await;
             }
-            CardAnswered::NotPending(_) => {
+            // Nothing was approved. Silent, it would look like an approval that was recorded.
+            CardAnswered::NotPending(card)
+            | CardAnswered::Withdrawn(card)
+            | CardAnswered::StaleBase(card)
+            | CardAnswered::Invalidated(card) => {
                 self.clear_keyboard(message).await;
-                self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+                self.answer_callback(&query_id, Some(settled_card_fr(&card)))
                     .await;
             }
             CardAnswered::UnknownOption | CardAnswered::Missing => {
@@ -2223,16 +2330,20 @@ impl Inner {
             text
         };
         let chars: Vec<char> = text.chars().collect();
-        for part in chars.chunks(CHUNK) {
+        for (index, part) in chars.chunks(CHUNK).enumerate() {
             let part: String = part.iter().collect();
-            self.send_part(target, &part, silent).await?;
+            self.send_part(target, &part, silent)
+                .await
+                .map_err(|error| match error {
+                    // Earlier parts arrived: the whole is not to be sent again.
+                    error if index > 0 => ChannelError::Request(error.to_string()),
+                    error => error,
+                })?;
         }
         Ok(())
     }
 
-    /// One `sendMessage`, tried again after the wait the Bot API names when it answers 429
-    /// (the bot sends too fast): [`SEND_ATTEMPTS`] times at most, and not at all when the wait
-    /// is longer than [`MAX_RETRY_WAIT`], where the answer is dropped instead of held.
+    /// One part of a text, sent like any message ([`Self::send_ask`]).
     async fn send_part(
         &self,
         target: &Target,
@@ -2246,18 +2357,7 @@ impl Inner {
         if silent {
             body["disable_notification"] = json!(true);
         }
-        let mut attempt = 1;
-        loop {
-            match self.call("sendMessage", &body).await {
-                Err(ChannelError::RateLimited(wait))
-                    if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
-                {
-                    attempt += 1;
-                    tokio::time::sleep(wait).await;
-                }
-                other => return other.map(|_| ()),
-            }
-        }
+        self.send_ask(&body).await.map(|_| ())
     }
 
     /// One Bot API call; its errors never hold the URL, which holds the token.
@@ -2266,6 +2366,7 @@ impl Inner {
             .await
             .map_err(|error| match error {
                 BotError::Request(error) => ChannelError::Request(error),
+                BotError::Unreachable(error) => ChannelError::Unreachable(error),
                 BotError::RateLimited(wait) => ChannelError::RateLimited(wait),
                 // Telegram's own fault, or a token to correct: the same call may pass later.
                 BotError::Refused { code, description } if code >= 500 || code == 401 => {
@@ -2278,11 +2379,16 @@ impl Inner {
     }
 
     fn load(&self) -> Result<State, ChannelError> {
-        let mut state: State = match std::fs::read_to_string(&self.state) {
-            Ok(text) => serde_json::from_str(&text)
+        self.decode(self.state_bytes()?.as_deref())
+    }
+
+    /// The state `bytes` holds, or a first start's when there is no file. An empty file is a damaged
+    /// one: read as a first start, it would drop the messages waiting at Telegram.
+    fn decode(&self, bytes: Option<&[u8]>) -> Result<State, ChannelError> {
+        let mut state: State = match bytes {
+            Some(bytes) => serde_json::from_slice(bytes)
                 .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(error) => return Err(ChannelError::State(self.state.clone(), error.to_string())),
+            None => State::default(),
         };
         if let Some(session) = state.thread.take() {
             state.threads.entry(PRIVATE.to_owned()).or_insert(Thread {
@@ -2300,15 +2406,30 @@ impl Inner {
     }
 
     /// Reads the state, applies `change` and writes it back, as one step no other turn can
-    /// interleave with.
+    /// interleave with. The file is written only when the content changed: the notification and
+    /// ask sweeps run at every turn of the loop, and rewriting an unchanged file synced it to
+    /// the disk twice each time, some seven thousand times a day on an idle Bosco, which kept a
+    /// NAS disk from ever sleeping (measured 2026-12-26).
     fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self.load()?;
+        let before = self.state_bytes()?;
+        let mut state = self.decode(before.as_deref())?;
         let result = change(&mut state);
         let bytes = serde_json::to_vec(&state).expect("the state serializes");
-        crate::persona_editor::write_atomically(&self.state, &bytes)
-            .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
+        if before.as_ref() != Some(&bytes) {
+            crate::persona_editor::write_atomically(&self.state, &bytes)
+                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
+        }
         Ok(result)
+    }
+
+    /// The state file as it is on disk, `None` when there is none yet.
+    fn state_bytes(&self) -> Result<Option<Vec<u8>>, ChannelError> {
+        match std::fs::read(&self.state) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(ChannelError::State(self.state.clone(), error.to_string())),
+        }
     }
 }
 
@@ -2719,12 +2840,17 @@ fn build_digest(
     }
     let mut problems = Vec::new();
     if has_snapshot {
-        if previous.episodes.is_empty() {
-            for episode in open_episodes(engine, now_secs)? {
-                problems.push(episode_line(&episode, zone));
-            }
+        let recomputed;
+        let episodes = if previous.episodes.is_empty() {
+            recomputed = open_episodes(engine, now_secs)?;
+            &recomputed
         } else {
-            for episode in &previous.episodes {
+            &previous.episodes
+        };
+        let named = episodes.iter().map(|episode| episode.workflow.as_str());
+        let stopped = stopped_by_owner(engine, named).map_err(failed)?;
+        for episode in episodes {
+            if !stopped.contains(&episode.workflow) {
                 problems.push(episode_line(episode, zone));
             }
         }
@@ -2904,6 +3030,88 @@ fn all_workflows(engine: &Engine) -> Result<Vec<WorkflowItem>, assistant_engine:
         }
     }
     Ok(items)
+}
+
+/// Whether a send failed with nothing having reached Telegram's chat, so that it may be tried
+/// again without a risk of saying it twice.
+fn never_left(error: &ChannelError) -> bool {
+    matches!(
+        error,
+        ChannelError::Unreachable(_) | ChannelError::RateLimited(_)
+    )
+}
+
+/// What was marked as said before one automatic notice left.
+#[derive(Default)]
+struct Marks {
+    keys: Vec<String>,
+    /// As they stood before.
+    episodes: Vec<Episode>,
+    unknown: Vec<UnknownIncidentGroup>,
+    recoveries: Vec<Recovery>,
+}
+
+impl Marks {
+    /// Puts back what a notice marked at `now` and gives its place in the hour back.
+    fn give_back(self, state: &mut State, now: u64) {
+        if let Some(seen) = state.notified.as_mut() {
+            for key in &self.keys {
+                let sibling = sibling_attempt_key(key);
+                seen.retain(|known| known != key && Some(known) != sibling.as_ref());
+            }
+        }
+        for former in self.episodes {
+            if let Some(episode) = state.episodes.iter_mut().find(|episode| {
+                episode.workflow == former.workflow && episode.cause == former.cause
+            }) {
+                *episode = former;
+            }
+        }
+        for former in self.unknown {
+            if let Some(group) = state
+                .unknown_incidents
+                .iter_mut()
+                .find(|group| group.workflow == former.workflow)
+            {
+                *group = former;
+            }
+        }
+        state.recoveries.splice(0..0, self.recoveries);
+        if let Some(at) = state.notices.iter().rposition(|at| *at == now) {
+            state.notices.remove(at);
+        }
+    }
+}
+
+/// The workflows among `named` whose failures are no longer news: retired by the owner, paused,
+/// or of a paused persona. An invalidated one still is.
+fn stopped_by_owner<'a>(
+    engine: &Engine,
+    named: impl Iterator<Item = &'a str>,
+) -> Result<HashSet<String>, assistant_engine::EngineError> {
+    let named: HashSet<&str> = named.collect();
+    let mut stopped = HashSet::new();
+    if named.is_empty() {
+        return Ok(stopped);
+    }
+    let paused = engine.paused_personas()?;
+    for workflow in all_workflows(engine)? {
+        if !named.contains(workflow.id.as_str()) {
+            continue;
+        }
+        let held = workflow.state == "disabled"
+            || workflow
+                .persona
+                .as_ref()
+                .is_some_and(|persona| paused.contains(persona))
+            || engine
+                .preview_workflow_pause(&workflow.id, WorkflowPauseAction::Pause)?
+                .is_some_and(|preview| preview.control.paused);
+        if held {
+            stopped.insert(workflow.id);
+        }
+    }
+    Ok(stopped)
 }
 
 /// The open failure episodes of the engine's finished runs, when the notification state does not
@@ -3286,10 +3494,6 @@ fn of_extension(card: &CardItem) -> bool {
         .is_some_and(|change| change.target_kind == assistant_engine::extensions::KIND)
 }
 
-/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
-/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
-/// one of these does not fit whole, the message names none of them and offers no approval: a right
-/// cut in half would be approved unread (review of 2026-12-23).
 /// The text of an extension's card as Telegram sends it.
 #[cfg(test)]
 pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
@@ -3299,6 +3503,20 @@ pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
         .unwrap_or_default()
 }
 
+/// What a press on a card that no longer waits is answered with. Nobody answered an expired card or
+/// a withdrawn one: said to be answered, they would tell the owner of a decision he never took.
+fn settled_card_fr(card: &CardItem) -> &'static str {
+    match card.state.as_str() {
+        "expired" => "Trop tard, cette question a expiré.",
+        "withdrawn" => "Cette question a été retirée.",
+        _ => "Cette question a déjà reçu une réponse.",
+    }
+}
+
+/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, every
+/// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
+/// one of these does not fit whole, the message names none of them and offers no approval: a right
+/// cut in half would be approved unread (review of 2026-12-23).
 fn format_extension(
     engine: &Engine,
     card: &CardItem,
@@ -3876,6 +4094,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
@@ -4060,6 +4279,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
@@ -4387,6 +4607,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
@@ -4493,6 +4714,136 @@ mod tests {
         assert_eq!(value.as_deref(), Some("http://127.0.0.1:9"));
     }
 
+    // Given a Bot API nothing listens to yet
+    // When the owner is answered, and it listens before the next try
+    // Then the answer arrives, once
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_that_found_no_connection_is_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = port.local_addr().unwrap();
+        drop(port);
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = format!("http://{address}");
+        let target = Target {
+            chat_id: 7,
+            topic: None,
+        };
+        let answering = tokio::spawn(async move { inner.send(&target, "Voici.").await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let server = wiremock::MockServer::builder()
+            .listener(std::net::TcpListener::bind(address).unwrap())
+            .start()
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": {"message_id": 1}})),
+            )
+            .mount(&server)
+            .await;
+        answering.await.unwrap().unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    // Given two extensions waiting for his answer, one of which cannot be read
+    // When the cards are announced
+    // Then the other is sent, and the unreadable one is not held as sent
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_card_does_not_hold_back_the_others() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": {"message_id": 1}})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("e.db");
+        let engine = Engine::open(database.clone()).unwrap();
+        for id in ["budget", "stock"] {
+            let toml = format!("id = \"{id}\"\ntitle = \"T\"\napi = 1\n");
+            let files = [("extension.toml", toml), ("main.py", String::new())];
+            let new = assistant_engine::extensions::NewExtension {
+                id: id.into(),
+                title: "T".into(),
+                files: Some(files.map(|(n, t)| (n.to_owned(), t)).into()),
+                tools: Default::default(),
+                trial: None,
+                sentence: "Suit.".into(),
+                evidence: Default::default(),
+                options: vec![assistant_engine::cards::APPROVE.into()],
+                aside: None,
+                prepared_on: None,
+                conversation: None,
+            };
+            engine.propose_extension(new).await.unwrap();
+        }
+        rusqlite::Connection::open(database)
+            .unwrap()
+            .execute(
+                "UPDATE extension_proposal SET sentence=CAST(x'ff' AS TEXT) WHERE id='budget'",
+                [],
+            )
+            .unwrap();
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = server.uri();
+        assert!(inner.engine.set(engine).is_ok());
+        inner.announce_asks().await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(inner.load().unwrap().asks_sent.len(), 1);
+    }
+
+    // Given a line where a connection neither completes nor is refused, as behind a box that lost
+    //   its own
+    // When the channel sends
+    // Then it is told that no connection was made
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_that_never_completes_is_one_that_was_not_made() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        // Nothing accepts, so the queue fills and further attempts get no answer.
+        let listener = socket.listen(0).unwrap();
+        let address = listener.local_addr().unwrap();
+        let _held: Vec<_> = (0..4)
+            .map_while(|_| {
+                std::net::TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = format!("http://{address}");
+        inner.client = bot_client(Duration::ZERO).unwrap();
+        let sent = inner.call("sendMessage", &json!({})).await;
+        assert!(
+            matches!(sent, Err(ChannelError::Unreachable(_))),
+            "{sent:?}"
+        );
+    }
+
+    // Given a summary due and no connection to be made
+    // When it is built
+    // Then its day is not held as served
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_summary_that_found_no_connection_stays_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = "http://127.0.0.1:9".into();
+        inner.retry = Duration::ZERO;
+        let at = OffsetDateTime::parse("2026-12-09T09:00:00Z", &Rfc3339).unwrap();
+        inner.now = Arc::new(move || at.into());
+        let engine = Engine::open(dir.path().join("e.db")).unwrap();
+        assert!(inner.engine.set(engine).is_ok());
+        let sent = inner.digest_once().await;
+        assert!(
+            matches!(sent, Err(ChannelError::Unreachable(_))),
+            "{sent:?}"
+        );
+        assert_eq!(inner.load().unwrap().last_digest_day, None);
+    }
+
     fn test_inner(state: PathBuf) -> Inner {
         Inner {
             config: TelegramConfig {
@@ -4518,6 +4869,7 @@ mod tests {
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
+            retry: RETRY,
             download_timeout: Duration::from_secs(30),
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
@@ -4981,9 +5333,62 @@ mod tests {
         );
     }
 
-    // Given sixty problem lines longer than a screenful
+    // Given a card answered, one whose deadline passed and one a newer proposal replaced
+    // When the owner presses a button of each
+    // Then each is answered with what happened to it, and none is told it got an answer it
+    //   never got
+    #[test]
+    fn a_press_on_a_settled_card_names_what_became_of_it() {
+        let mut card = ask_card();
+        assert_eq!(card.state, "pending");
+        card.state = "approved".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Cette question a déjà reçu une réponse."
+        );
+        card.state = "refused".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Cette question a déjà reçu une réponse."
+        );
+        card.state = "expired".into();
+        assert_eq!(
+            settled_card_fr(&card),
+            "Trop tard, cette question a expiré."
+        );
+        card.state = "withdrawn".into();
+        assert_eq!(settled_card_fr(&card), "Cette question a été retirée.");
+    }
+
+    // Given a state file already saved, and two sweeps that change nothing
+    // When the state is updated without a change
+    // Then the file keeps its inode and its bytes: an idle loop writes nothing
+    #[cfg(unix)]
+    #[test]
+    fn a_state_that_did_not_change_is_not_rewritten() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let inner = test_inner(dir.path().join(STATE_FILE));
+        inner.update_state(|state| state.offset = Some(5)).unwrap();
+        let first = std::fs::metadata(&inner.state).unwrap();
+        let bytes = std::fs::read(&inner.state).unwrap();
+        inner.update_state(|_| ()).unwrap();
+        inner.update_state(|state| state.offset).unwrap();
+        let second = std::fs::metadata(&inner.state).unwrap();
+        assert_eq!(first.ino(), second.ino(), "the file was replaced");
+        assert_eq!(std::fs::read(&inner.state).unwrap(), bytes);
+        // A change still reaches the disk.
+        inner.update_state(|state| state.offset = Some(6)).unwrap();
+        assert_ne!(std::fs::read(&inner.state).unwrap(), bytes);
+        assert_eq!(inner.load().unwrap().offset, Some(6));
+        // An emptied file is damaged, never a first start.
+        std::fs::write(&inner.state, b"").unwrap();
+        assert!(inner.load().is_err());
+    }
+
+    // Given a workflow invalidated after failures and one the owner retired
     // When the digest is rendered
-    // Then it fits in one Telegram message
+    // Then the first is reported as a problem and the second is not
     #[test]
     fn a_digest_reports_an_invalidated_workflow_and_not_a_retired_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -5007,6 +5412,9 @@ mod tests {
         assert!(!digest.message.contains("retraite"), "{}", digest.message);
     }
 
+    // Given sixty problem lines longer than a screenful
+    // When the digest is rendered
+    // Then it fits in one Telegram message
     #[test]
     fn a_digest_with_many_problems_fits_in_one_message() {
         let rows = (0..60)

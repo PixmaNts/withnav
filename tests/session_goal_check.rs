@@ -3,20 +3,17 @@
 //! least one criterion, one bounded call to the metacognition model, logged to
 //! `<data dir>/goal-checks.jsonl` and delivered nowhere.
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::time::Instant;
-use wiremock::matchers::{body_partial_json, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 use withnav::server::AppState;
 use withnav::session::goal_check::{
-    CHECK_DEADLINE, LOG_FILE, MAX_CHECKS_PER_WINDOW, MAX_EVIDENCE_CHARS, MAX_INPUT_BYTES,
-    MAX_OUTPUT_TOKENS,
+    CHECK_DEADLINE, MAX_CHECKS_PER_WINDOW, MAX_EVIDENCE_CHARS, MAX_INPUT_BYTES, MAX_OUTPUT_TOKENS,
 };
 use withnav::session::subagents::watchdog::Clock;
 use withnav_client_api::goal::{MAX_CRITERIA, MAX_CRITERION_CHARS, MAX_OBJECTIVE_CHARS};
@@ -26,69 +23,18 @@ use withnav_client_api::ledger::{
 };
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text, temp_workspace, wait_for};
-use common::sse::{sse_response, text_chunk, tool_calls_chunk};
-
-/// The upstream id of the metacognition model; the cognition runs `mock-model`.
-const META: &str = "meta-model";
-
-struct Env {
-    _tmp: tempfile::TempDir,
-    state: AppState,
-    ws: PathBuf,
-    server: MockServer,
-    log: PathBuf,
-}
+use common::goal::{
+    self, Env, bash_calls, goal, lines, meta_requests, published, scripted_env, turn, wait_lines,
+    wait_published,
+};
+use common::server::collect_until_live;
+use common::sse::{sse_response, text_chunk};
+use common::talk::Talk;
 
 /// A server whose cognition answers "done" and whose metacognition answers `meta` (when
 /// `layer` assigns it).
 async fn env(meta: ResponseTemplate, layer: bool) -> Env {
-    scripted_env(meta, layer, Vec::new()).await
-}
-
-/// [`env`] whose cognition first gives the `script` answers, one per request, in order, with
-/// every tool call allowed; "done" after them.
-async fn scripted_env(meta: ResponseTemplate, layer: bool, script: Vec<ResponseTemplate>) -> Env {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .and(body_partial_json(json!({ "model": META })))
-        .respond_with(meta)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    let scripted = !script.is_empty();
-    for answer in script {
-        Mock::given(method("POST"))
-            .and(path("/chat/completions"))
-            .respond_with(answer)
-            .up_to_n_times(1)
-            .with_priority(2)
-            .mount(&server)
-            .await;
-    }
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(sse_response(&[&text_chunk("done: all tests pass")]))
-        .mount(&server)
-        .await;
-    let (tmp, ws) = temp_workspace();
-    let mut config = TestServerConfig::mock(tmp.path(), &server.uri());
-    if scripted {
-        config = config.allow_everything();
-    }
-    if layer {
-        config = config.extra_alias("metacognition", META);
-    }
-    let state = config.state();
-    let log = tmp.path().join("data").join(LOG_FILE);
-    Env {
-        _tmp: tmp,
-        state,
-        ws,
-        server,
-        log,
-    }
+    goal::scripted_env(meta, layer, Vec::new()).await
 }
 
 /// A metacognition answer: `text`, then a usage frame.
@@ -98,45 +44,6 @@ fn meta_answer(text: &str) -> ResponseTemplate {
         &json!({"choices": [], "usage": {"prompt_tokens": 812, "completion_tokens": 41, "total_tokens": 853}})
             .to_string(),
     ])
-}
-
-async fn goal(state: &AppState, id: ulid::Ulid, arguments: &str) {
-    let out = state.run_command(id, "goal", arguments).await.unwrap();
-    assert!(out.ok, "/goal {arguments}: {out:?}");
-}
-
-/// Runs one turn to its end and returns the `turn_id` of its `turn.end`.
-async fn turn(state: &AppState, id: ulid::Ulid, text: &str) -> String {
-    let sub = state.subscribe(id, None).await.unwrap();
-    send_text(state, id, text).await;
-    let events = collect_until(sub, |e| e.kind == "turn.end").await;
-    let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
-    end.payload["turn_id"].as_str().unwrap().to_string()
-}
-
-fn lines(log: &std::path::Path) -> Vec<Value> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
-        .collect()
-}
-
-async fn wait_lines(log: &std::path::Path, n: usize) -> Vec<Value> {
-    wait_for(&format!("{n} goal check lines"), || lines(log).len() >= n).await;
-    lines(log)
-}
-
-/// The bodies of the requests sent to the metacognition model.
-async fn meta_requests(server: &MockServer) -> Vec<Value> {
-    server
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
-        .filter(|body| body["model"] == META)
-        .collect()
 }
 
 /// Time for a check that should not happen to show up, had it been spawned.
@@ -153,11 +60,7 @@ const VALID: &str = r#"{"criteria":[{"index":1,"status":"supported","evidence":"
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_an_active_goal_with_criteria_is_checked() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
 
     turn(&env.state, id, "no goal yet").await;
     goal(&env.state, id, "ship the parser").await;
@@ -184,21 +87,13 @@ async fn only_an_active_goal_with_criteria_is_checked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_turn_is_never_checked() {
     let env = env(meta_answer(VALID), true).await;
-    let root = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let root = env.state.open(&env.ws).await;
     goal(&env.state, root, "ship the parser").await;
     goal(&env.state, root, "criterion cargo test passes").await;
 
-    let child = env
-        .state
-        .create_child_session(root, "vigie", "inspect the parser")
-        .await
-        .unwrap();
-    let sub = env.state.subscribe(child, None).await.unwrap();
-    collect_until(sub, |e| e.kind == "turn.end").await;
+    let child = env.state.child(root, "vigie", "inspect the parser").await;
+    let sub = env.state.follow(child).await;
+    collect_until_live(sub, |e| e.kind == "turn.end").await;
     settle().await;
     let logged = lines(&env.log);
     assert!(
@@ -225,14 +120,10 @@ async fn a_child_turn_is_never_checked() {
 async fn a_valid_answer_is_logged_with_bounded_evidence() {
     let long = "x".repeat(MAX_EVIDENCE_CHARS + 180);
     let answer = format!(
-        r#"Here you go: {{"criteria":[{{"index":1,"status":"contradicted","evidence":"{long}"}},{{"index":2,"status":"not_checked","evidence":"exit 101"}},{{"index":7,"status":"supported","evidence":""}}]}}"#
+        r#"Here you go: {{"criteria":[{{"index":1,"status":"not_checked","evidence":"{long}"}},{{"index":2,"status":"not_checked","evidence":"exit 101"}},{{"index":7,"status":"supported","evidence":""}}]}}"#
     );
     let env = env(meta_answer(&answer), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     goal(&env.state, id, "criterion the docs name the flag").await;
@@ -252,7 +143,7 @@ async fn a_valid_answer_is_logged_with_bounded_evidence() {
     assert_eq!(
         line["statuses"],
         json!([
-            {"index": 1, "status": "contradicted", "evidence": "x".repeat(MAX_EVIDENCE_CHARS)},
+            {"index": 1, "status": "not_checked", "evidence": "x".repeat(MAX_EVIDENCE_CHARS)},
             {"index": 2, "status": "not_checked", "evidence": "exit 101"},
         ])
     );
@@ -284,11 +175,7 @@ async fn a_valid_answer_is_logged_with_bounded_evidence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_ledger_is_cut_to_the_input_bound() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, &"o".repeat(MAX_OBJECTIVE_CHARS)).await;
     for n in 0..MAX_CRITERIA {
         goal(
@@ -323,11 +210,7 @@ async fn a_malformed_answer_and_a_provider_error_are_logged_as_such() {
         (ResponseTemplate::new(500), "provider_error"),
     ] {
         let env = env(answer, true).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         goal(&env.state, id, "ship the parser").await;
         goal(&env.state, id, "criterion cargo test passes").await;
         turn(&env.state, id, "go").await;
@@ -358,11 +241,7 @@ async fn a_timeout_is_one_line_and_nothing_else() {
         Arc::new(ManualClock(Mutex::new(Instant::now()))),
         Duration::from_millis(300),
     );
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     turn(&env.state, id, "go").await;
@@ -404,11 +283,7 @@ async fn the_next_turn_never_waits_and_a_second_check_is_skipped_in_flight() {
         true,
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
 
@@ -441,11 +316,7 @@ async fn a_check_past_the_rate_within_the_hour_is_skipped() {
     let clock = Arc::new(ManualClock(Mutex::new(Instant::now())));
     env.state
         .install_goal_check_test(clock.clone(), CHECK_DEADLINE);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
 
@@ -483,11 +354,7 @@ async fn a_session_without_a_goal_sends_the_same_requests_as_before() {
     let mut seen = Vec::new();
     for layer in [false, true] {
         let env = env(meta_answer(VALID), layer).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         turn(&env.state, id, "one").await;
         turn(&env.state, id, "two").await;
         settle().await;
@@ -501,20 +368,6 @@ async fn a_session_without_a_goal_sends_the_same_requests_as_before() {
     }
     assert_eq!(seen[0], seen[1]);
     assert_eq!(seen[0], vec![json!("mock-model"), json!("mock-model")]);
-}
-
-/// One assistant message calling `bash` once per command, in order.
-fn bash_calls(commands: &[String]) -> ResponseTemplate {
-    let calls: Vec<(String, Value)> = commands
-        .iter()
-        .enumerate()
-        .map(|(n, command)| (format!("call{n}"), json!({ "command": command })))
-        .collect();
-    let calls: Vec<(&str, &str, Value)> = calls
-        .iter()
-        .map(|(id, args)| (id.as_str(), "bash", args.clone()))
-        .collect();
-    sse_response(&[&tool_calls_chunk(&calls)])
 }
 
 /// The ledger digest the metacognition request carried.
@@ -549,11 +402,7 @@ async fn supported_needs_a_quote_of_a_command_or_a_file_change() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     for criterion in [
         "cargo test passes",
@@ -615,11 +464,7 @@ async fn a_full_goal_leaves_room_for_command_evidence_and_claims_go_first() {
         vec![bash_calls(&commands), sse_response(&[&text_chunk(&claim)])],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     for n in 0..MAX_CRITERIA {
         goal(
@@ -669,11 +514,7 @@ async fn a_stopped_check_is_not_logged_and_a_resume_keeps_one_watcher() {
         true,
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     turn(&env.state, id, "one").await;
@@ -682,7 +523,7 @@ async fn a_stopped_check_is_not_logged_and_a_resume_keeps_one_watcher() {
         assert!(Instant::now() < deadline, "the first check never called");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    env.state.close_session(id).await.unwrap();
+    env.state.close(id).await;
     tokio::time::sleep(Duration::from_millis(2000)).await;
     assert!(lines(&env.log).is_empty(), "{:?}", lines(&env.log));
     let (resumed_id, resumed) = env
@@ -713,11 +554,7 @@ async fn a_resume_keeps_the_rate_window() {
     let clock = Arc::new(ManualClock(Mutex::new(Instant::now())));
     env.state
         .install_goal_check_test(clock.clone(), CHECK_DEADLINE);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     let max = MAX_CHECKS_PER_WINDOW;
@@ -725,7 +562,7 @@ async fn a_resume_keeps_the_rate_window() {
         turn(&env.state, id, &format!("turn {n}")).await;
         wait_lines(&env.log, n).await;
     }
-    env.state.close_session(id).await.unwrap();
+    env.state.close(id).await;
     env.state
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
@@ -743,11 +580,7 @@ async fn a_resume_keeps_the_rate_window() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_largest_goal_stays_within_the_input_bound() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, &"o".repeat(MAX_OBJECTIVE_CHARS)).await;
     for n in 0..MAX_CRITERIA {
         goal(
@@ -777,11 +610,7 @@ async fn concurrent_sessions_keep_log_lines_whole() {
     let env = env(meta_answer(VALID), true).await;
     let mut ids = Vec::new();
     for _ in 0..8 {
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         goal(&env.state, id, "ship the parser").await;
         goal(&env.state, id, "criterion cargo test passes").await;
         ids.push(id);
@@ -791,32 +620,13 @@ async fn concurrent_sessions_keep_log_lines_whole() {
         let state = env.state.clone();
         set.spawn(async move { turn(&state, id, "go").await });
     }
-    while set.join_next().await.is_some() {}
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while set.join_next().await.is_some() {}
+    })
+    .await
+    .expect("all goal checks finished");
     let logged = wait_lines(&env.log, 8).await;
     assert_eq!(logged.len(), 8);
-}
-
-/// The `goal_check` results a session published, oldest first.
-async fn published(state: &AppState, id: ulid::Ulid) -> Vec<Value> {
-    common::server::stored_events(state, id, "command.result")
-        .await
-        .into_iter()
-        .map(|e| e.payload)
-        .filter(|payload| payload["name"] == "goal_check")
-        .collect()
-}
-
-/// Waits until `n` results are published.
-async fn wait_published(state: &AppState, id: ulid::Ulid, n: usize) -> Vec<Value> {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let results = published(state, id).await;
-        if results.len() >= n {
-            return results;
-        }
-        assert!(Instant::now() < deadline, "no {n} published goal checks");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 /// A goal of revision 2 with one criterion, as most of these checks need.
@@ -849,11 +659,7 @@ async fn a_claim_without_ledger_evidence_is_unverified() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -896,11 +702,7 @@ async fn a_claim_is_supported_only_by_a_quoted_command_line() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -944,11 +746,7 @@ async fn a_finished_check_is_published_once_and_folded_into_the_ledger() {
     })
     .to_string();
     let env = env(meta_answer(&answer), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     let turn_id = turn(&env.state, id, "go").await;
     wait_lines(&env.log, 1).await;
@@ -995,11 +793,7 @@ async fn the_digest_never_contains_an_earlier_check() {
     })
     .to_string();
     let env = env(meta_answer(&answer), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "one").await;
     wait_published(&env.state, id, 1).await;
@@ -1026,11 +820,7 @@ async fn a_skipped_check_publishes_nothing() {
         (ResponseTemplate::new(500), "provider_error"),
     ] {
         let env = env(answer, true).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         one_criterion(&env.state, id).await;
         turn(&env.state, id, "go").await;
         let logged = wait_lines(&env.log, 1).await;
@@ -1045,11 +835,7 @@ async fn a_skipped_check_publishes_nothing() {
         true,
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     let first = turn(&env.state, id, "one").await;
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1073,11 +859,7 @@ async fn a_skipped_check_publishes_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_without_claims_is_read_as_before() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     goal(&env.state, id, "criterion docs").await;
     turn(&env.state, id, "go").await;
@@ -1131,11 +913,7 @@ async fn an_invented_claim_is_contradicted_and_missing_evidence_stays_unverified
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -1186,11 +964,7 @@ async fn a_claim_the_ledger_cannot_record_is_never_invented() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -1232,11 +1006,7 @@ async fn an_invented_claim_needs_every_command_of_the_session_in_the_digest() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -1275,11 +1045,7 @@ async fn a_flag_that_is_not_a_boolean_never_contradicts() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;

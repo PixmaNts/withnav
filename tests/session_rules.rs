@@ -10,8 +10,9 @@ use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, collect_until};
+use common::server::{TestServerConfig, collect_until_live};
 use common::sse::{CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk};
+use common::talk::Talk;
 
 struct Env {
     _tmp: tempfile::TempDir,
@@ -65,7 +66,7 @@ fn finish() -> String {
 
 /// Sends `text` and waits for the turn to end.
 async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     state
         .send(Command {
             command_id: ulid::Ulid::generate(),
@@ -80,7 +81,7 @@ async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
         })
         .await
         .expect("send");
-    let events = collect_until(sub, |e| {
+    let events = collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -123,10 +124,7 @@ async fn the_rules_message_follows_the_contract_and_precedes_history() {
     let env = env();
     let provider = provider(&["ok"]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state
-        .create_session(&env.ws, None, false)
-        .await
-        .expect("create");
+    let id = state.open(&env.ws).await;
     converse(&state, id, "hello").await;
 
     let sent = messages(&provider, 0);
@@ -157,7 +155,7 @@ async fn without_rules_the_request_has_no_extra_message() {
     std::fs::remove_file(env.ws.join("AGENTS.md")).unwrap();
     let provider = provider(&["ok"]).await;
     let state = state(&env, &provider, "default", false);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     converse(&state, id, "hello").await;
     let roles: Vec<String> = messages(&provider, 0).into_iter().map(|(r, _)| r).collect();
     assert_eq!(roles, ["system", "system", "user"]);
@@ -196,14 +194,14 @@ async fn resume_reloads_the_rules_once() {
     let env = env();
     let provider = provider(&["first", "second", "third"]).await;
     let first = state(&env, &provider, "default", false);
-    let id = first.create_session(&env.ws, None, false).await.unwrap();
+    let id = first.open(&env.ws).await;
     converse(&first, id, "one").await;
 
     // The snapshot holds for the life of the session: no rediscovery.
     std::fs::write(env.ws.join("AGENTS.md"), "edited while running").unwrap();
     converse(&first, id, "two").await;
     assert!(messages(&provider, 1)[2].1.contains("project rule"));
-    first.close_session(id).await.expect("close");
+    first.close(id).await;
     drop(first);
 
     let second = state(&env, &provider, "default", false);

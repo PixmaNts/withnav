@@ -19,9 +19,10 @@ use withnav::provider::systemone::{
 use withnav::session::subagents::watchdog::Verdict;
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{spawn_streaming_provider, text_chunk};
+use common::talk::Talk;
 use common::watchdog::{ConstantJudge, FakeClock};
 
 const STATE: &str = r#"{"untrusted_evidence":"cat secrets.txt -> hunter2-PRIVATE-OUTPUT"}"#;
@@ -205,7 +206,7 @@ async fn an_unwritable_log_never_changes_the_answer() {
 
 #[tokio::test]
 async fn a_child_watchdog_judgement_is_recorded_for_the_child_session() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(ws.join(".withnav/agents")).unwrap();
@@ -223,23 +224,10 @@ async fn a_child_watchdog_judgement_is_recorded_for_the_child_session() {
         sleeps: tx,
     });
     service.install_watchdog_test(clock.clone(), Arc::new(ConstantJudge(Verdict::Active)));
-    let parent = service
-        .create_session(&ws, None, false)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let child = service
-        .create_child_session(parent, "writer", "write the parser")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let (_, stream) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
-    let tick = sleeps.recv().bounded(file!(), line!()).await.unwrap();
+    let parent = service.open(&ws).await;
+    let child = service.child(parent, "writer", "write the parser").await;
+    let (_, stream) = provider.next().await;
+    let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
 
@@ -262,5 +250,5 @@ async fn a_child_watchdog_judgement_is_recorded_for_the_child_session() {
     );
     stream.send(text_chunk("done")).unwrap();
     drop(stream);
-    service.close_all().bounded(file!(), line!()).await;
+    within(service.close_all()).await;
 }

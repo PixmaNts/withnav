@@ -2,17 +2,17 @@
 //! tool result and error redaction, submission parameter validations, persistence scope separation,
 //! and character-count threshold behavior.
 
-use std::time::Duration;
-
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 mod common;
-use common::deadline::Deadline;
+use common::deadline::{soon, within};
+use common::secrets::{frames_until_turns, post_secret};
 use common::server::{TestServerConfig, create_session, post_message, spawn_server, stored_events};
+use common::sse::text_response;
 use common::sse::{
-    SseEnd, SseFrame, http_sse, read_sse, spawn_capturing_provider, spawn_streaming_provider,
-    sse_body, text_chunk, tool_call_chunk,
+    SseEnd, SseFrame, http_sse, read_sse_when_connected, spawn_capturing_provider,
+    spawn_streaming_provider, sse_body, text_chunk, tool_call_chunk,
 };
 use withnav::provider::openai::ChatMessage;
 
@@ -22,19 +22,6 @@ fn tool_turn(id: &str, name: &str, args: Value) -> Vec<u8> {
     http_sse(&sse_body(&[&tool_call_chunk(id, name, &args)]))
 }
 
-fn text_turn(text: &str) -> Vec<u8> {
-    http_sse(&sse_body(&[&text_chunk(text)]))
-}
-
-async fn post_secret(base: &str, id: &str, request: &str, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
-        .post(format!("{base}/v1/sessions/{id}/secrets/{request}"))
-        .json(body)
-        .send()
-        .await
-        .expect("post secret")
-}
-
 async fn secrets(base: &str, id: &str) -> Value {
     reqwest::get(format!("{base}/v1/sessions/{id}/secrets"))
         .await
@@ -42,19 +29,6 @@ async fn secrets(base: &str, id: &str) -> Value {
         .json()
         .await
         .expect("secrets json")
-}
-
-/// Reads the whole stream from the start until `turn.end` number `turns` arrived.
-async fn frames_until_turns(base: &str, id: &str, turns: usize) -> Vec<SseFrame> {
-    read_sse(base, id, None, |frames| {
-        frames
-            .iter()
-            .filter(|f| f.kind().as_deref() == Some("turn.end"))
-            .count()
-            >= turns
-    })
-    .await
-    .frames
 }
 
 fn payloads(frames: &[SseFrame], kind: &str) -> Vec<Value> {
@@ -67,27 +41,26 @@ fn payloads(frames: &[SseFrame], kind: &str) -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
-    let mut provider = spawn_streaming_provider().bounded(file!(), line!()).await;
+    let mut provider = within(spawn_streaming_provider()).await;
     let tmp = tempfile::tempdir().unwrap();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .allow_everything()
         .state();
-    let (addr, _task) = spawn_server(state).bounded(file!(), line!()).await;
+    let (addr, _task) = within(spawn_server(state)).await;
     let base = format!("http://{addr}");
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
-    let id = create_session(&base, &ws).bounded(file!(), line!()).await;
+    let id = within(create_session(&base, &ws)).await;
 
     // Storing a secret on an idle session dispatches a host note that drives a full agent turn
     // (src/session/secrets.rs provide_later). The note turn's streamed response is the redaction subject;
     // the delta redaction path in the agent loop is identical for every turn source.
-    let saved = post_secret(
+    let saved = within(post_secret(
         &base,
         &id,
         "init",
         &json!({"name":"API_KEY", "value":VALUE}),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(saved.status(), StatusCode::OK);
 
@@ -95,8 +68,9 @@ async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
     // snapshot), so the subscriber must connect before the turn runs to observe llm.delta frames.
     let base_clone = base.clone();
     let id_clone = id.clone();
+    let (connected, reader_connected) = tokio::sync::oneshot::channel();
     let reader = tokio::spawn(async move {
-        read_sse(&base_clone, &id_clone, None, |frames| {
+        read_sse_when_connected(&base_clone, &id_clone, None, connected, |frames| {
             frames
                 .iter()
                 .any(|f| f.kind().as_deref() == Some("turn.end"))
@@ -104,26 +78,16 @@ async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
         .await
     });
 
-    // Allow the SSE connection to establish and attach to the sequencer's live broadcast channel.
-    tokio::time::sleep(Duration::from_millis(150))
-        .bounded(file!(), line!())
-        .await;
+    // The server accepts the subscriber before any live delta is sent.
+    soon(reader_connected).await;
 
-    let (_request, chunks) = provider
-        .requests
-        .recv()
-        .bounded(file!(), line!())
-        .await
-        .expect("provider request arrived");
+    let (_request, chunks) = provider.next().await;
 
     // Put the whole secret value in one text chunk so per-chunk delta redaction catches it.
     chunks.send(text_chunk(VALUE)).expect("send delta chunk");
     drop(chunks);
 
-    let read = reader
-        .bounded(file!(), line!())
-        .await
-        .expect("join reader task");
+    let read = soon(reader).await;
     assert_eq!(read.end, SseEnd::Until, "turn.end must conclude the stream");
 
     assert!(
@@ -158,42 +122,40 @@ async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_response_and_transcript_are_redacted() {
-    let provider = spawn_capturing_provider(vec![text_turn(VALUE), text_turn("done")])
-        .bounded(file!(), line!())
-        .await;
+    let provider = within(spawn_capturing_provider(vec![
+        text_response(VALUE),
+        text_response("done"),
+    ]))
+    .await;
     let tmp = tempfile::tempdir().unwrap();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .allow_everything()
         .state();
-    let (addr, _task) = spawn_server(state.clone()).bounded(file!(), line!()).await;
+    let (addr, _task) = within(spawn_server(state.clone())).await;
     let base = format!("http://{addr}");
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
-    let id = create_session(&base, &ws).bounded(file!(), line!()).await;
+    let id = within(create_session(&base, &ws)).await;
 
     // Storing a secret on an idle session dispatches a host note that drives turn 1.
     // The note turn's scripted response is the one that outputs VALUE.
-    let saved = post_secret(
+    let saved = within(post_secret(
         &base,
         &id,
         "init",
         &json!({"name":"API_KEY", "value":VALUE}),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(saved.status(), StatusCode::OK);
 
     // Follow-up message prompts the model again; its provider request must carry the redacted history.
     assert_eq!(
-        post_message(&base, &id, "follow-up message")
-            .bounded(file!(), line!())
+        within(post_message(&base, &id, "follow-up message"))
             .await
             .status(),
         StatusCode::OK
     );
-    let frames = frames_until_turns(&base, &id, 2)
-        .bounded(file!(), line!())
-        .await;
+    let frames = within(frames_until_turns(&base, &id, 2)).await;
 
     // Stored llm.response event payload contains "[secret API_KEY]" and not VALUE.
     let responses = payloads(&frames, "llm.response");
@@ -265,10 +227,7 @@ async fn provider_response_and_transcript_are_redacted() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fetch_metadata_and_tool_errors_are_redacted() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    let listener = soon(tokio::net::TcpListener::bind("127.0.0.1:0")).await;
     let port = listener.local_addr().unwrap().port();
 
     let fixture_task = tokio::spawn(async move {
@@ -288,7 +247,7 @@ async fn fetch_metadata_and_tool_errors_are_redacted() {
         }
     });
 
-    let provider = spawn_capturing_provider(vec![
+    let provider = within(spawn_capturing_provider(vec![
         tool_turn(
             "f1",
             "fetch",
@@ -299,38 +258,34 @@ async fn fetch_metadata_and_tool_errors_are_redacted() {
             "fetch",
             json!({"url": format!("http://127.0.0.1:{port}/{VALUE}")}),
         ),
-        text_turn("done"),
-    ])
-    .bounded(file!(), line!())
+        text_response("done"),
+    ]))
     .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .allow_everything()
         .state();
-    let (addr, _task) = spawn_server(state.clone()).bounded(file!(), line!()).await;
+    let (addr, _task) = within(spawn_server(state.clone())).await;
     let base = format!("http://{addr}");
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
-    let id = create_session(&base, &ws).bounded(file!(), line!()).await;
+    let id = within(create_session(&base, &ws)).await;
 
     // Storing a secret on an idle session dispatches a host note that drives a full agent turn
     // (src/session/secrets.rs provide_later). That note turn runs the scripted fetch tool chain:
     // the first call follows a same-origin redirect populating metadata.url, the second triggers
     // a 404 populating error.message and output.
-    let saved = post_secret(
+    let saved = within(post_secret(
         &base,
         &id,
         "init",
         &json!({"name":"API_KEY", "value":VALUE}),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(saved.status(), StatusCode::OK);
 
-    let frames = frames_until_turns(&base, &id, 1)
-        .bounded(file!(), line!())
-        .await;
+    let frames = within(frames_until_turns(&base, &id, 1)).await;
 
     let posts = payloads(&frames, "tool.post_call");
     let f1 = posts
@@ -409,9 +364,7 @@ async fn fetch_metadata_and_tool_errors_are_redacted() {
     }
 
     // Persisted tool.post_call events
-    let stored = stored_events(&state, session_ulid, "tool.post_call")
-        .bounded(file!(), line!())
-        .await;
+    let stored = within(stored_events(&state, session_ulid, "tool.post_call")).await;
     assert_eq!(stored.len(), 2);
     for event in stored {
         let s = serde_json::to_string(&event.payload).unwrap();
@@ -445,18 +398,22 @@ async fn submission_boundaries() {
     let state = TestServerConfig::unreachable(tmp.path())
         .allow_everything()
         .state();
-    let (addr, _task) = spawn_server(state).bounded(file!(), line!()).await;
+    let (addr, _task) = within(spawn_server(state)).await;
     let base = format!("http://{addr}");
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
-    let id = create_session(&base, &ws).bounded(file!(), line!()).await;
+    let id = within(create_session(&base, &ws)).await;
 
     // 1. Reserved name -> 400
-    let resp = post_secret(&base, &id, "any", &json!({"name":"PATH","value":"x"}))
-        .bounded(file!(), line!())
-        .await;
+    let resp = within(post_secret(
+        &base,
+        &id,
+        "any",
+        &json!({"name":"PATH","value":"x"}),
+    ))
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body: Value = resp.json().bounded(file!(), line!()).await.unwrap();
+    let body: Value = soon(resp.json()).await;
     let err = body["error"].as_str().expect("error field");
     assert!(
         err.contains("reserved"),
@@ -464,11 +421,15 @@ async fn submission_boundaries() {
     );
 
     // 2. Bad name regex -> 400
-    let resp = post_secret(&base, &id, "any", &json!({"name":"bad-name","value":"x"}))
-        .bounded(file!(), line!())
-        .await;
+    let resp = within(post_secret(
+        &base,
+        &id,
+        "any",
+        &json!({"name":"bad-name","value":"x"}),
+    ))
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body: Value = resp.json().bounded(file!(), line!()).await.unwrap();
+    let body: Value = soon(resp.json()).await;
     let err = body["error"].as_str().expect("error field");
     assert!(
         err.contains("^[A-Z][A-Z0-9_]{1,63}$"),
@@ -476,16 +437,15 @@ async fn submission_boundaries() {
     );
 
     // 3. GOOD_KEY with value shorter than 8 chars -> 200, last4 == ""
-    let resp = post_secret(
+    let resp = within(post_secret(
         &base,
         &id,
         "any",
         &json!({"name":"GOOD_KEY","value":"short"}),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let body: Value = resp.json().bounded(file!(), line!()).await.unwrap();
+    let body: Value = soon(resp.json()).await;
     assert_eq!(body["secret"]["last4"], "");
     assert!(
         !body.to_string().contains("short"),
@@ -493,21 +453,17 @@ async fn submission_boundaries() {
     );
 
     // 4. decline without pending request -> 409, reason == "secret_stale"
-    let resp = post_secret(&base, &id, "any", &json!({"decline":true}))
-        .bounded(file!(), line!())
-        .await;
+    let resp = within(post_secret(&base, &id, "any", &json!({"decline":true}))).await;
     assert_eq!(resp.status(), StatusCode::CONFLICT);
-    let body: Value = resp.json().bounded(file!(), line!()).await.unwrap();
+    let body: Value = soon(resp.json()).await;
     assert_eq!(body["reason"], "secret_stale");
 
     // 5. value without name and without pending request -> 409
-    let resp = post_secret(&base, &id, "any", &json!({"value":"x"}))
-        .bounded(file!(), line!())
-        .await;
+    let resp = within(post_secret(&base, &id, "any", &json!({"value":"x"}))).await;
     assert_eq!(resp.status(), StatusCode::CONFLICT);
 
     // 6. GET /v1/sessions/{id}/secrets lists GOOD_KEY with last4 "" and use_count 0
-    let listed = secrets(&base, &id).bounded(file!(), line!()).await;
+    let listed = within(secrets(&base, &id)).await;
     let list = listed["secrets"].as_array().expect("secrets array");
     let good = list
         .iter()
@@ -524,16 +480,16 @@ async fn session_scope_secrets_never_touch_disk() {
     let state = TestServerConfig::unreachable(tmp.path())
         .allow_everything()
         .state();
-    let (addr, _task) = spawn_server(state).bounded(file!(), line!()).await;
+    let (addr, _task) = within(spawn_server(state)).await;
     let base = format!("http://{addr}");
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
-    let id = create_session(&base, &ws).bounded(file!(), line!()).await;
+    let id = within(create_session(&base, &ws)).await;
 
     let secrets_file = tmp.path().join("data/credentials/secrets.json");
 
     let session_val = "session-sec-1234";
-    let resp = post_secret(
+    let resp = within(post_secret(
         &base,
         &id,
         "any",
@@ -543,8 +499,7 @@ async fn session_scope_secrets_never_touch_disk() {
             "ttl": "session",
             "scope": "session"
         }),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(
@@ -553,7 +508,7 @@ async fn session_scope_secrets_never_touch_disk() {
     );
 
     let workspace_val = "workspac-sec-567";
-    let resp = post_secret(
+    let resp = within(post_secret(
         &base,
         &id,
         "any",
@@ -563,8 +518,7 @@ async fn session_scope_secrets_never_touch_disk() {
             "ttl": "1h",
             "scope": "workspace"
         }),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(
@@ -595,53 +549,46 @@ async fn session_scope_secrets_never_touch_disk() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn short_values_flow_through_unredacted() {
-    let provider = spawn_capturing_provider(vec![
-        text_turn("noted secret"),
-        text_turn("noted short"),
-        text_turn("noted wide secret"),
-        text_turn("noted wide"),
-    ])
-    .bounded(file!(), line!())
+    let provider = within(spawn_capturing_provider(vec![
+        text_response("noted secret"),
+        text_response("noted short"),
+        text_response("noted wide secret"),
+        text_response("noted wide"),
+    ]))
     .await;
     let tmp = tempfile::tempdir().unwrap();
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .allow_everything()
         .state();
-    let (addr, _task) = spawn_server(state.clone()).bounded(file!(), line!()).await;
+    let (addr, _task) = within(spawn_server(state.clone())).await;
     let base = format!("http://{addr}");
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
-    let id = create_session(&base, &ws).bounded(file!(), line!()).await;
+    let id = within(create_session(&base, &ws)).await;
     let session_ulid = id.parse::<ulid::Ulid>().unwrap();
 
     // 1. Store 7-character secret (below the 8-character redaction threshold).
     // provide_later delivers a host note command that drives turn 1.
     let short_val = "SHORT7X";
     assert_eq!(short_val.chars().count(), 7);
-    let resp = post_secret(
+    let resp = within(post_secret(
         &base,
         &id,
         "req1",
         &json!({"name":"SHORT_KEY", "value":short_val}),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let _ = frames_until_turns(&base, &id, 1)
-        .bounded(file!(), line!())
-        .await;
+    let _ = within(frames_until_turns(&base, &id, 1)).await;
 
     // Paste the short value in chat: turn 2.
     assert_eq!(
-        post_message(&base, &id, &format!("it was {short_val}"))
-            .bounded(file!(), line!())
+        within(post_message(&base, &id, &format!("it was {short_val}")))
             .await
             .status(),
         StatusCode::OK
     );
-    let _ = frames_until_turns(&base, &id, 2)
-        .bounded(file!(), line!())
-        .await;
+    let _ = within(frames_until_turns(&base, &id, 2)).await;
 
     // Provider request body for turn 2 contains "SHORT7X" verbatim (NOT redacted)
     let bodies = provider.bodies();
@@ -688,30 +635,24 @@ async fn short_values_flow_through_unredacted() {
     assert_eq!(wide_val.chars().count(), 8);
     assert_eq!(wide_val.len(), 16);
 
-    let resp = post_secret(
+    let resp = within(post_secret(
         &base,
         &id,
         "req2",
         &json!({"name":"WIDE_KEY", "value":wide_val}),
-    )
-    .bounded(file!(), line!())
+    ))
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let _ = frames_until_turns(&base, &id, 3)
-        .bounded(file!(), line!())
-        .await;
+    let _ = within(frames_until_turns(&base, &id, 3)).await;
 
     // Paste the wide value in chat: turn 4.
     assert_eq!(
-        post_message(&base, &id, &format!("it was {wide_val}"))
-            .bounded(file!(), line!())
+        within(post_message(&base, &id, &format!("it was {wide_val}")))
             .await
             .status(),
         StatusCode::OK
     );
-    let _ = frames_until_turns(&base, &id, 4)
-        .bounded(file!(), line!())
-        .await;
+    let _ = within(frames_until_turns(&base, &id, 4)).await;
 
     let bodies = provider.bodies();
     assert_eq!(bodies.len(), 4);

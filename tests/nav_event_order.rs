@@ -17,17 +17,18 @@ use withnav::server::AppState;
 
 mod common;
 use common::TestEnv as Env;
-use common::server::{TestServerConfig, captain_command};
+use common::server::TestServerConfig;
 use common::sse::{
     http_sse, spawn_capturing_provider, sse_body, text_response as done, tool_calls_chunk,
 };
+use common::talk::Talk;
 
 fn calls(calls: &[(&str, &str, Value)]) -> Vec<u8> {
     http_sse(&sse_body(&[&tool_calls_chunk(calls)]))
 }
 
 async fn all_events(state: &AppState, id: ulid::Ulid) -> Vec<EventEnvelope> {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     match sub.replay {
         withnav::bus::ResumeOutcome::Replay(all) => all,
         other => panic!("expected replay, got {other:?}"),
@@ -116,12 +117,12 @@ async fn a_yolo_turn_keeps_its_event_order() {
         .rules_home(&env.root.join("home"))
         .state();
     yolo(&env);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state.send(captain_command(id, "go".into())).await.unwrap();
+    let id = state.open(&env.ws).await;
+    state.say(id, "go").await;
     wait_kind(&state, id, "task.done", 1).await;
     assert!(target.exists());
     assert_shape(&shape(&all_events(&state, id).await), YOLO);
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 const YOLO: &[&str] = &[
@@ -160,8 +161,8 @@ async fn an_answered_question_with_held_siblings_keeps_its_event_order() {
         .rules_home(&env.root.join("home"))
         .rule("bash", "*", Effect::Deny)
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state.send(captain_command(id, "go".into())).await.unwrap();
+    let id = state.open(&env.ws).await;
+    state.say(id, "go").await;
     wait_kind(&state, id, "permission.requested", 1).await;
     wait_kind(&state, id, "turn.end", 1).await;
     let requested = all_events(&state, id)
@@ -185,7 +186,7 @@ async fn an_answered_question_with_held_siblings_keeps_its_event_order() {
     wait_kind(&state, id, "task.done", 1).await;
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "a");
     assert_shape(&shape(&all_events(&state, id).await), ANSWERED);
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 const ANSWERED: &[&str] = &[
@@ -225,8 +226,8 @@ async fn an_ask_with_a_sibling_keeps_its_event_order() {
         .rules_home(&env.root.join("home"))
         .allow_everything()
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state.send(captain_command(id, "go".into())).await.unwrap();
+    let id = state.open(&env.ws).await;
+    state.say(id, "go").await;
     wait_kind(&state, id, "turn.end", 1).await;
     assert_shape(&shape(&all_events(&state, id).await), ASK);
     let yielded = all_events(&state, id)
@@ -265,7 +266,7 @@ async fn an_ask_with_a_sibling_keeps_its_event_order() {
     assert_eq!(tools.len(), 1, "{tools:?}");
     assert_eq!(tools[0].0, "r1");
     assert_eq!(tools[0].1, "interrupted: the call did not run");
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 }
 
 const ASK: &[&str] = &[
@@ -289,12 +290,12 @@ async fn a_stopped_conversation_refuses_bypass_and_resumes_with_it_off() {
     let state = TestServerConfig::mock(&env.root, &provider.url)
         .rules_home(&env.root.join("home"))
         .state();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     state
         .set_bypass(id, true, BypassOrigin::Http)
         .await
         .unwrap();
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     assert!(matches!(
         state.set_bypass(id, true, BypassOrigin::Http).await,
         Err(withnav::error::ServerError::ResumeRequired)
@@ -322,6 +323,6 @@ async fn a_stopped_conversation_refuses_bypass_and_resumes_with_it_off() {
             (false, BypassOrigin::Resume.by())
         ]
     );
-    assert!(!state.session_summary(id).await.unwrap().bypass);
-    state.close_session(id).await.unwrap();
+    assert!(!state.summary(id).await.bypass);
+    state.close(id).await;
 }

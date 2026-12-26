@@ -2556,12 +2556,6 @@ impl Service {
             .collect())
     }
 
-    // The legacy catalog response still asks for a host default. Editor hooks
-    // no longer choose models (October 2026); agent assignments are authoritative.
-    pub fn default_model(&self, _unused: Option<&str>) -> Option<&str> {
-        None
-    }
-
     /// Reads the session's local instructions once and logs what became of
     /// each source. The snapshot lives on the actor for the whole session.
     async fn load_rules(&self, workspace: &Path, id: SessionId, resumed: bool) -> Instructions {

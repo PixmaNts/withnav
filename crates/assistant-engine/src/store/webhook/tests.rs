@@ -9,12 +9,6 @@ fn fixture() -> (tempfile::TempDir, Store, Connection, Connection) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
-        .unwrap();
-    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
-        .unwrap();
-    db.execute_batch(include_str!("../migrations/workflow_pause_control.sql"))
-        .unwrap();
     let configuration = Configuration {
         kind: kind_ref(),
         generation: 1,

@@ -62,13 +62,14 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         .with_context(|| format!("read backup manifest {}", manifest_path.display()))?;
     let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
         .with_context(|| format!("parse backup manifest {}", manifest_path.display()))?;
-    let latest = assistant_engine::latest_schema_version();
+    let read = assistant_engine::SCHEMA_VERSION;
     if let Some(version) = manifest.engine_schema_version
-        && version > latest
+        && version != read
     {
         bail!(
-            "backup manifest engine schema version {version} is newer than this binary's latest \
-             schema version {latest}; upgrade Bosco before restoring"
+            "backup manifest engine schema version {version} is not this binary's {read}; restore \
+             it with Bosco {}, which wrote it",
+            manifest.assistant_version
         );
     }
 

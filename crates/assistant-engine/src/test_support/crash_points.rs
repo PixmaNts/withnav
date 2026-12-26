@@ -131,7 +131,7 @@ pub fn card_snapshot(path: &Path) -> (String, Option<String>, Option<String>, bo
     crate::store::card_fixture::snapshot(path)
 }
 
-/// Create a migrated engine.db with one pending workflow proposal, card `card`.
+/// Create an engine.db with one pending workflow proposal, card `card`.
 pub fn proposal_seed(path: &Path) {
     crate::store::card_fixture::seed_proposal(path);
 }

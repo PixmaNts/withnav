@@ -154,7 +154,6 @@ function Failure({ status }: { status: UpdateStatus }) {
       {" "}Vous pouvez relancer l’installation.
     </Banner>
   )
-  if (restored?.database) lines.push("la base engine.db d’avant la migration a été remise en place (la base migrée est gardée à côté)")
   const touched = status.failed_step === "restart" || status.failed_step === "health"
   return (
     <Banner tone="bad" data-section="update-failed"

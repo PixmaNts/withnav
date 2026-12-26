@@ -68,6 +68,9 @@ enum Commands {
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
     Health,
+    /// Print the database schema this binary reads; the updater asks a new release.
+    #[command(hide = true)]
+    SchemaVersion,
     /// Write a consistent copy of the home into a new directory: every SQLite database with
     /// `VACUUM INTO`, the configuration, state files, workspace and persona roots, and a
     /// manifest of sizes and SHA-256 digests. Refused if the directory exists; safe while
@@ -337,6 +340,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 assistant::webhook::provision(dirs(cli.home)?, &workflow, &token_file, replace)
                     .await?;
             println!("{}", serde_json::to_string(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::SchemaVersion => {
+            println!("{}", assistant_engine::SCHEMA_VERSION);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Health => {

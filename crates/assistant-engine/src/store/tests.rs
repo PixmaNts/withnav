@@ -422,3 +422,35 @@ async fn a_full_disk_is_named_whatever_sqlite_calls_it() {
     let text = said(io_error(rusqlite::ffi::SQLITE_IOERR_READ));
     assert!(!text.contains("disk is full"), "{text}");
 }
+
+#[tokio::test]
+async fn a_new_database_is_created_and_opens_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    for _ in 0..2 {
+        Store::open(&path).unwrap().close();
+    }
+    assert_eq!(
+        schema_version(&open_reader(&path).unwrap()).unwrap(),
+        SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn a_database_of_another_number_is_refused_and_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("CREATE TABLE kept(value); PRAGMA user_version = 7;")
+        .unwrap();
+    drop(other);
+    let before = std::fs::read(&path).unwrap();
+    let error = Store::open(&path).err().unwrap();
+    assert!(
+        matches!(error, StoreError::Version { found: 7, .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("new data directory"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

@@ -11,17 +11,6 @@ async fn begin_and_settle_share_fence_and_atomic_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("effects.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/workflow_pause_control.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/effect_checkpoint.sql"),
-        include_str!("../migrations/task.sql"),
-        include_str!("../migrations/task_agent.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
@@ -162,17 +151,6 @@ async fn verifiable_recovery_fences_old_worker_and_records_safe_outcomes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("verify.db");
         let writer = open_writer(&path).unwrap();
-        for sql in [
-            include_str!("../migrations/event_workflow_run.sql"),
-            include_str!("../migrations/workflow_pause_control.sql"),
-            include_str!("../migrations/node_effect_output.sql"),
-            include_str!("../migrations/definition_grant_settings.sql"),
-            include_str!("../migrations/effect_checkpoint.sql"),
-            include_str!("../migrations/task.sql"),
-            include_str!("../migrations/task_agent.sql"),
-        ] {
-            writer.execute_batch(sql).unwrap();
-        }
         writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,'verifiable','dispatching'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
         let store = Store::start_writer(path.clone(), writer, 4).unwrap();
         let clock = Arc::new(ControlledClock::new(
@@ -251,17 +229,6 @@ async fn idempotent_reclaim_reuses_effect_key_and_failure_is_fenced() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("retry.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/workflow_pause_control.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/effect_checkpoint.sql"),
-        include_str!("../migrations/task.sql"),
-        include_str!("../migrations/task_agent.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,'idempotent','dispatching'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(
@@ -404,24 +371,8 @@ async fn timed_out_effect_recovery_never_resumes_run() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("timeout.db");
         let writer = open_writer(&path).unwrap();
-        for sql in [
-            include_str!("../migrations/event_workflow_run.sql"),
-            include_str!("../migrations/workflow_pause_control.sql"),
-            include_str!("../migrations/node_effect_output.sql"),
-            include_str!("../migrations/definition_grant_settings.sql"),
-            include_str!("../migrations/task.sql"),
-            include_str!("../migrations/task_agent.sql"),
-        ] {
-            writer.execute_batch(sql).unwrap();
-        }
         writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',50);").unwrap();
         writer.execute("INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,?1,'dispatching')",[class]).unwrap();
-        writer
-            .execute_batch(include_str!("../migrations/nested_workflow_call.sql"))
-            .unwrap();
-        writer
-            .execute_batch(include_str!("../migrations/agent_call.sql"))
-            .unwrap();
         let store = Store::start_writer(path.clone(), writer, 4).unwrap();
         let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
         store
@@ -491,17 +442,6 @@ async fn recovery_driver_fences_late_verifier_and_stops_on_negative() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("driver.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/workflow_pause_control.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/effect_checkpoint.sql"),
-        include_str!("../migrations/task.sql"),
-        include_str!("../migrations/task_agent.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,message_id,sending_account) VALUES ('effect','run','first',0,0,'verifiable','dispatching','msg','account'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let controlled = ControlledClock::new(UNIX_EPOCH + Duration::from_millis(100));
@@ -594,17 +534,6 @@ async fn dropped_verifier_can_be_reclaimed_after_store_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("reopen.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/workflow_pause_control.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/effect_checkpoint.sql"),
-        include_str!("../migrations/task.sql"),
-        include_str!("../migrations/task_agent.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,'verifiable','dispatching'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let controlled = ControlledClock::new(UNIX_EPOCH + Duration::from_millis(100));
@@ -682,17 +611,6 @@ async fn pending_verifier_is_bounded_by_monotonic_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deadline.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/workflow_pause_control.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/effect_checkpoint.sql"),
-        include_str!("../migrations/task.sql"),
-        include_str!("../migrations/task_agent.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,'verifiable','dispatching'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let controlled = ControlledClock::new(UNIX_EPOCH + Duration::from_millis(100));

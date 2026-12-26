@@ -1,4 +1,4 @@
-//! Test-only card fixture: the real card schema and store operations in a child process that the
+//! Test-only card fixture: the real store operations in a child process that the
 //! shared crash driver kills at a commit boundary.
 
 use super::{Store, open_writer};
@@ -9,17 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Card schema and its parents, one run and one proposed change.
+/// One run and one proposed change.
 pub(crate) fn seed(writer: &rusqlite::Connection) {
-    for sql in [
-        include_str!("migrations/event_workflow_run.sql"),
-        include_str!("migrations/definition_grant_settings.sql"),
-        include_str!("migrations/card.sql"),
-        include_str!("migrations/definition_change_version.sql"),
-        include_str!("migrations/card_withdrawal.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer
         .execute_batch(
             "INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
@@ -155,7 +146,7 @@ pub(crate) fn snapshot(path: &Path) -> (String, Option<String>, Option<String>, 
         .unwrap()
 }
 
-/// A fully migrated engine.db with one approved event kind and one pending proposal of the new
+/// An engine.db with one approved event kind and one pending proposal of the new
 /// workflow `matin`, proposed at 10:00 Paris time.
 pub(crate) fn seed_proposal(path: &Path) {
     let store = Store::open(path).unwrap();

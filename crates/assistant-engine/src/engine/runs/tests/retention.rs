@@ -292,20 +292,21 @@ async fn a_duration_out_of_bounds_is_refused() {
     assert_eq!((now.revision, now.enabled, now.days), (0, true, 30));
 }
 
-// Given a home of the previous version with a run of yesterday and one of 40 days ago
-// When it is upgraded and started by a machine whose date is a year ahead, whose first act is to
+// Given a home last used yesterday, with a run of yesterday and one of 40 days ago
+// When it is started by a machine whose date is a year ahead, whose first act is to
 //   admit an event under that date, and the worker runs; then the owner confirms a date the
 //   clock has left, and the right one once corrected
 // Then nothing is erased until the date shown is confirmed, and then only the old run is
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_upgraded_home_started_with_a_wrong_date_erases_nothing_until_confirmed() {
+async fn a_home_started_with_a_wrong_date_erases_nothing_until_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let clock = ControlledClock::new(morning());
     let now = crate::run::clock_ms(&clock).unwrap();
     let day = i64::try_from(DAY.as_millis()).unwrap();
-    crate::store::retention::home_before_retention_for_test(
+    crate::store::retention::home_with_ended_runs_for_test(
         &path,
+        now - day,
         &[("old", now - 40 * day), ("recent", now - day)],
     );
     clock.set_wall(morning() + 365 * DAY);

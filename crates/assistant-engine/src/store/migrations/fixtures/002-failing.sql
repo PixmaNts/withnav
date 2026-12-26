@@ -1,2 +1,0 @@
-ALTER TABLE example ADD COLUMN partial TEXT;
-INSERT INTO absent VALUES (1);

@@ -88,11 +88,9 @@ mod extensions;
 mod grants;
 mod hand_start;
 pub(crate) mod kanban;
+pub(crate) mod limits;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;
-mod migrations;
-pub use migrations::{migration_marker, pre_migration_copies};
-pub(crate) mod limits;
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
@@ -111,10 +109,10 @@ pub(crate) mod webhook;
 pub(crate) mod workflow_models;
 pub(crate) mod workflow_views;
 
-/// The highest engine schema version this build can open or migrate to.
-pub fn latest_schema_version() -> i64 {
-    migrations::latest_version()
-}
+/// The number of `schema.sql`: change it with every change of that file. A database of another
+/// number is refused, never converted.
+pub const SCHEMA_VERSION: i64 = 40;
+const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
@@ -132,8 +130,12 @@ pub(crate) enum StoreError {
     Panicked,
     #[error("sqlite connection setting {0} does not match the required value")]
     Setting(&'static str),
-    #[error(transparent)]
-    Migration(#[from] migrations::MigrationError),
+    #[error(
+        "{} comes from another version of Bosco (schema {found}, this one reads {SCHEMA_VERSION}); \
+         it is left untouched: run that version again, or start Bosco on a new data directory",
+        path.display()
+    )]
+    Version { path: PathBuf, found: i64 },
     #[error("refused input: {0}")]
     Input(&'static str),
     /// Another `Store::open` (in this or another process) holds the database's writer lock.
@@ -148,19 +150,12 @@ impl StoreError {
     /// it when the shared memory file beside the database cannot grow, which any first read or
     /// write after a start needs (seen in a virtual machine, 2026-12-22).
     pub(crate) fn disk_full(&self) -> bool {
-        use migrations::MigrationError;
         match self {
-            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-            | Self::Migration(MigrationError::Database(rusqlite::Error::SqliteFailure(
-                failure,
-                _,
-            ))) => {
+            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => {
                 failure.code == rusqlite::ErrorCode::DiskFull
                     || failure.extended_code == rusqlite::ffi::SQLITE_IOERR_SHMSIZE
             }
-            Self::Lock(error)
-            | Self::Thread(error)
-            | Self::Migration(MigrationError::File { source: error, .. }) => {
+            Self::Lock(error) | Self::Thread(error) => {
                 error.kind() == std::io::ErrorKind::StorageFull
             }
             _ => false,
@@ -210,7 +205,7 @@ impl Store {
     pub(crate) fn open_memory() -> Result<Self> {
         let mut connection = Connection::open_in_memory()?;
         configure_memory(&connection)?;
-        migrations::migrate_memory(&mut connection)?;
+        install_schema(&mut connection)?;
         // No writer thread reads this channel; the memory branch of `write` uses the
         // connection directly and never yields a job.
         let (sender, receiver) = mpsc::channel::<Job>(1);
@@ -240,8 +235,7 @@ impl Store {
         // writer's transactions (a seeding command beside a running server, two servers),
         // so every opener first takes an exclusive lock that lives as long as the writer.
         let lock = lock_writer(&path)?;
-        let mut connection = open_writer(&path)?;
-        migrations::migrate(&mut connection, &path)?;
+        let connection = open_writer(&path)?;
         Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 
@@ -469,7 +463,8 @@ impl Drop for WriterLock {
 
 /// Takes the writer lock, refused at once while another holder lives.
 fn lock_writer(path: &Path) -> Result<WriterLock> {
-    let lock_path = migrations::sidecar(path, ".lock");
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -483,9 +478,32 @@ fn lock_writer(path: &Path) -> Result<WriterLock> {
     }
 }
 
+fn schema_version(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Creates the schema in an empty database; one that already has it is left as it is.
+fn install_schema(connection: &mut Connection) -> Result<()> {
+    if schema_version(connection)? == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(tx.commit()?)
+}
+
 fn open_writer(path: &Path) -> Result<Connection> {
-    let connection = Connection::open(path)?;
+    let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::ZERO)?;
+    // Refused before any setting below writes to the file.
+    let found = schema_version(&connection)?;
+    if found != 0 && found != SCHEMA_VERSION {
+        return Err(StoreError::Version {
+            path: path.to_owned(),
+            found,
+        });
+    }
     // This setting is effective before the first schema page is created.
     connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -497,6 +515,7 @@ fn open_writer(path: &Path) -> Result<Connection> {
         return Err(StoreError::Setting("secure_delete"));
     }
     configure(&connection, false)?;
+    install_schema(&mut connection)?;
     Ok(connection)
 }
 

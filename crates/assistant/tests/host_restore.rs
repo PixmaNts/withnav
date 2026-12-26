@@ -252,7 +252,7 @@ fn restore_refuses_a_tampered_file_naming_it_before_writing() {
 }
 
 #[test]
-fn restore_refuses_a_manifest_newer_than_this_binary() {
+fn restore_refuses_a_backup_of_another_schema() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
     write_file(&source.join("config/models.json"), b"{}", 0o644);
@@ -262,14 +262,14 @@ fn restore_refuses_a_manifest_newer_than_this_binary() {
     let manifest_path = backup_dir.join("manifest.json");
     let mut manifest: Value =
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["engine_schema_version"] = json!(10_000);
+    manifest["engine_schema_version"] = json!(7);
     std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
     let home = root.path().join("fresh-home");
     let output = restore(&backup_dir, &home);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("newer"), "{stderr}");
+    assert!(stderr.contains("restore it with Bosco"), "{stderr}");
     assert!(stderr.contains("schema"), "{stderr}");
     assert!(!home.exists());
 }
@@ -311,7 +311,12 @@ fn a_damaged_permission_database_does_not_cost_the_restore() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
     write_file(&source.join("data/withnav.db"), &[7; 8192], 0o600);
-    make_db(&source.join("data/engine.db"), "rows", "engine-row", 23);
+    make_db(
+        &source.join("data/engine.db"),
+        "rows",
+        "engine-row",
+        assistant_engine::SCHEMA_VERSION,
+    );
     let backup_dir = root.path().join("backup");
     assert!(backup(&source, &backup_dir).status.success());
     let home = root.path().join("restored");
@@ -406,7 +411,12 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         b"persona note\n",
         0o600,
     );
-    make_db(&source.join("data/engine.db"), "rows", "engine-row", 23);
+    make_db(
+        &source.join("data/engine.db"),
+        "rows",
+        "engine-row",
+        assistant_engine::SCHEMA_VERSION,
+    );
     make_db(&source.join("data/browser.db"), "rows", "browser-row", 0);
     make_db(
         &source.join("data/personas/coordinator.db"),
@@ -520,7 +530,12 @@ fn a_restored_home_keeps_no_browser_and_no_pending_link() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
     std::fs::create_dir_all(source.join("data")).unwrap();
-    make_db(&source.join("data/engine.db"), "rows", "engine-row", 23);
+    make_db(
+        &source.join("data/engine.db"),
+        "rows",
+        "engine-row",
+        assistant_engine::SCHEMA_VERSION,
+    );
     make_db(&source.join("data/browser.db"), "rows", "kept-row", 0);
     let now = now_ms();
     let mut store = PairingStore::open(&source.join("data/browser.db")).unwrap();

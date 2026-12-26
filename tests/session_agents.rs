@@ -414,8 +414,7 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
     );
 }
 use common::server::{
-    TestServerConfig, captain_command, clients, collect_until_live, request_json,
-    stored_events as events,
+    TestServerConfig, clients, collect_until_live, request_json, stored_events as events,
 };
 use common::sse::{CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk};
 
@@ -444,18 +443,6 @@ fn write_agent(env: &Env, name: &str, text: &str) {
     let dir = env.root.join("cfg/agents");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(name), text).unwrap();
-}
-
-async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
-    let sub = state.follow(id).await;
-    state
-        .send(captain_command(id, text.to_string()))
-        .await
-        .expect("send");
-    collect_until_live(sub, |e| {
-        e.kind == "turn.end" && e.payload["outcome"] == "done"
-    })
-    .await;
 }
 
 /// `(role, content)` of the messages of the `n`th captured request.
@@ -493,7 +480,7 @@ async fn a_session_runs_as_build_by_default() {
     let provider = provider(1).await;
     let state = state(&env, &provider);
     let id = state.open(&env.ws).await;
-    converse(&state, id, "hello").await;
+    state.converse(id, "hello").await;
 
     let roles: Vec<String> = sent(&provider, 0).into_iter().map(|(r, _)| r).collect();
     assert_eq!(
@@ -519,7 +506,7 @@ async fn a_plan_session_sends_its_role_and_keeps_it_across_a_resume() {
         .create_session_as(&env.ws, None, false, Some("plan"))
         .await
         .unwrap();
-    converse(&first, id, "one").await;
+    first.converse(id, "one").await;
     let request = sent(&provider, 0);
     assert_eq!(request[0].0, "system");
     assert_eq!(request[1].0, "system");
@@ -535,7 +522,7 @@ async fn a_plan_session_sends_its_role_and_keeps_it_across_a_resume() {
         .await
         .unwrap();
     assert_eq!(second.summary(resumed).await.agent.as_deref(), Some("plan"));
-    converse(&second, id, "two").await;
+    second.converse(id, "two").await;
     assert!(sent(&provider, 1)[1].1.contains("plan mode"));
 }
 
@@ -579,7 +566,7 @@ async fn only_primary_agents_can_start_a_session() {
         .create_session_as(&env.ws, None, false, Some("scribe"))
         .await
         .unwrap();
-    converse(&state, id, "hi").await;
+    state.converse(id, "hi").await;
     assert_eq!(sent(&provider, 0)[1].1, "You write documentation.");
 }
 
@@ -660,7 +647,7 @@ async fn switching_changes_the_next_request_and_nothing_in_the_transcript() {
     let provider = provider(3).await;
     let state = state(&env, &provider);
     let id = state.open(&env.ws).await;
-    converse(&state, id, "first").await;
+    state.converse(id, "first").await;
     let system_as_build = state.context(id).await.unwrap().breakdown.system;
 
     let out = state.run_command(id, "agent", "plan").await.unwrap();
@@ -675,7 +662,7 @@ async fn switching_changes_the_next_request_and_nothing_in_the_transcript() {
     );
     assert_eq!(state.summary(id).await.agent.as_deref(), Some("plan"));
 
-    converse(&state, id, "second").await;
+    state.converse(id, "second").await;
     // The estimate counts the role message the request carries.
     let system_as_plan = state.context(id).await.unwrap().breakdown.system;
     assert!(
@@ -694,7 +681,7 @@ async fn switching_changes_the_next_request_and_nothing_in_the_transcript() {
     let out = state.run_command(id, "agent", "build").await.unwrap();
     assert!(out.ok);
     assert_eq!(stored_agent(&state, id).await.as_deref(), Some("build"));
-    converse(&state, id, "third").await;
+    state.converse(id, "third").await;
     let roles: Vec<String> = sent(&provider, 2).into_iter().map(|(r, _)| r).collect();
     assert_eq!(
         roles[1], "system",

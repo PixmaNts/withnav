@@ -14,13 +14,14 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use withnav::bus::event::{EventEnvelope, EventKind};
-use withnav::server::{AppState, app};
+use withnav::server::AppState;
 use withnav::session::ChildPreparationBarrier;
 use withnav::session::permission_review::{PermissionReviewer, ReviewFailure, ReviewReply};
 
 mod common;
 use common::TestEnv as Env;
 use common::deadline::within;
+use common::server::authenticated_router;
 use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
 use common::sse::{CapturingProvider, http_sse, sse_body, text_response as done, tool_calls_chunk};
 use common::talk::Talk;
@@ -202,7 +203,7 @@ async fn session_with(
         .service()
         .install_permission_reviewer(reviewer, deadline);
     let id = state.open(&env.ws).await;
-    let router = authenticated(state.clone());
+    let router = authenticated_router(state.clone());
     Session {
         provider,
         state,
@@ -210,17 +211,6 @@ async fn session_with(
         router,
         target,
     }
-}
-
-fn authenticated(state: AppState) -> axum::Router {
-    app(state).layer(axum::middleware::from_fn(
-        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-            request
-                .headers_mut()
-                .insert("authorization", "Bearer test-token".parse().unwrap());
-            next.run(request).await
-        },
-    ))
 }
 
 async fn say(state: &AppState, id: ulid::Ulid, text: &str) {

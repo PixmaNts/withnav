@@ -30,7 +30,7 @@ fn message_received_type_roundtrips_optional_captain_selection() {
     assert_eq!(serde_json::to_value(selected).unwrap(), payload);
 }
 use common::deadline::within;
-use common::server::{TestServerConfig, captain_command, collect_until_live};
+use common::server::{TestServerConfig, collect_until_live};
 use common::sse::CapturingProvider;
 use common::sse::{
     http_sse, spawn_capturing_provider, sse_body, text_response as answer, tool_call_chunk,
@@ -375,19 +375,6 @@ fn skill_call(name: &str) -> Vec<u8> {
     )]))
 }
 
-/// Sends `text` and waits for the turn to end.
-async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
-    let sub = state.follow(id).await;
-    state
-        .send(captain_command(id, text.to_string()))
-        .await
-        .expect("send");
-    collect_until_live(sub, |e| {
-        e.kind == "turn.end" && e.payload["outcome"] == "done"
-    })
-    .await;
-}
-
 fn body(provider: &CapturingProvider, n: usize) -> Value {
     serde_json::from_str(&provider.bodies()[n]).expect("json body")
 }
@@ -664,7 +651,7 @@ async fn agent_switch_during_loading_refuses_whole_command_before_mutation() {
         received.payload["command_id"].as_str().unwrap()
     );
     assert!(provider.requests().is_empty());
-    converse(&state, id, "allowed instruction").await;
+    state.converse(id, "allowed instruction").await;
     let sent = messages(&provider, 0);
     assert!(
         sent.iter()
@@ -698,7 +685,7 @@ async fn refused_selection_does_not_replace_resumed_or_inherited_captain_task() 
         spawn_capturing_provider(vec![answer("original done"), answer("child done")]).await;
     let state = state(&env, &provider, "default", false);
     let id = state.open(&env.ws).await;
-    converse(&state, id, "previous real captain task").await;
+    state.converse(id, "previous real captain task").await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     state.pause_skill_loading(barrier.clone());
     let sub = state.follow(id).await;
@@ -773,7 +760,7 @@ async fn the_catalog_follows_the_rules_and_the_skill_call_returns_the_body() {
     let provider = spawn_capturing_provider(vec![skill_call("ask-matt"), answer("done")]).await;
     let state = state(&env, &provider, "default", false);
     let id = state.open(&env.ws).await;
-    converse(&state, id, "hello").await;
+    state.converse(id, "hello").await;
 
     let sent = messages(&provider, 0);
     let roles: Vec<&str> = sent.iter().map(|(r, _)| r.as_str()).collect();
@@ -825,7 +812,7 @@ async fn the_loaded_skill_survives_a_resume() {
         spawn_capturing_provider(vec![skill_call("ask-matt"), answer("one"), answer("two")]).await;
     let first = state(&env, &provider, "default", false);
     let id = first.open(&env.ws).await;
-    converse(&first, id, "load it").await;
+    first.converse(id, "load it").await;
     first.close(id).await;
     drop(first);
 
@@ -835,7 +822,7 @@ async fn the_loaded_skill_survives_a_resume() {
         .await
         .expect("resume");
     assert!(was_resumed && resumed == id);
-    converse(&second, id, "again").await;
+    second.converse(id, "again").await;
 
     let sent = messages(&provider, 2);
     let roles: Vec<&str> = sent.iter().map(|(r, _)| r.as_str()).collect();
@@ -878,7 +865,7 @@ async fn a_resume_rediscovers_the_skills_a_live_session_does_not() {
         spawn_capturing_provider(vec![answer("one"), answer("two"), answer("three")]).await;
     let first = state(&env, &provider, "default", false);
     let id = first.open(&env.ws).await;
-    converse(&first, id, "one").await;
+    first.converse(id, "one").await;
     let created = messages(&provider, 0)[3].1.clone();
     assert!(
         created.contains("ask-matt — Ask Matt about it."),
@@ -897,7 +884,7 @@ async fn a_resume_rediscovers_the_skills_a_live_session_does_not() {
         "---\nname: ask-matt\ndescription: Asks Matt, reworded.\n---\nSTEP ONE.\n",
     )
     .unwrap();
-    converse(&first, id, "two").await;
+    first.converse(id, "two").await;
     assert_eq!(
         messages(&provider, 1)[3].1,
         created,
@@ -912,7 +899,7 @@ async fn a_resume_rediscovers_the_skills_a_live_session_does_not() {
         .await
         .expect("resume");
     assert!(was_resumed && resumed == id);
-    converse(&second, id, "three").await;
+    second.converse(id, "three").await;
 
     let sent = messages(&provider, 2);
     let catalog = &sent[3].1;
@@ -944,7 +931,7 @@ async fn without_skills_the_request_is_unchanged() {
     let provider = spawn_capturing_provider(vec![answer("ok")]).await;
     let state = state(&env, &provider, "default", false);
     let id = state.open(&env.ws).await;
-    converse(&state, id, "hello").await;
+    state.converse(id, "hello").await;
     let roles: Vec<String> = messages(&provider, 0).into_iter().map(|(r, _)| r).collect();
     assert_eq!(roles, ["system", "system", "system", "user"]);
     assert!(!tool_names(&provider, 0).contains(&"skill".to_string()));
@@ -962,7 +949,7 @@ async fn the_navigator_catalog_comes_after_the_rules() {
         .create_session(&env.ws, None, true)
         .await
         .expect("create");
-    converse(&state, id, "hello").await;
+    state.converse(id, "hello").await;
 
     let sent = messages(&provider, 0);
     let roles: Vec<&str> = sent.iter().map(|(r, _)| r.as_str()).collect();
@@ -987,7 +974,7 @@ async fn an_unknown_skill_is_a_structured_error_for_the_model() {
     let provider = spawn_capturing_provider(vec![skill_call("nope"), answer("ok")]).await;
     let state = state(&env, &provider, "default", false);
     let id = state.open(&env.ws).await;
-    converse(&state, id, "hello").await;
+    state.converse(id, "hello").await;
     let second = messages(&provider, 1);
     let (role, content) = second.last().unwrap();
     assert_eq!(role, "tool");

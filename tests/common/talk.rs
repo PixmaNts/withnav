@@ -9,7 +9,7 @@ use withnav::session::store::ChildLink;
 use withnav::session::{MessageAccepted, Service, SessionMetadata, Subscription};
 
 use super::deadline::soon;
-use super::server::captain_command;
+use super::server::{captain_command, collect_until_live};
 
 pub trait Talk {
     /// A new conversation in `workspace`, on the agent's own model.
@@ -34,6 +34,8 @@ pub trait Talk {
     /// Sends `text` as the Captain.
     #[track_caller]
     fn say(&self, id: Ulid, text: &str) -> impl Future<Output = MessageAccepted>;
+    /// Sends `text` and waits for the turn to end.
+    fn converse(&self, id: Ulid, text: &str) -> impl Future<Output = ()>;
 }
 
 impl Talk for Service {
@@ -76,5 +78,16 @@ impl Talk for Service {
     #[track_caller]
     fn say(&self, id: Ulid, text: &str) -> impl Future<Output = MessageAccepted> {
         soon(self.send(captain_command(id, text.into())))
+    }
+
+    async fn converse(&self, id: Ulid, text: &str) {
+        let sub = self.follow(id).await;
+        self.send(captain_command(id, text.to_string()))
+            .await
+            .expect("send");
+        collect_until_live(sub, |e| {
+            e.kind == "turn.end" && e.payload["outcome"] == "done"
+        })
+        .await;
     }
 }

@@ -15,6 +15,7 @@ use withnav::tools::{Registry, ToolContext};
 
 mod common;
 use common::server::clients;
+use common::server::preflight;
 use common::sse::{CapturingProvider, http_sse, spawn_responding_provider, sse_body};
 
 fn bad_request(reason: &str) -> Vec<u8> {
@@ -205,7 +206,7 @@ async fn live_omniroute_edit_and_test() {
     let base_url = "http://localhost:20128/v1";
     let key = read_live_key().expect("auth.json with omniroute key required for the live e2e");
 
-    preflight(base_url, &key).await.expect(
+    preflight(base_url, "opencode-go/deepseek-v4-flash", &key).await.expect(
         "OmniRoute preflight failed: proxy unreachable or alias unavailable (BLOCKED, not a skip)",
     );
 
@@ -293,27 +294,4 @@ async fn live_omniroute_edit_and_test() {
 fn read_live_key() -> Option<String> {
     let dir = withnav::provider::auth::default_config_dir()?;
     withnav::provider::auth::resolve_key(&dir, "omniroute", Some("OMNIROUTE_API_KEY")).ok()
-}
-
-async fn preflight(base_url: &str, key: &str) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .post(format!("{base_url}/chat/completions"))
-        .bearer_auth(key)
-        .json(&serde_json::json!({
-            "model": "opencode-go/deepseek-v4-flash",
-            "max_tokens": 1,
-            "messages": [{"role": "user", "content": "ping"}]
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
-    if resp.status().is_success() {
-        Ok(())
-    } else {
-        Err(format!("preflight status {}", resp.status()))
-    }
 }

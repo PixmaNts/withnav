@@ -13,20 +13,9 @@ use tower::ServiceExt;
 use withnav::server::app;
 
 mod common;
+use common::server::one_pixel_png;
 use common::server::{TestServerConfig, request_json, temp_workspace};
 use common::talk::Talk;
-
-/// A valid 1×1 RGBA PNG that satisfies full raster decoding.
-fn png(_width: u32, _height: u32) -> Vec<u8> {
-    [
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
-        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10,
-        0x54, 0x32, 0xfe, 0x0f, 0x00, 0x02, 0x14, 0x01, 0x66, 0x04, 0xe0, 0xde, 0x7f, 0x00, 0x00,
-        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ]
-    .to_vec()
-}
 
 /// POSTs `body` to `uri` and returns the status and the raw response bytes.
 async fn post_response(
@@ -101,7 +90,7 @@ async fn uploads_follow_the_conversation_state() {
     assert_eq!(status, StatusCode::OK, "{created}");
     let id = created["session_id"].as_str().unwrap().to_string();
     let parsed: ulid::Ulid = id.parse().unwrap();
-    let (status, image) = upload(&router, &id, "shot.png", png(7, 9)).await;
+    let (status, image) = upload(&router, &id, "shot.png", one_pixel_png()).await;
     assert_eq!(status, StatusCode::OK, "{image}");
     assert_eq!(image["media_type"], "image/png");
 
@@ -109,7 +98,7 @@ async fn uploads_follow_the_conversation_state() {
     // resume keeps the id, and a message carrying the stored image is admitted.
     state.close(parsed).await;
     assert!(!state.session_has_runtime(parsed), "runtime is closed");
-    let (status, image) = upload(&router, &id, "resume.png", png(5, 3)).await;
+    let (status, image) = upload(&router, &id, "resume.png", one_pixel_png()).await;
     assert_eq!(status, StatusCode::OK, "{image}");
     let attachment = image["attachment_id"].as_str().unwrap().to_string();
 
@@ -179,7 +168,7 @@ async fn uploads_follow_the_conversation_state() {
         &router,
         &format!("/v1/sessions/{archived}/attachments?name=nope.png"),
         "application/octet-stream",
-        png(2, 2),
+        one_pixel_png(),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{upload_body:?}");
@@ -224,7 +213,7 @@ async fn uploads_follow_the_conversation_state() {
     let deleted = created["session_id"].as_str().unwrap().to_string();
     let deleted_id: ulid::Ulid = deleted.parse().unwrap();
     state.delete(deleted_id).await.unwrap();
-    let (status, refusal) = upload(&router, &deleted, "gone.png", png(1, 1)).await;
+    let (status, refusal) = upload(&router, &deleted, "gone.png", one_pixel_png()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{refusal}");
     assert_eq!(refusal["reason"], "unknown_session");
 

@@ -15,6 +15,7 @@ use withnav::server::{AppState, app};
 
 mod common;
 use common::cli::{BUILD, run_withnav};
+use common::server::authenticated_router;
 use common::server::{
     TestServerConfig, captain_command, clients, request_json, stored_events as events,
 };
@@ -609,17 +610,6 @@ async fn allow_once_runs_the_call_and_the_model_sees_its_result() {
     assert_eq!(status, StatusCode::NOT_FOUND, "unknown session");
     let (status, _) = answer(&router2, id2, &request2, json!({"decision": "maybe"})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "not a decision");
-}
-
-fn authenticated_router(state: withnav::server::AppState) -> axum::Router {
-    app(state).layer(axum::middleware::from_fn(
-        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-            request
-                .headers_mut()
-                .insert("authorization", "Bearer test-token".parse().unwrap());
-            next.run(request).await
-        },
-    ))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

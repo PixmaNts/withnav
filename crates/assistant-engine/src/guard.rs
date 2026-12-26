@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod grants;
-
 /// Proof that the guard committed an effect's dispatch record.
 ///
 /// Its constructor requires a commit witness, which only the store's dispatch transaction

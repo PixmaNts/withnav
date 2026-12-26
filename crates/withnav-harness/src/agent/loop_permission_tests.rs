@@ -3021,3 +3021,59 @@ async fn a_bound_call_s_card_names_its_bound_folder() {
         crate::agent::permissions::Scope::Folder(actor.tool_context.workspace.clone())
     );
 }
+
+// Given a restored transcript whose last assistant message holds a write call
+//   and a malformed request_secret under a reserved name, neither with a result
+// When the pending question is restored and unanswered calls are settled
+// Then nothing waits as a question: both calls are settled as unanswered
+#[tokio::test]
+async fn malformed_secret_request_does_not_restore_as_a_pending_question() {
+    let mut actor = actor_with(None);
+    actor.transcript = vec![
+        crate::provider::openai::ChatMessage::User {
+            content: "do it".into(),
+            provenance: Default::default(),
+            images: Vec::new(),
+        },
+        crate::provider::openai::ChatMessage::Assistant {
+            content: None,
+            reasoning_content: None,
+            tool_calls: vec![
+                crate::provider::openai::RequestToolCall {
+                    id: "w1".into(),
+                    kind: "function".into(),
+                    function: crate::provider::openai::RequestFunction {
+                        name: "write".into(),
+                        arguments: json!({"path": "x.txt", "content": "x"}).to_string(),
+                    },
+                },
+                crate::provider::openai::RequestToolCall {
+                    id: "s1".into(),
+                    kind: "function".into(),
+                    function: crate::provider::openai::RequestFunction {
+                        name: "request_secret".into(),
+                        arguments: json!({
+                            "name": "PATH",
+                            "label": "Path",
+                            "reason": "needed"
+                        })
+                        .to_string(),
+                    },
+                },
+            ],
+            opaque: None,
+        },
+    ];
+    assert!(!actor.restore_pending_ask());
+    assert!(
+        actor.pending.is_none(),
+        "a malformed secret request must not wait as a question"
+    );
+    assert_eq!(actor.settle_unanswered_calls(), 2);
+    for id in ["w1", "s1"] {
+        assert!(
+            tool_result_of(&actor, id).is_some(),
+            "{id} has no settled result"
+        );
+    }
+}

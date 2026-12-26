@@ -47,6 +47,21 @@ pub(crate) fn read(at: &Path) -> std::io::Result<Files> {
     Ok(out)
 }
 
+/// Where [`write`] sets the old files aside while the new ones take their name.
+fn aside(at: &Path) -> PathBuf {
+    at.with_extension("old")
+}
+
+/// The folder to read the files of `at` from: the one set aside, when a stop left no other.
+pub(super) fn standing(at: PathBuf) -> PathBuf {
+    let old = aside(&at);
+    if !at.exists() && old.exists() {
+        old
+    } else {
+        at
+    }
+}
+
 /// Replaces the files in the folder `at` by `files`, all or none.
 pub(super) fn write(at: &Path, files: &Files) -> Result<(), String> {
     let words = |error: &dyn std::fmt::Display| format!("the draft was not written: {error}");
@@ -56,8 +71,14 @@ pub(super) fn write(at: &Path, files: &Files) -> Result<(), String> {
     for (name, text) in files {
         fs::write(staged.join(name), text).map_err(|error| words(&error))?;
     }
-    let _ = fs::remove_dir_all(at);
-    fs::rename(&staged, at).map_err(|error| words(&error))
+    let old = aside(at);
+    if at.exists() {
+        let _ = fs::remove_dir_all(&old);
+        fs::rename(at, &old).map_err(|error| words(&error))?;
+    }
+    fs::rename(&staged, at).map_err(|error| words(&error))?;
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
 }
 
 /// What Bosco knows of the trials of a draft.

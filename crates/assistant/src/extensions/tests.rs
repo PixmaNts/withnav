@@ -363,6 +363,21 @@ async fn a_dropped_file_is_read_by_a_button() {
     assert_eq!(again, refused);
 }
 
+// Given what a stop between the two renames of a write leaves: the old draft set aside, no new one
+// When the draft is read, then written again
+// Then the old one is read, and the new one replaces it whole
+#[tokio::test]
+async fn a_draft_a_stop_set_aside_is_read_again() {
+    let home = Home::new();
+    home.draft(&garden());
+    let at = drafts::dir(&home.dirs, "garden").join("files");
+    fs::rename(&at, at.with_extension("old")).unwrap();
+    assert_eq!(home.extensions.draft_files("garden").unwrap(), garden());
+    home.draft(&second());
+    assert_eq!(home.extensions.draft_files("garden").unwrap(), second());
+    assert!(!at.with_extension("old").exists());
+}
+
 fn second() -> Files {
     let mut files = garden();
     let schema = format!(

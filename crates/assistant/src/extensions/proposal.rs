@@ -35,7 +35,7 @@ pub(super) enum By<'a> {
 
 impl Extensions {
     pub(super) fn draft_files(&self, id: &str) -> Result<Files, String> {
-        let at = drafts::dir(&self.dirs, id).join("files");
+        let at = drafts::standing(drafts::dir(&self.dirs, id).join("files"));
         drafts::read(&at).map_err(|error| format!("the draft cannot be read: {error}"))
     }
 

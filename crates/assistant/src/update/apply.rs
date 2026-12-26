@@ -16,6 +16,7 @@
 //! migrate, since the old release cannot open a newer schema), and the previous release started
 //! again. Every previous release folder is kept.
 
+use assistant_engine::{migration_marker, pre_migration_copies};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -184,7 +185,7 @@ async fn steps(
     if let Err(reason) = install(&archive, plan, &layout.bin_dir, &release_dir) {
         return fail(Step::Install, reason, Restored::default());
     }
-    let sidecars_before = migration_backups(&layout.engine_db);
+    let sidecars_before = pre_migration_copies(&layout.engine_db);
     if let Err(error) = switch_pointer(&layout.bin_dir, Path::new(&plan.version)) {
         return fail(
             Step::Install,
@@ -257,7 +258,7 @@ async fn roll_back(
         Ok(()) => restored.pointer = true,
         Err(error) => tracing::error!(%error, "restoring the launch pointer failed"),
     }
-    let after = migration_backups(&layout.engine_db);
+    let after = pre_migration_copies(&layout.engine_db);
     if let Some(backup) = after.difference(sidecars_before).next()
         && stopped
     {
@@ -504,27 +505,6 @@ fn link_pointer(_target: &Path, _link: &Path) -> io::Result<()> {
     Err(io::Error::other("the launch pointer needs a Unix symlink"))
 }
 
-/// The engine's pre-migration copies of `engine_db` (`engine.db.pre-migration-<from>-to-<to>.db`):
-/// one that appears during an update is the copy the new release took before migrating.
-fn migration_backups(engine_db: &Path) -> BTreeSet<OsString> {
-    let (Some(parent), Some(name)) = (engine_db.parent(), engine_db.file_name()) else {
-        return BTreeSet::new();
-    };
-    let mut prefix = name.to_owned();
-    prefix.push(".pre-migration-");
-    let prefix = prefix.to_string_lossy().into_owned();
-    fs::read_dir(parent)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.file_name())
-        .filter(|file| {
-            let file = file.to_string_lossy();
-            file.starts_with(&prefix) && file.ends_with(".db")
-        })
-        .collect()
-}
-
 /// Puts the pre-migration backup back as engine.db, which exists at every instant: the engine
 /// starts an empty database when it finds none. The backup is copied beside it
 /// (`engine.db.restoring`, synced), the migrated database is kept under a second name, its WAL and
@@ -572,7 +552,7 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
         }
         return Err(error);
     }
-    let marker = with(engine_db, ".migration-in-progress");
+    let marker = migration_marker(engine_db);
     if fs::symlink_metadata(&marker).is_ok() {
         fs::rename(&marker, failed(&marker))?;
     }

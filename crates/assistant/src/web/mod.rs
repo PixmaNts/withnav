@@ -54,6 +54,7 @@ mod persona_definition;
 mod persona_lifecycle;
 mod persona_memory;
 mod problem;
+mod request;
 mod restart;
 mod retire;
 mod rights;

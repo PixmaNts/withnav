@@ -20,6 +20,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+use super::request::is_digest;
 use super::{Caller, HostState, problem};
 
 /// Default number of most recent retained events a preview replays.
@@ -62,11 +63,7 @@ pub(super) async fn preview(
     else {
         return problem::malformed();
     };
-    if binding.len() != 64
-        || !binding
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !is_digest(&binding) {
         return problem::malformed();
     }
     let limit = limit.unwrap_or(DEFAULT_PREVIEW_LIMIT);

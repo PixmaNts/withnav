@@ -20,6 +20,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
+use super::request::is_digest;
 use super::{HostState, problem};
 use crate::webhook::verifier;
 
@@ -36,11 +37,7 @@ fn presented_verifier(headers: &HeaderMap) -> Option<String> {
         return None;
     };
     let token = value.to_str().ok()?.strip_prefix("Bearer ")?;
-    if token.len() != 64
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_digest(token) {
         return None;
     }
     Some(verifier(token))

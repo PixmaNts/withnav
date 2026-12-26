@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::conversations::params;
 use super::no_authentication::no_session;
+use super::request::{if_match, is_digest};
 use super::{
     Caller, HostState, browser, foreign_origin,
     problem::{self, Refusal},
@@ -346,11 +347,9 @@ fn task_with_stop(
         #[serde(skip_serializing_if = "Option::is_none")]
         auto_hold: Option<&'a str>,
     }
-    let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
-        .expect("a revision is digits");
     (
         status,
-        [(header::ETAG, etag)],
+        [(header::ETAG, etag(task))],
         Json(View {
             task,
             stoppable: stoppable.then_some(true),
@@ -422,11 +421,13 @@ fn task_body<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|_| problem::malformed().into())
 }
 
-/// The task with its `ETag`, the revision an edit names.
+/// The task's `ETag`: the revision an edit names.
+fn etag(task: &assistant_api::web::TaskDetail) -> HeaderValue {
+    HeaderValue::from_str(&format!("\"{}\"", task.item.revision)).expect("a revision is digits")
+}
+
 fn with_etag(status: StatusCode, task: &assistant_api::web::TaskDetail) -> Response {
-    let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
-        .expect("a revision is digits");
-    (status, [(header::ETAG, etag)], Json(task)).into_response()
+    (status, [(header::ETAG, etag(task))], Json(task)).into_response()
 }
 
 /// `POST /api/v1/tasks`, Owner class: the owner creates an ordinary task, to do, with the owner
@@ -454,25 +455,6 @@ pub(super) async fn create_task(
         Ok(task) => with_etag(StatusCode::CREATED, &task),
         Err(error) => problem::engine_failure(error, "creating a task failed"),
     })
-}
-
-/// The revision `If-Match` names, or the refusal: `428` without it, `400` unreadable.
-fn if_match(headers: &HeaderMap) -> Result<u64, Refusal> {
-    let Some(expected) = headers.get(header::IF_MATCH) else {
-        return Err(problem::problem(
-            StatusCode::PRECONDITION_REQUIRED,
-            "precondition_required",
-            vec![],
-        )
-        .into());
-    };
-    expected
-        .to_str()
-        .ok()
-        .and_then(|tag| tag.strip_prefix('"')?.strip_suffix('"'))
-        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|digits| digits.parse::<u64>().ok())
-        .ok_or_else(|| problem::malformed().into())
 }
 
 /// `PATCH /api/v1/tasks/{id}`, Owner class: the owner edits an ordinary task's title,
@@ -770,31 +752,11 @@ pub(super) async fn finish_task(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let Some(expected) = headers.get(header::IF_MATCH) else {
-        return Err(problem::problem(
-            StatusCode::PRECONDITION_REQUIRED,
-            "precondition_required",
-            vec![],
-        )
-        .into());
-    };
-    let Some(expected) = expected
-        .to_str()
-        .ok()
-        .and_then(|tag| tag.strip_prefix('"')?.strip_suffix('"'))
-        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|digits| digits.parse::<u64>().ok())
-    else {
-        return Err(problem::malformed().into());
-    };
+    let expected = if_match(&headers)?;
     super::conversations::empty_body(body)?;
     let finished = state.engine.finish_task_as_owner(&id, expected).await;
     Ok(match finished {
-        Ok(Finish::Done(task)) => {
-            let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
-                .expect("a revision is digits");
-            ([(header::ETAG, etag)], Json(task)).into_response()
-        }
+        Ok(Finish::Done(task)) => with_etag(StatusCode::OK, &task),
         Ok(Finish::Missing) => problem::not_found(),
         Ok(Finish::Changed) => {
             problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
@@ -882,11 +844,7 @@ pub(super) async fn answer_card(
     if restores.is_empty() && body.len() > MAX_ANSWER_BYTES {
         return problem::malformed();
     }
-    if binding.len() != 64
-        || !binding
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !is_digest(&binding) {
         return problem::malformed();
     }
     match state

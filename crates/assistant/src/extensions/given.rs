@@ -67,6 +67,9 @@ pub(crate) fn received(
     fs::rename(&staged, &to)
 }
 
+/// The inputs with their files in, the files that are no text, and the tokens of the drops read.
+type Read = (Map<String, Value>, Vec<Held>, Vec<String>);
+
 /// Who gives the inputs of a call, and so what may name a file in them.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum From {
@@ -92,16 +95,16 @@ impl Extensions {
         Ok(token)
     }
 
-    /// `with`, each reference to a file replaced by the file, the files that are no text, and the
-    /// tokens read, which stay until [`Self::take_given`]. `takes` says whether the extension
-    /// declares a tool that receives files.
+    /// `with`, each reference to a file replaced by the file; a drop read stays until
+    /// [`Self::take_given`]. `takes` says whether the extension declares a tool that receives
+    /// files.
     pub(super) fn given_files(
         &self,
         inputs: &[rules::Input],
         with: &Map<String, Value>,
         from: From,
         takes: bool,
-    ) -> Result<(Map<String, Value>, Vec<Held>, Vec<String>), String> {
+    ) -> Result<Read, String> {
         let mut with = with.clone();
         let mut held = Vec::new();
         let mut tokens = Vec::new();

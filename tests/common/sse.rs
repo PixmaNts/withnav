@@ -395,7 +395,7 @@ pub async fn read_sse(
     last_event_id: Option<u64>,
     until: impl Fn(&[SseFrame]) -> bool,
 ) -> SseRead {
-    let mut req = reqwest::Client::new().get(format!("{base}/v1/sessions/{id}/events"));
+    let mut req = super::server::http_client().get(format!("{base}/v1/sessions/{id}/events"));
     if let Some(k) = last_event_id {
         req = req.header("last-event-id", k.to_string());
     }

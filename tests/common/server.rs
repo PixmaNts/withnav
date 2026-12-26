@@ -17,6 +17,7 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::{AppState, ServerConfig};
 use withnav_provider::openai::ClientCache;
 
+use super::deadline::WAIT;
 use super::sse::spawn_mock_provider;
 
 /// An explicit captain message, rather than a parent-authored child prompt.
@@ -379,12 +380,25 @@ impl TestServerConfig {
     }
 }
 
+/// HTTP client for the loopback test servers: ignores the caller's proxy
+/// settings whatever HTTP_PROXY says, and bounds each request by [`WAIT`].
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()
+        .expect("http client")
+}
+
 /// Polls `/v1/health` on `addr` until it answers; panics after 2 s.
 pub async fn wait_until_healthy(addr: SocketAddr) {
+    let client = http_client();
     for _ in 0..100 {
-        if reqwest::get(format!("http://{addr}/v1/health"))
+        if client
+            .get(format!("http://{addr}/v1/health"))
+            .send()
             .await
-            .is_ok()
+            .is_ok_and(|response| response.status().is_success())
         {
             return;
         }
@@ -467,7 +481,7 @@ impl Drop for TestServer {
 
 /// POSTs `body` to `/v1/sessions` and returns the raw response.
 pub async fn post_create_session(base: &str, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .post(format!("{base}/v1/sessions"))
         .json(body)
         .send()
@@ -512,7 +526,7 @@ pub fn text_message(text: &str) -> Value {
 
 /// POSTs an arbitrary message `body` to the session.
 pub async fn post_message_body(base: &str, id: &str, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .post(format!("{base}/v1/sessions/{id}/messages"))
         .json(body)
         .send()

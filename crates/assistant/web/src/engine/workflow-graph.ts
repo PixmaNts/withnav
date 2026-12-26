@@ -5,15 +5,20 @@ export type ObjectValue = Record<string, unknown>
 export const objectValue = (value: unknown): ObjectValue | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : undefined
 
-/** The blocks a step branches into, by branch name, in the order the engine draws them. */
-function armsOf(step: ObjectValue): [string, unknown][] {
-  if ("if" in step) return [["then", step.then], ["else", step.else]]
-  const loop = objectValue(step.loop)
-  if (loop) return [["each", loop.do]]
+/**
+ * The blocks a step branches into, by branch name, in the order the engine draws them: the one answer the graph, the
+ * cards and the page's checks read. A step the engine accepts is of one kind. One that mixes several gives the
+ * branches of all of them, so a call hidden under a second kind is still checked and listed.
+ */
+export function armsOf(step: ObjectValue): [string, unknown][] {
+  const arms: [string, unknown][] = []
+  if ("if" in step || "then" in step || "else" in step) arms.push(["then", step.then], ["else", step.else])
   const ask = objectValue(step.ask)
+  const loop = objectValue(step.loop)
   const find = objectValue(step.find_tasks)
-  const arms = [objectValue(objectValue(step.decide)?.answers), objectValue(ask?.on_answer)].flatMap((branches) => Object.entries(branches ?? {}))
+  arms.push(...[objectValue(objectValue(step.decide)?.answers), objectValue(ask?.on_answer)].flatMap((branches) => Object.entries(branches ?? {})))
   if (ask && "on_refused" in ask) arms.push(["on_refused", ask.on_refused])
+  if (loop) arms.push(["each", loop.do])
   if (find) arms.push(...["none", "one", "several"].filter((key) => key in find).map((key): [string, unknown] => [key, find[key]]))
   return arms
 }

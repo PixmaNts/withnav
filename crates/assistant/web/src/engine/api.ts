@@ -7,6 +7,7 @@ import { noteRefusal } from "./origin-refused-store"
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
+import { armsOf } from "./workflow-graph"
 import { isNativeRight, textCall, textRight, type TextCall } from "./workflow-tool-text"
 
 export type Party = { kind: string; id?: string }
@@ -933,31 +934,21 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
   let parsed: unknown
   try { parsed = JSON.parse(definition) } catch { return null }
   if (!isObject(parsed)) return null
+  // A block that is not a list, or a step that is not an object, holds what the page cannot list.
+  const blocks = [parsed.steps, ...allSteps(parsed.steps).flatMap((step) => isObject(step) ? armsOf(step).map(([, block]) => block) : [])]
+  if (blocks.some((block) => block !== undefined && !Array.isArray(block))) return null
   const calls: McpCall[] = []
   const texts: TextCall[] = []
-  let malformed = false
-  const block = (steps: unknown) => {
-    if (steps === undefined) return
-    if (!Array.isArray(steps)) { malformed = true; return }
-    for (const step of steps) {
-      if (!isObject(step)) { malformed = true; continue }
-      if ("tool" in step) {
-        const call = toolCall(step)
-        const text = textCall(step)
-        if (call) calls.push(call)
-        else if (text) texts.push(text)
-        else { malformed = true; continue }
-      }
-      const decide = isObject(step.decide) ? step.decide : undefined
-      const ask = isObject(step.ask) ? step.ask : undefined
-      const find = isObject(step.find_tasks) ? step.find_tasks : undefined
-      const loop = isObject(step.loop) ? step.loop : undefined
-      for (const arm of [step.then, step.else, ...Object.values(isObject(decide?.answers) ? decide.answers : {}),
-        ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, loop?.do, find?.none, find?.one, find?.several]) block(arm)
-    }
+  for (const step of allSteps(parsed.steps)) {
+    if (!isObject(step)) return null
+    if (!("tool" in step)) continue
+    const call = toolCall(step)
+    const text = textCall(step)
+    if (call) calls.push(call)
+    else if (text) texts.push(text)
+    else return null
   }
-  block(parsed.steps)
-  return malformed ? null : { persona: str(parsed.persona), calls, texts }
+  return { persona: str(parsed.persona), calls, texts }
 }
 
 /**
@@ -1070,13 +1061,7 @@ export function agentAsk(step: unknown): AgentAsk | null {
 export function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
   for (const step of Array.isArray(steps) ? steps : []) {
     found.push(step)
-    if (!isObject(step)) continue
-    const decide = isObject(step.decide) ? step.decide : undefined
-    const ask = isObject(step.ask) ? step.ask : undefined
-    const find = isObject(step.find_tasks) ? step.find_tasks : undefined
-    const loop = isObject(step.loop) ? step.loop : undefined
-    for (const arm of [step.then, step.else, ...Object.values(isObject(decide?.answers) ? decide.answers : {}),
-      ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, loop?.do, find?.none, find?.one, find?.several]) allSteps(arm, found)
+    if (isObject(step)) for (const [, arm] of armsOf(step)) allSteps(arm, found)
   }
   return found
 }
@@ -1227,32 +1212,23 @@ export function decisions(definition: string): DecisionSpec[] | null {
   }
   fillDefaults(parsed.steps)
   const found: DecisionSpec[] = []
-  let malformed = false
-  const visit = (block: unknown) => {
-    if (!Array.isArray(block)) return
-    for (const raw of block) {
-      if (!isObject(raw)) { malformed = true; continue }
-      const decide = isObject(raw.decide) ? raw.decide : undefined
-      if ("decide" in raw) {
-        const answers = decide && isObject(decide.answers) ? decide.answers : undefined
-        const question = decide?.question
-        const model = raw.model === undefined ? DEFAULT_DECISION_MODEL : raw.model
-        const args = decide?.arguments
-        const branches = answers ? Object.keys(answers) : []
-        const validArguments = (args === undefined || isObject(args)) && Object.entries(objectValue(args) ?? {}).every(([name, expression]) => /^[a-z][a-z0-9_]{0,31}$/.test(name)
-          && typeof expression === "string" && expression.trim().length > 0)
-        if (!decide || typeof raw.id !== "string" || !raw.id || typeof question !== "string" || !question.trim()
-          || typeof model !== "string" || !model.trim() || !answers || branches.length < 2
-          || !branches.includes("unsure") || branches.some((name) => !DECISION_BRANCH.test(name)) || !validArguments) malformed = true
-        else found.push({ step: raw.id, model, defaultModel: model === DEFAULT_DECISION_MODEL, question, arguments: Object.entries(objectValue(args) ?? {}).map(([name, expression]) => [name, expression as string]), branches })
-      }
-      const arms = [raw.then, raw.else, ...Object.values(decide?.answers ?? {}), ...Object.values(objectValue(raw.ask)?.on_answer ?? {}), objectValue(raw.ask)?.on_refused,
-        objectValue(raw.loop)?.do, objectValue(raw.find_tasks)?.none, objectValue(raw.find_tasks)?.one, objectValue(raw.find_tasks)?.several]
-      for (const arm of arms) if (arm !== undefined) visit(arm)
-    }
+  for (const raw of allSteps(parsed.steps)) {
+    if (!isObject(raw)) return null
+    if (!("decide" in raw)) continue
+    const decide = isObject(raw.decide) ? raw.decide : undefined
+    const answers = decide && isObject(decide.answers) ? decide.answers : undefined
+    const question = decide?.question
+    const model = raw.model === undefined ? DEFAULT_DECISION_MODEL : raw.model
+    const args = decide?.arguments
+    const branches = answers ? Object.keys(answers) : []
+    const validArguments = (args === undefined || isObject(args)) && Object.entries(objectValue(args) ?? {}).every(([name, expression]) => /^[a-z][a-z0-9_]{0,31}$/.test(name)
+      && typeof expression === "string" && expression.trim().length > 0)
+    if (!decide || typeof raw.id !== "string" || !raw.id || typeof question !== "string" || !question.trim()
+      || typeof model !== "string" || !model.trim() || !answers || branches.length < 2
+      || !branches.includes("unsure") || branches.some((name) => !DECISION_BRANCH.test(name)) || !validArguments) return null
+    found.push({ step: raw.id, model, defaultModel: model === DEFAULT_DECISION_MODEL, question, arguments: Object.entries(objectValue(args) ?? {}).map(([name, expression]) => [name, expression as string]), branches })
   }
-  visit(parsed.steps)
-  return malformed ? null : found
+  return found
 }
 
 /** One event payload field of a source definition, in the result-shape formatter's words. */

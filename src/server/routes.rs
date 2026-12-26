@@ -316,17 +316,6 @@ pub async fn serve(
     serve_state_on(AppState::with_hooks(config, hooks, client_cache)?, listener).await
 }
 
-/// The serve body over an already-bound listener with a fresh shared state —
-/// the testable seam for the real-socket acceptance test (ephemeral
-/// `127.0.0.1:0` bind).
-pub async fn serve_on(
-    config: ServerConfig,
-    listener: tokio::net::TcpListener,
-    client_cache: Arc<ClientCache>,
-) -> Result<(), ServerError> {
-    serve_state_on(AppState::new(config, client_cache)?, listener).await
-}
-
 /// The serve body over an already-bound listener and a CALLER-SUPPLIED
 /// state: the real graceful-shutdown path (`with_graceful_shutdown` +
 /// `shutdown_signal`) runs against the same registry the caller holds, so a

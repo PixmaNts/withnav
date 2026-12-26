@@ -161,9 +161,10 @@ impl Extensions {
                 Some(question) => (question.args, question.files, question.now),
                 None => {
                     let takes = !version.manifest.reach.files.is_empty();
-                    let (with, files) = self.given_files(&tool.input, with, from, takes)?;
+                    let (with, files, tokens) = self.given_files(&tool.input, with, from, takes)?;
                     let args =
                         arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
+                    self.take_given(&tokens)?;
                     (args, files, self.now())
                 }
             };

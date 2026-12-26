@@ -355,6 +355,12 @@ async fn a_dropped_file_is_read_by_a_button() {
         .await
         .unwrap_err();
     assert!(refused.contains("aucun outil déclaré"), "{refused}");
+    // Refused before anything ran, the drop is still there: the same words, not « gone ».
+    let again = home
+        .press("import_list", json!({"file": token}), "pdf-again")
+        .await
+        .unwrap_err();
+    assert_eq!(again, refused);
 }
 
 fn second() -> Files {

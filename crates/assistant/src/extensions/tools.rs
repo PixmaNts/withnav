@@ -750,7 +750,7 @@ impl ExtensionTool {
             );
         }
         let takes = !draft.manifest.reach.files.is_empty();
-        let (with, held) = extensions.given_files(&inputs, &given, From::Conversation, takes)?;
+        let (with, held, _) = extensions.given_files(&inputs, &given, From::Conversation, takes)?;
         let with =
             arguments(&inputs, &with).map_err(|faults| format!("args: {}", faults.join("; ")))?;
         let had = drafts::trial(&extensions.dirs, id);

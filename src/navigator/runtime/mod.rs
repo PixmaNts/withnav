@@ -542,7 +542,6 @@ impl Runtime {
 
     /// The workspace folders other than the primary one, for tools that must
     /// accept a path in any of them.
-    #[allow(dead_code)]
     pub(crate) async fn extra_roots(&self) -> Vec<PathBuf> {
         let workspace = self.workspace.lock().await.clone();
         self.folders

@@ -17,13 +17,19 @@ use withnav::navigator::metacognition::{LlmCommenter, RemarkContext};
 use withnav::navigator::ports::{
     Metacognition, ModelError, ReflexContextModel, ReflexContextRequest,
 };
+use withnav::navigator::{NavigatorDeps, Remark};
+use withnav::tools::native::ReadTool;
+use withnav::tools::{Tool, ToolContext};
 use withnav::provider::config::{
     ApiKind, ModelConfig, ProviderConfig, ReasoningHistory, ResolvedModel,
 };
 use withnav::provider::openai::ClientCache;
 
 mod common;
-use common::navigator::{delta_text, delta_tool_call, sse_data, sse_stream};
+use common::navigator::{
+    EditorFlowsExt, ScriptedDecision, base_text, big_edit, delta_text, delta_tool_call,
+    spawn_server_as_is, sse_data, sse_stream,
+};
 use common::sse::{http_sse, spawn_capturing_provider};
 
 fn resolved(base_url: String) -> ResolvedModel {
@@ -969,4 +975,83 @@ async fn usage_of_completed_rounds_survives_a_timeout_or_a_failing_round() {
             "times_out={times_out}"
         );
     }
+}
+
+/// A metacognition that reads one file of the second workspace folder with the
+/// roots its context gives, and reports what the read returned.
+struct FolderReadingCommenter {
+    target: PathBuf,
+}
+
+impl Metacognition for FolderReadingCommenter {
+    fn remark<'a>(
+        &'a self,
+        ctx: &'a RemarkContext,
+        cancel: &'a tokio_util::sync::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Option<Remark>, ModelError>> {
+        Box::pin(async move {
+            let workspace = ctx.workspace.clone().expect("workspace");
+            let mut writable_roots = vec![workspace.clone()];
+            writable_roots.extend(ctx.extra_roots.iter().cloned());
+            let cx = ToolContext {
+                secrets: None,
+                binding: None,
+                workspace,
+                writable_roots,
+                readable_roots: Vec::new(),
+            };
+            let output = match ReadTool
+                .call(
+                    json!({"path": self.target.to_string_lossy()}),
+                    cancel.clone(),
+                    &cx,
+                )
+                .await
+            {
+                Ok(result) => result.output,
+                Err(error) => format!("error: {error}"),
+            };
+            Ok(Some(Remark { line: 0, text: output }))
+        })
+    }
+}
+
+/// Given two workspace folders at initialize
+/// When a remark's model reads a file of the second folder
+/// Then the file content comes back in the remark
+#[tokio::test]
+async fn a_remark_can_read_a_file_in_another_workspace_folder() {
+    let primary = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let target = second.path().join("lib.rs");
+    std::fs::write(&target, "pub fn in_second() {}\n").unwrap();
+    let log = primary.path().join("nav.jsonl");
+    let deps = NavigatorDeps::new(Arc::new(FolderReadingCommenter { target }), log)
+        .with_decision(Arc::new(ScriptedDecision::routing_to_metacognition()));
+    let mut client = spawn_server_as_is(deps);
+    let init = json!({
+        "processId": null,
+        "capabilities": {},
+        "rootUri": common::uri::file_uri(primary.path()),
+        "workspaceFolders": [
+            {"uri": common::uri::file_uri(primary.path()), "name": "primary"},
+            {"uri": common::uri::file_uri(second.path()), "name": "second"},
+        ]
+    });
+    client
+        .send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init}))
+        .await;
+    let response = client.recv().await;
+    assert!(response.get("result").is_some(), "{response}");
+    client
+        .send(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
+        .await;
+    let uri = common::uri::file_uri(&primary.path().join("src/main.rs"));
+    client.did_open(&uri, &base_text(), 1).await;
+    client.did_change(&uri, &big_edit(), 2).await;
+    client.did_save(&uri).await;
+    let mut seen = Vec::new();
+    let remark = client.expect("withnav/remark", &mut seen).await;
+    let text = remark["params"]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("in_second"), "{remark}");
 }

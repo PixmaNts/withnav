@@ -399,6 +399,7 @@ impl TestPoints {
     }
 
     /// Arms the folder-move park.
+    #[cfg(test)]
     pub(super) fn pause_workspace_move(&self, barrier: ChildPreparationBarrier) {
         *self
             .workspace_move_barrier

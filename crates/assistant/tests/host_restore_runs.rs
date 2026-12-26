@@ -8,6 +8,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+#[path = "support/eventually.rs"]
+mod eventually;
+
 use assistant::AssistantDirs;
 use assistant::grants::Presence;
 use assistant::persona_host::PersonaHost;
@@ -237,9 +240,12 @@ impl Copy {
             let source = source.clone();
             async move { note(&source, "direct", "slow").await }
         });
-        while outside.received().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        eventually::eventually(
+            Duration::from_secs(10),
+            "the outside effect to reach its actuator",
+            || async { !outside.received().is_empty() },
+        )
+        .await;
         let event = json!({"id": "e-1", "kind": "webhook.wake@1",
             "occurred": "2026-12-12T22:00:00+01:00", "payload": {}});
         let admitted = source
@@ -863,15 +869,26 @@ async fn the_server_settles_a_restored_home_before_its_workers() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = std::io::BufReader::new(server.stderr.take().unwrap()).lines();
+    let stderr = server.stderr.take().unwrap();
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
     let mut said = Vec::new();
-    while let Some(line) = lines.next().transpose().unwrap() {
-        let listening = line.contains("listening on");
+    let mut listening = false;
+    while let Ok(line) = received.recv_timeout(Duration::from_secs(30)) {
+        let reached = line.contains("listening on");
         said.push(line);
-        if listening {
+        if reached {
+            listening = true;
             break;
         }
     }
+    assert!(listening, "the server did not listen: {said:?}");
     server.kill().unwrap();
     server.wait().unwrap();
     assert!(

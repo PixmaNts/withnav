@@ -23,6 +23,8 @@ use tower::ServiceExt;
 
 #[path = "support/webhook.rs"]
 mod webhook_support;
+#[path = "support/eventually.rs"]
+mod eventually;
 use webhook_support::*;
 
 #[cfg(unix)]
@@ -629,15 +631,23 @@ fn serve(home: &Path) -> (Child, String) {
         .spawn()
         .unwrap();
     let stderr = child.stderr.take().unwrap();
-    let mut lines = std::io::BufReader::new(stderr).lines();
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
     let address = loop {
-        let line = lines.next().expect("serve printed its address").unwrap();
+        let line = received
+            .recv_timeout(Duration::from_secs(30))
+            .expect("serve printed its address");
         if let Some(address) = line.strip_prefix("Bosco listening on http://") {
             break address.to_owned();
         }
     };
-    // Keep reading so the server never blocks on a full pipe.
-    std::thread::spawn(move || for _ in lines {});
+    // The reader thread keeps draining stderr so the server never blocks on a full pipe.
     (child, address)
 }
 

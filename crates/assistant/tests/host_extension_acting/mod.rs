@@ -3,10 +3,13 @@
 //! covers.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::*;
+#[path = "../support/eventually.rs"]
+mod eventually;
 
 const TOML: &str = r#"
 id = "notes"
@@ -604,9 +607,12 @@ async fn not_asking_again_covers_one_button_as_it_was() {
     a.mood.lock().unwrap().slow = 1500;
     let had = a.sent().await.len();
     let (during, _) = tokio::join!(a.ring("Bonjour", "before", "call-during"), async {
-        while a.calls_of("slow").await == 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        eventually::eventually(
+            Duration::from_secs(10),
+            "the slow tool call to start",
+            || async { a.calls_of("slow").await > 0 },
+        )
+        .await;
         let url = format!(
             "{}/api/v1/admin/rights/extensions/{}",
             a.talk.bosco.address, rights[0]["id"]

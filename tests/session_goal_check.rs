@@ -791,7 +791,11 @@ async fn concurrent_sessions_keep_log_lines_whole() {
         let state = env.state.clone();
         set.spawn(async move { turn(&state, id, "go").await });
     }
-    while set.join_next().await.is_some() {}
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while set.join_next().await.is_some() {}
+    })
+    .await
+    .expect("all goal checks finished");
     let logged = wait_lines(&env.log, 8).await;
     assert_eq!(logged.len(), 8);
 }

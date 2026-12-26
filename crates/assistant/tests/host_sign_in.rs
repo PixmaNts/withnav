@@ -5,6 +5,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use assistant::AssistantDirs;
 use assistant::pairing::{PairingStore, SESSION_TTL};
 use assistant::web::{HostConfig, HostState, router};
 use assistant_engine::Engine;
@@ -55,6 +56,14 @@ const OLD_TABLES: [(&str, &str); 4] = [
     ),
 ];
 
+/// The directories of a test home whose database and settings sit at `root`.
+fn host_dirs(root: &std::path::Path) -> AssistantDirs {
+    let mut dirs = AssistantDirs::under(root).unwrap();
+    dirs.data_dir = root.to_path_buf();
+    dirs.config_dir = root.join("config");
+    dirs
+}
+
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
@@ -90,7 +99,8 @@ impl Home {
             TOKEN.into(),
             config,
         )
-        .unwrap();
+        .unwrap()
+        .with_assistant_dirs(&host_dirs(dir.path()));
         Self {
             app: router(state.clone()),
             engine,
@@ -103,9 +113,14 @@ impl Home {
     /// The same home served again, at `config`.
     fn restarted(self, config: &HostConfig) -> Self {
         let Self {
-            dir, app, engine, ..
+            dir,
+            app,
+            engine,
+            state,
+            origin: _,
         } = self;
         drop(app);
+        drop(state);
         engine.close();
         Self::over(dir, config)
     }
@@ -747,6 +762,7 @@ async fn password_tries_never_use_up_the_links_budget() {
         &config,
     )
     .unwrap()
+    .with_assistant_dirs(&host_dirs(dir.path()))
     .with_public_budget(3, Duration::from_secs(60));
     let home = Home {
         app: router(state.clone()),

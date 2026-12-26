@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use assistant::AssistantDirs;
 use assistant::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
 use assistant::web::{Class, HostConfig, HostState, ROUTES, Route, router};
 use assistant_engine::{Engine, demo};
@@ -27,6 +28,14 @@ struct Host {
     app: Router,
     engine: Engine,
     state: HostState,
+}
+
+/// The directories of a test host whose database and settings sit at `root`.
+fn host_dirs(root: &std::path::Path) -> AssistantDirs {
+    let mut dirs = AssistantDirs::under(root).unwrap();
+    dirs.data_dir = root.to_path_buf();
+    dirs.config_dir = root.join("config");
+    dirs
 }
 
 fn now_ms() -> i64 {
@@ -58,7 +67,8 @@ impl Host {
             TOKEN.into(),
             &config,
         )
-        .unwrap();
+        .unwrap()
+        .with_assistant_dirs(&host_dirs(dir.path()));
         let state = adjust(state);
         Self {
             app: router(state.clone()),
@@ -2867,9 +2877,10 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         dir,
         app,
         engine,
-        state: _,
+        state,
     } = host;
     drop(app);
+    drop(state);
     engine.close();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
     let state = HostState::new(
@@ -2878,7 +2889,8 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         TOKEN.into(),
         &config(None),
     )
-    .unwrap();
+    .unwrap()
+    .with_assistant_dirs(&host_dirs(dir.path()));
     let host = Host {
         app: router(state.clone()),
         dir,
@@ -3576,9 +3588,10 @@ async fn an_activation_survives_a_restart() {
         dir,
         app,
         engine,
-        state: _,
+        state,
     } = host;
     drop(app);
+    drop(state);
     engine.close();
     let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
     let workflows = reopened
@@ -3857,7 +3870,8 @@ async fn sample_invoices_do_not_exist_outside_a_demo_home() {
         TOKEN.into(),
         &config(None),
     )
-    .unwrap();
+    .unwrap()
+    .with_assistant_dirs(&host_dirs(dir.path()));
     let host = Host {
         app: router(state.clone()),
         dir,

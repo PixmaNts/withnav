@@ -170,7 +170,12 @@ const POLL: Duration = Duration::from_secs(25);
 const TURN: Duration = Duration::from_secs(300);
 /// A message older than this when read is not answered: it waited while the host was off.
 const STALE: Duration = Duration::from_secs(600);
-/// The most characters of one Telegram message (the API's limit is 4096).
+/// The most UTF-16 units of one Telegram message (the API's limit is 4096).
+///
+/// Telegram counts a message in UTF-16 units, where a character outside the Basic Multilingual
+/// Plane counts for two. A text cut by characters can thus pass 4096 units while holding fewer
+/// characters, and Telegram refuses that part whole: a long answer holding a hundred emoji
+/// reached the owner nowhere (measured 2026-12-26).
 const CHUNK: usize = 4000;
 /// How long to wait after a failed poll, or before another try of what did not leave.
 const RETRY: Duration = Duration::from_secs(5);
@@ -2326,10 +2331,8 @@ impl Inner {
         } else {
             text
         };
-        let chars: Vec<char> = text.chars().collect();
-        for (index, part) in chars.chunks(CHUNK).enumerate() {
-            let part: String = part.iter().collect();
-            self.send_part(target, &part, silent)
+        for (index, part) in parts_of(text, CHUNK).into_iter().enumerate() {
+            self.send_part(target, part, silent)
                 .await
                 .map_err(|error| match error {
                     // Earlier parts arrived: the whole is not to be sent again.
@@ -2941,23 +2944,23 @@ fn render_digest(
         sections.push(format!("Tâches automatiques lancées : {automatic}"));
     }
     let tail = web_url.map(|url| format!("\n\n{url}")).unwrap_or_default();
-    let tail_chars = tail.chars().count();
+    let tail_units = units(&tail);
     let mut message = format!("Résumé du {day}");
     if sections.is_empty() {
         message.push_str("\n\nRien à signaler depuis hier.");
     } else {
         for section in sections {
             let addition = format!("\n\n{section}");
-            if message.chars().count() + addition.chars().count() + tail_chars <= DIGEST_MAX_CHARS {
+            if units(&message) + units(&addition) + tail_units <= DIGEST_MAX_CHARS {
                 message.push_str(&addition);
             } else {
-                let used = message.chars().count() + tail_chars;
+                let used = units(&message) + tail_units;
                 let available = DIGEST_MAX_CHARS.saturating_sub(used);
                 if available >= 3 {
                     let content = available - 3;
                     message.push_str("\n\n");
                     if content > 0 {
-                        message.extend(section.chars().take(content));
+                        message.push_str(first_units(&section, content));
                     }
                     message.push('…');
                 }
@@ -3180,6 +3183,46 @@ fn date_served(last: Option<&str>, today: time::Date) -> bool {
 pub(crate) fn hh_mm_minutes(text: &str) -> Option<u32> {
     let (hour, minute) = text.split_once(':')?;
     Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
+}
+
+/// `text` cut into parts of at most `max` UTF-16 units, never inside a character; joined back
+/// they give `text` whole. Telegram's own count, so a part is never refused for its length.
+fn parts_of(text: &str, max: usize) -> Vec<&str> {
+    let max = max.max(1);
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut units = 0;
+    for (index, character) in text.char_indices() {
+        let width = character.len_utf16();
+        if units + width > max && index > start {
+            parts.push(&text[start..index]);
+            start = index;
+            units = 0;
+        }
+        units += width;
+    }
+    if start < text.len() {
+        parts.push(&text[start..]);
+    }
+    parts
+}
+
+/// The UTF-16 units of `text`: what Telegram counts a message in.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The first `max` UTF-16 units of `text`, cut between two characters.
+fn first_units(text: &str, max: usize) -> &str {
+    let mut units = 0;
+    for (index, character) in text.char_indices() {
+        let width = character.len_utf16();
+        if units + width > max {
+            return &text[..index];
+        }
+        units += width;
+    }
+    text
 }
 
 fn unix_seconds(time: SystemTime) -> u64 {
@@ -5350,6 +5393,69 @@ mod tests {
         inner.update_state(|state| state.offset = Some(6)).unwrap();
         assert_ne!(std::fs::read(&inner.state).unwrap(), bytes);
         assert_eq!(inner.load().unwrap().offset, Some(6));
+    }
+
+    // Given an answer of four thousand emoji, which Telegram counts for two units each
+    // When it is sent
+    // Then every message Telegram receives stays inside its own limit, and the parts read back
+    //   whole
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_answer_of_emoji_is_sent_in_parts_telegram_accepts() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": {"message_id": 1}})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        inner.api = server.uri();
+        let target = Target {
+            chat_id: 7,
+            topic: None,
+        };
+        let text = "🎄".repeat(4000);
+        inner.send(&target, &text).await.unwrap();
+        let sent: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                body["text"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(sent.len(), 2, "8000 units need two messages");
+        for part in &sent {
+            // Telegram's own limit, not the channel's margin: a part over it is refused whole.
+            const TELEGRAM_UNITS: usize = 4096;
+            assert!(units(part) <= TELEGRAM_UNITS, "{}", units(part));
+            // Cut between two characters, so every part decodes.
+            assert!(part.chars().all(|c| c == '🎄'), "{part:?}");
+        }
+        assert_eq!(sent.concat(), text, "joined back, the answer is whole");
+    }
+
+    // Given a digest of problem lines holding emoji past the message's bound
+    // When it is rendered
+    // Then its length is measured the way Telegram counts, so it still goes out as one message
+    #[test]
+    fn a_digest_of_emoji_stays_inside_telegrams_count() {
+        let rows: Vec<String> = (0..5).map(|_| "🎄".repeat(900)).collect();
+        let message = render_digest("2026-12-20", &[], &[], &[], &rows, 0, None);
+        assert!(message.contains('…'), "the last section was cut");
+        assert!(
+            units(&message) <= DIGEST_MAX_CHARS,
+            "{} units",
+            units(&message)
+        );
+        assert!(
+            message.chars().count() < DIGEST_MAX_CHARS,
+            "the bound is in units, not characters"
+        );
     }
 
     // Given a workflow invalidated after failures and one the owner retired

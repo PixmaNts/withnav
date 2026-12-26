@@ -611,8 +611,9 @@ impl TestPoints {
         DeliverySeam {}
     }
 
-    /// No-op: the feature is off, no failure is armed. Present in both builds so the call
-    /// surface does not depend on the feature.
+    /// No-op: the feature is off, no failure is armed. Only the test-support build reads it
+    /// (`service.rs`'s wrapper is gated the same way), but both builds expose it.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub(super) fn budget_notice_failure_armed(&self) -> bool {
         false
     }

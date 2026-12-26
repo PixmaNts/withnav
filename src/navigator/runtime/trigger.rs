@@ -93,8 +93,8 @@ impl TriggerContext {
 }
 
 impl Runtime {
-    /// Gathers everything one trigger needs from the document state. Test-only: the live
-    /// triggers build their own context in `evaluate`.
+    /// Gathers everything one trigger needs from the document state. Test-only: the live path
+    /// is `gather_with_digest`, which also reads the conversation digest.
     #[cfg(test)]
     pub(super) async fn gather(
         &self,

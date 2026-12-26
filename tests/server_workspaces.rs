@@ -113,11 +113,8 @@ async fn hidden_paths_fold_survive_restart_and_reopen_explicitly_or_on_creation(
         StatusCode::NO_CONTENT
     );
     assert!(
-        listed(&restarted)
-            .await
-            .iter()
-            .all(|entry| entry["path"].as_str() != alias.to_str()),
-        "the hidden alias is gone from the list"
+        listed(&restarted).await.is_empty(),
+        "hidden again after it was reopened"
     );
     create(&restarted, &alias).await;
     assert_eq!(listed(&restarted).await[0]["session_count"], 3);

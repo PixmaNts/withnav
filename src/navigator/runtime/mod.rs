@@ -182,12 +182,12 @@ impl Runtime {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn editor_id(&self) -> EditorId {
         self.editor_id
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn connection_cancel(&self) -> CancellationToken {
         self.connection_cancel.clone()
     }

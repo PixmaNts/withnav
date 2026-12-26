@@ -93,8 +93,9 @@ impl TriggerContext {
 }
 
 impl Runtime {
-    /// Gathers everything one trigger needs from the document state.
-    #[allow(dead_code)]
+    /// Gathers everything one trigger needs from the document state. Test-only: the live
+    /// triggers build their own context in `evaluate`.
+    #[cfg(test)]
     pub(super) async fn gather(
         &self,
         uri: &str,

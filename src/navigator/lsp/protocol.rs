@@ -117,8 +117,10 @@ pub struct IntentParams {
 
 /// Client -> server: request ghost-text suggestions at a cursor position.
 /// LSP positions, UTF-16 code units; the extension's inline-completion
-/// provider sends one after its debounce, the server converts against its
-/// full-sync text and drops the answer if the document version moved.
+/// provider sends one after its debounce and the server converts against its
+/// full-sync text. `version` travels to the reflex layer, which drops an
+/// answer whose document moved while the model was writing it
+/// (`reflex.rs`, the `same_version` check): this layer compares nothing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InlineCompletionParams {
     pub uri: String,

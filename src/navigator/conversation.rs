@@ -969,7 +969,9 @@ impl ConversationFeed {
         post(text, flow, run_id, wake)
     }
 
-    #[allow(dead_code)]
+    /// Posts a flow note to the active conversation. Test-only: the product names its target
+    /// through `post_targeted_flow_note`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn post_flow_note(
         &self,
         text: String,

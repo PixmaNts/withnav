@@ -11,11 +11,12 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::{HostState, problem};
-
-fn unavailable() -> Response {
-    problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![])
-}
+use super::request::empty_body;
+use super::request::params;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 
 /// `200 {state, cancel_requested, sentences, refusal}`, `404` when no such run exists.
 pub(super) async fn read(
@@ -31,9 +32,9 @@ pub(super) async fn read(
         Ok(Ok(None)) => problem::not_found(),
         Ok(Err(error)) => {
             tracing::error!(%error, "reading a run cancellation failed");
-            unavailable()
+            problem::unavailable()
         }
-        Err(_) => unavailable(),
+        Err(_) => problem::unavailable(),
     }
 }
 
@@ -43,14 +44,10 @@ pub(super) async fn cancel(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
-    match state.engine.cancel_run(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    empty_body(body)?;
+    Ok(match state.engine.cancel_run(&id).await {
         Ok(RunCancelOutcome::Accepted(run)) => Json(run).into_response(),
         Ok(RunCancelOutcome::Finished) => {
             problem::problem(StatusCode::CONFLICT, "run_finished", vec![])
@@ -58,7 +55,7 @@ pub(super) async fn cancel(
         Ok(RunCancelOutcome::Missing) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "cancelling a run failed");
-            unavailable()
+            problem::unavailable()
         }
-    }
+    })
 }

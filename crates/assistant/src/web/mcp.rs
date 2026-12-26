@@ -28,7 +28,11 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::problem::issue;
-use super::{HostState, problem};
+use super::request::object;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 use crate::mcp_journal::{Change, Journal};
 use crate::{persona_editor::present_option, persona_mcp, settings::revision_of};
 
@@ -244,20 +248,21 @@ fn parsed(dir: &Path, text: String) -> Result<Found, String> {
     })
 }
 
-fn read(dir: &Path) -> Result<Found, Box<Response>> {
+fn read(dir: &Path) -> Result<Found, Refusal> {
     match std::fs::read_to_string(dir.join(persona_mcp::FILE)) {
         Ok(text) => parsed(dir, text)
-            .map_err(|why| Box::new(refused(StatusCode::CONFLICT, "mcp_unreadable", why))),
+            .map_err(|why| refused(StatusCode::CONFLICT, "mcp_unreadable", why).into()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(Found {
             text: None,
             entries: Map::new(),
             unresolved: BTreeMap::new(),
         }),
-        Err(_) => Err(Box::new(issue(
+        Err(_) => Err(issue(
             StatusCode::CONFLICT,
             "mcp_unreadable",
             "could not read persona-mcp.json",
-        ))),
+        )
+        .into()),
     }
 }
 
@@ -294,14 +299,12 @@ fn view(found: &Found) -> Value {
     json!({"revision": found.revision(), "applies": "next_message", "servers": servers})
 }
 
-pub(super) async fn get(State(state): State<HostState>) -> Response {
+pub(super) async fn get(State(state): State<HostState>) -> Result<Response, Refusal> {
     let Some(dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    match read(dir) {
-        Ok(found) => Json(view(&found)).into_response(),
-        Err(response) => *response,
-    }
+    let found = read(dir)?;
+    Ok(Json(view(&found)).into_response())
 }
 
 /// The server a route names; an id that does not decode names none.
@@ -309,7 +312,10 @@ type Target = Result<RoutePath<String>, PathRejection>;
 
 type Body = Result<Bytes, BytesRejection>;
 
-pub(super) async fn create(State(state): State<HostState>, body: Body) -> Response {
+pub(super) async fn create(
+    State(state): State<HostState>,
+    body: Body,
+) -> Result<Response, Refusal> {
     write(state, None, Action::Create, body).await
 }
 
@@ -317,22 +323,30 @@ pub(super) async fn replace(
     State(state): State<HostState>,
     target: Target,
     body: Body,
-) -> Response {
+) -> Result<Response, Refusal> {
     write(state, Some(target), Action::Replace, body).await
 }
 
-pub(super) async fn toggle(State(state): State<HostState>, target: Target, body: Body) -> Response {
+pub(super) async fn toggle(
+    State(state): State<HostState>,
+    target: Target,
+    body: Body,
+) -> Result<Response, Refusal> {
     write(state, Some(target), Action::Toggle, body).await
 }
 
-pub(super) async fn remove(State(state): State<HostState>, target: Target, body: Body) -> Response {
+pub(super) async fn remove(
+    State(state): State<HostState>,
+    target: Target,
+    body: Body,
+) -> Result<Response, Refusal> {
     write(state, Some(target), Action::Remove, body).await
 }
 
 /// The personas and workflows that would lose server `id`. A persona counts by its definition in
 /// effect and by its file. Definition files that cannot be read are one more entry,
 /// `incomplete`: an unknown user is asked about like a known one.
-async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Box<Response>> {
+async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Refusal> {
     let mut personas = BTreeSet::new();
     let mut incomplete = false;
     if let Some(conversations) = &state.conversations {
@@ -377,8 +391,7 @@ async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Box<Respo
             }
         }
     })
-    .await
-    .map_err(|failure| Box::new(failure.into_response()))?;
+    .await?;
     Ok(personas
         .into_iter()
         .map(|id| diagnostic("persona", id))
@@ -564,9 +577,14 @@ fn take_back(dir: &Path) {
     }
 }
 
-async fn write(state: HostState, target: Option<Target>, action: Action, body: Body) -> Response {
+async fn write(
+    state: HostState,
+    target: Option<Target>,
+    action: Action,
+    body: Body,
+) -> Result<Response, Refusal> {
     let Some(dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
     let _guard = state.settings_lock.lock().await;
     // A persona's definition is checked against the declared servers when it is saved: holding the
@@ -577,54 +595,46 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     };
     if let Err(error) = crate::mcp_journal::undo(dir) {
         tracing::error!(%error, "taking back an interrupted MCP save failed");
-        return problem::internal();
+        return Err(problem::internal().into());
     }
-    let current = match read(dir) {
-        Ok(found) => found,
-        Err(response) => return *response,
-    };
-    let edit = match body {
-        Ok(body) if body.len() <= MAX_BODY_BYTES && super::pause::json_object(&body) => {
-            serde_json::from_slice::<Edit>(&body).ok()
-        }
-        _ => None,
-    };
-    let Some(mut edit) = edit else {
-        return problem::malformed();
-    };
+    let current = read(dir)?;
+    let mut edit: Edit = object(body, MAX_BODY_BYTES)?;
     let mut entries = current.entries.clone();
     if edit.revision != current.revision() {
-        return issue(
+        return Err(issue(
             StatusCode::CONFLICT,
             "mcp_changed",
             "MCP configuration changed; reload before saving",
-        );
+        )
+        .into());
     }
     let id = match (target, edit.id.take()) {
         (Some(Ok(RoutePath(id))), None) | (None, Some(id)) => id,
-        (Some(Err(_)), _) => return problem::not_found(),
-        _ => return problem::malformed(),
+        (Some(Err(_)), _) => return Err(problem::not_found().into()),
+        _ => return Err(problem::malformed().into()),
     };
     let previous = entries.get(&id);
     if action == Action::Create && previous.is_some() {
-        return issue(
+        return Err(issue(
             StatusCode::CONFLICT,
             "mcp_exists",
             "This server id is already declared",
-        );
+        )
+        .into());
     }
     if action != Action::Create && previous.is_none() {
-        return problem::not_found();
+        return Err(problem::not_found().into());
     }
     let file = dir.join(persona_mcp::FILE);
     // The atomic write renames a new file over this name: through a link it would leave the file
     // the owner keeps elsewhere untouched and silently disconnected from the assistant.
     if std::fs::symlink_metadata(&file).is_ok_and(|found| found.file_type().is_symlink()) {
-        return issue(
+        return Err(issue(
             StatusCode::CONFLICT,
             "mcp_linked",
             "persona-mcp.json is a symbolic link; edit its target by hand",
-        );
+        )
+        .into());
     }
     let before = previous.map(fields).cloned();
     let kind = before
@@ -654,7 +664,7 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             Action::Create | Action::Replace => false,
         }
     {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     let (confirm_command, confirm_origin, confirm_in_use) = (
         edit.confirm_command,
@@ -670,20 +680,22 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     let mut token = None;
     if let Some(typed) = edit.token.take() {
         let Some(value) = crate::mcp_sheet::clean_token(&typed.value) else {
-            return refused(
+            return Err(refused(
                 StatusCode::BAD_REQUEST,
                 "mcp_invalid",
                 "invalid value for header (value omitted)".to_owned(),
-            );
+            )
+            .into());
         };
         let Ok(name) = crate::mcp_sheet::free_secret_name(dir, &id, |name| {
             super::admin::secret_users(&state, dir, name)
         }) else {
-            return refused(
+            return Err(refused(
                 StatusCode::BAD_REQUEST,
                 "mcp_invalid",
                 "names a secret which cannot be read".to_owned(),
-            );
+            )
+            .into());
         };
         edit.headers
             .get_or_insert_default()
@@ -700,17 +712,19 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         match declare(previous, &kind, edit) {
             Ok(declaration) => entries.insert(id.clone(), declaration),
             Err(why) => {
-                return problem::problem(StatusCode::BAD_REQUEST, "mcp_invalid", vec![why]);
+                return Err(
+                    problem::problem(StatusCode::BAD_REQUEST, "mcp_invalid", vec![why]).into(),
+                );
             }
         };
     }
     // Indented: the file stays the owner's to read and edit by hand.
     let Ok(text) = serde_json::to_string_pretty(&entries) else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
     let mut next = match parsed(dir, text) {
         Ok(next) => next,
-        Err(why) => return refused(StatusCode::BAD_REQUEST, "mcp_invalid", why),
+        Err(why) => return Err(refused(StatusCode::BAD_REQUEST, "mcp_invalid", why).into()),
     };
     // Only the edited server is judged: another one out of service stops nothing.
     if token.is_none()
@@ -719,7 +733,9 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     {
         let mut unresolved = diagnostic(unresolved_code(why), why.as_str());
         unresolved.path = format!("/{server}");
-        return problem::problem(StatusCode::BAD_REQUEST, "mcp_invalid", vec![unresolved]);
+        return Err(
+            problem::problem(StatusCode::BAD_REQUEST, "mcp_invalid", vec![unresolved]).into(),
+        );
     }
     let entries = &next.entries;
     let after = entries.get(&id).map(fields);
@@ -735,11 +751,12 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             }) || (is_enabled && !was_enabled)
         });
     if changes_command && !confirm_command {
-        return issue(
+        return Err(issue(
             StatusCode::CONFLICT,
             "mcp_confirm_command",
             "Confirm running this command on Bosco's host",
-        );
+        )
+        .into());
     }
     let has_headers = |entry: &Value| {
         entry["headers"]
@@ -752,17 +769,17 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         && has_headers(after)
         && origin(&before["url"]) != origin(&after["url"])
     {
-        return issue(
+        return Err(issue(
             StatusCode::CONFLICT,
             "mcp_origin_changed",
             "Confirm sending header references to the new origin",
-        );
+        )
+        .into());
     }
     if !confirm_in_use && (action == Action::Remove || (was_enabled && !is_enabled)) {
-        match users(&state, &id).await {
-            Ok(users) if users.is_empty() => {}
-            Ok(users) => return problem::problem(StatusCode::CONFLICT, "mcp_in_use", users),
-            Err(response) => return *response,
+        let users = users(&state, &id).await?;
+        if !users.is_empty() {
+            return Err(problem::problem(StatusCode::CONFLICT, "mcp_in_use", users).into());
         }
     }
     let text = next.text.clone().unwrap_or_default();
@@ -781,20 +798,22 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             Ok(true) => {}
             Ok(false) => {
                 take_back(dir);
-                return issue(
+                return Err(issue(
                     StatusCode::CONFLICT,
                     "mcp_changed",
                     "the secrets changed; reload before saving",
-                );
+                )
+                .into());
             }
             Err(error) => {
                 tracing::warn!(%error, "storing an MCP token failed");
                 take_back(dir);
-                return issue(
+                return Err(issue(
                     StatusCode::CONFLICT,
                     "vault_locked",
                     "the secrets vault is locked",
-                );
+                )
+                .into());
             }
         }
         journal = Some(save);
@@ -803,11 +822,12 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             Ok(next) if !next.unresolved.contains_key(&id) => next,
             _ => {
                 take_back(dir);
-                return refused(
+                return Err(refused(
                     StatusCode::BAD_REQUEST,
                     "mcp_invalid",
                     "a secret reference cannot be resolved".to_owned(),
-                );
+                )
+                .into());
             }
         };
     }
@@ -819,27 +839,29 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         Ok(true) => {}
         Ok(false) => {
             take_back(dir);
-            return issue(
+            return Err(issue(
                 StatusCode::CONFLICT,
                 "mcp_changed",
                 "MCP configuration changed; reload before saving",
-            );
+            )
+            .into());
         }
         Err(error) => {
             tracing::error!(%error, "writing persona-mcp.json failed");
             take_back(dir);
-            return problem::internal();
+            return Err(problem::internal().into());
         }
     }
     if let Some(journal) = journal
         && let Err(error) = journal.finish(dir)
     {
         tracing::error!(%error, "closing an MCP save failed");
-        return issue(
+        return Err(issue(
             StatusCode::INTERNAL_SERVER_ERROR,
             "mcp_rolled_back",
             "the save could not be completed and was taken back",
-        );
+        )
+        .into());
     }
     let status = if action == Action::Create {
         StatusCode::CREATED
@@ -855,5 +877,5 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             body["not_in_service"] = json!(refused);
         }
     }
-    (status, Json(body)).into_response()
+    Ok((status, Json(body)).into_response())
 }

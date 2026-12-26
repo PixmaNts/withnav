@@ -5,7 +5,6 @@
 //! read-only bearer never reads what is known of him.
 
 use assistant_api::admin::AdminMemoryWrite;
-use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -15,13 +14,16 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::conversations::{
-    Conversations, Params, Refused, chat, conversations, empty_body, params, session_problem,
-    try_response,
-};
+use super::conversations::{Conversations, chat, conversations};
 use super::persona_lifecycle::to_the_end;
 use super::persona_memory::memory_problem;
-use super::{HostState, problem};
+use super::request::{Params, params};
+use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
+use super::settings::bosco_changed;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 use crate::persona_memory::Audience;
 
 #[derive(Deserialize)]
@@ -42,29 +44,23 @@ struct Correction {
     persona: Option<String>,
 }
 
-fn body<T: serde::de::DeserializeOwned>(raw: Result<Bytes, BytesRejection>) -> Result<T, Refused> {
-    raw.ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .ok_or_else(|| Box::new(problem::malformed()))
-}
-
 /// Whom an entry of the owner is for; an unknown persona is `404 not_found`.
-fn audience(served: &Conversations, persona: Option<String>) -> Result<Audience, Refused> {
+fn audience(served: &Conversations, persona: Option<String>) -> Result<Audience, Refusal> {
     match persona {
         None => Ok(Audience::Everyone),
         Some(id) if served.host.serves(&id) => Ok(Audience::Persona(id)),
-        Some(_) => Err(Box::new(problem::not_found())),
+        Some(_) => Err(problem::not_found().into()),
     }
 }
 
 /// `GET /api/v1/memory`: every entry, the latest changed first; the switches with the revision a
 /// save must name; which personas read it; the learning's fault and what it cost.
-pub(super) async fn list(State(state): State<HostState>) -> Response {
-    let served = try_response!(conversations(&state));
+pub(super) async fn list(State(state): State<HostState>) -> Result<Response, Refusal> {
+    let served = conversations(&state)?;
     let core = &served.host;
     let lessons = match served.memory.everything().await {
         Ok(lessons) => lessons,
-        Err(error) => return memory_problem(error),
+        Err(error) => return Err(memory_problem(error).into()),
     };
     let read = async {
         let (settings, revision) = crate::settings::read_memory(&core.dirs.config_dir)?;
@@ -79,7 +75,7 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
         Ok(read) => read,
         Err(error) => {
             tracing::error!(%error, "the memory's settings are unreadable");
-            return problem::internal();
+            return Err(problem::internal().into());
         }
     };
     let live = core.live.current();
@@ -91,7 +87,7 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
             Some(json!({"id": persona.id(), "name": definition.name, "reads": definition.memory}))
         })
         .collect();
-    Json(json!({
+    Ok(Json(json!({
         "lessons": lessons,
         "personas": personas,
         "settings": {
@@ -103,21 +99,21 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
         "fault": fault,
         "usage": usage,
     }))
-    .into_response()
+    .into_response())
 }
 
 /// `POST /api/v1/memory` `{"text", "persona"?}`: an entry of the owner's own. `201` with it.
 pub(super) async fn add(
     State(state): State<HostState>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    let served = try_response!(conversations(&state));
-    let entry: NewEntry = try_response!(body(raw));
-    let audience = try_response!(audience(served, entry.persona));
-    match served.memory.add_for(audience, entry.text).await {
+) -> Result<Response, Refusal> {
+    let served = conversations(&state)?;
+    let entry: NewEntry = object_or_array(raw, ROUTER_LIMIT)?;
+    let audience = audience(served, entry.persona)?;
+    Ok(match served.memory.add_for(audience, entry.text).await {
         Ok(known) => (StatusCode::CREATED, Json(known)).into_response(),
         Err(error) => memory_problem(error),
-    }
+    })
 }
 
 /// `PUT /api/v1/memory/{id}` `{"text", "version", "persona"?}`: the owner's wording and whom it is
@@ -126,19 +122,19 @@ pub(super) async fn correct(
     State(state): State<HostState>,
     id: Params<String>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    let served = try_response!(conversations(&state));
-    let id = try_response!(params(id));
-    let fix: Correction = try_response!(body(raw));
-    let audience = try_response!(audience(served, fix.persona));
-    match served
+) -> Result<Response, Refusal> {
+    let served = conversations(&state)?;
+    let id = params(id)?;
+    let fix: Correction = object_or_array(raw, ROUTER_LIMIT)?;
+    let audience = audience(served, fix.persona)?;
+    let corrected = served
         .memory
         .correct(id, fix.version, fix.text, audience)
-        .await
-    {
+        .await;
+    Ok(match corrected {
         Ok(known) => Json(known).into_response(),
         Err(error) => memory_problem(error),
-    }
+    })
 }
 
 /// `DELETE /api/v1/memory/{id}`: erases one entry, whoever wrote it. `200` with what it was, once no
@@ -147,18 +143,18 @@ pub(super) async fn forget(
     State(state): State<HostState>,
     id: Params<String>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    let served = try_response!(conversations(&state));
-    let id = try_response!(params(id));
-    try_response!(empty_body(raw));
+) -> Result<Response, Refusal> {
+    let served = conversations(&state)?;
+    let id = params(id)?;
+    empty_body(raw)?;
     let memory = served.memory.clone();
-    to_the_end(async move {
+    Ok(to_the_end(async move {
         match memory.forget(id).await {
             Ok(known) => Json(known).into_response(),
             Err(error) => memory_problem(error),
         }
     })
-    .await
+    .await)
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}/lessons`: `{"lessons"}`, what this
@@ -166,18 +162,15 @@ pub(super) async fn forget(
 pub(super) async fn learned(
     State(state): State<HostState>,
     raw: Params<(String, String)>,
-) -> Response {
-    let (persona, id) = try_response!(params(raw));
-    let chat = try_response!(chat(&state, &persona));
-    let id = match chat.reachable(id).await {
-        Ok(id) => id,
-        Err(error) => return session_problem(error),
-    };
-    let served = try_response!(conversations(&state));
-    match served.memory.learned_in(&id.to_string()).await {
+) -> Result<Response, Refusal> {
+    let (persona, id) = params(raw)?;
+    let chat = chat(&state, &persona)?;
+    let id = chat.reachable(id).await?;
+    let served = conversations(&state)?;
+    Ok(match served.memory.learned_in(&id.to_string()).await {
         Ok(lessons) => Json(json!({ "lessons": lessons })).into_response(),
         Err(error) => memory_problem(error),
-    }
+    })
 }
 
 /// `PUT /api/v1/admin/memory` `{"revision", "learn", "read"}`: the two switches, at once; switching
@@ -185,29 +178,18 @@ pub(super) async fn learned(
 pub(super) async fn put_settings(
     State(state): State<HostState>,
     raw: Result<Bytes, BytesRejection>,
-) -> Response {
-    let served = try_response!(conversations(&state));
-    let request: AdminMemoryWrite = try_response!(body(raw));
+) -> Result<Response, Refusal> {
+    let served = conversations(&state)?;
+    let request: AdminMemoryWrite = object_or_array(raw, ROUTER_LIMIT)?;
     let _guard = state.settings_lock.lock().await;
     match crate::learning::switch(&served.host, &request).await {
         Ok(None) => {}
         Ok(Some(current)) => {
-            return problem::problem(
-                StatusCode::CONFLICT,
-                "settings_changed",
-                vec![Diagnostic {
-                    code: "settings_changed".to_owned(),
-                    path: String::new(),
-                    step_id: None,
-                    message: format!(
-                        "bosco.json is at revision {current}; read it again before writing"
-                    ),
-                }],
-            );
+            return Err(bosco_changed(current).into());
         }
         Err(error) => {
             tracing::error!(%error, "writing the memory's settings failed");
-            return problem::internal();
+            return Err(problem::internal().into());
         }
     }
     served.memory.set_read(request.read).await;

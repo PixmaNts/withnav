@@ -13,7 +13,12 @@ use serde::Deserialize;
 
 use assistant_engine::{CancelTimer, EngineError, NewTimer, TimerCreator};
 
-use super::{HostState, problem};
+use super::request::params;
+use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 
 /// `?state=active` (the default) or `all` for timers; `unread` (the default) or `all` for
 /// notices.
@@ -35,18 +40,6 @@ struct OwnerTimer {
     at: Option<String>,
     #[serde(default)]
     every_minutes: Option<u64>,
-}
-
-fn failure(error: EngineError, what: &str) -> Response {
-    match error {
-        EngineError::Invalid(errors) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        other => {
-            tracing::error!(error = %other, "{what} failed");
-            problem::internal()
-        }
-    }
 }
 
 /// Runs a read off the async threads.
@@ -81,7 +74,7 @@ pub(super) async fn list(
     };
     match read(&state, move |e| e.timers(active, None)).await {
         Ok(timers) => Json(serde_json::json!({ "timers": timers })).into_response(),
-        Err(error) => failure(error, "listing timers"),
+        Err(error) => problem::engine_failure(error, "listing timers failed"),
     }
 }
 
@@ -95,7 +88,7 @@ pub(super) async fn notices(
     };
     match read(&state, move |e| e.notices(unread, None)).await {
         Ok(notices) => Json(serde_json::json!({ "notices": notices })).into_response(),
-        Err(error) => failure(error, "listing notices"),
+        Err(error) => problem::engine_failure(error, "listing notices failed"),
     }
 }
 
@@ -103,23 +96,20 @@ pub(super) async fn notices(
 pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    let Ok(timer) = serde_json::from_slice::<OwnerTimer>(&body) else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let timer: OwnerTimer = object_or_array(body, ROUTER_LIMIT)?;
     let timer = NewTimer {
         label: timer.label,
         in_minutes: timer.in_minutes,
         at: timer.at,
         every_minutes: timer.every_minutes,
     };
-    match state.engine.create_timer(TimerCreator::Owner, timer).await {
-        Ok(timer) => (StatusCode::CREATED, Json(timer)).into_response(),
-        Err(error) => failure(error, "setting a timer"),
-    }
+    Ok(
+        match state.engine.create_timer(TimerCreator::Owner, timer).await {
+            Ok(timer) => (StatusCode::CREATED, Json(timer)).into_response(),
+            Err(error) => problem::engine_failure(error, "setting a timer failed"),
+        },
+    )
 }
 
 /// `POST /api/v1/timers/{id}/cancel`, empty body: stops any timer, the owner's or a persona's.
@@ -128,21 +118,17 @@ pub(super) async fn cancel(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
-    match state.engine.cancel_timer(&id, None).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    empty_body(body)?;
+    Ok(match state.engine.cancel_timer(&id, None).await {
         Ok(CancelTimer::Cancelled(timer)) => Json(timer).into_response(),
         Ok(CancelTimer::NotActive(_)) => {
             problem::problem(StatusCode::CONFLICT, "timer_not_active", vec![])
         }
         Ok(CancelTimer::Missing) => problem::not_found(),
-        Err(error) => failure(error, "cancelling a timer"),
-    }
+        Err(error) => problem::engine_failure(error, "cancelling a timer failed"),
+    })
 }
 
 /// `POST /api/v1/notices/{id}/ack`, empty body: the owner read the notice. `200` with it,
@@ -151,7 +137,7 @@ pub(super) async fn acknowledge(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     // « m12 » is a message of an extension, a bare number a reminder's firing.
     let Some((message, id)) = id
         .ok()
@@ -162,19 +148,17 @@ pub(super) async fn acknowledge(
         })
         .filter(|(_, id)| *id > 0)
     else {
-        return problem::not_found();
+        return Err(problem::not_found().into());
     };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
+    empty_body(body)?;
     let read = if message {
         state.engine.acknowledge_message(id).await
     } else {
         state.engine.acknowledge_notice(id).await
     };
-    match read {
+    Ok(match read {
         Ok(Some(notice)) => Json(notice).into_response(),
         Ok(None) => problem::not_found(),
-        Err(error) => failure(error, "acknowledging a notice"),
-    }
+        Err(error) => problem::engine_failure(error, "acknowledging a notice failed"),
+    })
 }

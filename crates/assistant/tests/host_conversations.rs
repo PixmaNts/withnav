@@ -11374,3 +11374,5 @@ async fn a_rule_that_holds_a_stored_secret_is_masked() {
     assert!(!task["evidence"].to_string().contains(SECRET), "{task}");
     host.personas.close().await;
 }
+#[path = "host_conversations/request_bodies.rs"]
+mod request_bodies;

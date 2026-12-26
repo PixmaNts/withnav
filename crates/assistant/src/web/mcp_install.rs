@@ -19,14 +19,18 @@ use serde_json::{Map, Value, json};
 use withnav_harness::mcp::probe::{ProbeFailure, ProbedTool, probe};
 
 use super::problem::issue as refused;
-use super::{HostState, problem};
+use super::request::object;
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 use crate::mcp_journal::{Change, Journal, undo};
 use crate::persona_editor::{DefinitionEdit, PersonaEditor, ServerEdit};
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
 
 /// A token, a few references and a list of tool names; anything larger is not this body.
-const MAX_BODY_BYTES: usize = 64 * 1024;
+pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
 /// How long a server has to answer and list its tools.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -67,15 +71,6 @@ fn incomplete(workflows: &[String]) -> Response {
     )
 }
 
-pub(super) fn body<T: for<'de> Deserialize<'de>>(body: Result<Bytes, BytesRejection>) -> Option<T> {
-    let body = body.ok()?;
-    if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
-        return None;
-    }
-    // The parser's error may quote a value: it is dropped.
-    serde_json::from_slice(&body).ok()
-}
-
 /// The server as asked, checked: its token cleaned, its references well formed, its address an
 /// http(s) one without credential.
 struct Checked {
@@ -84,9 +79,8 @@ struct Checked {
     token: Option<(String, String)>,
 }
 
-fn check(server: &Server) -> Result<Checked, Box<Response>> {
-    let invalid =
-        |message: &str| Box::new(refused(StatusCode::BAD_REQUEST, "mcp_invalid", message));
+fn check(server: &Server) -> Result<Checked, Refusal> {
+    let invalid = |message: &str| refused(StatusCode::BAD_REQUEST, "mcp_invalid", message).into();
     let url = server.url.trim();
     let valid = reqwest::Url::parse(url).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https")
@@ -139,7 +133,7 @@ enum Unconnected {
     /// The server or the way there.
     Server(&'static str),
     /// Refused before anything was sent.
-    Here(Box<Response>),
+    Here(Refusal),
 }
 
 /// The server's tools, reached with its references resolved and its token as typed.
@@ -150,13 +144,11 @@ async fn connect(config_dir: &Path, server: &Checked) -> Result<Vec<ProbedTool>,
         let stored = match crate::secrets::get(config_dir, secret) {
             Ok(Some(stored)) => stored,
             Ok(None) => {
-                return Err(Unconnected::Here(Box::new(refused(
-                    StatusCode::CONFLICT,
-                    "secret_missing",
-                    secret,
-                ))));
+                return Err(Unconnected::Here(
+                    refused(StatusCode::CONFLICT, "secret_missing", secret).into(),
+                ));
             }
-            Err(_) => return Err(Unconnected::Here(Box::new(locked()))),
+            Err(_) => return Err(Unconnected::Here(locked().into())),
         };
         headers.push((
             name.clone(),
@@ -255,18 +247,13 @@ async fn workflow_rights(state: &HostState, id: &str) -> Option<Vec<(String, Str
 pub(super) async fn test(
     State(state): State<HostState>,
     request: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Some(dir) = state.config_dir.as_deref() else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Some(server) = body::<Server>(request) else {
-        return problem::malformed();
-    };
-    let checked = match check(&server) {
-        Ok(checked) => checked,
-        Err(response) => return *response,
-    };
-    match connect(dir, &checked).await {
+    let server: Server = object(request, MAX_BODY_BYTES)?;
+    let checked = check(&server)?;
+    Ok(match connect(dir, &checked).await {
         Ok(tools) => {
             let holders: Vec<Value> = state
                 .conversations
@@ -278,7 +265,7 @@ pub(super) async fn test(
                 .collect();
             let tools: Vec<Value> = tools.into_iter().map(told).collect();
             let Some(rights) = workflow_rights(&state, &server.id).await else {
-                return problem::internal();
+                return Err(problem::internal().into());
             };
             let workflows: BTreeSet<String> = rights.into_iter().map(|(id, _)| id).collect();
             Json(json!({"ok": true, "tools": tools, "holders": holders, "workflows": workflows}))
@@ -287,8 +274,8 @@ pub(super) async fn test(
         Err(Unconnected::Server(problem)) => {
             Json(json!({"ok": false, "problem": problem})).into_response()
         }
-        Err(Unconnected::Here(response)) => *response,
-    }
+        Err(Unconnected::Here(refusal)) => refusal.into_response(),
+    })
 }
 
 /// What the declarations become with `server` as `id`.
@@ -326,11 +313,11 @@ fn declare(
 pub(super) async fn install(
     State(state): State<HostState>,
     request: Result<Bytes, BytesRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     // A browser that hangs up must not stop a save between two of its writes.
     tokio::spawn(save(state, request))
         .await
-        .unwrap_or_else(|_| problem::internal())
+        .unwrap_or_else(|_| Err(problem::internal().into()))
 }
 
 /// A sheet's save under way, holding the editor's lock: what it wrote, to take back together.
@@ -349,13 +336,9 @@ impl Save<'_> {
         persona: &Persona,
         offers: &BTreeMap<String, Vec<String>>,
         change: impl FnOnce(&mut DefinitionEdit),
-    ) -> Result<(), Box<Response>> {
+    ) -> Result<(), Refusal> {
         let refuse = |error: crate::persona_editor::EditError| {
-            Box::new(refused(
-                StatusCode::CONFLICT,
-                "persona_refused",
-                error.to_string(),
-            ))
+            refused(StatusCode::CONFLICT, "persona_refused", error.to_string()).into()
         };
         let staged = self
             .editor
@@ -369,7 +352,7 @@ impl Save<'_> {
         self.personas.push(persona.clone());
         if let Err(error) = self.journal.record(self.dir) {
             tracing::error!(%error, "recording an MCP save failed");
-            return Err(Box::new(problem::internal()));
+            return Err(problem::internal().into());
         }
         self.editor.write_held(&self.held, staged).map_err(refuse)
     }
@@ -385,14 +368,15 @@ impl Save<'_> {
     }
 }
 
-async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Response {
+async fn save(
+    state: HostState,
+    request: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
     let (Some(dir), Some(conversations)) = (state.config_dir.as_deref(), &state.conversations)
     else {
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    let Some(request) = body::<Install>(request) else {
-        return problem::malformed();
-    };
+    let request: Install = object(request, MAX_BODY_BYTES)?;
     let Install {
         server,
         revision,
@@ -401,70 +385,70 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
         replace,
     } = request;
     let id = server.id.clone();
-    let checked = match check(&server) {
-        Ok(checked) => checked,
-        Err(response) => return *response,
-    };
+    let checked = check(&server)?;
     // Outside every lock: a silent server holds back no other save.
     let offered = match connect(dir, &checked).await {
         Ok(offered) => offered,
         Err(Unconnected::Server(problem)) => {
-            return refused(StatusCode::UNPROCESSABLE_ENTITY, problem, "");
+            return Err(refused(StatusCode::UNPROCESSABLE_ENTITY, problem, "").into());
         }
-        Err(Unconnected::Here(response)) => return *response,
+        Err(Unconnected::Here(refusal)) => return Err(refusal),
     };
     if tools
         .iter()
         .any(|tool| !offered.iter().any(|offered| &offered.name == tool))
     {
-        return refused(
+        return Err(refused(
             StatusCode::BAD_REQUEST,
             "mcp_invalid",
             "the server does not offer a ticked tool",
-        );
+        )
+        .into());
     }
 
     let _guard = state.settings_lock.lock().await;
     if let Err(error) = undo(dir) {
         tracing::error!(%error, "taking back an interrupted MCP save failed");
-        return problem::internal();
+        return Err(problem::internal().into());
     }
     let core = conversations.host.clone();
     let editor = PersonaEditor::new(core.clone());
     let Some(found) = core.live.current().persona(&persona).cloned() else {
-        return refused(StatusCode::BAD_REQUEST, "mcp_invalid", "no such persona");
+        return Err(refused(StatusCode::BAD_REQUEST, "mcp_invalid", "no such persona").into());
     };
     if let Err(error) = editor.view(&found).await {
-        return refused(StatusCode::CONFLICT, "persona_refused", error.to_string());
+        return Err(refused(StatusCode::CONFLICT, "persona_refused", error.to_string()).into());
     }
     let file = dir.join(crate::persona_mcp::FILE);
     let before = match std::fs::read_to_string(&file) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => {
-            return refused(StatusCode::CONFLICT, "mcp_unreadable", "persona-mcp.json");
+            return Err(refused(StatusCode::CONFLICT, "mcp_unreadable", "persona-mcp.json").into());
         }
     };
     if revision != crate::settings::revision_of(before.as_deref().map(str::as_bytes), None) {
-        return refused(
+        return Err(refused(
             StatusCode::CONFLICT,
             "mcp_changed",
             "MCP configuration changed; prepare the sheet again",
-        );
+        )
+        .into());
     }
     if std::fs::symlink_metadata(&file).is_ok_and(|found| found.file_type().is_symlink()) {
-        return refused(StatusCode::CONFLICT, "mcp_linked", "persona-mcp.json");
+        return Err(refused(StatusCode::CONFLICT, "mcp_linked", "persona-mcp.json").into());
     }
     let exists = before
         .as_deref()
         .and_then(|text| serde_json::from_str::<Map<String, Value>>(text).ok())
         .is_some_and(|entries| entries.contains_key(&id));
     if exists && !replace {
-        return refused(
+        return Err(refused(
             StatusCode::CONFLICT,
             "mcp_exists",
             "This server id is already declared",
-        );
+        )
+        .into());
     }
     let secret = match &checked.token {
         None => None,
@@ -472,19 +456,22 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
             super::admin::secret_users(&state, dir, name)
         }) {
             Ok(name) => Some(name),
-            Err(_) => return locked(),
+            Err(_) => return Err(locked().into()),
         },
     };
     let after = match declare(before.as_deref(), &id, &checked, secret.as_deref()) {
         Ok(after) => after,
-        Err(_) => return refused(StatusCode::CONFLICT, "mcp_unreadable", "persona-mcp.json"),
+        Err(_) => {
+            return Err(refused(StatusCode::CONFLICT, "mcp_unreadable", "persona-mcp.json").into());
+        }
     };
     if crate::persona_mcp::well_formed(dir, &after).is_err() {
-        return refused(
+        return Err(refused(
             StatusCode::BAD_REQUEST,
             "mcp_invalid",
             "invalid server id or header",
-        );
+        )
+        .into());
     }
     let names = offered.iter().map(|tool| tool.name.clone()).collect();
     let offers = BTreeMap::from([(id.clone(), names)]);
@@ -510,7 +497,7 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
     for (holder, ..) in held {
         let withdraw = |edit: &mut DefinitionEdit| edit.mcp.retain(|server| server.server != id);
         if let Err(response) = save.grant(&holder, &offers, withdraw) {
-            return save.take_back(*response);
+            return Err(save.take_back(response.into_response()).into());
         }
     }
     save.journal.changes.push(Change {
@@ -526,11 +513,11 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
         Ok(true) => {}
         Ok(false) => {
             let changed = refused(StatusCode::CONFLICT, "mcp_changed", "the secrets changed");
-            return save.take_back(changed);
+            return Err(save.take_back(changed).into());
         }
         Err(error) => {
             tracing::warn!(%error, "storing an MCP token failed");
-            return save.take_back(locked());
+            return Err(save.take_back(locked()).into());
         }
     }
     let written = crate::private_file::replace_unchanged(
@@ -546,11 +533,11 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
                 "mcp_changed",
                 "MCP configuration changed; prepare the sheet again",
             );
-            return save.take_back(changed);
+            return Err(save.take_back(changed).into());
         }
         Err(error) => {
             tracing::error!(%error, "writing persona-mcp.json failed");
-            return save.take_back(problem::internal());
+            return Err(save.take_back(problem::internal()).into());
         }
     }
     if !tools.is_empty() {
@@ -563,13 +550,13 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
             });
         };
         if let Err(response) = save.grant(&found, &offers, grant) {
-            return save.take_back(*response);
+            return Err(save.take_back(response.into_response()).into());
         }
     }
     // A workflow approved for the former server's tools must not call the new one's: its right
     // is withdrawn until the owner approves a new version. Last, as it cannot be given back.
     let Some(rights) = workflow_rights(&state, &id).await else {
-        return save.take_back(problem::internal());
+        return Err(save.take_back(problem::internal()).into());
     };
     let mut withdrawn = Vec::new();
     for (workflow, target) in rights {
@@ -583,21 +570,21 @@ async fn save(state: HostState, request: Result<Bytes, BytesRejection>) -> Respo
             Ok(true) => withdrawn.push(workflow),
             Err(error) => {
                 tracing::error!(%error, "withdrawing a workflow right failed");
-                return save.take_back(incomplete(&withdrawn));
+                return Err(save.take_back(incomplete(&withdrawn)).into());
             }
         }
     }
     if let Err(error) = save.journal.finish(dir) {
         tracing::error!(%error, "closing an MCP save failed");
-        return save.take_back(incomplete(&withdrawn));
+        return Err(save.take_back(incomplete(&withdrawn)).into());
     }
     // A replaced server, or a grant written before it was declared, may be another persona's too.
     let not_in_service = core.put_all_in_service(save.held).await;
-    (
+    Ok((
         StatusCode::CREATED,
         Json(json!({"id": id, "secret": secret, "not_in_service": not_in_service})),
     )
-        .into_response()
+        .into_response())
 }
 
 #[cfg(test)]
@@ -673,7 +660,10 @@ mod tests {
         assert!(!other.is_finished(), "a save ran inside the replacement");
 
         barrier.wait().await;
-        assert_eq!(replacement.await.unwrap().status(), StatusCode::CREATED);
+        assert_eq!(
+            replacement.await.unwrap().into_response().status(),
+            StatusCode::CREATED
+        );
         other.await.unwrap().unwrap();
         host.close().await;
     }

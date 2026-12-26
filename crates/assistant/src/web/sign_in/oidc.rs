@@ -7,6 +7,7 @@
 //! remembered here. The answer sets the session cookie, which a browser takes even then, and sends
 //! the browser to the page; that one's requests come from this site and carry it.
 
+use crate::web::problem::Refusal;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -175,9 +176,9 @@ fn least_useful(pending: &HashMap<String, Round>) -> Option<String> {
 }
 
 /// While authentication is off, this way is neither used nor changed.
-fn in_use(state: &HostState) -> Result<(), Box<Response>> {
+fn in_use(state: &HostState) -> Result<(), Refusal> {
     match state.open_as {
-        Some(_) => Err(Box::new(no_session())),
+        Some(_) => Err(no_session().into()),
         None => Ok(()),
     }
 }
@@ -187,7 +188,7 @@ fn in_use(state: &HostState) -> Result<(), Box<Response>> {
 pub(super) async fn open_provider(
     state: &HostState,
     allowed: bool,
-) -> Result<Option<Provider>, Box<Response>> {
+) -> Result<Option<Provider>, Refusal> {
     if !allowed {
         return Ok(None);
     }
@@ -199,13 +200,13 @@ pub(super) async fn open_provider(
         }))
     })
     .await
-    .map_err(|_| Box::new(problem::internal()))
+    .map_err(|_| problem::internal().into())
 }
 
 /// The provider at once with its secret or why that one cannot be read.
 type Configured = (Provider, Result<String, SecretProblem>);
 
-async fn configured(state: &HostState) -> Result<Option<Configured>, Box<Response>> {
+async fn configured(state: &HostState) -> Result<Option<Configured>, Refusal> {
     let config_dir = state.config_dir.clone();
     browser::browser_operation(state.browser_db.clone(), move |store| {
         let provider = store.provider()?;
@@ -215,7 +216,7 @@ async fn configured(state: &HostState) -> Result<Option<Configured>, Box<Respons
         }))
     })
     .await
-    .map_err(|_| Box::new(problem::internal()))
+    .map_err(|_| problem::internal().into())
 }
 
 /// The callback address at `origin`, as registered at the provider.
@@ -230,16 +231,16 @@ async fn depart(
     origin: &str,
     provider: Provider,
     purpose: Purpose,
-) -> Result<Response, Box<Response>> {
+) -> Result<Response, Refusal> {
     let metadata = state
         .oidc
         .metadata(&provider.issuer)
         .await
-        .map_err(|fault| Box::new(provider_fault(&fault)))?;
+        .map_err(|fault| provider_fault(&fault))?;
     let callback = callback_at(origin);
     let departure = oidc::depart(metadata, &provider, &callback).map_err(|error| {
         tracing::error!(%error, "preparing a sign-in at the provider failed");
-        Box::new(problem::internal())
+        Refusal::from(problem::internal())
     })?;
     let browser = CsrfToken::new_random_len(32).into_secret();
     let mut response = Json(OidcDeparture {
@@ -292,24 +293,24 @@ fn provider_fault(fault: &Fault) -> Response {
 /// `POST /api/v1/sign-in/oidc`: starts signing in. `404`, as for a path that does not exist, unless
 /// `GET /api/v1/sign-in` lists this way; `403 origin` without an allowed `Origin`; `502
 /// provider_unreachable` or `provider_invalid`.
-pub(in crate::web) async fn start(State(state): State<HostState>, request: Request) -> Response {
-    match start_sign_in(&state, request).await {
-        Ok(response) => response,
-        Err(refusal) => *refusal,
-    }
+pub(in crate::web) async fn start(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    start_sign_in(&state, request).await
 }
 
-async fn start_sign_in(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+async fn start_sign_in(state: &HostState, request: Request) -> Result<Response, Refusal> {
     in_use(state)?;
     let origin = safe_origin(state, &request);
     let from_the_page = origin_allowed(request.headers(), &state.origins);
     let from = (client_address(&request), through_https(&request));
     let provider = open_provider(state, origin.is_some()).await?;
     let (Some(origin), Some(provider)) = (origin, provider) else {
-        return Err(Box::new(problem::not_found()));
+        return Err(problem::not_found().into());
     };
     if !from_the_page {
-        return Err(Box::new(problem::forbidden("origin")));
+        return Err(problem::forbidden("origin").into());
     }
     depart(state, from, origin, provider, Purpose::SignIn).await
 }
@@ -377,12 +378,10 @@ pub(in crate::web) async fn callback(
     State(state): State<HostState>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
     request: Request,
-) -> Response {
-    if let Err(refusal) = in_use(&state) {
-        return *refusal;
-    }
+) -> Result<Response, Refusal> {
+    in_use(&state)?;
     let Some(origin) = safe_origin(&state, &request) else {
-        return problem::not_found();
+        return Err(problem::not_found().into());
     };
     let query = query.map(|Query(query)| query).unwrap_or_default();
     // Exactly one: a parameter given twice is none of a provider's.
@@ -400,12 +399,15 @@ pub(in crate::web) async fn callback(
         .and_then(|(given, browser)| state.oidc.finish(given, browser, &callback_at(origin)));
     let round = match round {
         Ok(round) => round,
-        Err(NoRound::Elsewhere) => return problem::not_found(),
+        Err(NoRound::Elsewhere) => return Err(problem::not_found().into()),
         Err(NoRound::Stale) => {
             return match configured(&state).await {
-                Ok(Some(_)) => back_to_the_page(StatusCode::SEE_OTHER.into_response(), End::Stale),
-                Ok(None) => problem::not_found(),
-                Err(refusal) => *refusal,
+                Ok(Some(_)) => Ok(back_to_the_page(
+                    StatusCode::SEE_OTHER.into_response(),
+                    End::Stale,
+                )),
+                Ok(None) => Err(problem::not_found().into()),
+                Err(refusal) => Err(refusal),
             };
         }
     };
@@ -423,7 +425,7 @@ pub(in crate::web) async fn callback(
         ),
         None => StatusCode::SEE_OTHER.into_response(),
     };
-    back_to_the_page(response, end)
+    Ok(back_to_the_page(response, end))
 }
 
 /// Trades the code for an identity and does what the round was for; the secret of the session
@@ -564,7 +566,7 @@ pub(super) fn admin_state(
 async fn access(
     state: &HostState,
     headers: &HeaderMap,
-) -> Result<(Access, Option<Provider>), Box<Response>> {
+) -> Result<(Access, Option<Provider>), Refusal> {
     as_owner(state, headers, |store, secret, now| {
         let provider = store.provider()?;
         Ok(store
@@ -574,7 +576,7 @@ async fn access(
     .await
 }
 
-fn done(change: AccountChange) -> Result<(), Box<Response>> {
+fn done(change: AccountChange) -> Result<(), Refusal> {
     match change {
         AccountChange::Done { .. } => Ok(()),
         AccountChange::Changed => Err(account_changed()),
@@ -583,20 +585,21 @@ fn done(change: AccountChange) -> Result<(), Box<Response>> {
 }
 
 /// `409` with the reason the client's secret cannot be read or kept.
-fn no_secret(problem: SecretProblem) -> Box<Response> {
+fn no_secret(problem: SecretProblem) -> Refusal {
     let code = problem.as_str();
-    Box::new(problem::problem(StatusCode::CONFLICT, code, vec![]))
+    problem::problem(StatusCode::CONFLICT, code, vec![]).into()
 }
 
 /// `PUT /api/v1/admin/sign-in/oidc`: the provider's address, the client and its secret. `204`; opens
 /// nothing until an identity is linked. `422 invalid` names the field, `409 plain_http` where the
 /// secret would travel in clear, `409 vault_locked` when it cannot be kept. Changing a linked
 /// provider asks for what changing the password does.
-pub(in crate::web) async fn save(State(state): State<HostState>, request: Request) -> Response {
-    match save_settings(&state, request).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(refusal) => *refusal,
-    }
+pub(in crate::web) async fn save(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    save_settings(&state, request).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn check_settings(
@@ -636,7 +639,7 @@ fn check_settings(
     errors
 }
 
-async fn save_settings(state: &HostState, request: Request) -> Result<(), Box<Response>> {
+async fn save_settings(state: &HostState, request: Request) -> Result<(), Refusal> {
     in_use(state)?;
     let (headers, client) = (request.headers().clone(), client_address(&request));
     if safe_origin(state, &request).is_none() {
@@ -696,32 +699,30 @@ async fn save_settings(state: &HostState, request: Request) -> Result<(), Box<Re
 
 /// `POST /api/v1/admin/sign-in/oidc/check`: asks the address what it is, without saving anything.
 /// `200 {problem, detail}`, both `null` when it is a provider this program can use.
-pub(in crate::web) async fn check(State(state): State<HostState>, request: Request) -> Response {
-    if let Err(refusal) = in_use(&state) {
-        return *refusal;
-    }
-    let OidcCheck { issuer } = match read_body(request).await {
-        Ok(body) => body,
-        Err(refusal) => return *refusal,
-    };
+pub(in crate::web) async fn check(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    in_use(&state)?;
+    let OidcCheck { issuer } = read_body(request).await?;
     let fault = oidc::discover(issuer.trim()).await.err();
     let (problem, detail) = fault
         .map(|fault| (fault.kind.as_str().to_owned(), fault.detail))
         .unzip();
-    Json(OidcChecked { problem, detail }).into_response()
+    Ok(Json(OidcChecked { problem, detail }).into_response())
 }
 
 /// `POST /api/v1/admin/sign-in/oidc/link`: starts linking the identity the owner signs in with at
 /// the provider, in place of the one linked before. Answers as [`start`]; `404` without settings,
 /// the refusals of [`save`] otherwise.
-pub(in crate::web) async fn link(State(state): State<HostState>, request: Request) -> Response {
-    match start_link(&state, request).await {
-        Ok(response) => response,
-        Err(refusal) => *refusal,
-    }
+pub(in crate::web) async fn link(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    start_link(&state, request).await
 }
 
-async fn start_link(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+async fn start_link(state: &HostState, request: Request) -> Result<Response, Refusal> {
     in_use(state)?;
     let (headers, client) = (request.headers().clone(), client_address(&request));
     let https = through_https(&request);
@@ -731,14 +732,14 @@ async fn start_link(state: &HostState, request: Request) -> Result<Response, Box
     let OidcProof { current_password } = read_body(request).await?;
     let (access, provider) = access(state, &headers).await?;
     let Some(provider) = provider else {
-        return Err(Box::new(problem::not_found()));
+        return Err(problem::not_found().into());
     };
     if let Some((_, Err(problem))) = configured(state).await? {
         return Err(no_secret(problem));
     }
     let proof = check_current(state, client, &access, current_password).await?;
     let Some(session) = auth::session_cookie(&headers) else {
-        return Err(Box::new(problem::unauthenticated()));
+        return Err(problem::unauthenticated().into());
     };
     let purpose = Purpose::Link {
         session_hash: pairing::hash(session),
@@ -751,14 +752,14 @@ async fn start_link(state: &HostState, request: Request) -> Result<Response, Box
 /// `POST /api/v1/admin/sign-in/oidc/off`: forgets the settings, the identity and the secret;
 /// connected browsers stay. `200 {secret_left}`; `404` without settings; asks for what turning the
 /// password off does.
-pub(in crate::web) async fn off(State(state): State<HostState>, request: Request) -> Response {
-    match turn_off(&state, request).await {
-        Ok(response) => response,
-        Err(refusal) => *refusal,
-    }
+pub(in crate::web) async fn off(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    turn_off(&state, request).await
 }
 
-async fn turn_off(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+async fn turn_off(state: &HostState, request: Request) -> Result<Response, Refusal> {
     in_use(state)?;
     let (headers, client) = (request.headers().clone(), client_address(&request));
     let allowed = safe_origin(state, &request).is_some();
@@ -768,7 +769,7 @@ async fn turn_off(state: &HostState, request: Request) -> Result<Response, Box<R
         return Err(plain_http());
     }
     let Some(provider) = provider else {
-        return Err(Box::new(problem::not_found()));
+        return Err(problem::not_found().into());
     };
     let proof = check_current(state, client, &access, current_password).await?;
     let config_dir = state.config_dir.clone();

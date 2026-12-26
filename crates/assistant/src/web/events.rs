@@ -20,6 +20,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
+use super::problem::Refusal;
+use super::request::is_digest;
+use super::request::params;
+use super::request::{ROUTER_LIMIT, object_or_array};
 use super::{HostState, problem};
 use crate::webhook::verifier;
 
@@ -36,11 +40,7 @@ fn presented_verifier(headers: &HeaderMap) -> Option<String> {
         return None;
     };
     let token = value.to_str().ok()?.strip_prefix("Bearer ")?;
-    if token.len() != 64
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_digest(token) {
         return None;
     }
     Some(verifier(token))
@@ -70,7 +70,7 @@ fn plain_json(headers: &HeaderMap) -> bool {
 }
 
 fn unavailable() -> Response {
-    let mut response = problem::problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![]);
+    let mut response = problem::unavailable();
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECS));
@@ -257,17 +257,10 @@ pub(super) async fn stop_source(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    let Ok(StopBody { generation }) = serde_json::from_slice(&body) else {
-        return problem::malformed();
-    };
-    match state.engine.stop_source(&id, generation).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let StopBody { generation } = object_or_array::<StopBody>(body, ROUTER_LIMIT)?;
+    Ok(match state.engine.stop_source(&id, generation).await {
         Ok(SourceStop::Stopped(source)) => Json(source).into_response(),
         Ok(SourceStop::GenerationChanged(_)) => {
             problem::problem(StatusCode::CONFLICT, "generation_changed", vec![])
@@ -277,7 +270,7 @@ pub(super) async fn stop_source(
             tracing::error!(%error, "stopping a source failed");
             problem::internal()
         }
-    }
+    })
 }
 
 /// `POST /api/v1/sources/webhook/stop` body; any other field is malformed.
@@ -294,14 +287,9 @@ struct StopBody {
 pub(super) async fn stop(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    let Ok(StopBody { generation }) = serde_json::from_slice(&body) else {
-        return problem::malformed();
-    };
-    match state.engine.stop_webhook(generation).await {
+) -> Result<Response, Refusal> {
+    let StopBody { generation } = object_or_array::<StopBody>(body, ROUTER_LIMIT)?;
+    Ok(match state.engine.stop_webhook(generation).await {
         Ok(WebhookStop::Stopped(source)) => {
             Json(status_of(&state, Some(source), false)).into_response()
         }
@@ -313,5 +301,5 @@ pub(super) async fn stop(
             tracing::error!(%error, "stopping the webhook source failed");
             problem::internal()
         }
-    }
+    })
 }

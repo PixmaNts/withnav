@@ -21,7 +21,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::handlers::{engine_read, found};
-use super::pause::json_object;
+use super::problem::Refusal;
+use super::request::object;
+use super::request::params;
 use super::{HostState, problem};
 
 /// `{"version": <n>}` is a few bytes; anything longer is not that body.
@@ -59,39 +61,30 @@ pub(super) async fn rollback(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_ROLLBACK_BYTES || !json_object(&body) {
-        return problem::malformed();
-    }
-    // The closed body type refuses unknown and duplicate fields, a negative, fractional or
-    // string version; a version of 0 never exists.
-    let Ok(WorkflowRollbackRequest { version }) = serde_json::from_slice(&body) else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let WorkflowRollbackRequest { version } =
+        object::<WorkflowRollbackRequest>(body, MAX_ROLLBACK_BYTES)?;
     if version == 0 {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
-    match state.engine.propose_workflow_rollback(&id, version).await {
-        Ok(Proposal::Proposed { card, .. }) => Json(card).into_response(),
-        Ok(Proposal::Invalid(errors)) => match errors.as_slice() {
-            [only] if only.code == NOT_FOUND => problem::not_found(),
-            [only] if only.code == UNKNOWN_VERSION => {
-                problem::problem(StatusCode::NOT_FOUND, "unknown_version", vec![])
+    Ok(
+        match state.engine.propose_workflow_rollback(&id, version).await {
+            Ok(Proposal::Proposed { card, .. }) => Json(card).into_response(),
+            Ok(Proposal::Invalid(errors)) => match errors.as_slice() {
+                [only] if only.code == NOT_FOUND => problem::not_found(),
+                [only] if only.code == UNKNOWN_VERSION => {
+                    problem::problem(StatusCode::NOT_FOUND, "unknown_version", vec![])
+                }
+                [only] if only.code == ALREADY_ACTIVE => {
+                    problem::problem(StatusCode::CONFLICT, "already_active", vec![])
+                }
+                _ => problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors),
+            },
+            Err(error) => {
+                tracing::error!(%error, "proposing a workflow rollback failed");
+                problem::internal()
             }
-            [only] if only.code == ALREADY_ACTIVE => {
-                problem::problem(StatusCode::CONFLICT, "already_active", vec![])
-            }
-            _ => problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors),
         },
-        Err(error) => {
-            tracing::error!(%error, "proposing a workflow rollback failed");
-            problem::internal()
-        }
-    }
+    )
 }

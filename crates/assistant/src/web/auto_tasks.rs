@@ -8,7 +8,6 @@ use assistant_api::web::{AutoTasksStatus, PersonaAutoTasksStatus};
 use assistant_engine::DelegationEnd;
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::{HostState, problem};
@@ -18,11 +17,7 @@ use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 /// persona the host knows, from one engine read and the live definitions.
 pub(super) async fn status(State(state): State<HostState>) -> Response {
     let Some(conversations) = &state.conversations else {
-        return problem::problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "conversations_unavailable",
-            vec![],
-        );
+        return problem::conversations_unavailable();
     };
     let counts = match super::handlers::engine_read(state.engine.clone(), |engine| {
         engine.auto_task_counts()

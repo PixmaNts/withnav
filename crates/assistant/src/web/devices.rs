@@ -21,7 +21,11 @@ use tokio::time::Instant;
 
 use super::handlers::now_ms;
 use super::no_authentication::no_session;
-use super::{Caller, HostState, browser, problem};
+use super::request::params;
+use super::{
+    Caller, HostState, browser,
+    problem::{self, Refusal},
+};
 use crate::auth;
 use crate::pairing::{Disconnected, Minted, Newcomer, PairingStore};
 
@@ -98,12 +102,12 @@ pub(super) async fn as_owner<T: Send + 'static>(
     state: &HostState,
     headers: &HeaderMap,
     operation: impl FnOnce(&mut PairingStore, &str, i64) -> anyhow::Result<Option<T>> + Send + 'static,
-) -> Result<T, Box<Response>> {
+) -> Result<T, Refusal> {
     if state.open_as.is_some() {
-        return Err(Box::new(no_session()));
+        return Err(no_session().into());
     }
     let Some(secret) = auth::session_cookie(headers).map(str::to_owned) else {
-        return Err(Box::new(problem::unauthenticated()));
+        return Err(problem::unauthenticated().into());
     };
     let done = browser::browser_operation(state.browser_db.clone(), move |store| {
         operation(store, &secret, now_ms())
@@ -111,13 +115,16 @@ pub(super) async fn as_owner<T: Send + 'static>(
     .await;
     match done {
         Ok(Some(value)) => Ok(value),
-        Ok(None) => Err(Box::new(problem::unauthenticated())),
-        Err(_) => Err(Box::new(problem::internal())),
+        Ok(None) => Err(problem::unauthenticated().into()),
+        Err(_) => Err(problem::internal().into()),
     }
 }
 
 /// `GET /api/v1/admin/devices`: the paired browsers and the links not used yet.
-pub(super) async fn list(State(state): State<HostState>, headers: HeaderMap) -> Response {
+pub(super) async fn list(
+    State(state): State<HostState>,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
     let listed = as_owner(&state, &headers, |store, secret, now| {
         Ok(store.list(secret, now)?.map(|listing| AdminDevices {
             devices: listing
@@ -145,17 +152,17 @@ pub(super) async fn list(State(state): State<HostState>, headers: HeaderMap) -> 
                 .collect(),
         }))
     })
-    .await;
-    match listed {
-        Ok(listed) => Json(listed).into_response(),
-        Err(refusal) => *refusal,
-    }
+    .await?;
+    Ok(Json(listed).into_response())
 }
 
 /// `POST /api/v1/admin/devices/links`: `201` with a new code, never given again, or `409
 /// too_many_links` when codes printed by the command line hold every place. The page makes the
 /// link, from the address the owner is browsing with.
-pub(super) async fn mint(State(state): State<HostState>, headers: HeaderMap) -> Response {
+pub(super) async fn mint(
+    State(state): State<HostState>,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
     let minted = as_owner(&state, &headers, |store, secret, now| {
         Ok(store.mint_link(secret, now)?.map(|minted| match minted {
             Minted::Link(link) => Some(PairingLink {
@@ -166,12 +173,11 @@ pub(super) async fn mint(State(state): State<HostState>, headers: HeaderMap) -> 
             Minted::Full => None,
         }))
     })
-    .await;
-    match minted {
-        Ok(Some(link)) => (StatusCode::CREATED, Json(link)).into_response(),
-        Ok(None) => problem::problem(StatusCode::CONFLICT, "too_many_links", vec![]),
-        Err(refusal) => *refusal,
-    }
+    .await?;
+    Ok(match minted {
+        Some(link) => (StatusCode::CREATED, Json(link)).into_response(),
+        None => problem::problem(StatusCode::CONFLICT, "too_many_links", vec![]),
+    })
 }
 
 /// `DELETE /api/v1/admin/devices/links/{id}`: `204`, or `404` for a link used, expired or
@@ -180,19 +186,16 @@ pub(super) async fn cancel(
     State(state): State<HostState>,
     headers: HeaderMap,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    match as_owner(&state, &headers, move |store, secret, now| {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let cancelled = as_owner(&state, &headers, move |store, secret, now| {
         store.cancel_link(secret, &id, now)
     })
-    .await
-    {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => problem::not_found(),
-        Err(refusal) => *refusal,
-    }
+    .await?;
+    Ok(match cancelled {
+        true => StatusCode::NO_CONTENT.into_response(),
+        false => problem::not_found(),
+    })
 }
 
 /// `DELETE /api/v1/admin/devices/{id}`: `204`, `404` for no such browser, `409 current_device`
@@ -201,25 +204,20 @@ pub(super) async fn disconnect(
     State(state): State<HostState>,
     headers: HeaderMap,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let revocations = state.revocations.clone();
-    match as_owner(&state, &headers, move |store, secret, now| {
+    let disconnected = as_owner(&state, &headers, move |store, secret, now| {
         let done = store.disconnect(secret, &id, now)?;
         revocations.send_replace(());
         Ok(done)
     })
-    .await
-    {
-        Ok(Disconnected::Done) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Disconnected::Current) => {
-            problem::problem(StatusCode::CONFLICT, "current_device", vec![])
-        }
-        Ok(Disconnected::Unknown) => problem::not_found(),
-        Err(refusal) => *refusal,
-    }
+    .await?;
+    Ok(match disconnected {
+        Disconnected::Done => StatusCode::NO_CONTENT.into_response(),
+        Disconnected::Current => problem::problem(StatusCode::CONFLICT, "current_device", vec![]),
+        Disconnected::Unknown => problem::not_found(),
+    })
 }
 
 /// `POST /api/v1/admin/devices/disconnect-others`: `200` with what was removed. Every pending
@@ -227,22 +225,19 @@ pub(super) async fn disconnect(
 pub(super) async fn disconnect_others(
     State(state): State<HostState>,
     headers: HeaderMap,
-) -> Response {
+) -> Result<Response, Refusal> {
     let revocations = state.revocations.clone();
-    match as_owner(&state, &headers, move |store, secret, now| {
+    let (disconnected, links_cancelled) = as_owner(&state, &headers, move |store, secret, now| {
         let done = store.disconnect_others(secret, now)?;
         revocations.send_replace(());
         Ok(done)
     })
-    .await
-    {
-        Ok((disconnected, links_cancelled)) => Json(DevicesDisconnected {
-            disconnected,
-            links_cancelled,
-        })
-        .into_response(),
-        Err(refusal) => *refusal,
-    }
+    .await?;
+    Ok(Json(DevicesDisconnected {
+        disconnected,
+        links_cancelled,
+    })
+    .into_response())
 }
 
 /// `response`, a stream, ended once the session that asked for it is revoked or expires: its

@@ -9,7 +9,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{HostState, problem};
+use super::HostState;
+use super::problem::Refusal;
+use super::request::object;
 use crate::restart::{Restarter, Unavailable};
 
 const MAX_BODY_BYTES: usize = 256;
@@ -85,22 +87,14 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
 pub(super) async fn post(
     State(state): State<HostState>,
     bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let ask = match bytes {
-        Ok(bytes) if bytes.len() <= MAX_BODY_BYTES && super::pause::json_object(&bytes) => {
-            serde_json::from_slice::<Ask>(&bytes).ok()
-        }
-        _ => None,
-    };
-    let Some(ask) = ask else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let ask: Ask = object(bytes, MAX_BODY_BYTES)?;
     let answer = body(&state).await;
     let Some(restarter) = state.restarter.clone() else {
-        return Json(answer).into_response();
+        return Ok(Json(answer).into_response());
     };
     if answer["available"] != true {
-        return Json(answer).into_response();
+        return Ok(Json(answer).into_response());
     }
     match (ask.when, &state.conversations) {
         (When::Idle, Some(conversations)) => {
@@ -108,7 +102,7 @@ pub(super) async fn post(
         }
         _ => restarter.now(),
     }
-    (StatusCode::ACCEPTED, Json(answer)).into_response()
+    Ok((StatusCode::ACCEPTED, Json(answer)).into_response())
 }
 
 /// `DELETE`: no longer restart at the end of the turns under way.

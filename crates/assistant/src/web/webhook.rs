@@ -12,6 +12,8 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+use super::problem::Refusal;
+use super::request::object;
 use super::{HostState, problem};
 use crate::webhook::mint;
 
@@ -42,24 +44,16 @@ fn failed(error: EngineError) -> Response {
 pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    if body.len() > MAX_BODY_BYTES || !super::pause::json_object(&body) {
-        return problem::malformed();
-    }
-    let Ok(request) = serde_json::from_slice::<WebhookCreate>(&body) else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let request: WebhookCreate = object(body, MAX_BODY_BYTES)?;
     // Two creations never read one generation.
     let _guard = state.settings_lock.lock().await;
     if request.replace {
         match state.engine.webhook_source() {
             Ok(Some(source)) if Some(source.generation) == request.generation => {}
-            Ok(Some(_)) => return conflict("generation_changed"),
-            Ok(None) => return problem::not_found(),
-            Err(error) => return failed(error),
+            Ok(Some(_)) => return Err(conflict("generation_changed").into()),
+            Ok(None) => return Err(problem::not_found().into()),
+            Err(error) => return Ok(failed(error)),
         }
     }
     let refused = |refused: WebhookProvisioned| match refused {
@@ -72,18 +66,18 @@ pub(super) async fn create(
         .webhook_provision_refusal(&request.workflow, request.replace)
     {
         Ok(None) => {}
-        Ok(Some(reason)) => return refused(reason),
-        Err(error) => return failed(error),
+        Ok(Some(reason)) => return Err(refused(reason).into()),
+        Err(error) => return Ok(failed(error)),
     }
     let Ok((token, verifier)) = mint() else {
         tracing::error!("no randomness for a webhook token");
-        return problem::internal();
+        return Err(problem::internal().into());
     };
-    match state
+    let outcome = state
         .engine
         .provision_webhook(&request.workflow, &verifier, request.replace)
-        .await
-    {
+        .await;
+    Ok(match outcome {
         Ok(WebhookProvisioned::Provisioned { generation }) => (
             StatusCode::CREATED,
             Json(WebhookCreated {
@@ -96,5 +90,5 @@ pub(super) async fn create(
             .into_response(),
         Ok(reason) => refused(reason),
         Err(error) => failed(error),
-    }
+    })
 }

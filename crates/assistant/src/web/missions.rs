@@ -12,7 +12,12 @@ use serde::Deserialize;
 
 use assistant_engine::{EngineError, NewMission, StopMission};
 
-use super::{HostState, problem};
+use super::request::params;
+use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 
 /// `?state=active` (the default) or `all`.
 #[derive(Deserialize)]
@@ -38,18 +43,6 @@ struct OwnerMission {
     every_minutes: Option<u64>,
 }
 
-fn failure(error: EngineError, what: &str) -> Response {
-    match error {
-        EngineError::Invalid(errors) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        other => {
-            tracing::error!(error = %other, "{what} failed");
-            problem::internal()
-        }
-    }
-}
-
 /// `GET /api/v1/missions[?state=active|all]`: `{"missions": [...]}`, newest first, at most 200.
 pub(super) async fn list(
     State(state): State<HostState>,
@@ -69,7 +62,7 @@ pub(super) async fn list(
         .unwrap_or_else(|_| Err(EngineError::Store("the read stopped".into())));
     match read {
         Ok(missions) => Json(serde_json::json!({ "missions": missions })).into_response(),
-        Err(error) => failure(error, "listing missions"),
+        Err(error) => problem::engine_failure(error, "listing missions failed"),
     }
 }
 
@@ -78,13 +71,8 @@ pub(super) async fn list(
 pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(body) = body else {
-        return problem::malformed();
-    };
-    let Ok(mission) = serde_json::from_slice::<OwnerMission>(&body) else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let mission: OwnerMission = object_or_array(body, ROUTER_LIMIT)?;
     let mission = NewMission {
         persona: mission.persona,
         title: mission.title,
@@ -93,10 +81,10 @@ pub(super) async fn create(
         at: mission.at,
         every_minutes: mission.every_minutes,
     };
-    match state.engine.create_mission(mission).await {
+    Ok(match state.engine.create_mission(mission).await {
         Ok(mission) => (StatusCode::CREATED, Json(mission)).into_response(),
-        Err(error) => failure(error, "scheduling a mission"),
-    }
+        Err(error) => problem::engine_failure(error, "scheduling a mission failed"),
+    })
 }
 
 /// `POST /api/v1/missions/{id}/stop`, empty body: no further firing; a task already started
@@ -106,19 +94,15 @@ pub(super) async fn stop(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    if let Err(refused) = super::conversations::empty_body(body) {
-        return *refused;
-    }
-    match state.engine.stop_mission(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    empty_body(body)?;
+    Ok(match state.engine.stop_mission(&id).await {
         Ok(StopMission::Stopped(mission)) => Json(mission).into_response(),
         Ok(StopMission::NotActive(_)) => {
             problem::problem(StatusCode::CONFLICT, "mission_not_active", vec![])
         }
         Ok(StopMission::Missing) => problem::not_found(),
-        Err(error) => failure(error, "stopping a mission"),
-    }
+        Err(error) => problem::engine_failure(error, "stopping a mission failed"),
+    })
 }

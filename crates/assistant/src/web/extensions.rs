@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -12,60 +11,48 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use super::{HostState, problem};
+use super::request::{ROUTER_LIMIT, object_or_array};
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
 use crate::auth;
 use crate::extensions::{Agree, Extensions, PAGE_POLICY, Pressed};
 
 /// `422 extension_refused`, its message in the owner's words.
 fn refused(message: String) -> Response {
-    let why = Diagnostic {
-        code: "extension_refused".into(),
-        path: String::new(),
-        step_id: None,
-        message,
-    };
-    problem::problem(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "extension_refused",
-        vec![why],
-    )
+    let status = StatusCode::UNPROCESSABLE_ENTITY;
+    problem::issue(status, "extension_refused", message)
 }
 
 /// Reads or does something with the extensions, off the runtime.
 async fn blocking<T: Send + 'static>(
     state: &HostState,
     work: impl FnOnce(Arc<Extensions>) -> Result<T, String> + Send + 'static,
-) -> Result<T, Box<Response>> {
+) -> Result<T, Refusal> {
     let extensions = extensions(state)?;
     match tokio::task::spawn_blocking(move || work(extensions)).await {
         Ok(Ok(done)) => Ok(done),
-        Ok(Err(why)) => Err(Box::new(refused(why))),
-        Err(_) => Err(Box::new(problem::internal())),
+        Ok(Err(why)) => Err(refused(why).into()),
+        Err(_) => Err(problem::internal().into()),
     }
 }
 
-fn extensions(state: &HostState) -> Result<Arc<Extensions>, Box<Response>> {
+fn extensions(state: &HostState) -> Result<Arc<Extensions>, Refusal> {
     let conversations = state.conversations.as_ref();
     conversations
         .map(|conversations| conversations.extensions())
-        .ok_or_else(|| Box::new(problem::not_found()))
+        .ok_or_else(|| problem::not_found().into())
 }
 
-fn found<T: serde::Serialize>(read: Result<Option<T>, Box<Response>>) -> Response {
+fn found<T: serde::Serialize>(read: Result<Option<T>, Refusal>) -> Response {
     match read {
         Ok(Some(body)) => Json(body).into_response(),
         Ok(None) => problem::not_found(),
-        Err(response) => *response,
+        Err(refusal) => refusal.into_response(),
     }
-}
-
-fn read<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Box<Response>> {
-    body.ok()
-        .and_then(|body| serde_json::from_slice(&body).ok())
-        .ok_or_else(|| Box::new(problem::malformed()))
 }
 
 pub(super) async fn list(State(state): State<HostState>) -> Response {
@@ -91,17 +78,16 @@ pub(super) async fn open_page(
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let asked = match read::<OfPage>(body) {
-        Ok(asked) => asked,
-        Err(response) => return *response,
-    };
+) -> Result<Response, Refusal> {
+    let asked = object_or_array::<OfPage>(body, ROUTER_LIMIT)?;
     let session = auth::session_cookie(&headers).map(str::to_owned);
     let address = blocking(&state, move |extensions| {
         extensions.open_page(&id, &asked.view, asked.version, session)
     })
     .await;
-    found(address.map(|token| Some(json!({"address": format!("/api/v1/extension-page/{token}")}))))
+    Ok(found(address.map(|token| {
+        Some(json!({"address": format!("/api/v1/extension-page/{token}")}))
+    })))
 }
 
 /// `GET /api/v1/extension-page/{token}`: that one load.
@@ -109,13 +95,10 @@ pub(super) async fn page(
     State(state): State<HostState>,
     Path(token): Path<String>,
     headers: HeaderMap,
-) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
     let Some(document) = extensions.take_page(&token, auth::session_cookie(&headers)) else {
-        return problem::not_found();
+        return Err(problem::not_found().into());
     };
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -125,7 +108,7 @@ pub(super) async fn page(
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::X_DNS_PREFETCH_CONTROL, "off"),
     ];
-    (headers, document).into_response()
+    Ok((headers, document).into_response())
 }
 
 /// `GET /api/v1/cards/{id}/extension`: what the card of an extension shows beyond its sentence.
@@ -148,18 +131,16 @@ pub(super) async fn view(
     State(state): State<HostState>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let (extensions, open) = match (extensions(&state), read::<Open>(body)) {
-        (Ok(extensions), Ok(open)) => (extensions, open),
-        (Err(response), _) | (_, Err(response)) => return *response,
-    };
-    match extensions
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    let open: Open = object_or_array(body, ROUTER_LIMIT)?;
+    let done = extensions
         .view(&id, &open.view, &open.with, open.again)
-        .await
-    {
+        .await;
+    Ok(match done {
         Ok(shown) => Json(shown).into_response(),
         Err(why) => refused(why),
-    }
+    })
 }
 
 #[derive(Deserialize)]
@@ -190,13 +171,11 @@ pub(super) async fn press(
     State(state): State<HostState>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let (extensions, press) = match (extensions(&state), read::<Press>(body)) {
-        (Ok(extensions), Ok(press)) => (extensions, press),
-        (Err(response), _) | (_, Err(response)) => return *response,
-    };
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    let press: Press = object_or_array(body, ROUTER_LIMIT)?;
     if !(8..=64).contains(&press.call.len()) {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
     let (tool, with, call, version) = (&press.tool, &press.with, &press.call, press.version);
     let done = match press.agree {
@@ -212,10 +191,10 @@ pub(super) async fn press(
                 .await
         }
     };
-    match done {
+    Ok(match done {
         Ok(pressed) => Json(answered(pressed)).into_response(),
         Err(why) => refused(why),
-    }
+    })
 }
 
 fn answered(pressed: Pressed) -> Value {
@@ -233,15 +212,15 @@ fn answered(pressed: Pressed) -> Value {
 }
 
 /// `POST /api/v1/extensions/{id}/retry`: looks at a suspended extension again.
-pub(super) async fn retry(State(state): State<HostState>, Path(id): Path<String>) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
-    match extensions.retry(&id).await {
+pub(super) async fn retry(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(match extensions.retry(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => refused(why),
-    }
+    })
 }
 
 #[derive(Deserialize)]
@@ -263,15 +242,13 @@ pub(super) async fn messages(
     State(state): State<HostState>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let (extensions, asked) = match (extensions(&state), read::<OfMessages>(body)) {
-        (Ok(extensions), Ok(asked)) => (extensions, asked),
-        (Err(response), _) | (_, Err(response)) => return *response,
-    };
-    match extensions.silence(&id, asked.silenced).await {
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    let asked: OfMessages = object_or_array(body, ROUTER_LIMIT)?;
+    Ok(match extensions.silence(&id, asked.silenced).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => refused(why),
-    }
+    })
 }
 
 #[derive(Deserialize)]
@@ -287,20 +264,18 @@ pub(super) async fn meeting(
     State(state): State<HostState>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let (extensions, asked) = match (extensions(&state), read::<OfMeeting>(body)) {
-        (Ok(extensions), Ok(asked)) => (extensions, asked),
-        (Err(response), _) | (_, Err(response)) => return *response,
-    };
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    let asked: OfMeeting = object_or_array(body, ROUTER_LIMIT)?;
     let done = match asked.action {
         Ask::Run => extensions.launch(&id, &asked.name),
         Ask::Pause => extensions.pause(&id, &asked.name, true).await,
         Ask::Resume => extensions.pause(&id, &asked.name, false).await,
     };
-    match done {
+    Ok(match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => refused(why),
-    }
+    })
 }
 
 #[derive(Deserialize)]
@@ -321,19 +296,19 @@ pub(super) async fn back(
     State(state): State<HostState>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
-) -> Response {
-    match (extensions(&state), read::<Back>(body)) {
-        (Ok(extensions), Ok(back)) => proposed(extensions.propose_back(&id, back.version).await),
-        (Err(response), _) | (_, Err(response)) => *response,
-    }
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    let back: Back = object_or_array(body, ROUTER_LIMIT)?;
+    Ok(proposed(extensions.propose_back(&id, back.version).await))
 }
 
 /// `POST /api/v1/extensions/{id}/removal`: a card that takes the extension away.
-pub(super) async fn removal(State(state): State<HostState>, Path(id): Path<String>) -> Response {
-    match extensions(&state) {
-        Ok(extensions) => proposed(extensions.propose_removal(&id).await),
-        Err(response) => *response,
-    }
+pub(super) async fn removal(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(proposed(extensions.propose_removal(&id).await))
 }
 
 /// `POST /api/v1/extension-files?name=<file name>`: keeps the file he dropped until a button
@@ -367,29 +342,26 @@ fn attachment(name: &str, kind: &'static str, body: Vec<u8>) -> Response {
     (headers, body).into_response()
 }
 
-pub(super) async fn export(State(state): State<HostState>, Path(id): Path<String>) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
-    match extensions.export(&id).await {
+pub(super) async fn export(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(match extensions.export(&id).await {
         Ok(body) => attachment(&format!("{id}.sqlite"), "application/vnd.sqlite3", body),
         Err(why) => refused(why),
-    }
+    })
 }
 
 pub(super) async fn export_table(
     State(state): State<HostState>,
     Path((id, table)): Path<(String, String)>,
-) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
-    match extensions.export_table(&id, &table).await {
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(match extensions.export_table(&id, &table).await {
         Ok(csv) => csv_attachment(&id, &table, csv),
         Err(why) => refused(why),
-    }
+    })
 }
 
 /// `GET /api/v1/extensions-aside`: the data set aside.
@@ -401,55 +373,44 @@ pub(super) async fn aside(State(state): State<HostState>) -> Response {
 pub(super) async fn aside_export(
     State(state): State<HostState>,
     Path(folder): Path<String>,
-) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
-    match extensions.aside_export(&folder).await {
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(match extensions.aside_export(&folder).await {
         Ok(body) => attachment(&format!("{folder}.sqlite"), "application/vnd.sqlite3", body),
         Err(why) => refused(why),
-    }
+    })
 }
 
 pub(super) async fn aside_table(
     State(state): State<HostState>,
     Path((folder, table)): Path<(String, String)>,
-) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
-    match extensions.aside_table(&folder, &table).await {
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(match extensions.aside_table(&folder, &table).await {
         Ok(csv) => csv_attachment(&folder, &table, csv),
         Err(why) => refused(why),
-    }
+    })
 }
 
 /// `POST /api/v1/extensions-aside/{folder}/erase`: for good.
 pub(super) async fn aside_erase(
     State(state): State<HostState>,
     Path(folder): Path<String>,
-) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
-    match extensions.aside_erase(&folder).await {
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(match extensions.aside_erase(&folder).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => refused(why),
-    }
+    })
 }
 
 /// `POST /api/v1/extensions-aside/{folder}/restore`: a card that brings the data back.
 pub(super) async fn aside_restore(
     State(state): State<HostState>,
     Path(folder): Path<String>,
-) -> Response {
-    match extensions(&state) {
-        Ok(extensions) => proposed(extensions.propose_restore(&folder).await),
-        Err(response) => *response,
-    }
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(proposed(extensions.propose_restore(&folder).await))
 }
 
 /// The table's name stays out of the header as written: it is the program's own.
@@ -462,12 +423,12 @@ fn csv_attachment(of: &str, table: &str, csv: String) -> Response {
     )
 }
 
-pub(super) async fn media(State(state): State<HostState>, Path(key): Path<String>) -> Response {
-    let extensions = match extensions(&state) {
-        Ok(extensions) => extensions,
-        Err(response) => return *response,
-    };
-    match extensions.picture(&key).await {
+pub(super) async fn media(
+    State(state): State<HostState>,
+    Path(key): Path<String>,
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    Ok(match extensions.picture(&key).await {
         Some((kind, body)) => {
             let headers = [
                 (header::CONTENT_TYPE, kind),
@@ -477,5 +438,5 @@ pub(super) async fn media(State(state): State<HostState>, Path(key): Path<String
             (headers, body).into_response()
         }
         None => problem::not_found(),
-    }
+    })
 }

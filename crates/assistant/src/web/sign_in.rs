@@ -32,7 +32,11 @@ use super::devices::{as_owner, newcomer};
 use super::handlers::{cookie, now_ms};
 use super::limit::Slowdown;
 use super::no_authentication::no_session;
-use super::{HostState, browser, client_address, origin_allowed, problem};
+use super::request::{ROUTER_LIMIT, object_or_array};
+use super::{
+    HostState, browser, client_address, origin_allowed,
+    problem::{self, Refusal},
+};
 use crate::pairing::{Access, Account, AccountChange, Proof, SESSION_TTL};
 use crate::password;
 use crate::public_access::Client;
@@ -69,12 +73,12 @@ impl PasswordGate {
     async fn hash<T: Send + 'static>(
         &self,
         hashing: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
-    ) -> Result<T, Box<Response>> {
+    ) -> Result<T, Refusal> {
         let Ok(place) = self.places.clone().try_acquire_owned() else {
             let mut busy = problem::problem(StatusCode::SERVICE_UNAVAILABLE, "busy", vec![]);
             busy.headers_mut()
                 .insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
-            return Err(Box::new(busy));
+            return Err(busy.into());
         };
         let turn = self.turn.clone().acquire_owned().await;
         // Both are held by the hash, not by the request: a caller that hangs up frees neither.
@@ -87,7 +91,7 @@ impl PasswordGate {
             Ok(Ok(value)) => Ok(value),
             _ => {
                 tracing::error!("hashing the owner's password failed");
-                Err(Box::new(problem::internal()))
+                Err(problem::internal().into())
             }
         }
     }
@@ -99,10 +103,10 @@ impl PasswordGate {
         client: Option<IpAddr>,
         account: &Account,
         password: String,
-    ) -> Result<bool, Box<Response>> {
+    ) -> Result<bool, Refusal> {
         match self.slowdown.reserve(client, Instant::now()) {
             Ok(start) => tokio::time::sleep_until(start).await,
-            Err(retry_after) => return Err(Box::new(problem::rate_limited(retry_after))),
+            Err(retry_after) => return Err(problem::rate_limited(retry_after).into()),
         }
         let (password, hash) = (Zeroizing::new(password), account.hash.clone());
         self.hash(move || password::verify(&password, &hash)).await
@@ -208,27 +212,26 @@ fn plausible(email: &str) -> bool {
             .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty())
 }
 
-async fn read_body<T: DeserializeOwned>(request: Request) -> Result<T, Box<Response>> {
-    let malformed = || Box::new(problem::malformed());
-    let body = Bytes::from_request(request, &())
-        .await
-        .map_err(|_| malformed())?;
-    serde_json::from_slice(&body).map_err(|_| malformed())
+async fn read_body<T: DeserializeOwned>(request: Request) -> Result<T, Refusal> {
+    object_or_array(Bytes::from_request(request, &()).await, ROUTER_LIMIT)
 }
 
 /// The account a browser may sign in with now, from where it asks: `allowed` is
 /// [`password_allowed`].
-async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account>, Box<Response>> {
+async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account>, Refusal> {
     if state.open_as.is_some() || !allowed {
         return Ok(None);
     }
     browser::browser_operation(state.browser_db.clone(), |store| store.account())
         .await
-        .map_err(|_| Box::new(problem::internal()))
+        .map_err(|_| problem::internal().into())
 }
 
 /// `GET /api/v1/sign-in`: `{ways: [{kind}]}`, none while authentication is off. Asks nothing of the identity provider.
-pub(super) async fn ways(State(state): State<HostState>, request: Request) -> Response {
+pub(super) async fn ways(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
     let allowed = password_allowed(&state, &request);
     let open = async {
         if state.open_as.is_some() {
@@ -241,32 +244,30 @@ pub(super) async fn ways(State(state): State<HostState>, request: Request) -> Re
         ways.extend(provider.map(|provider| SignInWay::Oidc {
             name: provider.name,
         }));
-        Ok::<_, Box<Response>>(ways)
+        Ok::<_, Refusal>(ways)
     };
-    match open.await {
-        Ok(ways) => Json(SignInWays { ways }).into_response(),
-        Err(refusal) => *refusal,
-    }
+    let ways = open.await?;
+    Ok(Json(SignInWays { ways }).into_response())
 }
 
 /// `POST /api/v1/sign-in/password`: `204` with the session cookie, `401 unauthenticated` for a
 /// wrong e-mail or a wrong password, `429` or `503` with a delay to respect. `404`, as for a path
 /// that does not exist, while the password is off or where it would travel in clear. Only a page may
 /// ask: `403 origin` without an allowed `Origin`.
-pub(super) async fn with_password(State(state): State<HostState>, request: Request) -> Response {
-    match sign_in(&state, request).await {
-        Ok(response) => response,
-        Err(refusal) => *refusal,
-    }
+pub(super) async fn with_password(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    sign_in(&state, request).await
 }
 
-async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+async fn sign_in(state: &HostState, request: Request) -> Result<Response, Refusal> {
     let allowed = password_allowed(state, &request);
     let Some(account) = open_account(state, allowed).await? else {
-        return Err(Box::new(problem::not_found()));
+        return Err(problem::not_found().into());
     };
     if !origin_allowed(request.headers(), &state.origins) {
-        return Err(Box::new(problem::forbidden("origin")));
+        return Err(problem::forbidden("origin").into());
     }
     let client = client_address(&request);
     let https = through_https(&request);
@@ -279,7 +280,7 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
         .ct_eq(comparable(&account.email).as_bytes())
         .into();
     if !(email & password) {
-        return Err(Box::new(problem::unauthenticated()));
+        return Err(problem::unauthenticated().into());
     }
     let revocations = state.revocations.clone();
     let opened = browser::browser_operation(state.browser_db.clone(), move |store| {
@@ -298,52 +299,48 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
                 state.secure_cookies || https,
             ))
         }
-        Ok(None) => Err(Box::new(problem::unauthenticated())),
-        Err(_) => Err(Box::new(problem::internal())),
+        Ok(None) => Err(problem::unauthenticated().into()),
+        Err(_) => Err(problem::internal().into()),
     }
 }
 
 /// `GET /api/v1/admin/sign-in`: what the owner turned on, without the e-mail.
-pub(super) async fn state(State(state): State<HostState>, request: Request) -> Response {
+pub(super) async fn state(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
     let origin = safe_origin(&state, &request);
     let allowed_here = origin.is_some();
     let shown = state.clone();
     let here = origin.map(str::to_owned);
-    match as_owner(&state, request.headers(), move |store, secret, now| {
+    let (access, oidc) = as_owner(&state, request.headers(), move |store, secret, now| {
         let provider = store.provider()?;
         Ok(store
             .account_access(secret, now)?
             .map(|access| (access, oidc::admin_state(&shown, here.as_deref(), provider))))
     })
-    .await
-    {
-        Ok((access, oidc)) => Json(AdminSignIn {
-            oidc,
-            password: AdminPassword {
-                on: access.account.is_some(),
-                allowed_here,
-                current_password_needed: current_needed(&access),
-                replace_seconds_left: access
-                    .replace_left
-                    .filter(|_| access.account.is_some())
-                    .map(|left| left / 1000),
-            },
-        })
-        .into_response(),
-        Err(refusal) => *refusal,
-    }
+    .await?;
+    Ok(Json(AdminSignIn {
+        oidc,
+        password: AdminPassword {
+            on: access.account.is_some(),
+            allowed_here,
+            current_password_needed: current_needed(&access),
+            replace_seconds_left: access
+                .replace_left
+                .filter(|_| access.account.is_some())
+                .map(|left| left / 1000),
+        },
+    })
+    .into_response())
 }
 
 fn current_needed(access: &Access) -> bool {
     access.account.is_some() && access.replace_left.is_none()
 }
 
-fn invalid(errors: Vec<Diagnostic>) -> Box<Response> {
-    Box::new(problem::problem(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "invalid",
-        errors,
-    ))
+fn invalid(errors: Vec<Diagnostic>) -> Refusal {
+    problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors).into()
 }
 
 fn field(path: &str, code: &str, message: &str) -> Diagnostic {
@@ -362,7 +359,7 @@ async fn check_current(
     client: Option<IpAddr>,
     access: &Access,
     current: Option<String>,
-) -> Result<Proof, Box<Response>> {
+) -> Result<Proof, Refusal> {
     let Some(account) = &access.account else {
         return Ok(Proof::Password);
     };
@@ -374,14 +371,14 @@ async fn check_current(
         };
     };
     if !state.passwords.check(client, account, current).await? {
-        return Err(Box::new(problem::forbidden("wrong_current_password")));
+        return Err(problem::forbidden("wrong_current_password").into());
     }
     state.passwords.slowdown.forget(client);
     Ok(Proof::Password)
 }
 
 /// Also the answer when the terminal's right ended while the change was prepared.
-fn current_missing() -> Box<Response> {
+fn current_missing() -> Refusal {
     invalid(vec![field(
         "/current_password",
         "required",
@@ -392,16 +389,16 @@ fn current_missing() -> Box<Response> {
 /// `PUT /api/v1/admin/sign-in/password`: turns the password on, or changes it and disconnects the
 /// other browsers. `200` with what was removed; `409 plain_http` where a password would travel in
 /// clear, `409 account_changed` when another browser changed it meanwhile.
-pub(super) async fn set_password(State(state): State<HostState>, request: Request) -> Response {
-    match set(&state, request).await {
-        Ok(response) => response,
-        Err(refusal) => *refusal,
-    }
+pub(super) async fn set_password(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    set(&state, request).await
 }
 
-async fn set(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+async fn set(state: &HostState, request: Request) -> Result<Response, Refusal> {
     if state.open_as.is_some() {
-        return Err(Box::new(no_session()));
+        return Err(no_session().into());
     }
     let (headers, client) = (request.headers().clone(), client_address(&request));
     if !password_allowed(state, &request) {
@@ -460,30 +457,27 @@ async fn set(state: &HostState, request: Request) -> Result<Response, Box<Respon
 }
 
 /// A password would travel in clear.
-fn plain_http() -> Box<Response> {
-    Box::new(problem::problem(StatusCode::CONFLICT, "plain_http", vec![]))
+fn plain_http() -> Refusal {
+    problem::problem(StatusCode::CONFLICT, "plain_http", vec![]).into()
 }
 
-fn account_changed() -> Box<Response> {
-    Box::new(problem::problem(
-        StatusCode::CONFLICT,
-        "account_changed",
-        vec![],
-    ))
+fn account_changed() -> Refusal {
+    problem::problem(StatusCode::CONFLICT, "account_changed", vec![]).into()
 }
 
 /// `POST /api/v1/admin/sign-in/password/off`: erases the account. `204`; `404` when it is off
 /// already. The current password is asked for as for a change: otherwise turning it off and on
 /// again would change it without. `409 plain_http` where asking for it would send it in clear, or
 /// it was sent so.
-pub(super) async fn password_off(State(state): State<HostState>, request: Request) -> Response {
-    match turn_off(&state, request).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(refusal) => *refusal,
-    }
+pub(super) async fn password_off(
+    State(state): State<HostState>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    turn_off(&state, request).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn turn_off(state: &HostState, request: Request) -> Result<(), Box<Response>> {
+async fn turn_off(state: &HostState, request: Request) -> Result<(), Refusal> {
     let (headers, client) = (request.headers().clone(), client_address(&request));
     let allowed = password_allowed(state, &request);
     let PasswordOff { current_password } = read_body(request).await?;
@@ -496,7 +490,7 @@ async fn turn_off(state: &HostState, request: Request) -> Result<(), Box<Respons
     }
     let proof = check_current(state, client, &access, current_password).await?;
     let Some(account) = access.account else {
-        return Err(Box::new(problem::not_found()));
+        return Err(problem::not_found().into());
     };
     let removed = as_owner(state, &headers, move |store, secret, now| {
         store.remove_account(secret, &account, proof, now)
@@ -533,7 +527,7 @@ mod tests {
         while gate.places.available_permits() > 0 {
             tokio::task::yield_now().await;
         }
-        let refused = gate.hash(|| Ok(())).await.unwrap_err();
+        let refused = gate.hash(|| Ok(())).await.unwrap_err().into_response();
         assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(refused.headers()[header::RETRY_AFTER], "5");
         assert_eq!(gate.turn.available_permits(), 0);

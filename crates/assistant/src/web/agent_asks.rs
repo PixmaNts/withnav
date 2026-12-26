@@ -9,6 +9,8 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::problem::Refusal;
+use super::request::{ROUTER_LIMIT, object_or_array};
 use super::{HostState, problem};
 use crate::agent_asks::NotAnswered;
 
@@ -32,10 +34,8 @@ pub(super) async fn answer(
     State(state): State<HostState>,
     Path(id): Path<String>,
     body: Bytes,
-) -> Response {
-    let Ok(answer) = serde_json::from_slice::<AgentAskAnswer>(&body) else {
-        return problem::malformed();
-    };
+) -> Result<Response, Refusal> {
+    let answer: AgentAskAnswer = object_or_array(Ok(body), ROUTER_LIMIT)?;
     let done = match state.conversations {
         Some(chats) => chats
             .host
@@ -44,7 +44,7 @@ pub(super) async fn answer(
             .answer(&id, &answer.task_id, answer.allow),
         None => Err(NotAnswered::Gone(None)),
     };
-    match done {
+    Ok(match done {
         Ok(how) => Json(json!({"allowed": how.allowed()})).into_response(),
         Err(refused) => {
             let code = match refused {
@@ -53,5 +53,5 @@ pub(super) async fn answer(
             };
             problem::issue(StatusCode::CONFLICT, code, refused.words())
         }
-    }
+    })
 }

@@ -254,8 +254,12 @@ fn atomic_write(target: &Path, content: &[u8]) -> Result<(), ToolError> {
             }
         };
         let tmp = builder.tempfile_in(&parent)?;
-        if let Some(permissions) = existing {
-            tmp.as_file().set_permissions(permissions)?;
+        // A mount whose files belong to another user (a share or a FAT drive mounted without
+        // `uid=`) refuses chmod and shows its own modes anyway: the write still goes through.
+        if let Some(permissions) = existing
+            && let Err(error) = tmp.as_file().set_permissions(permissions)
+        {
+            tracing::debug!(%error, target = %target.display(), "file permissions not kept");
         }
         tmp
     };

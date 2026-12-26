@@ -27,7 +27,6 @@ struct Host {
     dir: tempfile::TempDir,
     app: Router,
     engine: Engine,
-    state: HostState,
 }
 
 /// The directories of a test host whose database and settings sit at `root`.
@@ -69,12 +68,10 @@ impl Host {
         )
         .unwrap()
         .with_assistant_dirs(&host_dirs(dir.path()));
-        let state = adjust(state);
         Self {
-            app: router(state.clone()),
+            app: router(adjust(state)),
             dir,
             engine,
-            state,
         }
     }
 
@@ -2873,14 +2870,8 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     assert!(listed.get("waiting_for").is_none());
     assert!(listed.get("waiting_pairs").is_none());
 
-    let Host {
-        dir,
-        app,
-        engine,
-        state,
-    } = host;
+    let Host { dir, app, engine } = host;
     drop(app);
-    drop(state);
     engine.close();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
     let state = HostState::new(
@@ -2892,10 +2883,9 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     .unwrap()
     .with_assistant_dirs(&host_dirs(dir.path()));
     let host = Host {
-        app: router(state.clone()),
+        app: router(state),
         dir,
         engine,
-        state,
     };
     let detail = json_body(host.get(&path, &owner).await).await;
     assert_eq!(
@@ -3584,14 +3574,8 @@ async fn an_activation_survives_a_restart() {
         host.send("POST", &path, &body, &owner).await.status(),
         StatusCode::OK
     );
-    let Host {
-        dir,
-        app,
-        engine,
-        state,
-    } = host;
+    let Host { dir, app, engine } = host;
     drop(app);
-    drop(state);
     engine.close();
     let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
     let workflows = reopened
@@ -3873,10 +3857,9 @@ async fn sample_invoices_do_not_exist_outside_a_demo_home() {
     .unwrap()
     .with_assistant_dirs(&host_dirs(dir.path()));
     let host = Host {
-        app: router(state.clone()),
+        app: router(state),
         dir,
         engine,
-        state,
     };
     let cookie = host.pair().await;
     let owner = [
@@ -5158,11 +5141,13 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
     assert_eq!(card_row(&host, &card.id), pending());
 }
 
-// Given a pending modification and a preview already holding the host's slot
-// When another preview for the same host arrives, then another after the slot is free
-// Then the concurrent one is refused with 409 preview_in_progress, the later one answers 200,
-//   and the card stays pending with no live effects
-#[tokio::test]
+// Given a pending modification with enough retained events and effects that one preview keeps the
+//   host busy for a while
+// When others for the same host arrive while the first is still running, then another after it
+//   finished
+// Then the first answers 200, the others are refused with 409 preview_in_progress, the later
+//   preview answers 200, and the card stays pending with no live effects
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_concurrent_preview_is_refused() {
     let host = Host::new().await;
     let cookie = host.pair().await;
@@ -5199,34 +5184,44 @@ async fn a_second_concurrent_preview_is_refused() {
     let card = propose_engine_workflow(&host, &candidate).await;
     let path = format!("/api/v1/cards/{}/preview", card.id);
     let body = json!({"binding": card.binding, "limit": 50}).to_string();
-    let slot = host.state.hold_preview_slot();
-    let busy = host
-        .send(
-            "POST",
-            &path,
-            &body,
-            &[
-                ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_problem(busy, StatusCode::CONFLICT, "preview_in_progress").await;
-    drop(slot);
-    // The permit was released, so a later preview succeeds.
-    let third = host
-        .send(
-            "POST",
-            &path,
-            &body,
-            &[
-                ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let one = || {
+        let mut request = Request::builder().method("POST").uri(&path);
+        for (name, value) in owner {
+            request = request.header(name, value);
+        }
+        let request = request.body(Body::from(body.clone())).unwrap();
+        tokio::spawn(host.app.clone().oneshot(request))
+    };
+    // Whatever is answered before the first preview ends was refused. Sent again when the first
+    // is the one refused, or ended before two answers: one alone may only have crossed it.
+    let mut refused = Vec::new();
+    for _ in 0..20 {
+        refused.clear();
+        let first = one();
+        loop {
+            let other = host.send("POST", &path, &body, &owner).await;
+            if first.is_finished() {
+                break;
+            }
+            refused.push(other);
+        }
+        if refused.len() > 1 {
+            assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            break;
+        }
+    }
+    assert!(refused.len() > 1, "a preview under way refuses the others");
+    for other in refused {
+        assert_problem(other, StatusCode::CONFLICT, "preview_in_progress").await;
+    }
+    assert_eq!(card_row(&host, &card.id), pending());
+    // The first is finished, so the permit was released and a later preview succeeds.
+    let third = host.send("POST", &path, &body, &owner).await;
     assert_eq!(third.status(), StatusCode::OK);
     assert_eq!(card_row(&host, &card.id), pending());
 }

@@ -363,7 +363,7 @@ impl Faults {
             if !block["items"][index].is_object() {
                 self.say(
                     format!("{path}.items[{index}]"),
-                    "must be an object with a label",
+                    "must be an object with a title",
                 );
                 continue;
             }

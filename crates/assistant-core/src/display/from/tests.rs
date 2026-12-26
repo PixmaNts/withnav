@@ -67,7 +67,7 @@ fn a_list_entry_that_is_not_an_object_is_reported_not_crashing() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, "blocks[0].items[0]");
     assert!(
-        found[0].1.contains("must be an object with a label"),
+        found[0].1.contains("must be an object with a title"),
         "{found:?}"
     );
 }

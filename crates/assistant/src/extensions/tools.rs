@@ -1271,4 +1271,52 @@ mod tests {
                 .all(|item| item.card_id.is_none())
         );
     }
+
+    // Given an owner in Tokyo and an extension whose page and button show an instant
+    // When the Coordinator writes it, tries it, puts it on a card with its figure, then uses it
+    // Then each tells the hour of his zone
+    #[tokio::test]
+    async fn an_instant_is_told_in_the_owners_zone_wherever_it_is_read() {
+        const INSTANT: &str = "2026-03-02T23:30:00Z";
+        const HIS: &str = "3 mars 2026 à 08:30";
+        let home = Home::new();
+        home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+        let files = json!({
+            "extension.toml": "id = \"garden\"\ntitle = \"Relevés\"\napi = 1\n[views.page]\nplace = \"bar\"\n[tools.last]\ndescription = \"Le dernier.\"\nlabel = \"Dernier\"\n",
+            "main.py": format!("def page():\n    return {{\"title\": \"Relevés\", \"summary\": \"Un relevé.\", \"blocks\": [{{\"type\": \"list\", \"items\": [{{\"title\": \"{INSTANT}\", \"value\": 42}}]}}]}}\n\ndef last():\n    return page()\n"),
+            "tests/page.json": r#"{"title": "Un relevé", "steps": [{"call": "page", "expect": {"shows": [42]}}]}"#,
+        });
+        let written = tool(&home, "extension_write")
+            .write(&json!({"id": "garden", "files": files}))
+            .await
+            .unwrap();
+        assert!(written.contains(HIS), "{written}");
+        let tried = attempted(&home.extensions, json!({"id": "garden", "call": "page"}))
+            .await
+            .unwrap();
+        assert!(tried.contains(HIS), "{tried}");
+        let known_total = json!({"view": "page", "item": INSTANT, "value": 42});
+        let by = By::Conversation {
+            id: "c1",
+            known_total: &known_total,
+        };
+        let proposed = home
+            .extensions
+            .propose_draft("garden", "Vos relevés.", by)
+            .await
+            .unwrap();
+        let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
+        let totals = card.evidence.totals.join("\n");
+        assert!(totals.contains(HIS), "{totals}");
+        let card = home.engine.card(&proposed.card_id).unwrap().unwrap();
+        home.answer(&card, APPROVE).await;
+        let used = tool(&home, "extension_use");
+        for call in ["page", "last"] {
+            let said = used
+                .use_it(&json!({"id": "garden", "call": call}))
+                .await
+                .unwrap();
+            assert!(said.contains(HIS), "{call}: {said}");
+        }
+    }
 }

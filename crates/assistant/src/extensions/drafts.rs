@@ -71,14 +71,38 @@ pub(super) fn write(at: &Path, files: &Files) -> Result<(), String> {
     for (name, text) in files {
         fs::write(staged.join(name), text).map_err(|error| words(&error))?;
     }
+    put(&staged, at).map_err(|error| words(&error))
+}
+
+/// Gives the folder `staged` the name `at`; what had it stays aside until then.
+fn put(staged: &Path, at: &Path) -> std::io::Result<()> {
     let old = aside(at);
     if at.exists() {
         let _ = fs::remove_dir_all(&old);
-        fs::rename(at, &old).map_err(|error| words(&error))?;
+        fs::rename(at, &old)?;
     }
-    fs::rename(&staged, at).map_err(|error| words(&error))?;
+    fs::rename(staged, at)?;
     let _ = fs::remove_dir_all(&old);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a draft, and a new one that cannot take its name
+    // When the write fails there
+    // Then the old one is still read, whole
+    #[test]
+    fn the_draft_stays_when_the_new_one_cannot_take_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("files");
+        let program = "def page():\n    return None\n".to_owned();
+        let files = Files::from([("main.py".to_owned(), program)]);
+        write(&at, &files).unwrap();
+        assert!(put(&dir.path().join("missing"), &at).is_err());
+        assert_eq!(read(&standing(at)).unwrap(), files);
+    }
 }
 
 /// What Bosco knows of the trials of a draft.

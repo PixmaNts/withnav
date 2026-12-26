@@ -792,6 +792,23 @@ async fn ext_check_and_the_card_read_the_tests_alike() {
     assert_eq!(by_command, by_card.faults);
 }
 
+// Given a dropped file, and a press that names it with an argument the tool does not know
+// When the press is refused, then made again as it should be
+// Then the file is still there to be read
+#[tokio::test]
+async fn a_press_refused_for_its_arguments_keeps_the_dropped_file() {
+    let home = Home::new();
+    home.approve(garden()).await;
+    let token = home
+        .extensions
+        .drop_file("liste.csv", b"nom;jours\nMenthe;4\n")
+        .unwrap();
+    let with = json!({"file": token, "autre": 1});
+    assert!(home.press("import_list", with, "c").await.is_err());
+    let done = home.press("import_list", json!({"file": token}), "d").await;
+    assert!(done.is_ok(), "{done:?}");
+}
+
 mod aside;
 mod changes;
 mod guards;

@@ -6,6 +6,7 @@
 //! collection stays until `after` published it with a model that answered, so a silent source or a
 //! model out of reach loses nothing.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -178,11 +179,18 @@ impl Extensions {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn unkept(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
+        self.unkept_troubles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn take(self: &Arc<Self>, id: &str, name: &str) -> Result<Busy, String> {
         let key = (id.to_owned(), name.to_owned());
         if !self.busy().insert(key.clone()) {
             return Err("Ce rendez-vous est déjà en cours.".to_owned());
         }
+        self.unkept().remove(&key);
         Ok(Busy {
             extensions: Arc::clone(self),
             key,
@@ -202,14 +210,47 @@ impl Extensions {
             return Err(format!("elle n’a pas de rendez-vous « {name} »"));
         }
         let busy = self.take(id, name)?;
+        let install = Data::existing(&self.data(id)).and_then(|mut data| data.install());
         let (this, id, name) = (Arc::clone(self), id.to_owned(), name.to_owned());
         tokio::spawn(async move {
             let _busy = busy;
             if let Err(why) = this.meet_taken(&id, &name, true).await {
                 tracing::warn!(id, name, why, "a rendez-vous did not run");
+                this.keep_trouble(&id, &name, install.ok(), why).await;
             }
         });
         Ok(())
+    }
+
+    /// Records why a launched run stopped, for the page. Its stage is left as it is: what was
+    /// collected still waits, and an installation made since the launch is told nothing.
+    async fn keep_trouble(
+        self: &Arc<Self>,
+        id: &str,
+        name: &str,
+        install: Option<String>,
+        why: String,
+    ) {
+        let (path, meeting, now, kept) = (self.data(id), name.to_owned(), self.now(), why.clone());
+        let until = Instant::now() + self.budget().1;
+        let recorded = async {
+            let file = within(until, self.locks(id).file.read_owned()).await?;
+            holding(file, async {
+                blocking(move || {
+                    let mut data = Data::existing(&path)?;
+                    if install.is_some_and(|had| data.install() != Ok(had)) {
+                        return Ok(());
+                    }
+                    data.ran(&meeting, &now, Some(&kept), false)
+                })
+                .await
+                .map_err(|_| "the writing stopped".to_owned())?
+            })
+            .await
+        };
+        if recorded.await.is_err() {
+            self.unkept().insert((id.to_owned(), name.to_owned()), why);
+        }
     }
 
     /// What the clock's firing does, as the line of its task.
@@ -841,7 +882,11 @@ impl Extensions {
                     .and_then(|data| data.meeting(&meeting.name).ok())
                     .unwrap_or_default();
                 let running = busy.contains(&(id.to_owned(), meeting.name.clone()));
-                let mut trouble = state.trouble;
+                let unkept = self
+                    .unkept()
+                    .get(&(id.to_owned(), meeting.name.clone()))
+                    .cloned();
+                let mut trouble = unkept.or(state.trouble);
                 if state.dropped > 0 {
                     let lost = format!(
                         "{} collecte(s) trop ancienne(s) ont été abandonnées.",

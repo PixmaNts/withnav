@@ -479,6 +479,48 @@ async fn two_runs_never_overlap() {
     assert_eq!(rdv.editions().await.len(), 2);
 }
 
+// Given a rendez-vous whose data file does not open
+// When the owner launches it
+// Then the page says why nothing ran
+#[tokio::test]
+async fn a_launch_that_cannot_start_is_told_on_the_page() {
+    let rdv = Rdv::new(true).await;
+    let data = rdv.home.extensions.data("garden");
+    std::fs::remove_file(&data).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| !rdv.item().running).await;
+    let trouble = rdv.item().trouble.expect("the page is told");
+    assert!(trouble.contains("data"), "{trouble}");
+}
+
+// Given a collection a stop left with its answer not yet published
+// When the owner launches it and the extension is suspended before it starts
+// Then why is kept with its data, and the collection still waits
+#[tokio::test]
+async fn a_launch_refused_at_the_start_is_kept_with_the_data() {
+    let rdv = Rdv::new(true).await;
+    rdv.home.extensions.die(Dies::BeforeAfter);
+    assert!(rdv.run().await.is_err());
+    let stored = || {
+        Data::existing(&rdv.home.extensions.data("garden"))
+            .unwrap()
+            .meeting("digest")
+            .unwrap()
+    };
+    let before = stored();
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    rdv.home
+        .engine
+        .suspend_extension("garden", 1, "test")
+        .await
+        .unwrap();
+    until(|| !rdv.item().running).await;
+    let after = stored();
+    assert!(after.trouble.is_some());
+    assert_eq!((after.stage, after.waiting), (before.stage, before.waiting));
+}
+
 // Given a run of version 1 waiting for its model
 // When the owner approves a version 2 that no longer reads one of its addresses
 // Then the run ends without `after`, and what it collected is given to version 2 at its next run

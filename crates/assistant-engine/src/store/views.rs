@@ -4,8 +4,8 @@
 
 use super::{Store, StoreError};
 use assistant_api::web::{
-    CardItem, CardSubject, NoticeTasks, Page, Party, Provenance, TaskAgent, TaskDependencyItem,
-    TaskDetail, TaskItem,
+    CardItem, CardSubject, Page, Party, Provenance, TaskAgent, TaskDependencyItem, TaskDetail,
+    TaskItem,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
 use std::collections::BTreeMap;
@@ -67,9 +67,9 @@ pub(crate) struct CardRecord {
     pub(crate) change: Option<StoredChange>,
 }
 
-/// Terminal tasks a Telegram notification may tell the owner about, before any already-announced
-/// key is dropped: the board started the last attempt, the creation asked for the result on
-/// Telegram, or the task was entrusted to an outside agent.
+/// Terminal tasks a Telegram notification may tell the owner about: the board started the last
+/// attempt, the creation asked for the result on Telegram, or the task was entrusted to an
+/// outside agent.
 const NOTICEABLE: &str = "state IN ('done','blocked','failure','cancelled')
     AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
                 WHERE entry.value = 'start:board:' || task.last_lock_generation)
@@ -77,36 +77,38 @@ const NOTICEABLE: &str = "state IN ('done','blocked','failure','cancelled')
          OR EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=task.id))";
 
 impl Store {
-    /// Terminal tasks a Telegram notification may tell the owner about: those [`NOTICEABLE`],
-    /// newest created first, at most `limit`, each with the lock generation of its last attempt,
-    /// and every attempt key the page covers (`task-end:<id>:<generation>` and its sibling)
-    /// whether or not it was already announced.
+    /// The [`NOTICEABLE`] tasks the channel looks at: the `limit` newest created and the `limit`
+    /// whose last attempt ended last, newest created first, each with the lock generation of that
+    /// attempt. Creation order alone missed a task that ends long after `limit` newer ones. The
+    /// work of an outside agent, and a start that failed before its conversation opened, date no
+    /// end: only their creation counts.
     ///
-    /// `announced` holds the keys the channel already said. They are filtered inside the query,
-    /// before the limit, so a task that ends after fifty newer ones were announced is still read;
-    /// filtering them afterwards left it out of the page and the owner was told nothing (measured
-    /// 2026-12-26). The covered keys come back too because the channel keeps an announced key
-    /// while its event is still in the page: dropped, the event would be announced again.
-    ///
-    /// The table records no ended instant, so creation order is the only available order.
+    /// The page does not depend on what was already announced. The channel forgets its oldest keys,
+    /// so a page that skipped the announced tasks would reach the forgotten ones and announce them
+    /// again, at every poll (seen past 250 ended tasks on 2026-12-26).
     pub(crate) fn terminal_notice_tasks(
         &self,
         limit: u32,
-        announced: &[String],
-    ) -> Result<NoticeTasks, StoreError> {
-        let said = serde_json::Value::from(announced).to_string();
+    ) -> Result<Vec<(TaskItem, u64)>, StoreError> {
         self.read(move |tx| {
-            let limit = i64::from(limit);
+            // The attempts are sorted before their tasks are read (`LIMIT -1` keeps SQLite from
+            // merging the two), so the scan stops at the page instead of reading every task.
             let mut items = tx
                 .prepare(&format!(
                     "SELECT {TASK_COLUMNS} FROM task
-                     WHERE {NOTICEABLE}
-                       AND NOT EXISTS(SELECT 1 FROM json_each(?2) said
-                                      WHERE said.value = 'task-end:' || task.id || ':' || task.last_lock_generation
-                                         OR said.value = 'task-result:' || task.id || ':' || task.last_lock_generation)
-                     ORDER BY rowid DESC LIMIT ?1"
+                     WHERE rowid IN (SELECT rowid FROM task WHERE {NOTICEABLE}
+                                     ORDER BY rowid DESC LIMIT ?1)
+                        OR rowid IN (SELECT task.rowid
+                                     FROM (SELECT rowid AS started,task_id,generation,ended_at
+                                           FROM delegation_attempt WHERE ended_at IS NOT NULL
+                                           ORDER BY ended_at DESC,rowid DESC LIMIT -1) attempt
+                                     CROSS JOIN task ON task.id=attempt.task_id
+                                       AND task.last_lock_generation=attempt.generation
+                                     WHERE {NOTICEABLE}
+                                     ORDER BY attempt.ended_at DESC,attempt.started DESC LIMIT ?1)
+                     ORDER BY rowid DESC"
                 ))?
-                .query_map(params![limit, said], |row| {
+                .query_map([i64::from(limit)], |row| {
                     let generation = u64::try_from(row.get::<_, i64>(27)?)
                         .map_err(|_| invalid(27, "negative lock generation"))?;
                     Ok((task_item(row)?, generation))
@@ -115,22 +117,7 @@ impl Store {
             for (item, _) in &mut items {
                 relate(tx, item)?;
             }
-            let covered = tx
-                .prepare(&format!(
-                    "SELECT id,last_lock_generation FROM task
-                     WHERE {NOTICEABLE} ORDER BY rowid DESC LIMIT ?1"
-                ))?
-                .query_map([limit], |row| {
-                    let id: String = row.get(0)?;
-                    let generation = u64::try_from(row.get::<_, i64>(1)?)
-                        .map_err(|_| invalid(1, "negative lock generation"))?;
-                    Ok([
-                        format!("task-end:{id}:{generation}"),
-                        format!("task-result:{id}:{generation}"),
-                    ])
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok((items, covered.into_iter().flatten().collect()))
+            Ok(items)
         })
     }
 

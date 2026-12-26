@@ -751,9 +751,6 @@ struct Alerts {
     lines: Vec<Alert>,
     results: Vec<Alert>,
     unknown: Vec<UnknownScan>,
-    /// Every task attempt the scan's page covers, said or not: the trim keeps their keys so an
-    /// announced ending still in the page is never announced a second time.
-    covered: Vec<String>,
 }
 
 /// The other key a task attempt can be announced under: its finished line (`task-end:…`) or
@@ -1647,9 +1644,8 @@ impl Inner {
         let first_time = snapshot.notified.is_none();
         let cursor = snapshot.finished_cursor;
         let backups = self.backups.get().cloned();
-        let announced: Vec<String> = snapshot.notified.clone().unwrap_or_default();
         let (found, latest, runs, stopped) = tokio::task::spawn_blocking(move || {
-            let mut found = alerts(&engine, web_url.as_deref(), &announced)?;
+            let mut found = alerts(&engine, web_url.as_deref())?;
             if let Some((key, line)) = backups.and_then(|backups| backups.problem()) {
                 found.lines.push(Alert { key, line });
             }
@@ -1888,7 +1884,6 @@ impl Inner {
                         visible.insert(sibling);
                     }
                 }
-                visible.extend(found.covered.iter().cloned());
                 let mut excess = seen.len() - NOTIFIED_KEPT;
                 seen.retain(|key| {
                     if excess > 0 && !visible.contains(key.as_str()) {
@@ -2564,13 +2559,7 @@ pub(crate) fn skip_replayed(
 /// in the web app. A task whose creation asked for its result and ended done with a text answer
 /// becomes a result message of its own instead of a line, whoever started it; an unmarked task
 /// never becomes a result, and a board-started one keeps its line.
-/// `announced` holds the attempt keys already said, so the task scan drops them before its limit
-/// instead of after it: a task that ends after fifty newer ones were announced is still read.
-fn alerts(
-    engine: &Engine,
-    web_url: Option<&str>,
-    announced: &[String],
-) -> Result<Alerts, ChannelError> {
+fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
     let persona_incidents = engine
@@ -2710,10 +2699,7 @@ fn alerts(
             ),
         });
     }
-    let (tasks, covered) = engine
-        .terminal_notice_tasks(ALERT_SCAN, announced)
-        .map_err(failed)?;
-    found.covered = covered;
+    let tasks = engine.terminal_notice_tasks(ALERT_SCAN).map_err(failed)?;
     for (task, generation) in tasks.into_iter().rev() {
         let persona = task
             .assignee
@@ -5490,11 +5476,7 @@ mod tests {
             .close_agent_task(&task.task.item.id, &lock, task.generation, end)
             .await
             .unwrap();
-        let found = alerts(&engine, None, &[]).unwrap();
-        assert!(
-            !found.covered.is_empty(),
-            "the scan names the page it covered"
-        );
+        let found = alerts(&engine, None).unwrap();
         let lines: Vec<&str> = found.lines.iter().map(|a| a.line.as_str()).collect();
         assert!(lines.iter().any(|l| l.contains("Shelf")), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("secret answer")));

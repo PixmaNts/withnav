@@ -7395,96 +7395,127 @@ async fn persona_attempt_incidents_seed_then_notify_once() {
     assert_eq!(bot.sent().await.len(), 1);
 }
 
-// Given notifications already on, and fifty-two tasks the board started and ended: one older
-//   task created before fifty-one newer ones
-// When the channel polls for notifications
-// Then the scan reaches the older task too, instead of stopping at the fifty newest created
+impl Host {
+    /// A todo task `title` for `persona`, created by the owner; its id.
+    async fn todo_for(&self, persona: &str, title: &str) -> String {
+        self.engine
+            .create_owner_task(
+                assistant_engine::NewTask {
+                    title: title.into(),
+                    description: "secret description".into(),
+                    category: "test".into(),
+                    due_at: None,
+                    assignee: format!("persona:{persona}"),
+                    result_request: false,
+                },
+                SystemTime::now(),
+            )
+            .await
+            .unwrap()
+            .item
+            .id
+    }
+
+    /// The board starts the oldest todo task of `persona`, its conversation opens and it ends done:
+    /// what a real automatic task leaves in the engine. Returns its id.
+    async fn run_next_board_task(&self, persona: &str) -> String {
+        let minute = Duration::from_secs(60);
+        let (lock, started) = self
+            .engine
+            .claim_auto_task(&[persona.to_owned()], 1, 1, 1000, "attempt", minute)
+            .await
+            .unwrap()
+            .expect("an automatic task is claimed");
+        let id = started.task.item.id;
+        let opened = self
+            .engine
+            .open_delegation_attempt(&id, started.generation, &lock, "session")
+            .await;
+        assert!(opened.unwrap());
+        self.clock.advance(Duration::from_secs(1));
+        self.finish_board_task(&id, &lock, started.generation, "private")
+            .await;
+        id
+    }
+
+    /// `count` tasks of Budget the board started and that ended.
+    async fn ended_board_tasks(&self, count: usize) {
+        for index in 0..count {
+            self.todo_for("budget", &format!("Newer {index}")).await;
+            self.run_next_board_task("budget").await;
+        }
+    }
+
+    /// The channel with notifications on since before any task ended.
+    fn already_notifying(&self) {
+        self.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                                   "notify": {"enabled": true, "max_per_hour": 60}}));
+        let state = json!({"offset": 0, "notified": []});
+        let file = self.dirs.data_dir.join("telegram-state.json");
+        std::fs::write(file, state.to_string()).unwrap();
+    }
+}
+
+// Given a task created before fifty-one others, which the board ran and the channel announced
+// When the board starts the older one and it ends
+// Then its end is announced, once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_that_ends_after_fifty_announced_ones_is_still_announced() {
+async fn an_old_task_that_ends_after_fifty_newer_ones_is_announced_once() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.already_notifying();
+    let old = host.todo_for("coordinator", "Oldest").await;
+    for _ in 0..3 {
+        host.ended_board_tasks(17).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+    }
+    assert_eq!(bot.sent().await.len(), 3);
+    assert_eq!(host.run_next_board_task("coordinator").await, old);
+    for _ in 0..2 {
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+    }
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 4, "{:?}", &sent[3..]);
+    assert!(sent[3].contains("Oldest"), "{}", sent[3]);
+    host.personas.close().await;
+}
+
+// Given more ends announced than the state keeps the keys of
+// When the channel polls again and nothing has ended since
+// Then none is announced a second time
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_the_state_no_longer_keeps_is_not_announced_again() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.already_notifying();
+    for _ in 0..6 {
+        host.ended_board_tasks(50).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+    }
+    assert_eq!(host.state()["notified"].as_array().unwrap().len(), 500);
+    for _ in 0..2 {
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+    }
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 6, "{:?}", sent.last());
+    host.personas.close().await;
+}
+
+// Given sixty tasks that ended before notifications were ever on
+// When the channel starts and polls again
+// Then none of them is announced
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ends_from_before_the_first_notification_stay_untold_past_one_scan() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "max_per_hour": 60}}));
-    let engine = host.engine.clone();
-    // One task the board starts by itself and its persona ends: the real board path, whose
-    // evidence records `start:board:<generation>`.
-    let started = |title: String| {
-        let engine = engine.clone();
-        async move {
-            let wanted = title.clone();
-            engine
-                .create_task(
-                    "coordinator",
-                    assistant_engine::NewTask {
-                        title,
-                        description: "Range the shelf".into(),
-                        category: "delegation".into(),
-                        due_at: None,
-                        assignee: "persona:coordinator".into(),
-                        result_request: false,
-                    },
-                    SystemTime::now(),
-                )
-                .await
-                .unwrap();
-            let (lock, task) = engine
-                .claim_auto_task(
-                    &["coordinator".to_owned()],
-                    1,
-                    1,
-                    60,
-                    "board",
-                    Duration::from_secs(60),
-                )
-                .await
-                .unwrap()
-                .expect("the board started one task");
-            assert!(
-                task.task.item.title.starts_with(&wanted),
-                "{}",
-                task.task.item.title
-            );
-            engine
-                .close_agent_task(
-                    &task.task.item.id,
-                    &lock,
-                    task.generation,
-                    assistant_engine::AgentEnd {
-                        state: assistant_core::kanban::TaskState::Done,
-                        result: json!({"answer": "done"}),
-                        mode: None,
-                        version: None,
-                    },
-                )
-                .await
-                .unwrap();
-            task.task.item.id
-        }
-    };
-    let oldest = started("Oldest".to_owned()).await;
-    for index in 0..51 {
-        started(format!("Later {index}")).await;
+                               "notify": {"enabled": true}}));
+    host.ended_board_tasks(60).await;
+    for _ in 0..2 {
+        host.notifying_channel(&bot).poll_once().await.unwrap();
     }
-    // Notifications already on, with nothing said yet: the first poll of a channel whose
-    // `notified` is absent seeds what exists instead of announcing it, and this test is about
-    // the scan, not about that first start.
-    std::fs::write(
-        host.dirs.data_dir.join("telegram-state.json"),
-        json!({"offset": 0, "notified": [], "notices": []}).to_string(),
-    )
-    .unwrap();
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    let first = bot.sent().await;
-    assert_eq!(first.len(), 1, "{first:?}");
-    assert!(!first[0].contains("Oldest"), "{}", first[0]);
-    // A second poll sees the same board: nothing new is said, and the oldest is still unsaid.
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    let all = bot.sent().await;
-    assert!(
-        all.iter()
-            .any(|text| text.contains(&oldest) || text.contains("Oldest")),
-        "the oldest task was never announced: {all:?}"
-    );
+    assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
 }
 
 // Given a persona task interrupted with a write in doubt, and another with only a read

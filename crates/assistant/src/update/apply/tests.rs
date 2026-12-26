@@ -757,6 +757,48 @@ async fn the_database_is_left_alone_while_the_unit_still_runs_after_stop() {
     );
 }
 
+// Given a new release that migrated engine.db, whose write-ahead log cannot be moved aside
+// When the update is rolled back
+// Then the home still has an engine.db: the service never starts on a new, empty one
+#[tokio::test]
+async fn a_restore_cut_halfway_leaves_an_engine_database() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    let db = home.layout.engine_db.clone();
+    ops.on_restart = Some(Box::new(move || {
+        fs::copy(
+            &db,
+            db.with_file_name("engine.db.pre-migration-31-to-32.db"),
+        )
+        .unwrap();
+        fs::write(&db, "schema 32").unwrap();
+        fs::write(db.with_file_name("engine.db-wal"), "wal").unwrap();
+        // Every name the log could be moved to during this test is a folder.
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for stamp in now..now + 60 {
+            let taken = format!("engine.db-wal.failed-update-0.2.0-{stamp}");
+            fs::create_dir(db.with_file_name(taken)).unwrap();
+        }
+    }));
+
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
+
+    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(false));
+    assert_eq!(
+        fs::read_to_string(&home.layout.engine_db).unwrap(),
+        "schema 32"
+    );
+}
+
 #[tokio::test]
 async fn a_failing_restore_copy_leaves_the_migrated_database_in_place() {
     let home = Home::new();

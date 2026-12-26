@@ -525,11 +525,12 @@ fn migration_backups(engine_db: &Path) -> BTreeSet<OsString> {
         .collect()
 }
 
-/// Copies the pre-migration backup beside engine.db first (`engine.db.restoring`, synced), and only
-/// then moves the migrated database (with its WAL, shared memory and migration marker) aside and
-/// renames the copy in: a failed copy leaves the migrated database where it was, so the home always
-/// has an engine.db. The backup is renamed so the next migration can take a new one. Nothing is
-/// deleted.
+/// Puts the pre-migration backup back as engine.db, which exists at every instant: the engine
+/// starts an empty database when it finds none. The backup is copied beside it
+/// (`engine.db.restoring`, synced), the migrated database is kept under a second name, its WAL and
+/// shared memory are moved aside, and the copy is renamed over it. A failure leaves the migrated
+/// database where it was. The migration marker goes last, so it still refuses a start until the
+/// copy is in. The backup is renamed so the next migration can take a new one. Nothing is deleted.
 fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Result<()> {
     let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
     let with = |path: &Path, suffix: &str| {
@@ -537,6 +538,7 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
         name.push(suffix);
         PathBuf::from(name)
     };
+    let failed = |path: &Path| with(path, &format!(".failed-update-{version}-{stamp}"));
     let restoring = with(engine_db, ".restoring");
     if let Err(error) =
         fs::copy(backup, &restoring).and_then(|_| fs::File::open(&restoring)?.sync_all())
@@ -547,16 +549,33 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
         }
         return Err(error);
     }
-    for suffix in ["", "-wal", "-shm", ".migration-in-progress"] {
-        let file = with(engine_db, suffix);
-        if fs::symlink_metadata(&file).is_ok() {
-            fs::rename(
-                &file,
-                with(&file, &format!(".failed-update-{version}-{stamp}")),
-            )?;
-        }
+    if fs::symlink_metadata(engine_db).is_ok() {
+        fs::hard_link(engine_db, failed(engine_db))?;
     }
-    fs::rename(&restoring, engine_db)?;
+    let mut aside = Vec::new();
+    let replaced = ["-wal", "-shm"]
+        .into_iter()
+        .map(|suffix| with(engine_db, suffix))
+        .filter(|file| fs::symlink_metadata(file).is_ok())
+        .try_for_each(|file| {
+            fs::rename(&file, failed(&file))?;
+            aside.push(file);
+            Ok::<_, io::Error>(())
+        })
+        .and_then(|()| fs::rename(&restoring, engine_db));
+    if let Err(error) = replaced {
+        // The migrated database stays in use: give it its log back.
+        for file in aside {
+            if let Err(error) = fs::rename(failed(&file), &file) {
+                tracing::error!(%error, file = %file.display(), "putting a database file back failed");
+            }
+        }
+        return Err(error);
+    }
+    let marker = with(engine_db, ".migration-in-progress");
+    if fs::symlink_metadata(&marker).is_ok() {
+        fs::rename(&marker, failed(&marker))?;
+    }
     fs::rename(backup, with(backup, ".restored"))?;
     match engine_db.parent() {
         Some(parent) => sync_dir(parent),

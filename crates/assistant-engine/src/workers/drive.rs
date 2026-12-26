@@ -46,13 +46,14 @@ use super::answer;
 use super::choose;
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
+use crate::kanban::TaskUpdateRefusal;
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
 use crate::ports::actuator::EffectOutcome;
 use crate::ports::agents::{AgentFailure, AgentRequest, BoundedAgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
 use crate::ports::tools::{PersonaTools, TextAnswer, ToolAnswer, ToolFailure, ToolRequest};
 use crate::ports::transform::{TransformReply, TransformRequest};
-use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
+use crate::run::{ClaimToken, END_NODE, Run, RunError, RunPosition};
 use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
 use crate::store::effects::tool::{
@@ -382,8 +383,14 @@ enum StepEnd<'a> {
     },
     /// The step committed its result and the run's next position itself (a tool call).
     Recorded(Value),
-    Ended(Ending),
-    /// The workflow's persona was paused: the run goes back to the queue at this step.
+    /// The run goes no further from here.
+    Stop(Stop),
+}
+
+/// Why a driven run takes no further step.
+enum Stop {
+    End(Ending),
+    /// The workflow's persona is paused: the run goes back to the queue at this step.
     Held,
     /// The driver leaves the run as it stands: parked, stopped, or another's now.
     Left(Driven),
@@ -407,11 +414,23 @@ impl<'a> StepEnd<'a> {
     }
 
     fn ended(outcome: FinishOutcome) -> Self {
-        Self::Ended(Ending::Outcome(outcome))
+        Self::Stop(Stop::End(Ending::Outcome(outcome)))
     }
 
     fn coded(code: &str, detail: Value, started: Instant) -> Self {
-        Self::Ended(Ending::coded(code, detail, started))
+        Self::Stop(Stop::End(Ending::coded(code, detail, started)))
+    }
+
+    fn unfit(reason: &str, started: Instant) -> Self {
+        Self::Stop(Stop::End(Ending::unfit(reason, started)))
+    }
+
+    const fn held() -> Self {
+        Self::Stop(Stop::Held)
+    }
+
+    const fn left(driven: Driven) -> Self {
+        Self::Stop(Stop::Left(driven))
     }
 }
 
@@ -1281,6 +1300,9 @@ async fn hold(
 
 /// Run a claimed run's remaining steps from its stored position, then finish it. A step that
 /// cannot run ends its run as failed; the caller goes on with the next run.
+///
+/// Each turn of the loop asks whether the run may go on, runs the step it is at, commits what the
+/// step came to, or else stops: with an ending that [`end`] writes, or leaving the run as it is.
 async fn drive(
     store: &Store,
     claimed: ClaimedRun,
@@ -1292,249 +1314,362 @@ async fn drive(
 ) -> Result<Driven, EngineError> {
     let token = claimed.token;
     let mut expires_at = claimed.expires_at;
-    let mut run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
-        Ok(run) => run,
-        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-        Err(error) => return Err(run_error(error)),
-    };
-    let position = |run: &crate::run::Run| {
-        run.position()
-            .cloned()
-            .ok_or_else(|| run_error(RunError::InvalidTransition))
+    let Some(mut run) = resume(store, &token, expires_at, &clock).await? else {
+        return Ok(Driven::Lost);
     };
     let (at, ending) = 'run: {
-        let context = store.step_context(token.run_id().to_owned())?;
-        let parsed = context.as_ref().and_then(|context| {
-            let definition: Value = serde_json::from_str(&context.definition).ok()?;
-            Some((definition, reading(context)?))
-        });
-        let Some((context, (definition, mut reading))) = context.zip(parsed) else {
+        let Some(Script {
+            context,
+            definition,
+            mut reading,
+        }) = read_script(store, &token)?
+        else {
             break 'run (position(&run)?, Ending::Outcome(FinishOutcome::Failed));
         };
-        let label = context
-            .kind
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .and_then(|kind| kind["label"].as_str().map(str::to_owned));
-        let origin = Origin {
-            run_id: token.run_id(),
-            workflow_id: &context.workflow_id,
-            persona: definition["persona"].as_str().unwrap_or_default(),
-            label,
-            outside: origin::outside_names(&definition),
-        };
-        // A resumed run reads what its earlier steps committed, never a recomputation: a task step
-        // before the stop is not run again to learn its task's id.
-        for (node, iteration, result) in store.node_results(token.run_id().to_owned())? {
-            if let Ok(result) = serde_json::from_str::<Value>(&result) {
-                reading.record(&definition, &node, iteration, &result);
-            }
-        }
+        let origin = origin_of(&token, &context, &definition);
         let steps = &definition["steps"];
         let loop_step = blocks::all(steps)
             .into_iter()
             .find(|step| step.get("loop").is_some());
-        loop {
+        'steps: loop {
             let at = position(&run)?;
-            // Every step, and the end, waits on the owner's cancellation: a run cancelled once
-            // admitted commits no further step, output or success, whatever its steps are.
-            let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-            let generation = token.stored_generation().map_err(run_error)?;
-            match store.pinned_at(
-                token.run_id().to_owned(),
-                token.owner().to_owned(),
-                generation,
-                at.next_node.clone(),
-                at.iteration,
-                now,
-            )? {
-                Pinned::Stale => return Ok(Driven::Lost),
-                Pinned::CancelRequested => {
-                    break 'run (at, Ending::Outcome(FinishOutcome::Cancelled));
+            let stop = 'step: {
+                if let Some(stop) = closed_before(store, &token, &clock, ports, steps, &at)? {
+                    break 'step stop;
                 }
-                // No step starts for a paused persona; a run with none left only has to be ended.
-                Pinned::PersonaPaused if at.next_node != END_NODE => {
-                    return hold(store, &token, clock).await;
-                }
-                // A withdrawn version is each step kind's own check: an agent turn and a tool call
-                // refuse then.
-                Pinned::PersonaPaused | Pinned::Withdrawn | Pinned::Ready => {}
-            }
-            if at.remaining_ms <= 0 {
-                break 'run (at, Ending::Outcome(FinishOutcome::TimedOut));
-            }
-            if at.next_node == END_NODE {
-                break 'run (at, Ending::Succeeded);
-            }
-            // Before the first step: a run that could not end would spend its persona's turns first.
-            if at.iteration == 0
-                && steps[0]["id"] == at.next_node.as_str()
-                && let Some(tools) = ports.tools.as_deref()
-                && let Some(reason) = blocks::all(&definition["steps"])
-                    .into_iter()
-                    .filter_map(|step| step.get("tool"))
-                    .find_map(|tool| tools.unfit(tool))
-            {
+                let Some(located) = blocks::locate(steps, &at.next_node) else {
+                    break 'step Stop::End(Ending::Outcome(FinishOutcome::Failed));
+                };
                 let started = clock.monotonic_now();
-                break 'run (at, Ending::unfit(&reason, started));
-            }
-            let Some(located) = blocks::locate(steps, &at.next_node) else {
-                break 'run (at, Ending::Outcome(FinishOutcome::Failed));
-            };
-            let started = clock.monotonic_now();
-            if let Some(hook) = before_step
-                && !hook(token.run_id(), &at.next_node)
-            {
-                return Ok(Driven::Stopped);
-            }
-            let work_elapsed = clock
-                .monotonic_now()
-                .checked_duration_since(started)
-                .unwrap_or_default();
-            if work_elapsed.as_millis() >= u128::try_from(at.remaining_ms).unwrap_or(0) {
-                break 'run (at, Ending::Outcome(FinishOutcome::TimedOut));
-            }
-            if let Some(loop_step) = loop_step {
-                let body = &loop_step["loop"]["do"];
-                let in_body = blocks::all(body)
-                    .iter()
-                    .any(|step| step["id"] == at.next_node);
-                if reading.loop_items.is_some() {
-                    if !reading.loop_scope(loop_step, at.iteration, in_body) {
-                        break 'run (at, Ending::Outcome(FinishOutcome::Failed));
-                    }
-                    if in_body
-                        && expires_at.saturating_sub(
-                            crate::run::clock_ms(clock.as_ref()).map_err(run_error)?,
-                        ) <= LOOP_BODY_ESTIMATE_MS
-                    {
-                        expires_at = match store
-                            .renew_claim(token.clone(), LEASE_MS, clock.clone())
-                            .await
-                        {
-                            Ok(expiry) => expiry,
-                            Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-                            Err(error) => return Err(run_error(error)),
+                if let Some(hook) = before_step
+                    && !hook(token.run_id(), &at.next_node)
+                {
+                    break 'step Stop::Left(Driven::Stopped);
+                }
+                if spent(&clock, started, &at) {
+                    break 'step Stop::End(Ending::Outcome(FinishOutcome::TimedOut));
+                }
+                if let Some(loop_step) = loop_step
+                    && let Some(stop) = enter_iteration(
+                        store,
+                        &token,
+                        &clock,
+                        loop_step,
+                        &at,
+                        &mut reading,
+                        &mut expires_at,
+                    )
+                    .await?
+                {
+                    break 'step stop;
+                }
+                let here = Step {
+                    store,
+                    token: &token,
+                    clock: &clock,
+                    ports,
+                    origin: &origin,
+                    reading: &reading,
+                    at: &at,
+                    value: located.step,
+                    then: located.then,
+                    started,
+                };
+                match take_step(&here, rules, steps, loop_step, &mut expires_at).await? {
+                    StepEnd::Stop(stop) => stop,
+                    // The step committed the position itself: read it back.
+                    StepEnd::Recorded(result) => {
+                        reading.record(&definition, &at.next_node, at.iteration, &result);
+                        let Some(read) = resume(store, &token, expires_at, &clock).await? else {
+                            break 'step Stop::Left(Driven::Lost);
                         };
+                        run = read;
+                        continue 'steps;
+                    }
+                    StepEnd::Done {
+                        done,
+                        next,
+                        iteration,
+                    } => {
+                        let Some((next, iteration)) =
+                            loop_back(steps, loop_step, &at, &reading, next, iteration)
+                        else {
+                            break 'step Stop::End(Ending::Outcome(FinishOutcome::Failed));
+                        };
+                        let completed = CompletedNode {
+                            node_id: at.next_node.clone(),
+                            result: done.result.to_string(),
+                            next_node: next.unwrap_or(END_NODE).to_owned(),
+                            next_iteration: iteration,
+                            outputs: done.outputs,
+                            task: done.task,
+                            task_update: done.task_update,
+                            seen: done.seen,
+                        };
+                        match commit(store, &mut run, &token, completed, started, &clock, ports)
+                            .await?
+                        {
+                            Commit::Stored(result) => {
+                                reading.record(&definition, &at.next_node, at.iteration, &result);
+                                continue 'steps;
+                            }
+                            Commit::Lost => Stop::Left(Driven::Lost),
+                            // The run kept its position, which is read again under the fence
+                            // before the run ends there.
+                            Commit::Refused(refusal) => {
+                                let Some(read) = resume(store, &token, expires_at, &clock).await?
+                                else {
+                                    break 'step Stop::Left(Driven::Lost);
+                                };
+                                let at = position(&read)?;
+                                let ending = refused(&token, &at, refusal, started);
+                                break 'run (at, ending);
+                            }
+                        }
                     }
                 }
-            }
-            let here = Step {
-                store,
-                token: &token,
-                clock: &clock,
-                ports,
-                origin: &origin,
-                reading: &reading,
-                at: &at,
-                value: located.step,
-                then: located.then,
-                started,
             };
-            let reached = take_step(&here, rules, steps, loop_step, &mut expires_at).await?;
-            let (done, next, next_iteration) = match reached {
-                StepEnd::Done {
-                    done,
-                    next,
-                    iteration,
-                } => (done, next, iteration),
-                StepEnd::Recorded(result) => {
-                    reading.record(&definition, &at.next_node, at.iteration, &result);
-                    run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
-                        Ok(run) => run,
-                        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-                        Err(error) => return Err(run_error(error)),
-                    };
-                    continue;
-                }
-                StepEnd::Ended(ending) => break 'run (at, ending),
-                StepEnd::Held => return hold(store, &token, clock).await,
-                StepEnd::Left(driven) => return Ok(driven),
-            };
-            let StepDone {
-                result,
-                outputs,
-                task,
-                task_update,
-                seen,
-            } = *done;
-            let Some((next, next_iteration)) =
-                loop_back(steps, loop_step, &at, &reading, next, next_iteration)
-            else {
-                break 'run (at, Ending::Outcome(FinishOutcome::Failed));
-            };
-            let next_node = next.unwrap_or(END_NODE).to_owned();
-            let writes_task = task.is_some() || task_update.is_some();
-            let committed = checkpoint::checkpoint(
-                store,
-                &mut run,
-                &token,
-                CompletedNode {
-                    node_id: at.next_node.clone(),
-                    result: result.to_string(),
-                    next_node,
-                    next_iteration,
-                    outputs,
-                    task,
-                    task_update,
-                    seen,
-                },
-                started,
-                clock.clone(),
-            )
-            .await;
-            match committed {
-                Ok(result) => {
-                    let value = serde_json::from_str::<Value>(&result).unwrap_or(Value::Null);
-                    reading.record(&definition, &at.next_node, at.iteration, &value);
-                    if writes_task && let Some(changed) = &ports.board_changed {
-                        changed.notify_one();
-                    }
-                }
-                Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-                Err(RunError::AllowanceExhausted) => {
-                    run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
-                        Ok(run) => run,
-                        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-                        Err(error) => return Err(run_error(error)),
-                    };
-                    let at = position(&run)?;
-                    break 'run (at, Ending::Outcome(FinishOutcome::TimedOut));
-                }
-                // The task was refused (already there, or against the task rules): the run kept its
-                // position, which is read again under the fence before the run ends as failed.
-                Err(RunError::TaskRefused) => {
-                    run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
-                        Ok(run) => run,
-                        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-                        Err(error) => return Err(run_error(error)),
-                    };
-                    let at = position(&run)?;
-                    break 'run (at, Ending::Outcome(FinishOutcome::Failed));
-                }
-                // An update the store refused leaves the task as it was and the run where it was.
-                // The refusal's name is the run's last node result, so the owner reads which rule
-                // stopped the step, not only that one did.
-                Err(RunError::TaskUpdateRefused(refusal)) => {
-                    run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
-                        Ok(run) => run,
-                        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-                        Err(error) => return Err(run_error(error)),
-                    };
-                    let at = position(&run)?;
-                    tracing::warn!(
-                        run_id = token.run_id(),
-                        step = %at.next_node,
-                        code = refusal.code(),
-                        "a task step's update was refused; the task is unchanged and the run fails there"
-                    );
-                    break 'run (at, Ending::coded(refusal.code(), json!({}), started));
-                }
-                Err(error) => return Err(run_error(error)),
+            match stop {
+                Stop::End(ending) => break 'run (at, ending),
+                Stop::Held => return hold(store, &token, clock).await,
+                Stop::Left(driven) => return Ok(driven),
             }
         }
     };
     end(store, &token, &at, clock, ending, before_finish).await
+}
+
+/// The run's stored position, read under its claim; `None` when the claim is lost.
+async fn resume(
+    store: &Store,
+    token: &ClaimToken,
+    expires_at: i64,
+    clock: &Arc<dyn Clock>,
+) -> Result<Option<Run>, EngineError> {
+    match checkpoint::resume(store, token, expires_at, clock.clone()).await {
+        Ok(run) => Ok(Some(run)),
+        Err(RunError::StaleClaim) => Ok(None),
+        Err(error) => Err(run_error(error)),
+    }
+}
+
+fn position(run: &Run) -> Result<RunPosition, EngineError> {
+    run.position()
+        .cloned()
+        .ok_or_else(|| run_error(RunError::InvalidTransition))
+}
+
+/// What a run goes by: its event's context, its pinned definition and what its steps read.
+struct Script {
+    context: StepContext,
+    definition: Value,
+    reading: Reading,
+}
+
+/// `None` when this driver cannot run the run: its definition or its event does not read.
+fn read_script(store: &Store, token: &ClaimToken) -> Result<Option<Script>, EngineError> {
+    let Some(context) = store.step_context(token.run_id().to_owned())? else {
+        return Ok(None);
+    };
+    let Some(definition) = serde_json::from_str::<Value>(&context.definition).ok() else {
+        return Ok(None);
+    };
+    let Some(mut reading) = reading(&context) else {
+        return Ok(None);
+    };
+    // A resumed run reads what its earlier steps committed, never a recomputation: a task step
+    // before the stop is not run again to learn its task's id.
+    for (node, iteration, result) in store.node_results(token.run_id().to_owned())? {
+        if let Ok(result) = serde_json::from_str::<Value>(&result) {
+            reading.record(&definition, &node, iteration, &result);
+        }
+    }
+    Ok(Some(Script {
+        context,
+        definition,
+        reading,
+    }))
+}
+
+fn origin_of<'a>(
+    token: &'a ClaimToken,
+    context: &'a StepContext,
+    definition: &'a Value,
+) -> Origin<'a> {
+    let label = context
+        .kind
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|kind| kind["label"].as_str().map(str::to_owned));
+    Origin {
+        run_id: token.run_id(),
+        workflow_id: &context.workflow_id,
+        persona: definition["persona"].as_str().unwrap_or_default(),
+        label,
+        outside: origin::outside_names(definition),
+    }
+}
+
+/// Why the run takes no further step from `at`, if it does not.
+fn closed_before(
+    store: &Store,
+    token: &ClaimToken,
+    clock: &Arc<dyn Clock>,
+    ports: &HostPorts,
+    steps: &Value,
+    at: &RunPosition,
+) -> Result<Option<Stop>, EngineError> {
+    let ended = |outcome| Ok(Some(Stop::End(Ending::Outcome(outcome))));
+    // Every step, and the end, waits on the owner's cancellation: a run cancelled once
+    // admitted commits no further step, output or success, whatever its steps are.
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    let generation = token.stored_generation().map_err(run_error)?;
+    match store.pinned_at(
+        token.run_id().to_owned(),
+        token.owner().to_owned(),
+        generation,
+        at.next_node.clone(),
+        at.iteration,
+        now,
+    )? {
+        Pinned::Stale => return Ok(Some(Stop::Left(Driven::Lost))),
+        Pinned::CancelRequested => return ended(FinishOutcome::Cancelled),
+        // No step starts for a paused persona; a run with none left only has to be ended.
+        Pinned::PersonaPaused if at.next_node != END_NODE => return Ok(Some(Stop::Held)),
+        // A withdrawn version is each step kind's own check: an agent turn and a tool call
+        // refuse then.
+        Pinned::PersonaPaused | Pinned::Withdrawn | Pinned::Ready => {}
+    }
+    if at.remaining_ms <= 0 {
+        return ended(FinishOutcome::TimedOut);
+    }
+    if at.next_node == END_NODE {
+        return Ok(Some(Stop::End(Ending::Succeeded)));
+    }
+    // Before the first step: a run that could not end would spend its persona's turns first.
+    if at.iteration == 0
+        && steps[0]["id"] == at.next_node.as_str()
+        && let Some(tools) = ports.tools.as_deref()
+        && let Some(reason) = blocks::all(steps)
+            .into_iter()
+            .filter_map(|step| step.get("tool"))
+            .find_map(|tool| tools.unfit(tool))
+    {
+        let started = clock.monotonic_now();
+        return Ok(Some(Stop::End(Ending::unfit(&reason, started))));
+    }
+    Ok(None)
+}
+
+/// Whether the time since `started` already takes the rest of the run's allowance.
+fn spent(clock: &Arc<dyn Clock>, started: Instant, at: &RunPosition) -> bool {
+    let work_elapsed = clock
+        .monotonic_now()
+        .checked_duration_since(started)
+        .unwrap_or_default();
+    work_elapsed.as_millis() >= u128::try_from(at.remaining_ms).unwrap_or(0)
+}
+
+/// Give the step the values of the loop iteration it is at, and keep the claim long enough for
+/// a step of the loop's body. A workflow without a loop, or a loop not reached, changes nothing.
+async fn enter_iteration(
+    store: &Store,
+    token: &ClaimToken,
+    clock: &Arc<dyn Clock>,
+    loop_step: &Value,
+    at: &RunPosition,
+    reading: &mut Reading,
+    expires_at: &mut i64,
+) -> Result<Option<Stop>, EngineError> {
+    if reading.loop_items.is_none() {
+        return Ok(None);
+    }
+    let body = &loop_step["loop"]["do"];
+    let in_body = blocks::all(body)
+        .iter()
+        .any(|step| step["id"] == at.next_node);
+    if !reading.loop_scope(loop_step, at.iteration, in_body) {
+        return Ok(Some(Stop::End(Ending::Outcome(FinishOutcome::Failed))));
+    }
+    if in_body
+        && expires_at.saturating_sub(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
+            <= LOOP_BODY_ESTIMATE_MS
+    {
+        *expires_at = match store
+            .renew_claim(token.clone(), LEASE_MS, clock.clone())
+            .await
+        {
+            Ok(expiry) => expiry,
+            Err(RunError::StaleClaim) => return Ok(Some(Stop::Left(Driven::Lost))),
+            Err(error) => return Err(run_error(error)),
+        };
+    }
+    Ok(None)
+}
+
+/// What the store made of a step's work.
+enum Commit {
+    /// Committed with the next position: the result as stored.
+    Stored(Value),
+    /// Nothing is written and the run stays where it was.
+    Refused(Refused),
+    Lost,
+}
+
+/// Why the store refused a step's work.
+enum Refused {
+    AllowanceExhausted,
+    /// The task was already there, or against the task rules.
+    Task,
+    /// An update the task rules refuse: the task is left as it was.
+    TaskUpdate(TaskUpdateRefusal),
+}
+
+/// Commit a step's work with the run's next position, and wake the automatic-task loop when it
+/// wrote a task.
+async fn commit(
+    store: &Store,
+    run: &mut Run,
+    token: &ClaimToken,
+    completed: CompletedNode,
+    started: Instant,
+    clock: &Arc<dyn Clock>,
+    ports: &HostPorts,
+) -> Result<Commit, EngineError> {
+    let writes_task = completed.task.is_some() || completed.task_update.is_some();
+    let committed =
+        checkpoint::checkpoint(store, run, token, completed, started, clock.clone()).await;
+    Ok(match committed {
+        Ok(result) => {
+            if writes_task && let Some(changed) = &ports.board_changed {
+                changed.notify_one();
+            }
+            Commit::Stored(serde_json::from_str::<Value>(&result).unwrap_or(Value::Null))
+        }
+        Err(RunError::StaleClaim) => Commit::Lost,
+        Err(RunError::AllowanceExhausted) => Commit::Refused(Refused::AllowanceExhausted),
+        Err(RunError::TaskRefused) => Commit::Refused(Refused::Task),
+        Err(RunError::TaskUpdateRefused(refusal)) => Commit::Refused(Refused::TaskUpdate(refusal)),
+        Err(error) => return Err(run_error(error)),
+    })
+}
+
+/// How a run whose step the store refused ends. A refused update's name is the run's last node
+/// result, so the owner reads which rule stopped the step, not only that one did.
+fn refused(token: &ClaimToken, at: &RunPosition, refusal: Refused, started: Instant) -> Ending {
+    match refusal {
+        Refused::AllowanceExhausted => Ending::Outcome(FinishOutcome::TimedOut),
+        Refused::Task => Ending::Outcome(FinishOutcome::Failed),
+        Refused::TaskUpdate(refusal) => {
+            tracing::warn!(
+                run_id = token.run_id(),
+                step = %at.next_node,
+                code = refusal.code(),
+                "a task step's update was refused; the task is unchanged and the run fails there"
+            );
+            Ending::coded(refusal.code(), json!({}), started)
+        }
+    }
 }
 
 /// The steps that read and write the home alone: nothing they do leaves it.
@@ -1738,7 +1873,7 @@ async fn ask_step<'d>(
         && canned.is_some_and(|c| c.stops_at_lists)
         && prepare(ask, &step.reading.env()).is_ok()
     {
-        return Ok(StepEnd::Left(Driven::Stopped));
+        return Ok(StepEnd::left(Driven::Stopped));
     }
     let asked = match canned.and_then(|c| c.asks.get(&step.at.next_node)) {
         Some(choice) => canned_ask(ask, choice.as_deref(), &step.reading.env()),
@@ -1762,7 +1897,7 @@ async fn ask_step<'d>(
             .or(step.then)
     };
     Ok(match asked {
-        AskStep::Waited => StepEnd::Left(Driven::Waited),
+        AskStep::Waited => StepEnd::left(Driven::Waited),
         AskStep::Answered(option, item) => {
             let arm = if item.is_some() { "chosen" } else { &option };
             let next = ask
@@ -1781,7 +1916,7 @@ async fn ask_step<'d>(
         AskStep::Code(code) => step.coded(code, json!({"reason": code})),
         AskStep::Refused => step.goes(refused(), json!({})),
         AskStep::Cancelled => StepEnd::ended(FinishOutcome::Cancelled),
-        AskStep::Lost => StepEnd::Left(Driven::Lost),
+        AskStep::Lost => StepEnd::left(Driven::Lost),
         AskStep::Failed(outcome) => StepEnd::ended(outcome),
     })
 }
@@ -1817,8 +1952,8 @@ async fn wait_until<'d>(step: &Step<'_, 'd>, schedule: &Value) -> Result<StepEnd
         .map_err(run_error)?;
     Ok(match result {
         Scheduled::Ready => step.done(json!({})),
-        Scheduled::Parked => StepEnd::Left(Driven::Waited),
-        Scheduled::Lost => StepEnd::Left(Driven::Lost),
+        Scheduled::Parked => StepEnd::left(Driven::Waited),
+        Scheduled::Lost => StepEnd::left(Driven::Lost),
         Scheduled::Cancelled => StepEnd::ended(FinishOutcome::Cancelled),
         Scheduled::TooFar => step.coded("schedule_too_far", json!({})),
         Scheduled::Invalid => step.coded("schedule_at_invalid", json!({})),
@@ -1856,7 +1991,7 @@ async fn call_step<'d>(step: &Step<'_, 'd>, call: &Value) -> Result<StepEnd<'d>,
         )
         .await?;
     Ok(match outcome {
-        CallOutcome::Parked => StepEnd::Left(Driven::Waited),
+        CallOutcome::Parked => StepEnd::left(Driven::Waited),
         CallOutcome::CancelRequested => StepEnd::ended(FinishOutcome::Cancelled),
         CallOutcome::WaitExpired { run_id } => {
             step.coded("workflow_call_wait_expired", json!({"run_id":run_id}))
@@ -1865,7 +2000,7 @@ async fn call_step<'d>(step: &Step<'_, 'd>, call: &Value) -> Result<StepEnd<'d>,
             called_run_ended(step, workflow)?
         }
         CallOutcome::Refused(reason) if reason == "stale_parent_claim" => {
-            StepEnd::Left(Driven::Lost)
+            StepEnd::left(Driven::Lost)
         }
         CallOutcome::Refused(reason) => step.coded(
             reason.split(':').next().unwrap_or("workflow_call_refused"),
@@ -2022,7 +2157,7 @@ async fn decide_step<'d>(
             .await
         {
             Ok(expiry) => expiry,
-            Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
+            Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
             Err(error) => return Err(run_error(error)),
         };
     }
@@ -2051,9 +2186,9 @@ async fn decide_step<'d>(
         return Ok(StepEnd::ended(FinishOutcome::OutsideServiceUnavailable));
     }
     match step.pinned(now)? {
-        Pinned::Stale => return Ok(StepEnd::Left(Driven::Lost)),
+        Pinned::Stale => return Ok(StepEnd::left(Driven::Lost)),
         Pinned::CancelRequested => return Ok(StepEnd::ended(FinishOutcome::Cancelled)),
-        Pinned::PersonaPaused => return Ok(StepEnd::Held),
+        Pinned::PersonaPaused => return Ok(StepEnd::held()),
         Pinned::Withdrawn => return Ok(StepEnd::ended(FinishOutcome::Revoked)),
         Pinned::Ready => {}
     }
@@ -2080,7 +2215,7 @@ async fn decide_step<'d>(
     };
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
     match step.pinned(now)? {
-        Pinned::Stale => return Ok(StepEnd::Left(Driven::Lost)),
+        Pinned::Stale => return Ok(StepEnd::left(Driven::Lost)),
         Pinned::CancelRequested => return Ok(StepEnd::ended(FinishOutcome::Cancelled)),
         Pinned::Withdrawn => return Ok(StepEnd::ended(FinishOutcome::Revoked)),
         // A pause cuts no step being executed: the decision is kept.
@@ -2102,11 +2237,11 @@ async fn decide_step<'d>(
                 }
             };
             let record = json!({"model":model,"usage":usage,"elapsed_ms":elapsed_ms,"error":format!("{error:?}")}).to_string();
-            return Ok(StepEnd::Ended(Ending::NoDecision {
+            return Ok(StepEnd::Stop(Stop::End(Ending::NoDecision {
                 outcome,
                 record,
                 started: step.started,
-            }));
+            })));
         }
     };
     let next = blocks::first(&answers[name]).or(step.then);
@@ -2491,7 +2626,7 @@ async fn take_step<'d>(
         return tool_step(step, tool, steps, loop_step, *expires_at).await;
     }
     if let Some(reason) = other_model(step)? {
-        return Ok(StepEnd::Ended(Ending::unfit(&reason, step.started)));
+        return Ok(StepEnd::unfit(&reason, step.started));
     }
     Ok(if let Some(agent) = value.get("agent") {
         agent_step(step, agent, expires_at).await?
@@ -2618,7 +2753,7 @@ async fn call_tool<'d>(
         return refuse(FinishOutcome::Failed, "an argument does not evaluate");
     };
     if let Some(reason) = tools.unfit(call.tool) {
-        return Ok(StepEnd::Ended(Ending::unfit(&reason, step.started)));
+        return Ok(StepEnd::unfit(&reason, step.started));
     }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
     let budget = at.remaining_ms.min(
@@ -2666,7 +2801,7 @@ async fn call_tool<'d>(
         }
         // Said by the transaction that would have recorded the call, after every other refusal.
         Ok(Err(DispatchRefusal::Withdrawn("the workflow's persona is paused"))) => {
-            return Ok(StepEnd::Held);
+            return Ok(StepEnd::held());
         }
         Ok(Err(DispatchRefusal::Withdrawn(reason))) => {
             return refuse(FinishOutcome::Revoked, reason);
@@ -2677,7 +2812,7 @@ async fn call_tool<'d>(
                 "this step's call was already attempted",
             );
         }
-        Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
+        Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
         Err(error) => return Err(run_error(error)),
     };
     let timeout = std::time::Duration::from_millis(budget);
@@ -2782,16 +2917,16 @@ async fn call_tool<'d>(
         .await
     {
         Ok(()) => {}
-        Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
+        Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
         Err(error) => return Err(run_error(error)),
     }
     if let Some(reason) = unfit {
-        return Ok(StepEnd::Ended(Ending::unfit(&reason, step.started)));
+        return Ok(StepEnd::unfit(&reason, step.started));
     }
     Ok(match committed {
         Some(result) => StepEnd::Recorded(result),
         // The run is stopped with an incident: it has ended for this drain.
-        None if stopped => StepEnd::Left(Driven::Finished),
+        None if stopped => StepEnd::left(Driven::Finished),
         None => {
             tracing::warn!(
                 run_id = token.run_id(),
@@ -2918,7 +3053,7 @@ async fn agent_step<'d>(
             .await
         {
             Ok(expiry) => *expires_at = expiry,
-            Err(RunError::StaleClaim) => return Ok(StepEnd::Left(Driven::Lost)),
+            Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
             Err(error) => return Err(run_error(error)),
         }
     }
@@ -2945,7 +3080,7 @@ async fn agent_step<'d>(
         at.iteration,
         now,
     )? {
-        Pinned::Stale => return Ok(StepEnd::Left(Driven::Lost)),
+        Pinned::Stale => return Ok(StepEnd::left(Driven::Lost)),
         Pinned::CancelRequested => {
             return fail(FinishOutcome::Cancelled, "the owner cancelled the run");
         }
@@ -2955,7 +3090,7 @@ async fn agent_step<'d>(
                 "the workflow is no longer enabled at this run's version",
             );
         }
-        Pinned::PersonaPaused => return Ok(StepEnd::Held),
+        Pinned::PersonaPaused => return Ok(StepEnd::held()),
         Pinned::Ready => {}
     }
     let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -3027,7 +3162,7 @@ async fn agent_step<'d>(
                 )?
                 .is_none()
         {
-            return Ok(StepEnd::Held);
+            return Ok(StepEnd::held());
         }
         return match reason {
             Pinned::CancelRequested => {
@@ -3036,11 +3171,11 @@ async fn agent_step<'d>(
             Pinned::Withdrawn | Pinned::PersonaPaused => {
                 fail(FinishOutcome::Revoked, "the workflow grant was withdrawn")
             }
-            _ => Ok(StepEnd::Left(Driven::Lost)),
+            _ => Ok(StepEnd::left(Driven::Lost)),
         };
     }
     if answer == Err(AgentFailure::Cancelled) {
-        return Ok(StepEnd::Left(Driven::Lost));
+        return Ok(StepEnd::left(Driven::Lost));
     }
     if bounded {
         let unknown = store.agent_calls(
@@ -3074,7 +3209,7 @@ async fn agent_step<'d>(
             FinishOutcome::OutsideServiceUnavailable,
             "the persona cannot be reached",
         ),
-        (Err(AgentFailure::Cancelled), _) => Ok(StepEnd::Left(Driven::Lost)),
+        (Err(AgentFailure::Cancelled), _) => Ok(StepEnd::left(Driven::Lost)),
         (Err(AgentFailure::TimedOut), _) => {
             fail(FinishOutcome::TimedOut, "the step's deadline passed")
         }

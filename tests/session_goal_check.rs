@@ -26,7 +26,7 @@ use withnav_client_api::ledger::{
 };
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text, temp_workspace, wait_for};
+use common::server::{TestServerConfig, collect_until_live, send_text, temp_workspace, wait_for};
 use common::sse::{sse_response, text_chunk, tool_calls_chunk};
 
 /// The upstream id of the metacognition model; the cognition runs `mock-model`.
@@ -109,7 +109,7 @@ async fn goal(state: &AppState, id: ulid::Ulid, arguments: &str) {
 async fn turn(state: &AppState, id: ulid::Ulid, text: &str) -> String {
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(state, id, text).await;
-    let events = collect_until(sub, |e| e.kind == "turn.end").await;
+    let events = collect_until_live(sub, |e| e.kind == "turn.end").await;
     let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
     end.payload["turn_id"].as_str().unwrap().to_string()
 }
@@ -198,7 +198,7 @@ async fn a_child_turn_is_never_checked() {
         .await
         .unwrap();
     let sub = env.state.subscribe(child, None).await.unwrap();
-    collect_until(sub, |e| e.kind == "turn.end").await;
+    collect_until_live(sub, |e| e.kind == "turn.end").await;
     settle().await;
     let logged = lines(&env.log);
     assert!(

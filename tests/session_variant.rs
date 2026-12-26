@@ -14,7 +14,7 @@ use withnav::session::VariantChoice;
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until, request_json, send_text, temp_workspace as tmp_ws, wait_for,
+    TestServerConfig, collect_until_live, request_json, send_text, temp_workspace as tmp_ws, wait_for,
 };
 use common::sse::{http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body};
 
@@ -268,7 +268,7 @@ async fn context_shows_the_selected_variant() {
         state.context(id).await.unwrap().variant.as_deref(),
         Some("high")
     );
-    let events = collect_until(sub, |e| e.kind == "context.updated").await;
+    let events = collect_until_live(sub, |e| e.kind == "context.updated").await;
     let updated = events.iter().find(|e| e.kind == "context.updated").unwrap();
     assert_eq!(updated.payload["variant"], "high");
 
@@ -379,7 +379,7 @@ async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
     );
 
     release.notify_one();
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -387,7 +387,7 @@ async fn variant_changes_are_refused_during_a_turn_and_apply_when_idle() {
     assert!(state.run_command(id, "variant", "low").await.unwrap().ok);
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(&state, id, "second").await;
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -420,7 +420,7 @@ async fn a_cleared_variant_sends_no_override() {
     assert!(state.run_command(id, "variant", "off").await.unwrap().ok);
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(&state, id, "go").await;
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -682,7 +682,7 @@ async fn a_real_none_tier_is_selected_by_name_and_off_clears() {
     assert_eq!(saved(&state, id).await.as_deref(), Some("none"));
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(&state, id, "one").await;
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -692,7 +692,7 @@ async fn a_real_none_tier_is_selected_by_name_and_off_clears() {
     assert_eq!(saved(&state, id).await, None);
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(&state, id, "two").await;
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done" && e.seq > 12
     })
     .await;
@@ -839,7 +839,7 @@ async fn an_unknown_offer_resumes_with_the_saved_override() {
     );
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(&state, id, "go").await;
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;

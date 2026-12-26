@@ -197,7 +197,7 @@ async fn collect_until_matches_an_event_already_in_the_replay() {
         replay: ResumeOutcome::Replay(vec![event]),
         live: Some(rx),
     };
-    let events = common::server::collect_until_within(sub, |e| e.kind == "turn.end", Duration::from_millis(200)).await;
+    let events = common::server::collect_until(sub, |e| e.kind == "turn.end").await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, "turn.end");
 }

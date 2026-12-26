@@ -609,19 +609,83 @@ pub async fn request_json(
     (status, serde_json::from_slice(&bytes).expect("json body"))
 }
 
-/// Collects replay + live events until a LIVE event matches `pred`, then
-/// settles briefly (same-tick sequenced events land in one batch) and drains
-/// what is ready. Panics, listing the events seen, if nothing matches within
-/// 20 s or the stream closes first.
+/// Collects replay + live events until an event matches `pred`, examining the
+/// replay as well, then settles briefly and drains what is ready. Panics,
+/// listing the events seen, if nothing matches within 20 s or the stream
+/// closes first without a match.
 pub async fn collect_until(
     sub: withnav::session::Subscription,
     pred: impl Fn(&EventEnvelope) -> bool,
 ) -> Vec<EventEnvelope> {
-    collect_until_within(sub, pred, Duration::from_secs(20)).await
+    collect_until_replayed_within(sub, pred, Duration::from_secs(20)).await
+}
+
+/// Collects replay + live events until a LIVE event matches `pred`; an event
+/// already present in the replay does not end the wait, for callers that
+/// subscribed before triggering a new turn.
+pub async fn collect_until_live(
+    sub: withnav::session::Subscription,
+    pred: impl Fn(&EventEnvelope) -> bool,
+) -> Vec<EventEnvelope> {
+    collect_until_live_within(sub, pred, Duration::from_secs(20)).await
 }
 
 /// Explicit budget for high-volume fixtures; ordinary event waits retain 20 seconds.
 pub async fn collect_until_within(
+    sub: withnav::session::Subscription,
+    pred: impl Fn(&EventEnvelope) -> bool,
+    budget: Duration,
+) -> Vec<EventEnvelope> {
+    collect_until_live_within(sub, pred, budget).await
+}
+
+async fn collect_until_live_within(
+    sub: withnav::session::Subscription,
+    pred: impl Fn(&EventEnvelope) -> bool,
+    budget: Duration,
+) -> Vec<EventEnvelope> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut out = Vec::new();
+    if let withnav::bus::ResumeOutcome::Replay(replay) = sub.replay {
+        out.extend(replay);
+    }
+    if let Some(mut live) = sub.live {
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let env = tokio::time::timeout(remaining, live.recv())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("timed out waiting for matching server event after {budget:?}; count={}; last kinds={:?}", out.len(), out.iter().rev().take(20).map(|event| event.kind.as_str()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>())
+                });
+            let Some(env) = env else { break };
+            let matched = pred(&env);
+            out.push(env);
+            if matched {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                while let Ok(env) = live.try_recv() {
+                    out.push(env);
+                }
+                break;
+            }
+        }
+    }
+    assert!(
+        out.iter().any(&pred),
+        "stream closed before the matching server event; count={}; last kinds={:?}",
+        out.len(),
+        out.iter()
+            .rev()
+            .take(20)
+            .map(|event| event.kind.as_str())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+    );
+    out
+}
+
+async fn collect_until_replayed_within(
     sub: withnav::session::Subscription,
     pred: impl Fn(&EventEnvelope) -> bool,
     budget: Duration,

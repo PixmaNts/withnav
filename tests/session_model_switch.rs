@@ -12,7 +12,7 @@ use withnav::provider::openai::ChatMessage;
 use withnav::server::AppState;
 
 mod common;
-use common::server::{TestServerConfig, collect_until, send_text, wait_for};
+use common::server::{TestServerConfig, collect_until_live, send_text, wait_for};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body,
     text_chunk, tool_call_chunk,
@@ -182,7 +182,7 @@ fn all_text(request: &Value) -> String {
 async fn turn_done(state: &AppState, id: ulid::Ulid, text: &str) {
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(state, id, text).await;
-    collect_until(sub, |e| e.kind == "task.done" || e.kind == "turn.end").await;
+    collect_until_live(sub, |e| e.kind == "task.done" || e.kind == "turn.end").await;
 }
 
 // Given an idle conversation on `default`
@@ -210,7 +210,7 @@ async fn an_idle_switch_sends_the_next_request_to_the_new_model_with_its_default
     assert_eq!(data["previous"]["model"], "a/model-a");
     assert_eq!(data["new"]["model"], "b/model-b");
 
-    let live = collect_until(sub, |e| e.kind == "model.changed").await;
+    let live = collect_until_live(sub, |e| e.kind == "model.changed").await;
     let changed = live.iter().find(|e| e.kind == "model.changed").unwrap();
     assert_eq!(changed.payload["reason"], "model");
     assert_eq!(changed.payload["operation_id"], json!(out.operation_id));
@@ -324,7 +324,7 @@ async fn a_switch_during_a_turn_applies_after_it() {
     assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
 
     release.notify_one();
-    let events = collect_until(sub, |e| e.kind == "model.changed").await;
+    let events = collect_until_live(sub, |e| e.kind == "model.changed").await;
     let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
     let end = kinds.iter().position(|k| *k == "turn.end").unwrap();
     let changed = kinds.iter().position(|k| *k == "model.changed").unwrap();
@@ -350,7 +350,7 @@ async fn a_switch_is_refused_while_an_ask_waits() {
     let id = seeded(&state, &env.ws, 1, false).await;
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(&state, id, "go").await;
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
     })
     .await;
@@ -376,7 +376,7 @@ async fn a_switch_is_refused_while_a_permission_request_waits() {
     let id = state.create_session(&env.ws, None, false).await.unwrap();
     let sub = state.subscribe(id, None).await.unwrap();
     send_text(&state, id, "write it").await;
-    collect_until(sub, |e| e.kind == "permission.requested").await;
+    collect_until_live(sub, |e| e.kind == "permission.requested").await;
 
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(!out.ok);
@@ -685,7 +685,7 @@ async fn deferred_controls_run_in_the_order_they_were_accepted() {
     assert_eq!(compact.data.as_ref().unwrap()["applies"], "after_turn");
 
     release.notify_one();
-    collect_until(sub, |e| e.kind == "context.compacted").await;
+    collect_until_live(sub, |e| e.kind == "context.compacted").await;
     assert_eq!(a.bodies().len(), 1, "the old model wrote no summary");
     let summary = body(&b, 0);
     assert_eq!(summary["model"], "model-b");
@@ -858,7 +858,7 @@ async fn a_variant_read_against_the_old_model_is_not_installed_after_a_switch() 
     assert_eq!(accepted.data.as_ref().unwrap()["applies"], "after_turn");
     let refused = state.run_command(id, "variant", "high").await.unwrap();
     // Variant changes are refused during the turn; the deferred model switch still applies.
-    collect_until(sub, |e| e.kind == "model.changed").await;
+    collect_until_live(sub, |e| e.kind == "model.changed").await;
     assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
 
     assert!(!refused.ok, "{refused:?}");

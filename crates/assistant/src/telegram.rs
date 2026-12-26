@@ -2379,16 +2379,16 @@ impl Inner {
     }
 
     fn load(&self) -> Result<State, ChannelError> {
-        self.decode(self.state_bytes()?)
+        self.decode(self.state_bytes()?.as_deref())
     }
 
-    /// The state `bytes` holds; an empty file is the first version's, before anything was saved.
-    fn decode(&self, bytes: Vec<u8>) -> Result<State, ChannelError> {
-        let mut state: State = if bytes.is_empty() {
-            State::default()
-        } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?
+    /// The state `bytes` holds, or a first start's when there is no file. An empty file is a damaged
+    /// one: read as a first start, it would drop the messages waiting at Telegram.
+    fn decode(&self, bytes: Option<&[u8]>) -> Result<State, ChannelError> {
+        let mut state: State = match bytes {
+            Some(bytes) => serde_json::from_slice(bytes)
+                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?,
+            None => State::default(),
         };
         if let Some(session) = state.thread.take() {
             state.threads.entry(PRIVATE.to_owned()).or_insert(Thread {
@@ -2413,22 +2413,21 @@ impl Inner {
     fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
         let before = self.state_bytes()?;
-        let mut state = self.decode(before.clone())?;
+        let mut state = self.decode(before.as_deref())?;
         let result = change(&mut state);
         let bytes = serde_json::to_vec(&state).expect("the state serializes");
-        if bytes != before {
+        if before.as_ref() != Some(&bytes) {
             crate::persona_editor::write_atomically(&self.state, &bytes)
                 .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
         }
         Ok(result)
     }
 
-    /// The state file as it is on disk; empty when it does not exist, so the first write of a
-    /// fresh channel still happens.
-    fn state_bytes(&self) -> Result<Vec<u8>, ChannelError> {
+    /// The state file as it is on disk, `None` when there is none yet.
+    fn state_bytes(&self) -> Result<Option<Vec<u8>>, ChannelError> {
         match std::fs::read(&self.state) {
-            Ok(bytes) => Ok(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(ChannelError::State(self.state.clone(), error.to_string())),
         }
     }
@@ -5382,6 +5381,9 @@ mod tests {
         inner.update_state(|state| state.offset = Some(6)).unwrap();
         assert_ne!(std::fs::read(&inner.state).unwrap(), bytes);
         assert_eq!(inner.load().unwrap().offset, Some(6));
+        // An emptied file is damaged, never a first start.
+        std::fs::write(&inner.state, b"").unwrap();
+        assert!(inner.load().is_err());
     }
 
     // Given a workflow invalidated after failures and one the owner retired

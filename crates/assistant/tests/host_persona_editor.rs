@@ -7480,6 +7480,25 @@ async fn an_old_task_that_ends_after_fifty_newer_ones_is_announced_once() {
     host.personas.close().await;
 }
 
+// Given a channel that announced an end
+// When it polls again and nothing happened
+// Then its state file is not written again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_poll_where_nothing_happened_leaves_the_state_file_alone() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.already_notifying();
+    host.ended_board_tasks(1).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1);
+    let file = host.dirs.data_dir.join("telegram-state.json");
+    let written = || std::fs::metadata(&file).unwrap().modified().unwrap();
+    let before = written();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(written(), before);
+    host.personas.close().await;
+}
+
 // Given more ends announced than the state keeps the keys of
 // When the channel polls again and nothing has ended since
 // Then none is announced a second time

@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react"
+import { useState } from "react"
 import { ArrowRightIcon, CalendarPlusIcon, ProhibitIcon, XIcon } from "@phosphor-icons/react"
 import type { SessionView } from "@withnav/chat"
 import { Badge } from "@/components/ui/badge"
@@ -7,6 +7,7 @@ import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/comp
 import type { NewMission } from "./api"
 import { MissionForm, type MissionPrefill, type SendOutcome } from "./missions"
 import { nameOf } from "./persona"
+import { keptPerDraft, proposedBy } from "./proposed-drafts"
 import { MAX_MINUTES, RFC3339, amountOf, atFr, durationFr, everyFr, localInput, type TimingValue } from "./reminder-views"
 
 /**
@@ -40,18 +41,13 @@ function unsupported(m: Record<string, unknown>): string | null {
 /** The mission drafts of a conversation's successful `mission_draft` calls, oldest first; unusable ones declined. */
 export function missionDraftsIn(view: SessionView): ChatMissionDraft[] {
   const out: ChatMissionDraft[] = []
-  for (const call of Object.values(view.tools)) {
-    if (call.name !== "mission_draft" || call.status !== "ok" || !call.output) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(call.output) } catch { continue }
-    if (!isObject(parsed) || parsed.saved !== false || !isObject(parsed.draft)) continue
-    const d = parsed.draft
+  for (const { call, draft: d } of proposedBy(view, "mission_draft")) {
     if (d.kind !== "mission" || d.status !== "not_scheduled" || !isObject(d.mission)) continue
     const m = d.mission
     const why = unsupported(m)
-    if (why) { out.push({ call: call.id, declined: why, persona: typeof m.persona === "string" ? m.persona : null }); continue }
+    if (why) { out.push({ call, declined: why, persona: typeof m.persona === "string" ? m.persona : null }); continue }
     out.push({
-      call: call.id,
+      call,
       mission: {
         persona: (m.persona as string).trim(), goal: m.goal as string,
         ...(typeof m.title === "string" ? { title: m.title } : {}),
@@ -85,37 +81,20 @@ export function whenFr(m: NewMission): string {
 }
 
 /**
- * What became of a draft in this browser, per conversation and tool call, so it is never offered twice, here or after
- * a reload: scheduled (with the mission's id), dismissed, or sent without a readable answer. A send still under way
- * when the page went away reads as unknown on the next load: it is never sent again from here. Only ids are kept.
+ * What became of a mission draft: scheduled (with the mission's id), dismissed, or sent without a readable answer. A
+ * send still under way when the page went away reads as unknown on the next load: it is never sent again from here.
  */
 export type MissionDraftOutcome = { outcome: "sending" | "scheduled" | "dismissed" | "unknown"; mission?: string; next?: string }
-const KEY = "assistant.mission-drafts"
-const listeners = new Set<() => void>()
-let cache: Record<string, MissionDraftOutcome> | null = null
-function outcomes(): Record<string, MissionDraftOutcome> {
-  if (cache) return cache
-  let read: unknown = {}
-  try { read = JSON.parse(localStorage.getItem(KEY) ?? "{}") } catch { read = {} }
-  cache = {}
-  if (isObject(read)) for (const [k, v] of Object.entries(read)) {
+const kept = keptPerDraft<MissionDraftOutcome>("assistant.mission-drafts", (stored) => {
+  const out: Record<string, MissionDraftOutcome> = {}
+  if (isObject(stored)) for (const [k, v] of Object.entries(stored)) {
     if (!isObject(v) || !["sending", "scheduled", "dismissed", "unknown"].includes(v.outcome as string)) continue
-    cache[k] = { outcome: v.outcome === "sending" ? "unknown" : v.outcome as MissionDraftOutcome["outcome"], mission: typeof v.mission === "string" ? v.mission : undefined, next: typeof v.next === "string" ? v.next : undefined }
+    out[k] = { outcome: v.outcome === "sending" ? "unknown" : v.outcome as MissionDraftOutcome["outcome"], mission: typeof v.mission === "string" ? v.mission : undefined, next: typeof v.next === "string" ? v.next : undefined }
   }
-  return cache
-}
-const keyOf = (conversation: string, call: string) => `${conversation}:${call}`
-function record(conversation: string, call: string, outcome: MissionDraftOutcome | null) {
-  const next = { ...outcomes() }
-  if (outcome) next[keyOf(conversation, call)] = outcome
-  else delete next[keyOf(conversation, call)]
-  cache = next
-  try { localStorage.setItem(KEY, JSON.stringify(next)) } catch { /* private mode: kept for this page only */ }
-  listeners.forEach((l) => l())
-}
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
-export const useMissionDraftOutcomes = () => useSyncExternalStore(subscribe, outcomes, outcomes)
-export const missionOutcomeOf = (all: Record<string, MissionDraftOutcome>, conversation: string, call: string) => all[keyOf(conversation, call)]
+  return out
+})
+export const useMissionDraftOutcomes = kept.useAll
+export const missionOutcomeOf = kept.of
 /** Whether a draft still waits for the owner: neither decided nor declined. A send under way still counts. */
 export const isOpenDraft = (d: ChatMissionDraft, o: MissionDraftOutcome | undefined) => !d.declined && (!o || o.outcome === "sending")
 
@@ -168,10 +147,10 @@ export function MissionDraftSheet({ draft, conversation, personas, onClose, onSi
   const m = draft.mission
   const prefill: MissionPrefill = { persona: m.persona, goal: m.goal, title: m.title, timing: timingOfDraft(m) }
   const onOutcome = (o: SendOutcome) => {
-    if (o.kind === "sending") { setSentHere(true); record(conversation, draft.call, { outcome: "sending" }) }
-    else if (o.kind === "refused") record(conversation, draft.call, null)
-    else if (o.kind === "unknown") record(conversation, draft.call, { outcome: "unknown" })
-    else record(conversation, draft.call, { outcome: "scheduled", mission: o.mission.id, next: o.mission.next_due_at })
+    if (o.kind === "sending") { setSentHere(true); kept.record(conversation, draft.call, { outcome: "sending" }) }
+    else if (o.kind === "refused") kept.record(conversation, draft.call, null)
+    else if (o.kind === "unknown") kept.record(conversation, draft.call, { outcome: "unknown" })
+    else kept.record(conversation, draft.call, { outcome: "scheduled", mission: o.mission.id, next: o.mission.next_due_at })
   }
   const showForm = !outcome || (outcome.outcome === "sending" && sentHere)
   return (
@@ -199,7 +178,7 @@ export function MissionDraftSheet({ draft, conversation, personas, onClose, onSi
               <MissionForm personas={personas} draft={prefill} onSignedOut={onSignedOut} onOutcome={onOutcome} />
               {!outcome && (
                 <div className="px-3">
-                  <Button variant="outline" data-action="mission-draft-dismiss" className="@max-[40rem]:min-h-11 @max-[40rem]:w-full" onClick={() => { record(conversation, draft.call, { outcome: "dismissed" }); onClose() }}>Écarter</Button>
+                  <Button variant="outline" data-action="mission-draft-dismiss" className="@max-[40rem]:min-h-11 @max-[40rem]:w-full" onClick={() => { kept.record(conversation, draft.call, { outcome: "dismissed" }); onClose() }}>Écarter</Button>
                 </div>
               )}
             </>

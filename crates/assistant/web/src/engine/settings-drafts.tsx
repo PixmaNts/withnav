@@ -11,7 +11,7 @@ import {
 } from "./admin-api"
 import { getKnown, saveMemorySwitches } from "./conversation-client"
 import { setOwnerZone } from "./owner-zone"
-import { outcomeOf, record, useDraftOutcomes, type DraftOutcome } from "./persona-drafts"
+import { outcomeOf, proposedBy, record, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 
 /**
  * The settings changes the Coordinator prepared in a conversation with its `settings_draft` tool
@@ -38,16 +38,11 @@ const DOCUMENTS = ["settings", "timezone", "conversations", "retention", "backup
 /** The drafts of a conversation's successful `settings_draft` calls, oldest first. */
 export function settingsDraftsIn(view: SessionView): SettingsDraft[] {
   const out: SettingsDraft[] = []
-  for (const call of Object.values(view.tools)) {
-    if (call.name !== "settings_draft" || call.status !== "ok" || !call.output) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(call.output) } catch { continue }
-    if (!isObject(parsed) || parsed.saved !== false || !isObject(parsed.draft)) continue
-    const d = parsed.draft
+  for (const { call, draft: d } of proposedBy(view, "settings_draft")) {
     if (typeof d.document !== "string" || !DOCUMENTS.includes(d.document) || typeof d.title !== "string") continue
     if ((typeof d.base_revision !== "string" && typeof d.base_revision !== "number") || !isObject(d.changes) || !Array.isArray(d.lines)) continue
     out.push({
-      call: call.id, document: d.document, title: d.title, baseRevision: d.base_revision, changes: d.changes,
+      call, document: d.document, title: d.title, baseRevision: d.base_revision, changes: d.changes,
       lines: d.lines.filter(isObject).map((l) => ({ name: String(l.name), before: String(l.before), after: String(l.after) })),
       applies: String(d.applies ?? ""), runs: typeof d.runs === "number" ? d.runs : 0,
       warnings: Array.isArray(d.warnings) ? d.warnings.filter((w): w is string => typeof w === "string") : [],

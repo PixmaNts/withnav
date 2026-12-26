@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { ArrowRightIcon, CheckIcon, UserPlusIcon, UserGearIcon, XIcon } from "@phosphor-icons/react"
 import { HttpError, type SessionView } from "@withnav/chat"
 import { Badge } from "@/components/ui/badge"
@@ -7,6 +7,7 @@ import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/comp
 import { Markdown } from "../lib/markdown"
 import { getDefinition, putDefinition, type DefinitionEdit, type DefinitionView } from "./conversation-client"
 import { nameOf } from "./persona-names"
+import { outcomeOf, proposedBy, record, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 
 /**
  * The persona drafts the Coordinator wrote in a conversation with its `persona_draft` tool
@@ -30,47 +31,19 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 /** The drafts of a conversation's successful `persona_draft` calls, oldest first. */
 export function draftsIn(view: SessionView): PersonaDraft[] {
   const out: PersonaDraft[] = []
-  for (const call of Object.values(view.tools)) {
-    if (call.name !== "persona_draft" || call.status !== "ok" || !call.output) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(call.output) } catch { continue }
-    if (!isObject(parsed) || parsed.saved !== false || !isObject(parsed.draft)) continue
-    const d = parsed.draft
+  for (const { call, draft: d } of proposedBy(view, "persona_draft")) {
     const save = isObject(d.save) ? d.save : null
     const body = save && isObject(save.body) ? save.body : null
     if ((d.kind !== "edit" && d.kind !== "create") || typeof d.persona !== "string" || !d.persona || typeof d.base_revision !== "string") continue
     // Only a save of the whole definition, on the revision the draft was made on.
     if (!save || save.method !== "PUT" || !body || body.revision !== d.base_revision || typeof body.role !== "string" || !Array.isArray(body.tools)) continue
     out.push({
-      call: call.id, kind: d.kind, persona: d.persona, baseRevision: d.base_revision,
+      call, kind: d.kind, persona: d.persona, baseRevision: d.base_revision,
       changes: isObject(d.changes) ? d.changes : {}, applies: typeof d.applies === "string" ? d.applies : "", body: body as unknown as DefinitionEdit,
     })
   }
   return out
 }
-
-/** What became of a draft in this browser: saved, created, dismissed, or sent with no readable answer. */
-export type DraftOutcome = "saved" | "created" | "dismissed" | "unknown"
-
-// Kept per conversation and tool call, so a draft already saved or dismissed is never offered again, here or after a
-// reload. Only ids and outcomes are stored, never a definition.
-const KEY = "assistant.persona-drafts"
-const listeners = new Set<() => void>()
-let cache: Record<string, DraftOutcome> | null = null
-function outcomes(): Record<string, DraftOutcome> {
-  if (cache) return cache
-  try { cache = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, DraftOutcome> } catch { cache = {} }
-  return cache!
-}
-const draftKey = (conversation: string, call: string) => `${conversation}:${call}`
-export function record(conversation: string, call: string, outcome: DraftOutcome) {
-  cache = { ...outcomes(), [draftKey(conversation, call)]: outcome }
-  try { localStorage.setItem(KEY, JSON.stringify(cache)) } catch { /* private mode: kept for this page only */ }
-  listeners.forEach((l) => l())
-}
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
-export const useDraftOutcomes = () => useSyncExternalStore(subscribe, outcomes, outcomes)
-export const outcomeOf = (all: Record<string, DraftOutcome>, conversation: string, call: string) => all[draftKey(conversation, call)]
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */
 export const DEFINITION_SAVED = "assistant:definition-saved"

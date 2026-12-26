@@ -8,7 +8,7 @@ import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/comp
 import { typo } from "../display/values"
 import { TokenTarget } from "./admin/address"
 import { installMcp, McpError, mcpRequest, testMcp, type McpHolder, type McpSheetServer, type McpTool } from "./admin/mcp-api"
-import { outcomeOf, record, useDraftOutcomes, type DraftOutcome } from "./persona-drafts"
+import { outcomeOf, proposedBy, record, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 import { nameOf } from "./persona-names"
 
 /**
@@ -35,15 +35,10 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string =>
 /** The drafts of a conversation's successful `mcp_draft` calls, oldest first. */
 export function mcpDraftsIn(view: SessionView): McpDraft[] {
   const out: McpDraft[] = []
-  for (const call of Object.values(view.tools)) {
-    if (call.name !== "mcp_draft" || call.status !== "ok" || !call.output) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(call.output) } catch { continue }
-    if (!isObject(parsed) || parsed.saved !== false || !isObject(parsed.draft)) continue
-    const d = parsed.draft
+  for (const { call, draft: d } of proposedBy(view, "mcp_draft")) {
     if (typeof d.id !== "string" || typeof d.url !== "string" || typeof d.origin !== "string" || typeof d.persona !== "string" || typeof d.base_revision !== "string" || !isObject(d.headers)) continue
     out.push({
-      call: call.id, id: d.id, url: d.url, origin: d.origin, persona: d.persona, baseRevision: d.base_revision, tools: strings(d.tools),
+      call, id: d.id, url: d.url, origin: d.origin, persona: d.persona, baseRevision: d.base_revision, tools: strings(d.tools),
       tokenHeader: typeof d.token_header === "string" ? d.token_header : null,
       headers: Object.fromEntries(Object.entries(d.headers).map(([name, value]) => [name, String(value)])),
     })

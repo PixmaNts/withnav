@@ -11,16 +11,16 @@ November 2026 ([`docs/architecture/v1/`](docs/architecture/v1/README.md)), whose
 
 ## The architecture pages
 
-Short pages under [`docs/architecture/`](docs/architecture/), each with verified Mermaid diagrams
+Short pages under [`docs/architecture/`](docs/architecture/), each with Mermaid diagrams
 and the files it was read from:
 
 | Page | Question it answers |
 | --- | --- |
 | [`overview.md`](docs/architecture/overview.md) | What runs and who talks to whom (nav, Bosco, clients, models, MCP, Telegram)? |
 | [`crates.md`](docs/architecture/crates.md) | Which crate owns what; the workspace dependency graph (from `cargo metadata`). |
-| [`entities.md`](docs/architecture/entities.md) | What each database stores; the central types. |
-| [`states.md`](docs/architecture/states.md) | The state machines: task, run, effect, card, session, turn. |
-| [`phases.md`](docs/architecture/phases.md) | The sequences: a nav turn, a permission decision, a task, a workflow run, a restart. |
+| [`entities.md`](docs/architecture/entities.md) | What the SQLite databases store; the central types. |
+| [`states.md`](docs/architecture/states.md) | The states of a task, run, effect, card, session, turn, outside agent work, extension, update. |
+| [`phases.md`](docs/architecture/phases.md) | The sequences: turn, permission, automatic task, workflow run, extension button, outside agent, restart, backup. |
 
 Below this map: the principles, the module tables, what lives on disk, the selection contract, and
 where new code goes.
@@ -49,16 +49,17 @@ second product on the same harness, the clients (VS Code, tui, web, acp, run) â€
 [`docs/architecture/overview.md`](docs/architecture/overview.md). The single binary `nav`
 (`src/main.rs`, `src/app.rs`) is a thin CLI over the same library: `lsp` (the editor server, or
 offline `lsp replay`), `run` (one task in a terminal; exits 3 when permission is required, 130
-when interrupted), `serve` (the session server alone), `auth`, `tui`, `web`, `acp` (`app/acp/`: an
+when interrupted), `serve` (the session server alone), `auth`, `permissions`, `doctor`, `tui`, `web`, `acp` (`app/acp/`: an
 Agent Client Protocol v1 adapter on stdin/stdout, one task per open session turning its event
 stream into `session/update`; it holds no state the server does not have, and writes its own
 JSON-RPC because the protocol's crates enable `serde_json/preserve_order` for the whole
 workspace). `POST /v1/sessions/{id}/cancel` (`Service::cancel_turn`) cancels a turn and keeps the
-session.
+session. `tui`, `web`, `run`, `permissions`, `doctor` and `acp` reach `nav serve` through
+`app/connect.rs`; `nav tui --url` reaches any server.
 
 ## Workspace crates
 
-The dependency graph, generated from `cargo metadata`, is in
+The table of what each crate owns and the dependency graph, generated from `cargo metadata`, are in
 [`docs/architecture/crates.md`](docs/architecture/crates.md). The summary: the root package
 `withnav` is the editor host, the HTTP server and the `nav` binary; the session harness they run
 on (agent loop, tools, bus, session service, MCP, flows, permissions, memory, secrets) is
@@ -68,7 +69,7 @@ under `crates/` so a change to it rebuilds and tests without the server
 `withnav-provider` (`cargo test -p withnav-provider` does not compile `withnav` either). A crate
 never imports one that depends on it; `withnav-tui` and `withnav-provider` never import the root
 (`cargo tree -p â€¦ -e normal` shows no `withnav v`); the harness never imports `withnav`, axum or
-tower-lsp; `tests/boundaries.rs` pins the `withnav-session-http` manifest. The root re-exports
+tower-lsp; `crates/withnav-session-http/tests/boundaries.rs` pins the `withnav-session-http` manifest. The root re-exports
 the harness modules and the moved wire types at their old paths (`bus::event`, `provider`,
 `tools::ToolStatus`, `agent::permissions`) so server code is unchanged.
 

@@ -3077,3 +3077,58 @@ async fn malformed_secret_request_does_not_restore_as_a_pending_question() {
         );
     }
 }
+
+fn read_call(id: &str, path: &std::path::Path) -> (String, String, serde_json::Value) {
+    (id.into(), "read".into(), json!({"path": path}))
+}
+
+// Given a question waiting on a read outside the project
+// When the folder becomes a worktree of the project (the call is now a free
+//   read inside the roots) and bypass answers the question
+// Then the bypass answer runs the call and settles the question as allowed
+#[tokio::test]
+async fn bypass_answer_settles_a_question_whose_call_became_a_free_read() {
+    let mut actor = actor_with(Some(Arc::new(FakeFlows::new("ask"))));
+    let ws = actor.tool_context.workspace.clone();
+    git(&ws, &["init", "--quiet"]);
+    git(&ws, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
+    let sibling = ws.with_file_name(format!("{}-wt", ws.file_name().unwrap().to_string_lossy()));
+    let worktree = sibling.join("feature");
+    script(
+        &mut actor,
+        vec![
+            owned(&[read_call("r1", &worktree.join("a.txt"))]),
+            done("ok"),
+        ],
+    )
+    .await;
+    let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
+        panic!("a read outside the project asks");
+    };
+    git(
+        &ws,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    actor.bypass.lock().unwrap().enabled = true;
+    let outcome = resolve_permission_with_origin(
+        &mut actor,
+        request.id,
+        PermissionDecision::AllowOnce,
+        PermissionOrigin::Bypass,
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, RunOutcome::Done(_)), "{outcome:?}");
+    let rows = decisions(&actor);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].outcome, Outcome::Allowed, "{rows:?}");
+    let _ = std::fs::remove_dir_all(&sibling);
+}

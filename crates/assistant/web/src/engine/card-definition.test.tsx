@@ -2,14 +2,44 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { CardChange, EngineCard } from "./api"
-import { answerAndDescribe, CardView } from "./cards"
+import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, answerAndDescribe, ASK_STEPS_LIMITS, CardView, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, EXTENSION_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS } from "./cards"
+import { LOOP_LIMITS } from "./loop-words"
+import { FIND_TASKS_ROUTES } from "./task-step-facts"
+import { CALLABLE_LIMITS } from "./workflow-callable"
 
 /**
  * What a change card shows and whether « Activer » appears, for every kind of step and every way a definition can be
  * unreadable. The owner reads this before activating: a difference here is a difference in what he approves.
+ *
+ * Whether « Activer » appears and which alerts are shown is written out in `VERDICT`. The snapshot holds the rest,
+ * with each fixed explanation under its name: it says where the explanation stands, not how it is worded.
  */
 
 const LEAVES = "p,dt,dd,pre,summary,button,h2"
+
+const spaces = (text: string) => text.replace(/\u00a0/g, " ").replace(/\u202f/g, " ")
+
+/** The fixed explanations of a card, longest first so that none is replaced inside another. */
+const FIXED = Object.entries({
+  AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, ASK_STEPS_LIMITS, CALLABLE_LIMITS, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_LIMITS, DECIDE_LIMITS,
+  EXTENSION_LIMITS, FETCH_LIMITS, FETCH_RULES, FIND_TASKS_ROUTES, LOOP_LIMITS, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS,
+  CRON_CATCH_UP_ONCE: CRON_CATCH_UP.once, CRON_CATCH_UP_ALL: CRON_CATCH_UP.all, CRON_CATCH_UP_SKIP: CRON_CATCH_UP.skip,
+  TEXT_IS_DATA: "Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.",
+  WAITING_TASK: "Une tâche en attente reste dans « En attente » jusqu’à ce qu’un workflow la retrouve par ces clés, ou que vous la terminiez vous-même.",
+  UNKNOWN_OUTCOME: "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.",
+}).map(([name, text]) => [name, spaces(text)]).sort(([, a], [, b]) => b.length - a.length)
+
+/** An alert keeps what it says is wrong, not the fixed words around it. */
+const shorten = (line: string, element: Element) => {
+  const state = Object.entries((element as HTMLElement).dataset).find(([key]) => key.endsWith("Check"))?.[1]
+  if (state === "unreadable") return line.replace(/ : .*/s, " : …")
+  if (state === "mismatch") return line.replace(/ Cette page ne peut pas activer cette carte\.$/, "")
+  return FIXED.reduce((short, [name, text]) => short.replaceAll(text, `‹${name}›`), line)
+}
+
+/** The alerts shown, by the name of their check. */
+const alerts = () => Array.from(screen.getByRole("article", { name: "Carte à décider" }).querySelectorAll<HTMLElement>("*"))
+  .flatMap((element) => Object.entries(element.dataset).filter(([key, value]) => key.endsWith("Check") && (value === "unreadable" || value === "mismatch")).map(([key]) => key.slice(0, -"Check".length)))
 
 /** The card as lines: its data attributes and the text of each block. The proposed text itself is left out. */
 function shown(): string[] {
@@ -18,10 +48,10 @@ function shown(): string[] {
   for (const element of article.querySelectorAll("*")) {
     const data = Object.entries((element as HTMLElement).dataset).filter(([key]) => key !== "slot" && key !== "variant" && key !== "size" && key !== "diff").map(([key, value]) => `${key}=${value}`)
     if (data.length) lines.push(`[${data.join(" ")}]`)
-    if (element.matches(LEAVES) && !element.parentElement?.closest(LEAVES) && !element.matches("pre[aria-label]")) lines.push(element.textContent!)
-    else if (element.matches("li") && !element.querySelector(LEAVES)) lines.push(`- ${element.textContent}`)
+    if (element.matches(LEAVES) && !element.parentElement?.closest(LEAVES) && !element.matches("pre[aria-label]")) lines.push(shorten(spaces(element.textContent!), element))
+    else if (element.matches("li") && !element.querySelector(LEAVES)) lines.push(shorten(spaces(`- ${element.textContent}`), element))
   }
-  return lines.map((line) => line.replace(/\u00a0/g, " ").replace(/\u202f/g, " "))
+  return lines
 }
 
 type Extra = { rights?: string[]; removed?: string[]; change?: Partial<CardChange>; card?: Partial<EngineCard> }
@@ -128,13 +158,105 @@ const CARDS: [string, EngineCard][] = [
   ["source base unreadable", sourceCard(JSON.stringify(source), { base_version: 1, base_definition: "{" })],
 ]
 
+/**
+ * For each card: « Activer » when the button appears, then the alerts shown. Some record known defects: a source card
+ * alerts as if it were a workflow, and an unreadable loop or webhook alerts without withholding the button.
+ */
+const VERDICT: Record<string, string> = {
+  "bad agent in ask answer": "agent",
+  "bad agent in ask refused": "agent",
+  "bad agent in decide answer": "agent",
+  "bad agent in else": "agent",
+  "bad agent in find none": "agent",
+  "bad agent in find one": "agent",
+  "bad agent in find several": "agent",
+  "bad agent in loop body": "agent",
+  "bad agent in then": "agent",
+  "bad agent in then without if": "agent",
+  "base a list": "rights callable",
+  "base a string": "rights callable",
+  "base missing": "rights",
+  "base no steps": "Activer",
+  "base not JSON": "rights callable",
+  "base null": "rights callable",
+  "base steps not a list": "rights",
+  "branch not a list": "rights",
+  "callable": "Activer",
+  "callable removed": "Activer",
+  "callable unreadable": "rights callable",
+  "decide answers not an object": "decision",
+  "definition a list": "rights callable agent transform seen waits askSteps",
+  "definition a string": "rights callable agent transform seen waits askSteps",
+  "definition no steps": "transform seen waits askSteps",
+  "definition not JSON": "rights callable agent transform seen waits askSteps",
+  "definition null": "rights callable agent transform seen waits askSteps",
+  "definition steps not a list": "rights transform seen waits askSteps",
+  "hidden character in a tool": "Activer",
+  "malformed agent": "agent",
+  "malformed ask": "askSteps",
+  "malformed decide": "decision",
+  "malformed loop": "Activer loop",
+  "malformed seen": "seen",
+  "malformed step not an object": "rights",
+  "malformed text call": "rights",
+  "malformed tool": "rights",
+  "malformed transform": "transform",
+  "malformed two loops": "Activer loop",
+  "modification": "Activer",
+  "modification new trigger": "Activer",
+  "rights the definition does not ask": "rights",
+  "source": "Activer transform seen waits askSteps",
+  "source base unreadable": "sourceRights transform seen waits askSteps",
+  "source unreadable": "source agent transform seen waits askSteps",
+  "source without program": "source transform seen waits askSteps",
+  "start clock": "Activer",
+  "start clock unreadable": "clock",
+  "start cron": "Activer",
+  "start cron unreadable": "cron",
+  "start invoices": "Activer",
+  "start note": "Activer",
+  "start owner done": "Activer",
+  "start owner done unreadable": "ownerDone",
+  "start webhook": "Activer",
+  "start webhook unreadable": "Activer webhook",
+  "step agent": "Activer",
+  "step ask choose": "Activer",
+  "step ask options": "Activer",
+  "step call": "Activer",
+  "step decide": "Activer",
+  "step extension": "Activer",
+  "step find tasks": "Activer",
+  "step if": "Activer",
+  "step loop": "Activer",
+  "step mcp text": "Activer",
+  "step native text": "Activer",
+  "step output": "Activer",
+  "step schedule": "Activer",
+  "step seen": "Activer",
+  "step task create": "Activer",
+  "step task find": "Activer",
+  "step tool": "Activer",
+  "step transform": "Activer",
+  "tool in ask answer": "Activer",
+  "tool in ask refused": "Activer",
+  "tool in decide answer": "Activer",
+  "tool in else": "Activer",
+  "tool in find none": "Activer",
+  "tool in find one": "Activer",
+  "tool in find several": "Activer",
+  "tool in loop body": "Activer",
+  "tool in then": "Activer",
+  "tool in then without if": "Activer",
+}
+
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a change card, for every kind of definition", () => {
-  it.each(CARDS)("%s", (_, card) => {
+  it.each(CARDS)("%s", (name, card) => {
     render(<CardView card={card} onAnswer={async () => {}} />)
     const activate = screen.queryByRole("button", { name: /^Activer / }) !== null
-    expect({ activate, shown: shown() }).toMatchSnapshot()
+    expect([...(activate ? ["Activer"] : []), ...alerts()].join(" ")).toBe(VERDICT[name])
+    expect(shown()).toMatchSnapshot()
   })
 
   it.each(STARTS)("says after approval when %s starts it", async (_, start) => {

@@ -23,7 +23,8 @@ small: thousands of events and runs per month. The owner asked whether loosely s
 - **`rusqlite`** with one writer thread (the harness session store's pattern) and read-only
   connections; `synchronous=FULL`, foreign keys on, incremental auto-vacuum.
 - JSON stored as text; frequently searched fields copied to indexed columns.
-- Fresh schema; embedded forward-only migrations, preceded by a consistent copy; nightly
+- Fresh schema; embedded forward-only migrations, preceded by a consistent copy *(replaced until
+  1.0.0 by one schema and no migration: `store/schema.sql`)*; nightly
   consistent backup of `engine.db` (7 nights) into the host's automatically backed-up `cloud_data` space, never
   alongside the vault key. After a restore, no unfinished run resumes on its own.
   *(Amended by [0040](0040-automatic-backups.md): the nightly backup is of the whole home, beside it.
@@ -35,7 +36,7 @@ small: thousands of events and runs per month. The owner asked whether loosely s
 
 - Admission, checkpoints, effect outcomes, card consumption and definition activation are
   ordinary single-file transactions.
-- One database backup, one migration path, one inspection tool (`sqlite3`). This does not cover
+- One database backup, one schema, one inspection tool (`sqlite3`). This does not cover
   externally stored N2 bundles; their coordinated backup and restore remain pending.
 - One writer at a time: acceptable for one owner; measured from day one. Moving to a server
   database (several owners, scaling) would replace the storage layer behind the engine's

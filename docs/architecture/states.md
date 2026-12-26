@@ -80,7 +80,7 @@ stateDiagram-v2
 Recovery uses the class stored with the effect (`EffectClass::on_doubt`): read and idempotent are
 retried, verifiable is verified, non-idempotent ends `unknown` with an incident.
 
-## Card (authorization request) — `store/cards/`, `migrations/card.sql`
+## Card (authorization request) — `store/cards/`
 
 ```mermaid
 stateDiagram-v2

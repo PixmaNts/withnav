@@ -9,29 +9,15 @@ use tokio_util::sync::CancellationToken;
 use withnav::{
     mcp::{McpManager, PROMPT_BLOCK_CLOSE, PROMPT_BLOCK_OPEN},
     server::{AppState, app},
-    settings::Settings,
 };
 mod common;
 use common::TestEnv as Env;
+use common::mcp::manager;
 use common::server::{TestServerConfig, clients, request_json, stored_events};
 use common::sse::{spawn_capturing_provider, text_response};
 use common::talk::Talk;
 
 const SECRET: &str = "prompt-secret-sentinel";
-
-fn manager(env: Value, server: Value) -> std::sync::Arc<McpManager> {
-    let mut config = json!({
-        "command": [common::python(), concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py")],
-        "env": env,
-        "call_timeout_ms": 2000,
-    });
-    if let (Some(config), Some(extra)) = (config.as_object_mut(), server.as_object()) {
-        config.extend(extra.clone());
-    }
-    let mut settings = Settings::default();
-    settings.set_dotted("mcp", json!({ "fixture": config }));
-    McpManager::start(&settings)
-}
 
 async fn settled(manager: &McpManager) -> withnav::mcp::ServerStatus {
     tokio::time::timeout(Duration::from_secs(5), async {

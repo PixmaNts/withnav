@@ -1,6 +1,7 @@
 #![cfg(feature = "test-support")]
 use serde_json::json;
 mod common;
+use common::mcp::{context, ready};
 use common::server::clients;
 use common::talk::Talk;
 #[cfg(windows)]
@@ -10,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use withnav::{
     mcp::McpManager,
     settings::Settings,
-    tools::{Registry, ToolContext, ToolStatus},
+    tools::{Registry, ToolStatus},
 };
 
 fn settings(timeout: u64) -> Settings {
@@ -46,16 +47,6 @@ async fn extensionless_command_resolves_cmd_shim_from_child_path() {
             .contains(&"mcp__fixture__echo".into())
     );
     manager.shutdown().await;
-}
-
-async fn ready(manager: &McpManager) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !manager.statuses().iter().any(|s| s.state == "ready") {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("fixture must initialize: {:?}", manager.statuses()));
 }
 
 fn registry(manager: &McpManager) -> Registry {
@@ -104,16 +95,6 @@ async fn startup_cancel_and_timeout_allow_sigterm_cleanup() {
             .expect("hanging initialization must time out");
         }
         manager.shutdown().await;
-    }
-}
-
-fn context() -> ToolContext {
-    ToolContext {
-        secrets: None,
-        binding: None,
-        workspace: std::env::temp_dir(),
-        writable_roots: vec![],
-        readable_roots: vec![],
     }
 }
 

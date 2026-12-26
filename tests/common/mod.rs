@@ -18,6 +18,8 @@ pub mod long;
 
 pub mod lsp;
 
+pub mod mcp;
+
 pub mod uri;
 
 pub mod owner;

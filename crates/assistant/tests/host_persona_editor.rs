@@ -6640,6 +6640,48 @@ async fn one_lost_message_does_not_hold_back_the_others() {
     host.personas.close().await;
 }
 
+// Given a failure, a task result and a summary due, and a Bot API that takes none of them yet
+// When the channel polls again once it does
+// Then each arrives, once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_never_left_is_sent_later() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(outage_model().await, None).await;
+    let mut config = json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                            "notify": {"enabled": true, "max_per_hour": 2}});
+    host.telegram_file(&config);
+    host.activate(&agent_note_workflow("classify")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (_, state) = host.note_state("classify", "A", "DOWN").await;
+    assert_eq!(state, "failed");
+    let id = host.budget_todo_marked("Compte", true).await;
+    host.finish_manual_task_with(&id, 0, "TOUT-EST-LA").await;
+    let mut state = host.state();
+    state["last_digest_day"] = json!("2020-01-01");
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        state.to_string(),
+    )
+    .unwrap();
+    config["digest_at"] = json!("00:00");
+    host.telegram_file(&config);
+
+    // Longer than a sender waits: it gives up at once.
+    bot.throttle(&[3600; 3]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 3, "each was tried");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 6, "{sent:?}");
+    let mut first = sent[..3].to_vec();
+    let mut again = sent[3..].to_vec();
+    first.sort();
+    again.sort();
+    assert_eq!(first, again);
+    host.personas.close().await;
+}
+
 // Given notify on with one message an hour, the hour's slot already spent, and three failing
 //   workflows whose first one fails again while the budget is full
 // When the channel polls twice while the budget is full, then after the hour is free

@@ -250,7 +250,11 @@ impl Inner {
             let came = match &sent {
                 Ok(true) => Sending::Sent,
                 Ok(false) => Sending::Dropped,
-                Err(ChannelError::Api(_) | ChannelError::RateLimited(_)) => Sending::Again,
+                Err(
+                    ChannelError::Api(_)
+                    | ChannelError::Unreachable(_)
+                    | ChannelError::RateLimited(_),
+                ) => Sending::Again,
                 Err(_) => Sending::Unknown,
             };
             let refused = matches!(came, Sending::Again | Sending::Dropped);

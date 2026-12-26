@@ -680,6 +680,9 @@ struct UnknownScan {
 pub enum ChannelError {
     #[error("Telegram request failed: {0}")]
     Request(String),
+    /// No connection could be made: nothing left.
+    #[error("Telegram request failed: {0}")]
+    Unreachable(String),
     #[error("Telegram answered: {0}")]
     Api(String),
     #[error("Telegram asked to wait {0:?}")]
@@ -818,6 +821,7 @@ struct Inner {
 /// Why one Bot API call failed; never holding the token.
 enum BotError {
     Request(String),
+    Unreachable(String),
     RateLimited(Duration),
     Refused { code: u64, description: String },
 }
@@ -831,12 +835,13 @@ async fn bot_call(
     body: &Value,
 ) -> Result<Value, BotError> {
     let url = format!("{api}/bot{token}/{method}");
-    let response = client
-        .post(url)
-        .json(body)
-        .send()
-        .await
-        .map_err(|e| BotError::Request(e.without_url().to_string()))?;
+    let response = client.post(url).json(body).send().await.map_err(|e| {
+        if e.is_connect() {
+            BotError::Unreachable(e.without_url().to_string())
+        } else {
+            BotError::Request(e.without_url().to_string())
+        }
+    })?;
     let status = response.status();
     let answer: Value = response
         .json()
@@ -1135,7 +1140,10 @@ impl TelegramChannel {
             };
             // With Telegram out of reach nothing is announced: what is marked as said would be
             // lost. A refusal of the read alone (another reader of the bot) does not hold it.
-            let unreachable = matches!(read, Err(ChannelError::Request(_)));
+            let unreachable = matches!(
+                read,
+                Err(ChannelError::Request(_) | ChannelError::Unreachable(_))
+            );
             let wait = match read {
                 Ok(_) => None,
                 Err(ChannelError::Stopped) => break,
@@ -1762,7 +1770,7 @@ impl Inner {
             let seen = notified.as_mut().expect("notified checked above");
             notices.retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
             let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
-            let mut outgoing = Vec::new();
+            let mut outgoing: Vec<(String, Marks)> = Vec::new();
             let mut marked = false;
             // Each result or persona incident is a send of its own, oldest first, one budget slot each; the rest
             // wait for a later allowed poll.
@@ -1777,7 +1785,11 @@ impl Inner {
                 mark_seen(seen, &alert.key);
                 notices.push(now);
                 marked = true;
-                outgoing.push(alert.line.clone());
+                let marks = Marks {
+                    keys: vec![alert.key.clone()],
+                    ..Marks::default()
+                };
+                outgoing.push((alert.line.clone(), marks));
             }
             let fresh: Vec<&Alert> = found
                 .lines
@@ -1791,6 +1803,20 @@ impl Inner {
                 for alert in &owed {
                     mark_seen(seen, &alert.key);
                 }
+                let mut marks = Marks {
+                    keys: fresh
+                        .iter()
+                        .copied()
+                        .chain(&owed)
+                        .map(|alert| alert.key.clone())
+                        .collect(),
+                    episodes: due_episodes.iter().map(|&i| episodes[i].clone()).collect(),
+                    unknown: due_unknown
+                        .iter()
+                        .map(|&i| unknown_incidents[i].clone())
+                        .collect(),
+                    recoveries: Vec::new(),
+                };
                 for index in due_episodes {
                     let episode = &mut episodes[index];
                     episode.announced_at = Some(now);
@@ -1801,7 +1827,11 @@ impl Inner {
                     group.announced_at = Some(now);
                     group.announced_count = group.count;
                 }
-                recoveries.retain(|recovery| !recovery_keys.contains(&recovery_key(recovery)));
+                let (told, kept) = std::mem::take(recoveries)
+                    .into_iter()
+                    .partition(|recovery| recovery_keys.contains(&recovery_key(recovery)));
+                *recoveries = kept;
+                marks.recoveries = told;
                 notices.push(now);
                 marked = true;
                 let mut lines: Vec<String> = owed
@@ -1817,7 +1847,7 @@ impl Inner {
                         total - NOTIFY_LINES
                     ));
                 }
-                Some(lines.join("\n"))
+                Some((lines.join("\n"), marks))
             } else {
                 // Over the hour's budget the events stay unannounced; the next message that may
                 // go out carries them all.
@@ -1850,7 +1880,7 @@ impl Inner {
             outgoing
         })?;
         if notify.enabled {
-            for text in outgoing {
+            for (text, marks) in outgoing {
                 let target = Target {
                     chat_id: private_chat,
                     topic: None,
@@ -1858,6 +1888,9 @@ impl Inner {
                 // Each one is marked already: a failure must not take the next ones with it.
                 if let Err(error) = self.send_automatic(&target, &text).await {
                     tracing::warn!(%error, "Telegram notification");
+                    if never_left(&error) {
+                        self.update_state(|state| marks.give_back(state, now))?;
+                    }
                 }
             }
         }
@@ -1926,25 +1959,37 @@ impl Inner {
             workflows,
         } = built;
         let day_mark = day.clone();
-        let message = self.update_state(move |state| {
+        let marked = self.update_state(move |state| {
             if date_served(state.last_digest_day.as_deref(), date) {
                 return None;
             }
-            state.last_digest_day = Some(day_mark);
-            state.last_digest_at = Some(now_secs);
-            state.digest_tasks = tasks;
-            state.digest_workflows = workflows;
-            Some(message)
+            let former = (
+                state.last_digest_day.replace(day_mark),
+                state.last_digest_at.replace(now_secs),
+                std::mem::replace(&mut state.digest_tasks, tasks),
+                std::mem::replace(&mut state.digest_workflows, workflows),
+            );
+            Some((message, former))
         })?;
-        let Some(message) = message else {
+        let Some((message, former)) = marked else {
             return Ok(());
         };
         let target = Target {
             chat_id: private_chat,
             topic: None,
         };
-        self.send_automatic(&target, &message).await?;
-        Ok(())
+        let sent = self.send_automatic(&target, &message).await;
+        if sent.as_ref().is_err_and(never_left) {
+            self.update_state(|state| {
+                (
+                    state.last_digest_day,
+                    state.last_digest_at,
+                    state.digest_tasks,
+                    state.digest_workflows,
+                ) = former;
+            })?;
+        }
+        sent
     }
 
     /// Sends the ask cards waiting on the owner, each at most once. A card answered (or expired)
@@ -2242,9 +2287,15 @@ impl Inner {
             text
         };
         let chars: Vec<char> = text.chars().collect();
-        for part in chars.chunks(CHUNK) {
+        for (index, part) in chars.chunks(CHUNK).enumerate() {
             let part: String = part.iter().collect();
-            self.send_part(target, &part, silent).await?;
+            self.send_part(target, &part, silent)
+                .await
+                .map_err(|error| match error {
+                    // Earlier parts arrived: the whole is not to be sent again.
+                    error if index > 0 => ChannelError::Request(error.to_string()),
+                    error => error,
+                })?;
         }
         Ok(())
     }
@@ -2285,6 +2336,7 @@ impl Inner {
             .await
             .map_err(|error| match error {
                 BotError::Request(error) => ChannelError::Request(error),
+                BotError::Unreachable(error) => ChannelError::Unreachable(error),
                 BotError::RateLimited(wait) => ChannelError::RateLimited(wait),
                 // Telegram's own fault, or a token to correct: the same call may pass later.
                 BotError::Refused { code, description } if code >= 500 || code == 401 => {
@@ -2928,6 +2980,57 @@ fn all_workflows(engine: &Engine) -> Result<Vec<WorkflowItem>, assistant_engine:
         }
     }
     Ok(items)
+}
+
+/// Whether a send failed with nothing having reached Telegram's chat, so that it may be tried
+/// again without a risk of saying it twice.
+fn never_left(error: &ChannelError) -> bool {
+    matches!(
+        error,
+        ChannelError::Unreachable(_) | ChannelError::RateLimited(_)
+    )
+}
+
+/// What was marked as said before one automatic notice left.
+#[derive(Default)]
+struct Marks {
+    keys: Vec<String>,
+    /// As they stood before.
+    episodes: Vec<Episode>,
+    unknown: Vec<UnknownIncidentGroup>,
+    recoveries: Vec<Recovery>,
+}
+
+impl Marks {
+    /// Puts back what a notice marked at `now` and gives its place in the hour back.
+    fn give_back(self, state: &mut State, now: u64) {
+        if let Some(seen) = state.notified.as_mut() {
+            for key in &self.keys {
+                let sibling = sibling_attempt_key(key);
+                seen.retain(|known| known != key && Some(known) != sibling.as_ref());
+            }
+        }
+        for former in self.episodes {
+            if let Some(episode) = state.episodes.iter_mut().find(|episode| {
+                episode.workflow == former.workflow && episode.cause == former.cause
+            }) {
+                *episode = former;
+            }
+        }
+        for former in self.unknown {
+            if let Some(group) = state
+                .unknown_incidents
+                .iter_mut()
+                .find(|group| group.workflow == former.workflow)
+            {
+                *group = former;
+            }
+        }
+        state.recoveries.splice(0..0, self.recoveries);
+        if let Some(at) = state.notices.iter().rposition(|at| *at == now) {
+            state.notices.remove(at);
+        }
+    }
 }
 
 /// The workflows among `named` whose failures are no longer news: retired by the owner, paused,

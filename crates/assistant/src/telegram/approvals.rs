@@ -431,7 +431,9 @@ impl Inner {
                     // tried again, at the risk of a second card for the same question.
                     if matches!(
                         error,
-                        ChannelError::Request(_) | ChannelError::RateLimited(_)
+                        ChannelError::Request(_)
+                            | ChannelError::Unreachable(_)
+                            | ChannelError::RateLimited(_)
                     ) {
                         let asks = Arc::clone(&host.agent_runs.asks);
                         tokio::spawn(async move {

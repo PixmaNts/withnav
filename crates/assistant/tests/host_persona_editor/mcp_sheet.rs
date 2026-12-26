@@ -2,9 +2,6 @@
 //! from the page to the vault and nowhere else, and a save is the secret, the server and the
 //! grants together or nothing.
 
-use std::io::Write;
-use std::sync::Mutex;
-
 use super::*;
 
 const TEST: &str = "/api/v1/admin/mcp-test";
@@ -91,19 +88,6 @@ fn holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
         }
     }
     found
-}
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 // Given the Coordinator, whose definition grants it mcp_draft by default
@@ -311,14 +295,7 @@ async fn testing_says_what_is_wrong_and_saves_nothing() {
 //   no file, event, model request, log or answer: only in the vault and the server's header
 #[tokio::test]
 async fn the_token_goes_to_the_vault_and_to_the_server_and_nowhere_else() {
-    let logs = Logs::default();
-    let written = logs.clone();
-    let _capture = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_env_filter("trace,rmcp=off,withnav_harness::mcp=off")
-            .with_writer(move || written.clone())
-            .finish(),
-    );
+    let logs = log_capture::Capture::start();
     let (host, id) = coordinator().await;
     let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
     let url = format!("{}/mcp", mcp.uri());
@@ -362,7 +339,7 @@ async fn the_token_goes_to_the_vault_and_to_the_server_and_nowhere_else() {
         .iter()
         .map(|r| String::from_utf8_lossy(&r.body).into_owned())
         .collect();
-    let logged = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+    let logged = logs.text();
     assert!(!logged.is_empty());
     for (what, text) in [("answers", state), ("model", model), ("logs", logged)] {
         assert!(!text.contains(TOKEN_TYPED), "{what}: {text}");

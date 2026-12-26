@@ -2,7 +2,6 @@
 use crate::{
     client::ModelClient,
     config::{ApiKind, ResolvedModel, UnknownVariant, Variant, Variants, effective_variants},
-    dirs,
     error::ProviderError,
     openai::ClientCache,
 };
@@ -188,9 +187,6 @@ impl ModelCatalog {
             write_failures: Arc::default(),
             read_only: false,
         }
-    }
-    pub fn system() -> Self {
-        Self::new(dirs::data_dir())
     }
     /// Read existing metadata and refresh in memory only; never create cache files.
     pub fn read_only(data_dir: Option<PathBuf>) -> Self {

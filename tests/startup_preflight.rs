@@ -42,6 +42,7 @@ fn fixture(config: Value) -> tempfile::TempDir {
 async fn captured(dir: &Path) -> Preflight {
     Preflight::capture(
         &dir.join("config/withnav"),
+        &dir.join("data/withnav"),
         None,
         dir,
         &RulesRoots::default(),
@@ -480,6 +481,42 @@ async fn explicit_window_sends_no_provider_requests_and_missing_window_uses_only
 }
 
 #[tokio::test]
+async fn startup_preflight_caches_the_catalog_in_its_data_dir() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[{
+            "id":"chat","context_length":128000
+        }]})))
+        .mount(&server)
+        .await;
+    let dir = fixture(json!({"agents":{"build":"mock/chat"}}));
+    let models_path = dir.path().join("config/withnav/models.json");
+    let mut models: Value = serde_json::from_slice(&std::fs::read(&models_path).unwrap()).unwrap();
+    models["providers"]["mock"]["base_url"] = json!(format!("{}/v1", server.uri()));
+    models["providers"]["mock"]["catalog_format"] = json!("omniroute");
+    models["models"]["mock/chat"]
+        .as_object_mut()
+        .unwrap()
+        .remove("context_window");
+    std::fs::write(&models_path, models.to_string()).unwrap();
+    captured(dir.path()).await.check(dir.path()).await.unwrap();
+    let catalog = dir.path().join("data/withnav/model-catalog");
+    let cached = std::fs::read_dir(&catalog)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(
+        cached,
+        1,
+        "the catalog cache belongs in {}: {:?}",
+        catalog.display(),
+        std::fs::read_dir(&catalog).map(|e| e.map(|x| x.unwrap().path()).collect::<Vec<_>>())
+    );
+}
+
+#[tokio::test]
 async fn lsp_actual_initialize_workspace_resolves_project_default_or_exits_before_ready() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     for present in [true, false] {
@@ -668,6 +705,7 @@ async fn global_primary_default_and_invalid_runtime_variant_are_checked() {
     .unwrap();
     let snapshot = Preflight::capture(
         &dir.path().join("config/withnav"),
+        &dir.path().join("data/withnav"),
         None,
         dir.path(),
         &RulesRoots { home: Some(home) },
@@ -721,6 +759,7 @@ async fn a_missing_catalogue_names_the_file_to_create_and_the_quick_start() {
     std::fs::remove_file(config.join("models.json")).unwrap();
     let error = Preflight::capture(
         &config,
+        &dir.path().join("data/withnav"),
         None,
         dir.path(),
         &RulesRoots::default(),
@@ -741,6 +780,7 @@ async fn a_missing_catalogue_names_the_file_to_create_and_the_quick_start() {
     std::fs::write(config.join("models.json"), "not json").unwrap();
     let error = Preflight::capture(
         &config,
+        &dir.path().join("data/withnav"),
         None,
         dir.path(),
         &RulesRoots::default(),

@@ -14,6 +14,7 @@ use withnav::bus::event::EventEnvelope;
 use withnav::server::{AppState, app};
 
 mod common;
+use common::deadline::Deadline;
 use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
 use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_streaming_provider, sse_body,
@@ -998,7 +999,10 @@ async fn a_restart_expires_the_pending_request_without_replaying_it() {
     wait_events(&first, id, "turn.end", 1).await;
     // The transcript snapshot of the yielded turn is stored.
     await_persisted_transcript(&first, id).await;
-    // The process "dies": no stop, no resolution.
+    // The old service dies without a teardown fence before the next one opens the same
+    // database; the pending request is still unresolved and expires when the conversation
+    // resumes.
+    first.service().simulate_process_death().await;
     let second = config(&env, &provider).state();
     let (resumed, _) = second
         .create_or_resume_session(&env.ws, None, false, Some(id))
@@ -1243,7 +1247,12 @@ async fn a_second_answer_is_refused_at_once_while_the_resumed_turn_runs() {
     let id = state.create_session(&env.ws, None, false).await.unwrap();
 
     say(&state, id, "write it").await;
-    let (_, first) = provider.requests.recv().await.expect("first request");
+    let (_, first) = provider
+        .requests
+        .recv()
+        .bounded(file!(), line!())
+        .await
+        .expect("first request");
     first
         .send(tool_call_chunk(
             "w1",
@@ -1258,7 +1267,12 @@ async fn a_second_answer_is_refused_at_once_while_the_resumed_turn_runs() {
     let (status, body) = answer(&router, id, &request, json!({"decision": "allow_once"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     // The continuation asks the model and stalls there.
-    let (_, stalled) = provider.requests.recv().await.expect("continuation");
+    let (_, stalled) = provider
+        .requests
+        .recv()
+        .bounded(file!(), line!())
+        .await
+        .expect("continuation");
 
     let second = tokio::time::timeout(
         Duration::from_secs(2),

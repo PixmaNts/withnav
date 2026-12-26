@@ -611,15 +611,18 @@ fn install_service_refuses_a_wrong_public_address_or_proxy() {
     }
 }
 
-/// What systemd says of `unit`, whose program must not exist.
+/// What systemd says of `unit`, whose program must not exist; `None` on a machine without systemd,
+/// where only what `install-service` makes of the unit is checked. GitHub's machines have it.
 fn systemd_says(unit: &Path) -> Option<String> {
-    let output = Command::new("systemd-analyze")
+    let verified = Command::new("systemd-analyze")
         .args(["--user", "verify"])
         .arg(unit)
         .env("LC_ALL", "C")
-        .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&output.stderr).into_owned())
+        .output();
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        assert!(verified.is_ok(), "systemd-analyze: {verified:?}");
+    }
+    Some(String::from_utf8_lossy(&verified.ok()?.stderr).into_owned())
 }
 
 // Given units whose `ExecStart` is written in the forms systemd accepts

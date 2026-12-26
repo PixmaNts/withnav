@@ -494,7 +494,7 @@ async fn configured_agents_choose_models_and_persist_explicit_off_on_resume() {
     );
 }
 use common::server::{
-    TestServerConfig, captain_command, collect_until, request_json, stored_events as events,
+    TestServerConfig, captain_command, collect_until_live, request_json, stored_events as events,
 };
 use common::sse::{CapturingProvider, http_sse, spawn_capturing_provider, sse_body, text_chunk};
 
@@ -531,7 +531,7 @@ async fn converse(state: &AppState, id: ulid::Ulid, text: &str) {
         .send(captain_command(id, text.to_string()))
         .await
         .expect("send");
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -874,7 +874,7 @@ async fn a_switch_during_a_pending_ask_is_refused() {
         })
         .await
         .unwrap();
-    collect_until(sub, |e| {
+    collect_until_live(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
     })
     .await;
@@ -1075,7 +1075,7 @@ async fn switching_agents_moves_the_gauge_without_a_turn() {
     assert_eq!(back.breakdown.system, before.breakdown.system);
 
     // `context.updated` is live-only: read it from the subscription.
-    let live = collect_until(sub, |e| {
+    let live = collect_until_live(sub, |e| {
         e.kind == "session.agent_changed" && e.payload["agent"] == "build"
     })
     .await;

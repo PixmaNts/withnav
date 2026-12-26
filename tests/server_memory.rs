@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 mod common;
 use common::server::{TestServerConfig, request_json, temp_workspace};
+use common::talk::Talk;
 
 async fn group_tool_fixture(
     add: bool,
@@ -35,14 +36,14 @@ async fn group_tool_fixture(
     })
     .await;
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     let app = withnav::server::routes::app(state.clone());
     let (_, before) = request_json(&app, "GET", "/v1/projects", None).await;
     let own = before["projects"][0]["id"].as_str().unwrap().to_owned();
     let project = if foreign {
         let other = tmp.path().join("other");
         std::fs::create_dir(&other).unwrap();
-        state.create_session(&other, None, false).await.unwrap();
+        state.open(&other).await;
         let (_, rows) = request_json(&app, "GET", "/v1/projects", None).await;
         rows["projects"]
             .as_array()
@@ -69,7 +70,7 @@ async fn group_tool_fixture(
         assert_eq!(status, StatusCode::OK);
     }
     ids.set((project.clone(), group.clone())).unwrap();
-    let sub = state.subscribe(session, None).await.unwrap();
+    let sub = state.follow(session).await;
     send_text(&state, session, "Change memory membership").await;
     let events = collect_until(sub, |event| event.kind == "turn.end").await;
     assert!(
@@ -198,7 +199,7 @@ async fn memory_routes_need_the_token() {
 async fn widening_a_scope_without_confirmation_lists_the_affected_projects() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     let app = withnav::server::routes::app(state.clone());
     let (_, projects) = request_json(&app, "GET", "/v1/projects", None).await;
     let id = projects["projects"][0]["id"].as_str().unwrap();
@@ -270,11 +271,11 @@ async fn revise_with_a_stale_version_answers_409_and_changes_nothing() {
 async fn put_session_project_attaches_and_detaches() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let session = state.create_session(&workspace, None, false).await.unwrap();
+    let session = state.open(&workspace).await;
     let other = tmp.path().join("elsewhere");
     std::fs::create_dir(&other).unwrap();
     // A second workspace resolves to its own project to attach to.
-    let foreign = state.create_session(&other, None, false).await.unwrap();
+    let foreign = state.open(&other).await;
     let app = withnav::server::routes::app(state.clone());
     let (_, projects) = request_json(&app, "GET", "/v1/projects", None).await;
     // Projects are listed by name, so each one is identified by its session
@@ -328,7 +329,7 @@ async fn put_session_project_attaches_and_detaches() {
 async fn the_group_question_can_be_answered_later() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let _session = state.create_session(&workspace, None, false).await.unwrap();
+    let _session = state.open(&workspace).await;
     let app = withnav::server::routes::app(state);
     let (_, projects) = request_json(&app, "GET", "/v1/projects", None).await;
     let project = projects["projects"][0]["id"].as_str().unwrap().to_owned();
@@ -427,10 +428,10 @@ async fn session_scope_fixture(
     // A session in the first workspace creates the project the wandering
     // session will ask for; the wandering one, in a second workspace, is the
     // session whose link the tool changes.
-    let _resident = state.create_session(&workspace, None, false).await.unwrap();
+    let _resident = state.open(&workspace).await;
     let other = tmp.path().join("other");
     std::fs::create_dir(&other).unwrap();
-    let wandering = state.create_session(&other, None, false).await.unwrap();
+    let wandering = state.open(&other).await;
     let app = withnav::server::routes::app(state.clone());
     let (_, projects) = request_json(&app, "GET", "/v1/projects", None).await;
     // Projects are listed by name, never a stable order: the target project is
@@ -457,7 +458,7 @@ async fn session_scope_fixture(
         .unwrap()
         .to_owned();
     ids.set((wandering.to_string(), target.clone())).unwrap();
-    let sub = state.subscribe(wandering, None).await.unwrap();
+    let sub = state.follow(wandering).await;
     send_text(&state, wandering, "Change my project").await;
     let events = collect_until(sub, |event| event.kind == "turn.end").await;
     assert!(

@@ -12,6 +12,7 @@ use withnav::server::AppState;
 
 mod common;
 use common::server::{TestServerConfig, request_json, wait_for};
+use common::talk::Talk;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py");
 const TOOL: &str = "mcp__fixture__echo";
@@ -62,11 +63,7 @@ impl Fixture {
                 .any(|s| s.server_id == "fixture" && s.state == "ready")
         })
         .await;
-        let session = state
-            .create_session(&ws, None, false)
-            .await
-            .expect("session")
-            .to_string();
+        let session = state.open(&ws).await.to_string();
         Self {
             app: withnav::server::app(state.clone()),
             _tmp: tmp,

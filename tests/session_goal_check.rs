@@ -28,6 +28,7 @@ use withnav_client_api::ledger::{
 mod common;
 use common::server::{TestServerConfig, collect_until_live, send_text, temp_workspace, wait_for};
 use common::sse::{sse_response, text_chunk, tool_calls_chunk};
+use common::talk::Talk;
 
 /// The upstream id of the metacognition model; the cognition runs `mock-model`.
 const META: &str = "meta-model";
@@ -107,7 +108,7 @@ async fn goal(state: &AppState, id: ulid::Ulid, arguments: &str) {
 
 /// Runs one turn to its end and returns the `turn_id` of its `turn.end`.
 async fn turn(state: &AppState, id: ulid::Ulid, text: &str) -> String {
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(state, id, text).await;
     let events = collect_until_live(sub, |e| e.kind == "turn.end").await;
     let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
@@ -153,11 +154,7 @@ const VALID: &str = r#"{"criteria":[{"index":1,"status":"supported","evidence":"
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_an_active_goal_with_criteria_is_checked() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
 
     turn(&env.state, id, "no goal yet").await;
     goal(&env.state, id, "ship the parser").await;
@@ -184,20 +181,12 @@ async fn only_an_active_goal_with_criteria_is_checked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_turn_is_never_checked() {
     let env = env(meta_answer(VALID), true).await;
-    let root = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let root = env.state.open(&env.ws).await;
     goal(&env.state, root, "ship the parser").await;
     goal(&env.state, root, "criterion cargo test passes").await;
 
-    let child = env
-        .state
-        .create_child_session(root, "vigie", "inspect the parser")
-        .await
-        .unwrap();
-    let sub = env.state.subscribe(child, None).await.unwrap();
+    let child = env.state.child(root, "vigie", "inspect the parser").await;
+    let sub = env.state.follow(child).await;
     collect_until_live(sub, |e| e.kind == "turn.end").await;
     settle().await;
     let logged = lines(&env.log);
@@ -228,11 +217,7 @@ async fn a_valid_answer_is_logged_with_bounded_evidence() {
         r#"Here you go: {{"criteria":[{{"index":1,"status":"not_checked","evidence":"{long}"}},{{"index":2,"status":"not_checked","evidence":"exit 101"}},{{"index":7,"status":"supported","evidence":""}}]}}"#
     );
     let env = env(meta_answer(&answer), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     goal(&env.state, id, "criterion the docs name the flag").await;
@@ -284,11 +269,7 @@ async fn a_valid_answer_is_logged_with_bounded_evidence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_ledger_is_cut_to_the_input_bound() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, &"o".repeat(MAX_OBJECTIVE_CHARS)).await;
     for n in 0..MAX_CRITERIA {
         goal(
@@ -323,11 +304,7 @@ async fn a_malformed_answer_and_a_provider_error_are_logged_as_such() {
         (ResponseTemplate::new(500), "provider_error"),
     ] {
         let env = env(answer, true).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         goal(&env.state, id, "ship the parser").await;
         goal(&env.state, id, "criterion cargo test passes").await;
         turn(&env.state, id, "go").await;
@@ -358,11 +335,7 @@ async fn a_timeout_is_one_line_and_nothing_else() {
         Arc::new(ManualClock(Mutex::new(Instant::now()))),
         Duration::from_millis(300),
     );
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     turn(&env.state, id, "go").await;
@@ -404,11 +377,7 @@ async fn the_next_turn_never_waits_and_a_second_check_is_skipped_in_flight() {
         true,
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
 
@@ -441,11 +410,7 @@ async fn a_check_past_the_rate_within_the_hour_is_skipped() {
     let clock = Arc::new(ManualClock(Mutex::new(Instant::now())));
     env.state
         .install_goal_check_test(clock.clone(), CHECK_DEADLINE);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
 
@@ -483,11 +448,7 @@ async fn a_session_without_a_goal_sends_the_same_requests_as_before() {
     let mut seen = Vec::new();
     for layer in [false, true] {
         let env = env(meta_answer(VALID), layer).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         turn(&env.state, id, "one").await;
         turn(&env.state, id, "two").await;
         settle().await;
@@ -549,11 +510,7 @@ async fn supported_needs_a_quote_of_a_command_or_a_file_change() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     for criterion in [
         "cargo test passes",
@@ -615,11 +572,7 @@ async fn a_full_goal_leaves_room_for_command_evidence_and_claims_go_first() {
         vec![bash_calls(&commands), sse_response(&[&text_chunk(&claim)])],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     for n in 0..MAX_CRITERIA {
         goal(
@@ -669,11 +622,7 @@ async fn a_stopped_check_is_not_logged_and_a_resume_keeps_one_watcher() {
         true,
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     turn(&env.state, id, "one").await;
@@ -682,7 +631,7 @@ async fn a_stopped_check_is_not_logged_and_a_resume_keeps_one_watcher() {
         assert!(Instant::now() < deadline, "the first check never called");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    env.state.close_session(id).await.unwrap();
+    env.state.close(id).await;
     tokio::time::sleep(Duration::from_millis(2000)).await;
     assert!(lines(&env.log).is_empty(), "{:?}", lines(&env.log));
     let (resumed_id, resumed) = env
@@ -713,11 +662,7 @@ async fn a_resume_keeps_the_rate_window() {
     let clock = Arc::new(ManualClock(Mutex::new(Instant::now())));
     env.state
         .install_goal_check_test(clock.clone(), CHECK_DEADLINE);
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(&env.state, id, "criterion cargo test passes").await;
     let max = MAX_CHECKS_PER_WINDOW;
@@ -725,7 +670,7 @@ async fn a_resume_keeps_the_rate_window() {
         turn(&env.state, id, &format!("turn {n}")).await;
         wait_lines(&env.log, n).await;
     }
-    env.state.close_session(id).await.unwrap();
+    env.state.close(id).await;
     env.state
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
@@ -743,11 +688,7 @@ async fn a_resume_keeps_the_rate_window() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_largest_goal_stays_within_the_input_bound() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, &"o".repeat(MAX_OBJECTIVE_CHARS)).await;
     for n in 0..MAX_CRITERIA {
         goal(
@@ -777,11 +718,7 @@ async fn concurrent_sessions_keep_log_lines_whole() {
     let env = env(meta_answer(VALID), true).await;
     let mut ids = Vec::new();
     for _ in 0..8 {
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         goal(&env.state, id, "ship the parser").await;
         goal(&env.state, id, "criterion cargo test passes").await;
         ids.push(id);
@@ -853,11 +790,7 @@ async fn a_claim_without_ledger_evidence_is_unverified() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -900,11 +833,7 @@ async fn a_claim_is_supported_only_by_a_quoted_command_line() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -948,11 +877,7 @@ async fn a_finished_check_is_published_once_and_folded_into_the_ledger() {
     })
     .to_string();
     let env = env(meta_answer(&answer), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     let turn_id = turn(&env.state, id, "go").await;
     wait_lines(&env.log, 1).await;
@@ -999,11 +924,7 @@ async fn the_digest_never_contains_an_earlier_check() {
     })
     .to_string();
     let env = env(meta_answer(&answer), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "one").await;
     wait_published(&env.state, id, 1).await;
@@ -1030,11 +951,7 @@ async fn a_skipped_check_publishes_nothing() {
         (ResponseTemplate::new(500), "provider_error"),
     ] {
         let env = env(answer, true).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         one_criterion(&env.state, id).await;
         turn(&env.state, id, "go").await;
         let logged = wait_lines(&env.log, 1).await;
@@ -1049,11 +966,7 @@ async fn a_skipped_check_publishes_nothing() {
         true,
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     let first = turn(&env.state, id, "one").await;
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1077,11 +990,7 @@ async fn a_skipped_check_publishes_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_without_claims_is_read_as_before() {
     let env = env(meta_answer(VALID), true).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     goal(&env.state, id, "criterion docs").await;
     turn(&env.state, id, "go").await;
@@ -1135,11 +1044,7 @@ async fn an_invented_claim_is_contradicted_and_missing_evidence_stays_unverified
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -1190,11 +1095,7 @@ async fn a_claim_the_ledger_cannot_record_is_never_invented() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -1236,11 +1137,7 @@ async fn an_invented_claim_needs_every_command_of_the_session_in_the_digest() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -1279,11 +1176,7 @@ async fn a_flag_that_is_not_a_boolean_never_contradicts() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     one_criterion(&env.state, id).await;
     turn(&env.state, id, "go").await;
     let logged = wait_lines(&env.log, 1).await;

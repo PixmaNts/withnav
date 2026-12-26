@@ -112,7 +112,7 @@ async fn live_llm_deltas_are_redacted_on_the_sse_stream() {
     // The server accepts the subscriber before any live delta is sent.
     soon(reader_connected).await;
 
-    let (_request, chunks) = soon(provider.requests.recv()).await;
+    let (_request, chunks) = provider.next().await;
 
     // Put the whole secret value in one text chunk so per-chunk delta redaction catches it.
     chunks.send(text_chunk(VALUE)).expect("send delta chunk");

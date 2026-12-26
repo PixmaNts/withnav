@@ -23,6 +23,7 @@ use common::TestEnv as Env;
 use common::deadline::within;
 use common::server::{TestServerConfig, captain_command, request_json, stored_events as events};
 use common::sse::{CapturingProvider, http_sse, sse_body, text_response as done, tool_calls_chunk};
+use common::talk::Talk;
 
 #[test]
 fn permission_review_is_a_durable_wire_event() {
@@ -200,7 +201,7 @@ async fn session_with(
     state
         .service()
         .install_permission_reviewer(reviewer, deadline);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let router = authenticated(state.clone());
     Session {
         provider,
@@ -649,7 +650,7 @@ async fn a_steer_or_a_stop_invalidates_a_late_review_answer() {
         requested(&s).await;
         within(barrier.reached.notified()).await;
         if stop {
-            s.state.close_session(s.id).await.unwrap();
+            s.state.close(s.id).await;
         } else {
             say(&s.state, s.id, "actually, leave the notes alone").await;
         }
@@ -932,7 +933,7 @@ async fn the_review_input_holds_no_memory_output_or_earlier_request() {
     state
         .service()
         .install_permission_reviewer(reviewer.clone(), Duration::from_secs(20));
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     say(&state, id, "EARLIER_REQUEST read the seed").await;
     wait_events(&state, id, "turn.end", 1).await;
     say(&state, id, "CURRENT_REQUEST yes, write the notes").await;
@@ -976,13 +977,10 @@ async fn a_child_request_is_not_reviewed() {
     state
         .service()
         .install_permission_reviewer(reviewer.clone(), Duration::from_secs(20));
-    let parent = state.create_session(&env.ws, None, false).await.unwrap();
+    let parent = state.open(&env.ws).await;
     say(&state, parent, "hello").await;
     wait_events(&state, parent, "turn.end", 1).await;
-    let child = state
-        .create_child_session(parent, "writer", "write the notes")
-        .await
-        .unwrap();
+    let child = state.child(parent, "writer", "write the notes").await;
     wait_events(&state, child, "turn.end", 1).await;
     assert_eq!(reviewer.calls(), 0);
     assert!(!target.exists());

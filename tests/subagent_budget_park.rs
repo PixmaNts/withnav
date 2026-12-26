@@ -7,6 +7,7 @@ mod common;
 use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{request_matching, spawn_streaming_provider, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 
 async fn spawn_linked_child(
     state: &AppState,
@@ -14,8 +15,8 @@ async fn spawn_linked_child(
     agent: &str,
     prompt: &str,
 ) -> (ulid::Ulid, ulid::Ulid) {
-    let parent = soon(state.create_session(ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, agent, prompt)).await;
+    let parent = state.open(ws).await;
+    let child = state.child(parent, agent, prompt).await;
     (parent, child)
 }
 
@@ -79,8 +80,7 @@ async fn exhaust_child_budget(
     }
     soon(tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) =
-                soon(state.subscribe(child, None)).await.replay
+            if let withnav::bus::ResumeOutcome::Replay(events) = state.follow(child).await.replay
                 && events
                     .iter()
                     .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
@@ -130,7 +130,7 @@ async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
     .await;
 
     // Observe child metadata remains running while parked.
-    let child_meta = soon(state.child_metadata(child)).await.unwrap();
+    let child_meta = state.link(child).await;
     assert_eq!(child_meta.status, "running");
 
     // The budget park wakes the parent: the delivery loop turns unconsumed
@@ -149,7 +149,7 @@ async fn budget_park_enqueues_durable_notice_and_wakes_parent_runtime() {
     );
 
     // Assert durable enqueue on the parent event stream.
-    let replay = match soon(state.subscribe(parent, None)).await.replay {
+    let replay = match state.follow(parent).await.replay {
         withnav::bus::ResumeOutcome::Replay(events) => events,
         other => panic!("expected parent event replay, got {other:?}"),
     };
@@ -270,13 +270,10 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
         .unwrap();
     drop(parent_complete_turn);
 
-    assert_eq!(
-        soon(state.child_metadata(child_1)).await.unwrap().status,
-        "done"
-    );
+    assert_eq!(state.link(child_1).await.status, "done");
 
     // Case 2: Parent stops a parked child; the child terminalizes as stopped.
-    let child_2 = soon(state.create_child_session(parent, "vigie", "inspect second")).await;
+    let child_2 = state.child(parent, "vigie", "inspect second").await;
     let (_, first_2) = request_matching(&mut provider.requests, &mut pending, |body| {
         let v: Value =
             serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap_or(Value::Null);
@@ -319,7 +316,7 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
         soon(tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let withnav::bus::ResumeOutcome::Replay(events) =
-                    soon(state.subscribe(child_2, None)).await.replay
+                    state.follow(child_2).await.replay
                     && events
                         .iter()
                         .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
@@ -348,7 +345,7 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
     // Owner stops the budget-parked child.
     soon(state.service().decide_subagent(parent, child_2, true, None)).await;
 
-    let meta_2 = soon(state.child_metadata(child_2)).await.unwrap();
+    let meta_2 = state.link(child_2).await;
     assert_eq!(meta_2.status, "stopped");
 
     // Parent wakes on the owner-stop notice.
@@ -367,7 +364,7 @@ async fn stale_park_suppression_prevents_duplicate_notices_after_topup_and_stop(
 
     // Verify parent event stream has exactly one budget notice per child; stale park states
     // were not re-emitted once the child moved on or was stopped.
-    let replay = match soon(state.subscribe(parent, None)).await.replay {
+    let replay = match state.follow(parent).await.replay {
         withnav::bus::ResumeOutcome::Replay(events) => events,
         other => panic!("expected parent event replay, got {other:?}"),
     };

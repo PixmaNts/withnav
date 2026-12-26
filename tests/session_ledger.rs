@@ -30,6 +30,7 @@ use common::server::{
     TestServerConfig, collect_until, post_message_ok, request_json, spawn_server,
 };
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 
 /// A session's event log, built with the constructors the bus uses.
 struct Log {
@@ -886,11 +887,8 @@ async fn the_http_endpoint_serves_the_ledger_of_a_live_and_a_stopped_session() {
         .allow_everything()
         .state();
     let (addr, _task) = spawn_server(state.clone()).await;
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let id = state.open(&ws).await;
+    let sub = state.follow(id).await;
     post_message_ok(&format!("http://{addr}"), &id.to_string(), "run it").await;
     collect_until(sub, |e| e.kind == "turn.end").await;
 
@@ -915,7 +913,7 @@ async fn the_http_endpoint_serves_the_ledger_of_a_live_and_a_stopped_session() {
     assert_eq!(served.commands.len(), 2);
 
     // The ledger is rebuilt from the stored log: a stopped session still has one.
-    state.close_session(id).await.expect("close");
+    state.close(id).await;
     let (status, stopped) = request_json(&router, "GET", &path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(stopped["commands"], body["commands"]);

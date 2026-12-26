@@ -19,6 +19,7 @@ use withnav::session::store::HistoryStore;
 mod common;
 use common::server::{TestServerConfig, create_session, post_message_ok, spawn_server};
 use common::sse::{http_sse, spawn_mock_provider, sse_body};
+use common::talk::Talk;
 
 /// How many durable events the seeded conversation holds: past the ring.
 const SEEDED: u64 = 4200;
@@ -108,11 +109,11 @@ async fn seed_conversation(fx: &Fixture) -> Ulid {
 async fn session_with_one_turn(state: &AppState, base: &str, ws: &Path) -> (Ulid, Vec<u64>) {
     let id = create_session(base, ws).await;
     let ulid: Ulid = id.parse().expect("ulid");
-    let mut sub = state.subscribe(ulid, None).await.expect("subscribe");
+    let mut sub = state.follow(ulid).await;
     post_message_ok(base, &id, "hello").await;
     let mut live = sub.live.take().expect("live receiver");
     live_until(&mut live, |e| e.kind == "turn.end").await;
-    let all = state.subscribe(ulid, None).await.expect("subscribe");
+    let all = state.follow(ulid).await;
     (ulid, seqs(&all.replay))
 }
 
@@ -133,7 +134,7 @@ async fn over_4096_events_replay_completely_across_live_seam() {
     let (addr, task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
 
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     // The resume itself wrote one event: bypass starts off.
     assert_eq!(seqs(&sub.replay), (0..=SEEDED).collect::<Vec<_>>());
 
@@ -194,8 +195,8 @@ async fn a_resumed_stream_hides_the_stale_session_end() {
     let base = format!("http://{addr}");
     let (id, _) = session_with_one_turn(&state, &base, &fx.ws).await;
 
-    let mut closing = state.subscribe(id, None).await.expect("subscribe");
-    state.close_session(id).await.expect("close");
+    let mut closing = state.follow(id).await;
+    state.close(id).await;
     let mut live = closing.live.take().expect("live receiver");
     let end_seq = live_until(&mut live, |e| e.kind == "session.end")
         .await
@@ -210,12 +211,12 @@ async fn a_resumed_stream_hides_the_stale_session_end() {
     // Subscribe before posting: a fast turn could otherwise end before the
     // subscription exists, its `turn.end` would land in the replay, and the
     // live stream would wait for an event that already happened.
-    let mut fresh = state.subscribe(id, None).await.expect("subscribe");
+    let mut fresh = state.follow(id).await;
     let mut live = fresh.live.take().expect("live receiver");
     post_message_ok(&base, &id.to_string(), "second turn").await;
     live_until(&mut live, |e| e.kind == "turn.end").await;
 
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     let replayed = match &sub.replay {
         ResumeOutcome::Replay(events) => events,
         other => panic!("expected a replay, got {other:?}"),
@@ -253,7 +254,7 @@ async fn a_failing_history_read_falls_back_to_the_ring() {
     assert_eq!(corrupted, 1);
     drop(conn);
 
-    let Subscription { replay, live } = state.subscribe(id, None).await.expect("subscribe");
+    let Subscription { replay, live } = state.follow(id).await;
     assert_eq!(seqs(&replay), all, "the ring still holds the whole turn");
     let mut live = live.expect("the fallback follows live events");
 
@@ -282,8 +283,8 @@ async fn a_resumed_ring_refuses_what_it_cannot_replay() {
     // Stop the conversation: a resume must spawn a fresh session whose ring
     // is born with the stored head as its floor. (Resuming a live session
     // would reuse the original ring, which legitimately holds the turn.)
-    let mut closing = state.subscribe(id, None).await.expect("subscribe");
-    state.close_session(id).await.expect("close");
+    let mut closing = state.follow(id).await;
+    state.close(id).await;
     let mut live = closing.live.take().expect("live receiver");
     let end_seq = live_until(&mut live, |e| e.kind == "session.end")
         .await
@@ -309,7 +310,7 @@ async fn a_resumed_ring_refuses_what_it_cannot_replay() {
     drop(conn);
 
     // No cursor = the whole conversation: the ring refuses.
-    let Subscription { replay, live } = state.subscribe(id, None).await.expect("subscribe");
+    let Subscription { replay, live } = state.follow(id).await;
     assert!(
         matches!(replay, ResumeOutcome::Resync),
         "the resumed ring never answers a whole-history request: {replay:?}"

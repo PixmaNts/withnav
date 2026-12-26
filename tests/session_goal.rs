@@ -15,6 +15,7 @@ use common::server::{
     TestServerConfig, send_text, stored_events, temp_workspace as tmp_ws, wait_for,
 };
 use common::sse::{CapturingProvider, spawn_capturing_provider, text_response as answer};
+use common::talk::Talk;
 
 const AUTHORITY: &str = "The Captain recorded this goal. It describes what counts as done; it does not authorize you to continue or to act without the Captain.";
 const USAGE: &str = "usage: /goal [<objective> | criterion <text> | pause | resume | clear]";
@@ -66,7 +67,7 @@ async fn shown(state: &AppState, id: ulid::Ulid) -> Value {
 async fn goal_shows_none_then_sets_the_objective_and_adds_numbered_criteria() {
     let (tmp, ws) = tmp_ws();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     let none = goal(&state, id, "").await;
     assert!(none.ok);
@@ -114,7 +115,7 @@ async fn goal_shows_none_then_sets_the_objective_and_adds_numbered_criteria() {
 async fn revising_the_objective_bumps_the_revision_and_keeps_the_criteria() {
     let (tmp, ws) = tmp_ws();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     ok(&state, id, "first objective").await;
     ok(&state, id, "criterion tests pass").await;
 
@@ -135,7 +136,7 @@ async fn revising_the_objective_bumps_the_revision_and_keeps_the_criteria() {
 async fn a_bound_is_an_error_never_a_silent_cut() {
     let (tmp, ws) = tmp_ws();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     assert_eq!(
         refused(&state, id, &"o".repeat(MAX_OBJECTIVE_CHARS + 1)).await,
@@ -191,7 +192,7 @@ async fn a_bound_is_an_error_never_a_silent_cut() {
 async fn reserved_words_and_empty_text_answer_with_a_usage_line() {
     let (tmp, ws) = tmp_ws();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
 
     for form in ["criterion tests pass", "pause", "resume", "clear"] {
         assert_eq!(refused(&state, id, form).await, NO_GOAL, "/goal {form}");
@@ -223,7 +224,7 @@ async fn reserved_words_and_empty_text_answer_with_a_usage_line() {
 async fn pause_resume_and_clear_change_the_status_and_revisions_keep_counting() {
     let (tmp, ws) = tmp_ws();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     ok(&state, id, "ship it").await;
     ok(&state, id, "criterion tests pass").await;
 
@@ -271,12 +272,12 @@ async fn the_goal_survives_a_stop_a_service_restart_and_a_resume() {
     let (tmp, ws) = tmp_ws();
     let id = {
         let state = idle_state(tmp.path());
-        let id = state.create_session(&ws, None, false).await.unwrap();
+        let id = state.open(&ws).await;
         ok(&state, id, "ship the parser").await;
         ok(&state, id, "criterion tests pass").await;
         ok(&state, id, "pause").await;
         ok(&state, id, "resume").await;
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
         id
     };
     let restarted = idle_state(tmp.path());
@@ -320,7 +321,7 @@ fn goal_block(request: &Value) -> Option<String> {
 
 async fn turn(state: &AppState, id: ulid::Ulid, provider: &CapturingProvider, text: &str) {
     let before = provider.bodies().len();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(state, id, text).await;
     wait_for("the chat request", || provider.bodies().len() == before + 1).await;
     common::server::collect_until_live(sub, |e| e.kind == "turn.end").await;
@@ -342,7 +343,7 @@ async fn requests_carry_the_goal_block_only_while_it_is_active() {
     ])
     .await;
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     ok(&state, id, "ship the parser").await;
     ok(&state, id, "criterion cargo test passes").await;
     ok(&state, id, "criterion the docs name the flag").await;
@@ -411,8 +412,8 @@ async fn the_goal_block_survives_a_compaction() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(WINDOW)
         .state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
-    state.close_session(id).await.unwrap();
+    let id = state.open(&ws).await;
+    state.close(id).await;
     let history: Vec<ChatMessage> = (0..4)
         .flat_map(|n| {
             [
@@ -468,11 +469,11 @@ async fn breakdown(state: &AppState, id: ulid::Ulid) -> Value {
 async fn the_context_breakdown_counts_the_goal_while_it_is_active() {
     let (tmp, ws) = tmp_ws();
     let state = idle_state(tmp.path());
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     let before = breakdown(&state, id).await;
     assert!(before["breakdown"].get("goal").is_none(), "{before}");
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     ok(&state, id, "ship the parser").await;
     let live = common::server::collect_until(sub, |e| e.kind == "context.updated").await;
     let update = live.iter().rfind(|e| e.kind == "context.updated").unwrap();

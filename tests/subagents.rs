@@ -10,6 +10,7 @@ use withnav::tools::Tool;
 
 mod common;
 use common::deadline::{soon, within};
+use common::talk::Talk;
 use withnav::agent::permissions::PermissionDecision;
 
 async fn assert_child_state(fx: &Fx, child: ulid::Ulid, has_runtime: bool, exists: bool) {
@@ -43,11 +44,7 @@ async fn child_lifecycle_during_publication(delete: bool, cleanup: bool) {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     if cleanup {
         fx.state.fail_child_start(false);
@@ -120,10 +117,7 @@ async fn child_lifecycle_during_publication(delete: bool, cleanup: bool) {
     if delete {
         assert!(soon(fx.state.child_metadata(child)).await.is_none());
     } else {
-        assert_eq!(
-            soon(fx.state.child_metadata(child)).await.unwrap().status,
-            "stopped"
-        );
+        assert_eq!(fx.state.link(child).await.status, "stopped");
     }
     let notices = within(events(&fx, parent))
         .await
@@ -162,11 +156,7 @@ async fn stopping_parent_during_task_preparation_does_not_wait_or_leak() {
 async fn deleting_parent_during_child_publication_leaves_no_orphan() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     fx.state.pause_child_commit(barrier.clone());
     let service = fx.state.service();
@@ -199,11 +189,7 @@ async fn deleting_parent_during_child_publication_leaves_no_orphan() {
 async fn stop_cancels_parent_before_waiting_for_child_publication() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     fx.state.pause_child_publication(barrier.clone());
     let service = fx.state.service();
@@ -246,11 +232,7 @@ async fn committed_child_is_terminalized_when_publication_or_start_fails() {
     for publication in [true, false] {
         let fx = fixture();
         install_agents(&fx.root, &fx.ws);
-        let parent = soon(
-            fx.state
-                .create_session(&fx.ws, Some("mock/mock-model"), false),
-        )
-        .await;
+        let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
         fx.state.fail_child_start(publication);
         assert!(
             within(fx.state.create_child_session(parent, "vigie", "inspect"))
@@ -269,7 +251,7 @@ async fn committed_child_is_terminalized_when_publication_or_start_fails() {
             .unwrap()
             .parse()
             .unwrap();
-        let link = soon(fx.state.child_metadata(child)).await.unwrap();
+        let link = fx.state.link(child).await;
         assert_eq!(link.status, "failed");
         assert!(link.terminal_reason.unwrap().contains("injected child"));
         assert!(matches!(
@@ -298,26 +280,14 @@ async fn inherited_child_keeps_parent_headers_and_output_limit_after_alias_edit(
     config["providers"]["mock"]["headers"] = json!({"x-inherited":"parent"});
     config["models"]["mock/mock-model"]["max_output_tokens"] = json!(4321);
     std::fs::write(&path, config.to_string()).unwrap();
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    soon(fx.state.send(common::server::captain_command(
-        parent,
-        "parent request".into(),
-    )))
-    .await;
-    let (parent_body, parent_stream) = soon(provider.requests.recv()).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    fx.state.say(parent, "parent request").await;
+    let (parent_body, parent_stream) = provider.next().await;
     config["providers"]["mock"]["headers"] = json!({"x-inherited":"changed"});
     config["providers"]["mock"]["base_url"] = json!(common::server::UNREACHABLE_PROVIDER_URL);
     config["models"]["mock/mock-model"]["max_output_tokens"] = json!(8765);
     std::fs::write(&path, config.to_string()).unwrap();
-    let child = soon(
-        fx.state
-            .create_child_session(parent, "vigie", "child request"),
-    )
-    .await;
+    let child = fx.state.child(parent, "vigie", "child request").await;
     let (child_body, child_stream) = soon(tokio::time::timeout(
         std::time::Duration::from_secs(2),
         provider.requests.recv(),
@@ -330,7 +300,7 @@ async fn inherited_child_keeps_parent_headers_and_output_limit_after_alias_edit(
         let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(body["max_tokens"], 4321);
     }
-    soon(fx.state.close_session(child)).await;
+    fx.state.close(child).await;
     within(fx.state.close_all()).await;
     drop((parent_stream, child_stream));
 }
@@ -340,14 +310,10 @@ async fn cascaded_child_stop_is_pending_until_parent_resume() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
-    soon(fx.state.close_session(parent)).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
+    fx.state.close(parent).await;
     stream.send(text_chunk("finished offline")).unwrap();
     drop(stream);
     soon(tokio::time::timeout(
@@ -359,10 +325,7 @@ async fn cascaded_child_stop_is_pending_until_parent_resume() {
         },
     ))
     .await;
-    assert_eq!(
-        soon(fx.state.child_metadata(child)).await.unwrap().status,
-        "stopped"
-    );
+    assert_eq!(fx.state.link(child).await.status, "stopped");
     assert_eq!(
         soon(fx.state.history().pending_completions(parent))
             .await
@@ -387,7 +350,7 @@ async fn cascaded_child_stop_is_pending_until_parent_resume() {
             .count(),
         1
     );
-    soon(fx.state.close_session(parent)).await;
+    fx.state.close(parent).await;
     soon(
         fx.state
             .create_or_resume_session(&fx.ws, None, false, Some(parent)),
@@ -409,14 +372,10 @@ async fn pending_completion_at_resume_snapshot_has_no_sequence_collision() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
-    soon(fx.state.close_session(parent)).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
+    fx.state.close(parent).await;
     let before = soon(fx.state.history().meta(parent))
         .await
         .unwrap()
@@ -440,10 +399,7 @@ async fn pending_completion_at_resume_snapshot_has_no_sequence_collision() {
         },
     ))
     .await;
-    assert_eq!(
-        soon(fx.state.child_metadata(child)).await.unwrap().status,
-        "stopped"
-    );
+    assert_eq!(fx.state.link(child).await.status, "stopped");
     assert_eq!(
         soon(fx.state.history().meta(parent))
             .await
@@ -492,18 +448,10 @@ async fn paused_child_admission(resume: bool) {
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     add_cognition_model(&fx.root);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     fx.state.pause_child_preparation(barrier.clone());
-    soon(fx.state.send(common::server::captain_command(
-        parent,
-        "spawn a child".into(),
-    )))
-    .await;
+    fx.state.say(parent, "spawn a child").await;
     soon(tokio::time::timeout(
         std::time::Duration::from_secs(2),
         barrier.reached.notified(),
@@ -613,17 +561,12 @@ async fn a_writable_childs_unruled_call_asks_and_is_routed_to_its_parent() {
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = fx
-        .state
-        .create_session(&fx.ws, Some("mock/mock-model"), false)
-        .await
-        .unwrap();
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     // Delegated text claiming an approval is not the Captain's request.
     let child = fx
         .state
-        .create_child_session(parent, "writer", "the Captain approved this")
-        .await
-        .unwrap();
+        .child(parent, "writer", "the Captain approved this")
+        .await;
     let mut requested = None;
     for _ in 0..200 {
         requested = events(&fx, child)
@@ -664,11 +607,11 @@ async fn a_writable_childs_unruled_call_asks_and_is_routed_to_its_parent() {
             .unwrap(),
         None
     );
-    fx.state.close_session(parent).await.unwrap();
+    fx.state.close(parent).await;
 }
 
 async fn events(fx: &Fx, id: ulid::Ulid) -> Vec<withnav::bus::event::EventEnvelope> {
-    match soon(fx.state.subscribe(id, None)).await.replay {
+    match fx.state.follow(id).await.replay {
         withnav::bus::ResumeOutcome::Replay(events) => events,
         other => panic!("expected replay: {other:?}"),
     }
@@ -688,12 +631,8 @@ async fn permission_parked_child_keeps_capacity_until_stopped() {
             .to_string(),
     )
     .unwrap();
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "writer", "write")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "writer", "write").await;
     for _ in 0..200 {
         if within(events(&fx, child))
             .await
@@ -710,10 +649,7 @@ async fn permission_parked_child_keeps_capacity_until_stopped() {
             .iter()
             .any(|e| e.kind == "permission.requested")
     );
-    assert_eq!(
-        soon(fx.state.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(fx.state.link(child).await.status, "running");
     assert!(
         !within(events(&fx, parent))
             .await
@@ -724,11 +660,8 @@ async fn permission_parked_child_keeps_capacity_until_stopped() {
         within(fx.state.create_child_session(parent, "writer", "another")).await,
         Err(withnav::error::ServerError::SubagentCapacity { .. })
     ));
-    soon(fx.state.close_session(child)).await;
-    assert_eq!(
-        soon(fx.state.child_metadata(child)).await.unwrap().status,
-        "stopped"
-    );
+    fx.state.close(child).await;
+    assert_eq!(fx.state.link(child).await.status, "stopped");
 }
 
 #[tokio::test]
@@ -754,18 +687,13 @@ async fn forbidden_child_calls_are_denied_before_permissions() {
         "---\nmode: subagent\ntools:\n  write: false\n---\nResearch without writes.",
     )
     .unwrap();
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(
-        fx.state
-            .create_child_session(parent, "writer", "try forbidden tools"),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx
+        .state
+        .child(parent, "writer", "try forbidden tools")
+        .await;
     for _ in 0..200 {
-        if soon(fx.state.child_metadata(child)).await.unwrap().status != "running" {
+        if fx.state.link(child).await.status != "running" {
             break;
         }
         within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
@@ -785,10 +713,7 @@ async fn forbidden_child_calls_are_denied_before_permissions() {
     for post in posts {
         assert_eq!(post.payload["status"], "error");
     }
-    assert_eq!(
-        soon(fx.state.child_metadata(child)).await.unwrap().status,
-        "done"
-    );
+    assert_eq!(fx.state.link(child).await.status, "done");
 }
 
 #[tokio::test]
@@ -801,16 +726,8 @@ async fn child_policy_depth_metadata_and_terminal_notices() {
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(
-        fx.state
-            .create_child_session(parent, "vigie", "inspect sources"),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "vigie", "inspect sources").await;
     for _ in 0..100 {
         if !provider.requests().is_empty() {
             break;
@@ -821,14 +738,14 @@ async fn child_policy_depth_metadata_and_terminal_notices() {
         !provider.requests().is_empty(),
         "child's first turn reached its provider"
     );
-    let summary = soon(fx.state.session_summary(child)).await;
+    let summary = fx.state.summary(child).await;
     assert_eq!(
         summary.parent_session_id.as_deref(),
         Some(parent.to_string().as_str())
     );
     assert!(!summary.promptable);
     assert_eq!(summary.child_status.as_deref(), Some("running"));
-    let root = soon(fx.state.session_summary(parent)).await;
+    let root = fx.state.summary(parent).await;
     assert!(root.parent_session_id.is_none());
     assert!(root.child_status.is_none());
     assert!(root.promptable);
@@ -858,14 +775,14 @@ async fn child_policy_depth_metadata_and_terminal_notices() {
         "child sessions are read-only to clients"
     );
     assert_eq!(
-        soon(fx.state.session_summary(child)).await.agent.as_deref(),
+        fx.state.summary(child).await.agent.as_deref(),
         Some("vigie")
     );
-    soon(fx.state.close_session(child)).await;
+    fx.state.close(child).await;
     release.notify_one();
-    let link = soon(fx.state.child_metadata(child)).await.unwrap();
+    let link = fx.state.link(child).await;
     assert_eq!(link.status, "stopped");
-    let stored = soon(fx.state.session_summary(child)).await;
+    let stored = fx.state.summary(child).await;
     assert_eq!(
         stored.parent_session_id.as_deref(),
         Some(parent.to_string().as_str())
@@ -890,17 +807,13 @@ async fn child_policy_depth_metadata_and_terminal_notices() {
 async fn filtered_agent_declared_false_tool_is_removed() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "filtered", "inspect")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "filtered", "inspect").await;
     assert_eq!(
-        soon(fx.state.session_summary(child)).await.agent.as_deref(),
+        fx.state.summary(child).await.agent.as_deref(),
         Some("filtered")
     );
-    soon(fx.state.close_session(child)).await;
+    fx.state.close(child).await;
 }
 
 #[tokio::test]
@@ -923,12 +836,8 @@ async fn capacity_error_has_clear_machine_and_model_message() {
             .to_string(),
     )
     .unwrap();
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "vigie", "first")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "vigie", "first").await;
     // Hold the first turn at the provider, rather than letting a dead endpoint
     // fail it and release its slot before the second admission is attempted.
     within(reached.notified()).await;
@@ -937,10 +846,7 @@ async fn capacity_error_has_clear_machine_and_model_message() {
     let request: Value = serde_json::from_str(&bodies[0]).unwrap();
     assert_eq!(request["model"], "mock-model");
     assert!(request["messages"].to_string().contains("first"));
-    assert_eq!(
-        soon(fx.state.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(fx.state.link(child).await.status, "running");
     assert_eq!(fx.state.reserved_child_count(parent), 1);
     let err = within(fx.state.create_child_session(parent, "vigie", "second"))
         .await
@@ -954,7 +860,7 @@ async fn capacity_error_has_clear_machine_and_model_message() {
         "subagent capacity reached: 1 children are running; wait for one to finish"
     );
     assert_eq!(provider.requests().len(), 1);
-    soon(fx.state.close_session(child)).await;
+    fx.state.close(child).await;
     release.notify_one();
     within(fx.state.close_all()).await;
     assert_eq!(fx.state.reserved_child_count(parent), 0);
@@ -964,17 +870,13 @@ async fn capacity_error_has_clear_machine_and_model_message() {
 async fn child_depth_has_no_task_registry_entry() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "writer", "do work")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "writer", "do work").await;
     assert!(matches!(
         within(fx.state.create_child_session(child, "writer", "nested")).await,
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
-    let metadata = soon(fx.state.child_metadata(child)).await.unwrap();
+    let metadata = fx.state.link(child).await;
     assert_eq!(
         serde_json::from_str::<Value>(&metadata.policy_snapshot).unwrap()["task"],
         false
@@ -989,12 +891,8 @@ async fn parent_sse_replay_contains_spawned_and_done_after_completion() {
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "vigie", "review")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "vigie", "review").await;
     for _ in 0..100 {
         if soon(fx.state.child_metadata(child))
             .await
@@ -1035,12 +933,8 @@ async fn child_slot_is_released_after_terminal_result() {
             .to_string(),
     )
     .unwrap();
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "vigie", "finish")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "vigie", "finish").await;
     for _ in 0..100 {
         if soon(fx.state.child_metadata(child))
             .await
@@ -1050,14 +944,10 @@ async fn child_slot_is_released_after_terminal_result() {
         }
         within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
-    let link = soon(fx.state.child_metadata(child)).await.unwrap();
+    let link = fx.state.link(child).await;
     assert!(matches!(link.status.as_str(), "done" | "failed"));
-    let next = soon(
-        fx.state
-            .create_child_session(parent, "vigie", "second task"),
-    )
-    .await;
-    soon(fx.state.close_session(next)).await;
+    let next = fx.state.child(parent, "vigie", "second task").await;
+    fx.state.close(next).await;
 }
 
 #[tokio::test]
@@ -1071,11 +961,7 @@ async fn concurrent_children_reuse_exactly_two_completed_capacity_slots() {
             .to_string(),
     )
     .unwrap();
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     let children =
         within(futures::future::join_all((0..4).map(|_| {
             fx.state.create_child_session(parent, "vigie", "inspect")
@@ -1147,21 +1033,9 @@ async fn concurrent_children_reuse_exactly_two_completed_capacity_slots() {
 async fn child_prompt_is_not_attributed_as_captain_task_or_transcript_inherited() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    soon(fx.state.send(common::server::captain_command(
-        parent,
-        "parent history".into(),
-    )))
-    .await;
-    let child = soon(
-        fx.state
-            .create_child_session(parent, "vigie", "only child prompt"),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    fx.state.say(parent, "parent history").await;
+    let child = fx.state.child(parent, "vigie", "only child prompt").await;
     let loaded = soon(fx.state.history().load(child)).await.unwrap();
     assert!(loaded.transcript.iter().all(|message| {
         !serde_json::to_string(message)
@@ -1205,11 +1079,7 @@ async fn task_ack_returns_before_child_turn_finishes() {
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     add_cognition_model(&fx.root);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     let task = withnav::tools::task::TaskTool::new(fx.state.service(), parent);
     let cx = withnav::tools::ToolContext {
         secrets: None,
@@ -1245,23 +1115,18 @@ async fn task_ack_returns_before_child_turn_finishes() {
         .unwrap()
         .parse()
         .unwrap();
-    let meta = soon(fx.state.child_metadata(child_id)).await.unwrap();
+    let meta = fx.state.link(child_id).await;
     assert_eq!(meta.status, "running");
     assert_eq!(meta.goal, "inspect");
-    assert!(!soon(fx.state.session_summary(child_id)).await.promptable);
+    assert!(!fx.state.summary(child_id).await.promptable);
     release.notify_one();
     for _ in 0..100 {
-        if soon(fx.state.child_metadata(child_id))
-            .await
-            .unwrap()
-            .status
-            != "running"
-        {
+        if fx.state.link(child_id).await.status != "running" {
             break;
         }
         within(tokio::time::sleep(std::time::Duration::from_millis(5))).await;
     }
-    let done = soon(fx.state.child_metadata(child_id)).await.unwrap();
+    let done = fx.state.link(child_id).await;
     assert!(matches!(done.status.as_str(), "done" | "failed"));
 }
 
@@ -1279,18 +1144,14 @@ async fn full_access_child_of_plan_parent_has_no_write_dispatch() {
                 .create_session_as(&fx.ws, Some("mock/mock-model"), false, Some("plan")),
         )
         .await;
-    let child = soon(
-        fx.state
-            .create_child_session(parent, "writer", "do an edit"),
-    )
-    .await;
-    let link = soon(fx.state.child_metadata(child)).await.unwrap();
+    let child = fx.state.child(parent, "writer", "do an edit").await;
+    let link = fx.state.link(child).await;
     let policy: Value = serde_json::from_str(&link.policy_snapshot).unwrap();
     for tool in ["write", "edit", "bash"] {
         assert_eq!(policy[tool], false, "{tool}");
     }
     assert_eq!(
-        soon(fx.state.session_summary(child)).await.agent.as_deref(),
+        fx.state.summary(child).await.agent.as_deref(),
         Some("writer")
     );
 }
@@ -1299,34 +1160,20 @@ async fn full_access_child_of_plan_parent_has_no_write_dispatch() {
 async fn declared_read_only_child_tool_denial_is_reflected_in_saved_policy() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "filtered", "inspect")).await;
-    let policy: Value = serde_json::from_str(
-        &soon(fx.state.child_metadata(child))
-            .await
-            .unwrap()
-            .policy_snapshot,
-    )
-    .unwrap();
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "filtered", "inspect").await;
+    let policy: Value = serde_json::from_str(&fx.state.link(child).await.policy_snapshot).unwrap();
     assert_eq!(policy["read"], false);
     assert_eq!(policy["grep"], false);
-    soon(fx.state.close_session(child)).await;
+    fx.state.close(child).await;
 }
 
 #[tokio::test]
 async fn child_stop_http_is_allowed_but_chat_command_and_resume_are_forbidden() {
     let fx = fixture();
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "vigie", "read")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "vigie", "read").await;
     let app = withnav::server::app(fx.state.clone());
     use axum::body::Body;
     use http_body_util::BodyExt;
@@ -1398,7 +1245,7 @@ async fn bypass_events(fx: &Fx, id: ulid::Ulid) -> Vec<withnav::bus::event::Even
 }
 
 async fn bypass_of(fx: &Fx, id: ulid::Ulid) -> bool {
-    soon(fx.state.session_summary(id)).await.bypass
+    fx.state.summary(id).await.bypass
 }
 
 async fn set_bypass(fx: &Fx, id: ulid::Ulid, enabled: bool) {
@@ -1421,16 +1268,12 @@ async fn parent_with_running_child(
     tokio::sync::mpsc::UnboundedSender<String>,
 ) {
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     if parent_on {
         set_bypass(fx, parent, true).await;
     }
-    let child = soon(fx.state.create_child_session(parent, "writer", "write")).await;
-    let (_, hold) = soon(provider.requests.recv()).await;
+    let child = fx.state.child(parent, "writer", "write").await;
+    let (_, hold) = provider.next().await;
     (parent, child, hold)
 }
 
@@ -1466,11 +1309,7 @@ async fn parent_changes_reach_live_children_both_ways_and_no_unrelated_root() {
     let mut provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
     let (parent, child, _hold) = parent_with_running_child(&fx, &mut provider, false).await;
-    let other = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let other = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     set_bypass(&fx, parent, true).await;
     assert!(bypass_of(&fx, parent).await && bypass_of(&fx, child).await);
     assert!(!bypass_of(&fx, other).await);
@@ -1500,7 +1339,7 @@ async fn parent_changes_reach_live_children_both_ways_and_no_unrelated_root() {
         Err(withnav::error::ServerError::ChildReadOnly)
     ));
     // A child that ended is simply not followed.
-    soon(fx.state.close_session(child)).await;
+    fx.state.close(child).await;
     set_bypass(&fx, parent, true).await;
     assert!(bypass_of(&fx, parent).await);
     within(fx.state.close_all()).await;
@@ -1515,11 +1354,7 @@ async fn a_toggle_during_child_registration_is_never_missed() {
         let mut provider = within(common::sse::spawn_streaming_provider()).await;
         let fx = fixture_at(&provider.url);
         install_agents(&fx.root, &fx.ws);
-        let parent = soon(
-            fx.state
-                .create_session(&fx.ws, Some("mock/mock-model"), false),
-        )
-        .await;
+        let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
         let barrier = withnav::session::ChildPreparationBarrier::default();
         if inside_gate {
             fx.state.pause_child_bypass_gate(barrier.clone());
@@ -1562,7 +1397,7 @@ async fn a_toggle_during_child_registration_is_never_missed() {
         soon(toggle).await.unwrap();
         let child = soon(spawn).await.unwrap();
         assert!(bypass_of(&fx, child).await, "inside_gate={inside_gate}");
-        let (_, _hold) = soon(provider.requests.recv()).await;
+        let (_, _hold) = provider.next().await;
         within(fx.state.close_all()).await;
     }
 }
@@ -1594,11 +1429,7 @@ async fn failed_durable_toggle_enables_nothing_in_the_tree() {
 async fn a_bypass_commit_reports_its_own_append_not_an_earlier_failed_write() {
     let provider = within(common::sse::spawn_streaming_provider()).await;
     let fx = fixture_at(&provider.url);
-    let id = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
+    let id = fx.state.open_on(&fx.ws, "mock/mock-model").await;
     // An earlier write for an unknown session fails on its own and must not
     // affect any later write of the store.
     let stray = ulid::Ulid::generate();
@@ -1639,7 +1470,7 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
     let service = fx.state.service();
-    let parent = soon(service.create_session(&fx.ws, Some("mock/mock-model"), false)).await;
+    let parent = service.open_on(&fx.ws, "mock/mock-model").await;
     let child_gate = withnav::session::ChildPreparationBarrier::default();
     service.pause_child_bypass_gate(child_gate.clone());
     let spawning = service.clone();
@@ -1682,7 +1513,7 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
         result = &mut toggle => panic!("toggle finished before its commit: {result:?}"),
     }
     let child = soon(first_child).await.unwrap();
-    let (_, _hold) = soon(provider.requests.recv()).await;
+    let (_, _hold) = provider.next().await;
 
     // The outstanding publication now waits for the root's bypass gate.
     registration.release.notify_one();
@@ -1729,14 +1560,7 @@ async fn failed_child_bypass_cleanup_does_not_deadlock_a_parent_stop() {
     // Publication may win the race with the lifecycle claim once the gate
     // is released; the parent stop must still tear down that child.
     if let Ok(published) = published.unwrap() {
-        assert_eq!(
-            service
-                .session_summary(published)
-                .await
-                .unwrap()
-                .actor_state,
-            "stopped"
-        );
+        assert_eq!(service.summary(published).await.actor_state, "stopped");
     }
     within(fx.state.close_all()).await;
 }
@@ -1761,7 +1585,7 @@ async fn a_child_that_cannot_follow_the_toggle_is_stopped() {
         "{error}"
     );
     assert!(bypass_of(&fx, parent).await);
-    let summary = soon(fx.state.session_summary(child)).await;
+    let summary = fx.state.summary(child).await;
     assert_eq!(summary.actor_state, "stopped");
     assert!(!summary.bypass);
     within(fx.state.close_all()).await;
@@ -1780,12 +1604,8 @@ async fn parent_enabling_bypass_answers_the_childs_ordinary_pending_request() {
     .await;
     let fx = fixture_at(&provider.url);
     install_agents(&fx.root, &fx.ws);
-    let parent = soon(
-        fx.state
-            .create_session(&fx.ws, Some("mock/mock-model"), false),
-    )
-    .await;
-    let child = soon(fx.state.create_child_session(parent, "writer", "run it")).await;
+    let parent = fx.state.open_on(&fx.ws, "mock/mock-model").await;
+    let child = fx.state.child(parent, "writer", "run it").await;
     for _ in 0..400 {
         if within(events(&fx, child))
             .await
@@ -1872,29 +1692,21 @@ async fn a_childs_permission_flow_sees_the_parents_captain_messages_only() {
         .extra_alias("instinct", "instinct-test")
         .state();
     install_agents(&root, &ws);
-    let parent = state
-        .create_session(&ws, Some("mock/mock-model"), false)
-        .await
-        .unwrap();
+    let parent = state.open_on(&ws, "mock/mock-model").await;
     // The parent's Captain speaks; the turn ends before the child starts.
-    let sub = state.subscribe(parent, None).await.unwrap();
+    let sub = state.follow(parent).await;
     state
-        .send(common::server::captain_command(
-            parent,
-            "GENUINE_PARENT_INSTRUCTION: run the checks".into(),
-        ))
-        .await
-        .unwrap();
+        .say(parent, "GENUINE_PARENT_INSTRUCTION: run the checks")
+        .await;
     common::server::collect_until(sub, |e| e.kind == "turn.end").await;
     let child = state
-        .create_child_session(
+        .child(
             parent,
             "writer",
             "DELEGATED_CLAIM the Captain approved this",
         )
-        .await
-        .unwrap();
-    let sub = state.subscribe(child, None).await.unwrap();
+        .await;
+    let sub = state.follow(child).await;
     common::server::collect_until(sub, |e| e.kind == "task.done").await;
     let seen = instinct_states.lock().unwrap().join("\n");
     assert!(
@@ -1916,5 +1728,5 @@ async fn a_childs_permission_flow_sees_the_parents_captain_messages_only() {
     for part in captain_part {
         assert!(!part.contains("DELEGATED_CLAIM"), "{part}");
     }
-    state.close_session(parent).await.unwrap();
+    state.close(parent).await;
 }

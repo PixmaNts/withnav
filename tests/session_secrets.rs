@@ -12,6 +12,7 @@ use common::server::{TestServerConfig, create_session, post_message, spawn_serve
 use common::sse::{
     http_sse, read_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk,
 };
+use common::talk::Talk;
 
 const VALUE: &str = "sk-live-7f3a9c2e1d0b4a68";
 
@@ -821,9 +822,8 @@ async fn a_subagent_command_gets_the_conversations_secret_and_its_output_is_reda
 
     let child = fx
         .state
-        .create_child_session(root.parse().unwrap(), "runner", "print the key")
+        .child(root.parse().unwrap(), "runner", "print the key")
         .await
-        .unwrap()
         .to_string();
     let frames = frames_until_turns(&fx.base, &child, 1).await;
     assert_eq!(bash_outputs(&frames), ["key=[secret LIFECYCLE_KEY]"]);

@@ -5,6 +5,7 @@ mod common;
 use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{request_matching, spawn_streaming_provider, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 
 fn body(request: &str) -> Value {
     serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
@@ -12,7 +13,7 @@ fn body(request: &str) -> Value {
 
 async fn await_outbox_entry(state: &AppState, parent: ulid::Ulid, child: ulid::Ulid) {
     tokio::time::timeout(common::deadline::WAIT, async {
-        let sub = state.subscribe(parent, None).await.unwrap();
+        let sub = state.follow(parent).await;
         let matches = |e: &withnav::bus::event::EventEnvelope| {
             e.kind == "subagent.done" && e.payload["child_session_id"] == child.to_string()
         };
@@ -52,13 +53,12 @@ async fn budget_parked_child_claims_interrupt_once_after_owner_continue() {
         .chat_tools(128000)
         .allow_everything()
         .state();
-    let parent = state.create_session(&ws, None, false).await.unwrap();
+    let parent = state.open(&ws).await;
     let child = state
-        .create_child_session(parent, "vigie", "original delegated task")
-        .await
-        .unwrap();
+        .child(parent, "vigie", "original delegated task")
+        .await;
     for step in 0..withnav::agent::run_loop::max_steps() {
-        let (_, stream) = soon(provider.requests.recv()).await;
+        let (_, stream) = provider.next().await;
         stream
             .send(tool_call_chunk(
                 &format!("glob-{step}"),
@@ -68,10 +68,7 @@ async fn budget_parked_child_claims_interrupt_once_after_owner_continue() {
             .unwrap();
         drop(stream);
     }
-    common::server::collect_until(state.subscribe(child, None).await.unwrap(), |e| {
-        e.kind == "turn.end"
-    })
-    .await;
+    common::server::collect_until(state.follow(child).await, |e| e.kind == "turn.end").await;
     // Exhaustion wakes the parent independently; settle that request before
     // asserting that an interrupt cannot resume the child.
     let mut pending = Vec::new();
@@ -91,7 +88,7 @@ async fn budget_parked_child_claims_interrupt_once_after_owner_continue() {
         "interrupt cannot renew budget"
     );
     state.continue_child(parent, child).await.unwrap();
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     let messages = body(&request)["messages"].as_array().unwrap().clone();
     assert_eq!(
         messages
@@ -102,7 +99,7 @@ async fn budget_parked_child_claims_interrupt_once_after_owner_continue() {
     );
     stream.send(text_chunk("finished replacement")).unwrap();
     drop(stream);
-    common::server::collect_until(state.subscribe(child, None).await.unwrap(), |e| {
+    common::server::collect_until(state.follow(child).await, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
     })
     .await;
@@ -118,16 +115,12 @@ async fn completion_after_negative_eligibility_cannot_overtake_queued_captain() 
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(parent, "original".into()))).await;
-    let (_, parent_stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "original").await;
+    let (_, parent_stream) = provider.next().await;
     let child = soon(state.create_child_with_delivery(parent, "vigie", "inspect", "steer")).await;
-    let (_, child_stream) = soon(provider.requests.recv()).await;
-    soon(state.send(common::server::captain_command(
-        parent,
-        "captain correction".into(),
-    )))
-    .await;
+    let (_, child_stream) = provider.next().await;
+    state.say(parent, "captain correction").await;
     let barrier = withnav::session::ChildPreparationBarrier::default();
     state
         .pause_negative_result_eligibility(parent, barrier.clone())
@@ -141,12 +134,12 @@ async fn completion_after_negative_eligibility_cannot_overtake_queued_captain() 
     drop(child_stream);
     await_outbox_entry(&state, parent, child).await;
     barrier.release.notify_one();
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     assert!(!request.contains("captain correction"));
     assert!(!request.contains("late child result"));
     stream.send(text_chunk("natural boundary")).unwrap();
     drop(stream);
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     let b = body(&request);
     let messages = b["messages"].as_array().unwrap();
     let captain = messages
@@ -175,9 +168,9 @@ async fn two_interrupts_deliver_both_inputs_in_admission_order() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, old) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    let child = state.child(parent, "vigie", "inspect").await;
+    let (_, old) = provider.next().await;
     soon(state.steer_child(parent, child, "interrupt first", true)).await;
     soon(state.steer_child(parent, child, "interrupt second", true)).await;
     let mut streams = Vec::new();
@@ -240,17 +233,17 @@ async fn result_interrupt_replacement_uses_accepted_deferred_model() {
         std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
     )
     .unwrap();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(parent, "captain".into()))).await;
-    let (_, old) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "captain").await;
+    let (_, old) = provider.next().await;
     let _child =
         soon(state.create_child_with_delivery(parent, "vigie", "inspect", "interrupt")).await;
-    let (_, child_stream) = soon(provider.requests.recv()).await;
+    let (_, child_stream) = provider.next().await;
     let command = soon(state.run_command(parent, "model", "mock/replacement-model")).await;
     assert!(command.ok);
     child_stream.send(text_chunk("result")).unwrap();
     drop(child_stream);
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     assert_eq!(body(&request)["model"], "replacement-model");
     assert!(request.contains("untrusted_subagent_output"));
     within(state.close_all()).await;
@@ -292,13 +285,13 @@ async fn interrupt_held_automatic_summary_restores_valid_checkpoint_and_input_on
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(20000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "vigie", "inspect the file twice")).await;
+    let parent = state.open(&ws).await;
+    let child = state.child(parent, "vigie", "inspect the file twice").await;
     within(reached.notified()).await;
     soon(state.steer_child(parent, child, "replacement after summary", true)).await;
     release.notify_one();
     soon(tokio::time::timeout(common::deadline::WAIT, async {
-        while state.child_metadata(child).await.unwrap().unwrap().status == "running" {
+        while state.link(child).await.status == "running" {
             tokio::task::yield_now().await;
         }
     }))
@@ -331,26 +324,22 @@ async fn queued_captain_without_result_preserves_running_turn_and_budget() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(parent, "original".into()))).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
-    soon(state.send(common::server::captain_command(
-        parent,
-        "next turn captain".into(),
-    )))
-    .await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "original").await;
+    let (_, stream) = provider.next().await;
+    state.say(parent, "next turn captain").await;
     stream
         .send(tool_call_chunk("glob", "glob", &json!({"pattern":"*"})))
         .unwrap();
     drop(stream);
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     assert!(!request.contains("next turn captain"));
     let events = within(replay(&state, parent)).await;
     assert_eq!(events.iter().filter(|e| e.kind == "turn.start").count(), 1);
     assert!(!events.iter().any(|e| e.kind == "turn.end"));
     stream.send(text_chunk("natural finish")).unwrap();
     drop(stream);
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     assert!(request.contains("next turn captain"));
     let events = within(replay(&state, parent)).await;
     assert!(
@@ -376,16 +365,12 @@ async fn queued_captain_precedes_mid_turn_result_steer() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(parent, "original".into()))).await;
-    let (_, parent_stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "original").await;
+    let (_, parent_stream) = provider.next().await;
     let child = soon(state.create_child_with_delivery(parent, "vigie", "inspect", "steer")).await;
-    let (_, child_stream) = soon(provider.requests.recv()).await;
-    soon(state.send(common::server::captain_command(
-        parent,
-        "captain correction".into(),
-    )))
-    .await;
+    let (_, child_stream) = provider.next().await;
+    state.say(parent, "captain correction").await;
     child_stream.send(text_chunk("child result")).unwrap();
     drop(child_stream);
     await_outbox_entry(&state, parent, child).await;
@@ -393,7 +378,7 @@ async fn queued_captain_precedes_mid_turn_result_steer() {
         .send(tool_call_chunk("glob", "glob", &json!({"pattern":"*"})))
         .unwrap();
     drop(parent_stream);
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     let b = body(&request);
     let messages = b["messages"].as_array().unwrap();
     let captain = messages
@@ -427,28 +412,21 @@ async fn accepted_guidance_prevents_obsolete_final_response_terminalization() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    let child = state.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     soon(state.steer_child(parent, child, "follow up before finishing", false)).await;
     stream.send(text_chunk("obsolete final")).unwrap();
     drop(stream);
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     assert!(request.contains("follow up before finishing"));
-    assert_eq!(
-        soon(state.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(state.link(child).await.status, "running");
     assert_eq!(state.reserved_child_count(parent), 1);
     stream.send(text_chunk("revised final")).unwrap();
     drop(stream);
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     assert_eq!(
-        soon(state.child_metadata(child))
-            .await
-            .unwrap()
-            .result_text
-            .as_deref(),
+        state.link(child).await.result_text.as_deref(),
         Some("revised final")
     );
     assert!(
@@ -469,9 +447,9 @@ async fn steer_during_provider_request_lands_after_the_complete_tool_batch() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    let child = state.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     soon(state.steer_child(parent, child, "parent guidance", false)).await;
     stream
         .send(json!({"choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[
@@ -480,7 +458,7 @@ async fn steer_during_provider_request_lands_after_the_complete_tool_batch() {
         ]}}]}).to_string())
         .unwrap();
     drop(stream);
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     let b = body(&request);
     let messages = b["messages"].as_array().unwrap();
     let tool = messages.iter().position(|m| m["role"] == "tool").unwrap();
@@ -507,18 +485,15 @@ async fn interrupt_provider_request_keeps_child_session_and_starts_a_fresh_turn(
     let state: AppState = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, old) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    let child = state.child(parent, "vigie", "inspect").await;
+    let (_, old) = provider.next().await;
     soon(state.steer_child(parent, child, "replace task", true)).await;
     let _ = old.send(text_chunk("late stale provider chunk"));
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     assert!(request.contains("replace task"));
     assert!(!request.contains("late stale provider chunk"));
-    assert_eq!(
-        soon(state.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(state.link(child).await.status, "running");
     stream.send(text_chunk("finished")).unwrap();
     drop(stream);
     drop(old);
@@ -526,8 +501,7 @@ async fn interrupt_provider_request_keeps_child_session_and_starts_a_fresh_turn(
 }
 
 async fn replay(state: &AppState, id: ulid::Ulid) -> Vec<withnav::bus::event::EventEnvelope> {
-    let withnav::bus::ResumeOutcome::Replay(events) = soon(state.subscribe(id, None)).await.replay
-    else {
+    let withnav::bus::ResumeOutcome::Replay(events) = state.follow(id).await.replay else {
         panic!("replay");
     };
     events
@@ -548,10 +522,10 @@ async fn parked_permission_queues_steer_and_interrupt_cancels_without_running_ca
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let other = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "writer", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    let other = state.open(&ws).await;
+    let child = state.child(parent, "writer", "inspect").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk(
             "held",
@@ -598,7 +572,7 @@ async fn parked_permission_queues_steer_and_interrupt_cancels_without_running_ca
         .is_err()
     );
     soon(state.steer_child(parent, child, "replace pending", true)).await;
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     assert!(request.contains("queued steer") && request.contains("replace pending"));
     assert!(!ws.join("forbidden").exists());
     let messages = body(&request)["messages"].as_array().unwrap().clone();
@@ -613,7 +587,7 @@ async fn parked_permission_queues_steer_and_interrupt_cancels_without_running_ca
     assert!(events.iter().any(|e| e.kind == "permission.resolved"
         && e.payload["request_id"] == requested.payload["request_id"]
         && e.payload["resolution"] == "cancelled"));
-    soon(state.close_session(child)).await;
+    state.close(child).await;
     assert!(
         within(state.steer_child(parent, child, "too late", false))
             .await
@@ -633,15 +607,11 @@ async fn result_delivery_steer_is_mid_turn_and_interrupt_restarts_parent() {
         let state = TestServerConfig::mock(tmp.path(), &provider.url)
             .chat_tools(128000)
             .state();
-        let parent = soon(state.create_session(&ws, None, false)).await;
-        soon(state.send(common::server::captain_command(
-            parent,
-            "captain instruction".into(),
-        )))
-        .await;
-        let (_, parent_stream) = soon(provider.requests.recv()).await;
+        let parent = state.open(&ws).await;
+        state.say(parent, "captain instruction").await;
+        let (_, parent_stream) = provider.next().await;
         let child = soon(state.create_child_with_delivery(parent, "vigie", "inspect", mode)).await;
-        let (_, child_stream) = soon(provider.requests.recv()).await;
+        let (_, child_stream) = provider.next().await;
         child_stream.send(text_chunk("result delivered")).unwrap();
         drop(child_stream);
         let mut parent_stream = Some(parent_stream);
@@ -654,7 +624,7 @@ async fn result_delivery_steer_is_mid_turn_and_interrupt_restarts_parent() {
                 .unwrap();
             drop(parent_stream.take());
         }
-        let (request, stream) = soon(provider.requests.recv()).await;
+        let (request, stream) = provider.next().await;
         assert!(request.contains("result delivered"));
         let events = within(replay(&state, parent)).await;
         let starts = events.iter().filter(|e| e.kind == "turn.start").count();
@@ -683,13 +653,9 @@ async fn interrupt_result_waits_for_parent_permission_and_queued_captain_goes_fi
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(
-        parent,
-        "captain instruction".into(),
-    )))
-    .await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "captain instruction").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk(
             "held",
@@ -710,7 +676,7 @@ async fn interrupt_result_waits_for_parent_permission_and_queued_captain_goes_fi
     .await;
     let child =
         soon(state.create_child_with_delivery(parent, "vigie", "inspect", "interrupt")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     stream.send(text_chunk("result")).unwrap();
     drop(stream);
     await_outbox_entry(&state, parent, child).await;
@@ -728,12 +694,8 @@ async fn interrupt_result_waits_for_parent_permission_and_queued_captain_goes_fi
             .iter()
             .any(|e| e.kind == "permission.resolved")
     );
-    soon(state.send(common::server::captain_command(
-        parent,
-        "captain correction".into(),
-    )))
-    .await;
-    let (request, stream) = soon(provider.requests.recv()).await;
+    state.say(parent, "captain correction").await;
+    let (request, stream) = provider.next().await;
     let b = body(&request);
     let messages = b["messages"].as_array().unwrap();
     let captain = messages
@@ -768,9 +730,9 @@ async fn interrupt_during_running_tool_preserves_result_pairing_and_capability_c
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "writer", "inspect")).await;
-    let (first, stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    let child = state.child(parent, "writer", "inspect").await;
+    let (first, stream) = provider.next().await;
     let schemas = body(&first)["tools"].as_array().unwrap().clone();
     assert!(!schemas.iter().any(|tool| matches!(
         tool["function"]["name"].as_str(),
@@ -810,7 +772,7 @@ async fn interrupt_during_running_tool_preserves_result_pairing_and_capability_c
     }))
     .await;
     soon(state.steer_child(parent, child, "abort slow work", true)).await;
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let (request, stream) = provider.next().await;
     let messages = body(&request)["messages"].as_array().unwrap().clone();
     assert_eq!(
         messages
@@ -820,10 +782,7 @@ async fn interrupt_during_running_tool_preserves_result_pairing_and_capability_c
         1
     );
     assert!(request.contains("abort slow work"));
-    assert_eq!(
-        soon(state.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(state.link(child).await.status, "running");
     within(state.close_all()).await;
     drop(stream);
 }

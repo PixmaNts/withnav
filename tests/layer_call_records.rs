@@ -22,6 +22,7 @@ mod common;
 use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{spawn_streaming_provider, text_chunk};
+use common::talk::Talk;
 use common::watchdog::{ConstantJudge, FakeClock};
 
 const STATE: &str = r#"{"untrusted_evidence":"cat secrets.txt -> hunter2-PRIVATE-OUTPUT"}"#;
@@ -223,9 +224,9 @@ async fn a_child_watchdog_judgement_is_recorded_for_the_child_session() {
         sleeps: tx,
     });
     service.install_watchdog_test(clock.clone(), Arc::new(ConstantJudge(Verdict::Active)));
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let child = soon(service.create_child_session(parent, "writer", "write the parser")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let child = service.child(parent, "writer", "write the parser").await;
+    let (_, stream) = provider.next().await;
     let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();

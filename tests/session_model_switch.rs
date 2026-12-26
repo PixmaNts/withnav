@@ -17,6 +17,7 @@ use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body,
     text_chunk, tool_call_chunk,
 };
+use common::talk::Talk;
 
 const SUMMARY: &str = "Goal: finish the parser.\nNext: run the tests.";
 
@@ -141,8 +142,8 @@ async fn seeded(state: &AppState, ws: &Path, turns: usize, reasoning: bool) -> u
 
 /// A live session that resumed from the stored `transcript`.
 async fn seeded_with(state: &AppState, ws: &Path, transcript: Vec<ChatMessage>) -> ulid::Ulid {
-    let id = state.create_session(ws, None, false).await.expect("create");
-    state.close_session(id).await.expect("close");
+    let id = state.open(ws).await;
+    state.close(id).await;
     state
         .history()
         .save_transcript(id, transcript)
@@ -156,7 +157,7 @@ async fn seeded_with(state: &AppState, ws: &Path, transcript: Vec<ChatMessage>) 
 }
 
 async fn stored(state: &AppState, id: ulid::Ulid, kind: &str) -> Vec<EventEnvelope> {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     match sub.replay {
         withnav::bus::ResumeOutcome::Replay(events) => {
             events.into_iter().filter(|e| e.kind == kind).collect()
@@ -180,7 +181,7 @@ fn all_text(request: &Value) -> String {
 }
 
 async fn turn_done(state: &AppState, id: ulid::Ulid, text: &str) {
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(state, id, text).await;
     collect_until_live(sub, |e| e.kind == "task.done" || e.kind == "turn.end").await;
 }
@@ -197,7 +198,7 @@ async fn an_idle_switch_sends_the_next_request_to_the_new_model_with_its_default
     let b = spawn_capturing_provider(vec![answer("from b")]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
     let id = seeded(&state, &env.ws, 2, true).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(out.ok, "{out:?}");
@@ -232,7 +233,7 @@ async fn an_idle_switch_sends_the_next_request_to_the_new_model_with_its_default
     assert_eq!(meta.model, "b/model-b");
     assert_eq!(meta.variant.as_deref(), Some("high"));
     assert!(meta.model_resolution.unwrap().contains("model-b"));
-    let summary = state.session_summary(id).await.unwrap();
+    let summary = state.summary(id).await;
     assert_eq!(summary.model, "b/model-b");
     assert_eq!(summary.variant.as_deref(), Some("high"));
     let model = state.run_command(id, "model", "").await.unwrap();
@@ -312,7 +313,7 @@ async fn a_switch_during_a_turn_applies_after_it() {
     let b = spawn_capturing_provider(vec![answer("new model")]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
     let id = seeded(&state, &env.ws, 1, false).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "first").await;
     wait_for("the turn's request", || a.bodies().len() == 1).await;
@@ -321,7 +322,7 @@ async fn a_switch_during_a_turn_applies_after_it() {
     assert_eq!(out.data.as_ref().unwrap()["accepted"], true);
     assert_eq!(out.data.as_ref().unwrap()["applies"], "after_turn");
     assert!(b.bodies().is_empty());
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
 
     release.notify_one();
     let events = collect_until_live(sub, |e| e.kind == "model.changed").await;
@@ -329,7 +330,7 @@ async fn a_switch_during_a_turn_applies_after_it() {
     let end = kinds.iter().position(|k| *k == "turn.end").unwrap();
     let changed = kinds.iter().position(|k| *k == "model.changed").unwrap();
     assert!(end < changed, "after the turn: {kinds:?}");
-    assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
+    assert_eq!(state.summary(id).await.model, "b/model-b");
 
     turn_done(&state, id, "second").await;
     assert_eq!(a.bodies().len(), 1);
@@ -348,7 +349,7 @@ async fn a_switch_is_refused_while_an_ask_waits() {
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
     let id = seeded(&state, &env.ws, 1, false).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "go").await;
     collect_until_live(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
@@ -358,7 +359,7 @@ async fn a_switch_is_refused_while_an_ask_waits() {
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(!out.ok);
     assert!(out.error.unwrap().contains("waiting for"));
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
     assert!(stored(&state, id, "model.changed").await.is_empty());
 }
 
@@ -373,14 +374,14 @@ async fn a_switch_is_refused_while_a_permission_request_waits() {
     let a = spawn_capturing_provider(vec![http_sse(&sse_body(&[&write]))]).await;
     let b = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &a, &b, 128_000, 128_000);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let id = state.open(&env.ws).await;
+    let sub = state.follow(id).await;
     send_text(&state, id, "write it").await;
     collect_until_live(sub, |e| e.kind == "permission.requested").await;
 
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(!out.ok);
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
     assert!(stored(&state, id, "model.changed").await.is_empty());
 }
 
@@ -438,7 +439,7 @@ async fn a_target_too_small_for_the_conversation_is_refused_and_nothing_changes(
     assert!(stored(&state, id, "model.changed").await.is_empty());
     let after = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
     assert_eq!(after, before);
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
 }
 
 // Given a switch to another alias and a stop
@@ -453,7 +454,7 @@ async fn a_resume_after_a_switch_uses_the_new_model() {
     let id = seeded(&state, &env.ws, 2, false).await;
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(out.ok, "{out:?}");
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 
     let (resumed, was_resumed) = state
         .create_or_resume_session(&env.ws, None, false, Some(id))
@@ -461,7 +462,7 @@ async fn a_resume_after_a_switch_uses_the_new_model() {
         .unwrap();
     assert!(was_resumed);
     assert_eq!(resumed, id);
-    let summary = state.session_summary(id).await.unwrap();
+    let summary = state.summary(id).await;
     assert_eq!(summary.model, "b/model-b");
     assert_eq!(summary.variant.as_deref(), Some("high"));
     assert_eq!(stored(&state, id, "model.changed").await.len(), 1);
@@ -578,7 +579,7 @@ async fn a_resume_keeps_the_reasoning_boundary_of_the_switch() {
     turn_done(&state, id, "before the stop").await;
     assert_projection_without_reasoning(&body(&b, 0));
 
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     state
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
@@ -589,7 +590,7 @@ async fn a_resume_keeps_the_reasoning_boundary_of_the_switch() {
     assert!(all_text(&body(&b, 1)).contains("before the stop"));
 
     // The transcript keeps what the first model thought.
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     let stored = state.history().load(id).await.unwrap().unwrap().transcript;
     assert!(stored.iter().any(|m| matches!(
         m,
@@ -625,7 +626,7 @@ async fn a_switch_whose_event_cannot_be_stored_changes_nothing() {
     assert_eq!(meta.variant, None);
     assert_eq!(meta.reasoning_floor, None);
     assert!(!meta.model_resolution.unwrap().contains("model-b"));
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
     assert!(stored(&state, id, "model.changed").await.is_empty());
     conn.execute_batch("DROP TRIGGER reject_model_change")
         .unwrap();
@@ -675,7 +676,7 @@ async fn deferred_controls_run_in_the_order_they_were_accepted() {
     let b = spawn_capturing_provider(vec![answer(SUMMARY)]).await;
     let state = state(&env, &a, &b, 20_000, 20_000);
     let id = seeded(&state, &env.ws, 4, false).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
     wait_for("the turn's request", || a.bodies().len() == 1).await;
@@ -690,7 +691,7 @@ async fn deferred_controls_run_in_the_order_they_were_accepted() {
     let summary = body(&b, 0);
     assert_eq!(summary["model"], "model-b");
     assert!(summary.get("tools").is_none());
-    assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
+    assert_eq!(state.summary(id).await.model, "b/model-b");
 
     let done: Vec<(String, bool, String)> = results(&state, id)
         .await
@@ -722,7 +723,7 @@ async fn deferred_controls_are_cancelled_in_order_before_session_end() {
     let compact = state.run_command(id, "compact", "").await.unwrap();
     let switch = state.run_command(id, "model", "b/model-b").await.unwrap();
 
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 
     let all = results(&state, id).await;
     let cancelled: Vec<&(String, bool, String)> = all.iter().filter(|(_, ok, _)| !*ok).collect();
@@ -816,7 +817,7 @@ async fn a_variant_read_against_the_old_model_is_not_installed_after_a_switch() 
         true,
         "low",
     );
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
 
     // The provider comes back, but a busy-session variant command must be
     // refused before refreshing its offer, regardless of the lookup cache TTL.
@@ -849,7 +850,7 @@ async fn a_variant_read_against_the_old_model_is_not_installed_after_a_switch() 
         .mount(&server)
         .await;
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "go").await;
     tokio::time::timeout(std::time::Duration::from_secs(5), requested.notified())
         .await
@@ -859,7 +860,7 @@ async fn a_variant_read_against_the_old_model_is_not_installed_after_a_switch() 
     let refused = state.run_command(id, "variant", "high").await.unwrap();
     // Variant changes are refused during the turn; the deferred model switch still applies.
     collect_until_live(sub, |e| e.kind == "model.changed").await;
-    assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
+    assert_eq!(state.summary(id).await.model, "b/model-b");
 
     assert!(!refused.ok, "{refused:?}");
     let error = refused.error.unwrap();

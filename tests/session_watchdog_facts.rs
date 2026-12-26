@@ -17,6 +17,7 @@ mod common;
 use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{spawn_streaming_provider, tool_call_chunk};
+use common::talk::Talk;
 use common::watchdog::FakeClock;
 
 /// What the stand-in model was asked, and how it answers from the counts it was given.
@@ -97,10 +98,9 @@ impl Fixture {
             answer,
         });
         service.install_watchdog_test(clock.clone(), model.clone());
-        let parent = soon(service.create_session(&ws, None, false)).await;
-        let child =
-            soon(service.create_child_session(parent, "mousse", "make the build pass")).await;
-        let (_, stream) = soon(provider.requests.recv()).await;
+        let parent = service.open(&ws).await;
+        let child = service.child(parent, "mousse", "make the build pass").await;
+        let (_, stream) = provider.next().await;
         Self {
             _tmp: tmp,
             service,
@@ -124,7 +124,7 @@ impl Fixture {
             .send(tool_call_chunk(id, "bash", &json!({ "command": command })))
             .unwrap();
         drop(stream);
-        let (_, next) = soon(self.provider.requests.recv()).await;
+        let (_, next) = self.provider.next().await;
         self.stream = next;
         within(async {
             loop {
@@ -170,12 +170,7 @@ impl Fixture {
     }
 
     async fn child_status(&self) -> String {
-        self.service
-            .child_metadata(self.child)
-            .await
-            .unwrap()
-            .unwrap()
-            .status
+        self.service.link(self.child).await.status
     }
 }
 
@@ -305,12 +300,9 @@ async fn a_stuck_verdict_with_nothing_counted_does_not_stop_the_child() {
         sleeps: tx,
     });
     service.install_watchdog_test(clock.clone(), Arc::new(ConstantJudge(Verdict::Stuck)));
-    let parent = service.create_session(&ws, None, false).await.unwrap();
-    let child = service
-        .create_child_session(parent, "vigie", "inspect")
-        .await
-        .unwrap();
-    let (_, _stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let child = service.child(parent, "vigie", "inspect").await;
+    let (_, _stream) = provider.next().await;
     let waiter = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     waiter.send(()).unwrap();
@@ -330,7 +322,7 @@ async fn a_stuck_verdict_with_nothing_counted_does_not_stop_the_child() {
     .await;
     assert_eq!(verdict["verdict"], "doubt");
     assert_eq!(verdict["computed_counts"]["recent_exits"], json!([]));
-    let link = service.child_metadata(child).await.unwrap().unwrap();
+    let link = service.link(child).await;
     assert_eq!(link.status, "running");
     within(service.close_all()).await;
 }

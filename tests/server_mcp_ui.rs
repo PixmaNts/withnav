@@ -14,6 +14,7 @@ use withnav::server::AppState;
 
 mod common;
 use common::server::{TestServerConfig, create_session, spawn_server};
+use common::talk::Talk;
 
 fn fixture_state(tmp: &Path, bearer_token: Option<&str>) -> AppState {
     let mut builder = TestServerConfig::unreachable(tmp);
@@ -167,11 +168,7 @@ async fn mcp_routes_require_bearer_auth_when_configured() {
     let token = "test-mcp-secret-token";
     let state = fixture_state(tmp.path(), Some(token));
     wait_for_mcp_ready(&state).await;
-    let session = state
-        .create_session(tmp.path(), None, false)
-        .await
-        .expect("session")
-        .to_string();
+    let session = state.open(tmp.path()).await.to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -248,11 +245,7 @@ async fn mcp_routes_reject_unknown_server() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = fixture_state(tmp.path(), None);
     wait_for_mcp_ready(&state).await;
-    let session = state
-        .create_session(tmp.path(), None, false)
-        .await
-        .expect("session")
-        .to_string();
+    let session = state.open(tmp.path()).await.to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -295,11 +288,7 @@ async fn mcp_routes_report_unavailable_server_after_shutdown() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = fixture_state(tmp.path(), None);
     wait_for_mcp_ready(&state).await;
-    let session = state
-        .create_session(tmp.path(), None, false)
-        .await
-        .expect("session")
-        .to_string();
+    let session = state.open(tmp.path()).await.to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -343,11 +332,7 @@ async fn mcp_status_route_returns_server_snapshot_with_tools() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = fixture_state(tmp.path(), None);
     wait_for_mcp_ready(&state).await;
-    let session = state
-        .create_session(tmp.path(), None, false)
-        .await
-        .expect("session")
-        .to_string();
+    let session = state.open(tmp.path()).await.to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");

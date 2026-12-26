@@ -24,6 +24,7 @@ use withnav::server::AppState;
 mod common;
 use common::server::{TestServerConfig, collect_until, send_text, wait_for};
 use common::sse::{sse_response, wait_for_request};
+use common::talk::Talk;
 
 fn test_state(tmp: &Path, base_url: &str) -> AppState {
     test_state_with_feed(tmp, base_url, None)
@@ -45,15 +46,14 @@ async fn navigator_child_delivers_normally_without_joining_the_conversation_feed
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
     let parent = state.create_session(&ws, None, true).await.unwrap();
-    let subscription = state.subscribe(parent, None).await.unwrap();
+    let subscription = state.follow(parent).await;
     send_text(&state, parent, "inspect with a child").await;
     collect_until(subscription, |event| event.kind == "turn.end").await;
-    let subscription = state.subscribe(parent, None).await.unwrap();
+    let subscription = state.follow(parent).await;
     let child = state
         .service()
-        .create_child_session(parent, "vigie", "inspect child")
-        .await
-        .unwrap();
+        .child(parent, "vigie", "inspect child")
+        .await;
     let events = collect_until(subscription, |event| {
         event.kind == "message.received" && event.payload["source"] == "subagent"
     })
@@ -133,11 +133,11 @@ async fn editor_context_sends_the_pair_programmer_prompt_as_second_system_messag
         .await
         .expect("create navigator session");
     assert_eq!(
-        state.session_summary(id).await.expect("summary").model,
+        state.summary(id).await.model,
         "mock/mock-opus",
         "the editor context uses the configured build model"
     );
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
 
     // Post the message through the same route core POST /messages uses.
     let ack = send_text(&state, id, "hello there").await;
@@ -564,7 +564,7 @@ async fn a_wake_never_cancels_an_open_permission_request() {
 /// A fresh subscription: replay (the whole retained history) then live, in
 /// the same shape `collect_until` drains.
 async fn subscribe(state: &AppState, id: ulid::Ulid) -> withnav::session::Subscription {
-    state.subscribe(id, None).await.expect("subscribe")
+    state.follow(id).await
 }
 
 /// Stored history is authoritative even if a fast turn finished before
@@ -640,10 +640,10 @@ async fn resumed_feed_rebuilds_without_announcing_old_turns() {
         .create_session(&ws, None, true)
         .await
         .expect("create navigator session");
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     send_text(&state, id, "scope the auth removal").await;
     collect_until(sub, |e| e.kind == "turn.end").await;
-    state.close_session(id).await.expect("close");
+    state.close(id).await;
 
     // A second state over the same database: its feed has never seen the
     // conversation.

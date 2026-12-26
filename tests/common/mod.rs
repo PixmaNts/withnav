@@ -19,6 +19,7 @@ pub mod owner;
 pub mod navigator;
 pub mod server;
 pub mod sse;
+pub mod talk;
 pub mod watchdog;
 
 /// Explicit roots keep subprocesses away from real Known Folders on Windows.

@@ -20,6 +20,7 @@ use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_responding_provider, sse_body,
     text_chunk, tool_call_chunk,
 };
+use common::talk::Talk;
 
 const SUMMARY: &str = "Goal: finish the parser.\nNext: run the tests.";
 const WINDOW: u64 = 20_000;
@@ -87,8 +88,8 @@ async fn seeded(state: &AppState, ws: &Path, turns: usize) -> ulid::Ulid {
 }
 
 async fn seeded_with(state: &AppState, ws: &Path, transcript: Vec<ChatMessage>) -> ulid::Ulid {
-    let id = state.create_session(ws, None, false).await.expect("create");
-    state.close_session(id).await.expect("close");
+    let id = state.open(ws).await;
+    state.close(id).await;
     state
         .history()
         .save_transcript(id, transcript)
@@ -102,7 +103,7 @@ async fn seeded_with(state: &AppState, ws: &Path, transcript: Vec<ChatMessage>) 
 }
 
 async fn stored(state: &AppState, id: ulid::Ulid, kind: &str) -> Vec<EventEnvelope> {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     match sub.replay {
         withnav::bus::ResumeOutcome::Replay(events) => {
             events.into_iter().filter(|e| e.kind == kind).collect()
@@ -155,8 +156,8 @@ async fn a_tool_heavy_turn_that_crosses_the_budget_is_compacted_and_goes_on() {
     })
     .await;
     let state = state(&env, &provider, WINDOW);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let id = state.open(&env.ws).await;
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "look at big.txt a few times").await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;
@@ -273,8 +274,8 @@ async fn a_tail_that_cannot_fit_ends_the_turn_with_a_clear_error() {
     // The user message alone is bigger than the whole budget.
     let provider = spawn_capturing_provider(vec![]).await;
     let state = state(&env, &provider, 10_000);
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let id = state.open(&env.ws).await;
+    let sub = state.follow(id).await;
 
     send_text(&state, id, &"huge ".repeat(8_000)).await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;
@@ -306,7 +307,7 @@ async fn nothing_is_compacted_while_an_ask_waits() {
     .await;
     let state = state(&env, &provider, WINDOW);
     let id = seeded(&state, &env.ws, 7).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;
@@ -352,7 +353,7 @@ async fn nothing_is_compacted_while_a_permission_request_waits() {
     .await;
     let state = state(&env, &provider, WINDOW);
     let id = seeded(&state, &env.ws, 7).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "write it").await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;
@@ -432,7 +433,7 @@ async fn a_switch_to_a_smaller_window_compacts_with_the_old_model_then_switches(
     let b = spawn_capturing_provider(vec![answer("from the small model")]).await;
     let state = two_models(&env, &a, &b, 20_000);
     let id = seeded(&state, &env.ws, 8).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(out.ok, "{out:?}");
@@ -465,9 +466,9 @@ async fn a_switch_to_a_smaller_window_compacts_with_the_old_model_then_switches(
         .unwrap();
     assert_eq!(notice.payload["reason"], "switch");
     assert_eq!(stored(&state, id, "context.compacted").await.len(), 1);
-    assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
+    assert_eq!(state.summary(id).await.model, "b/model-b");
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "go on").await;
     collect_until(sub, |e| e.kind == "turn.end").await;
     assert_eq!(a.bodies().len(), 1, "the old model is not used again");
@@ -498,7 +499,7 @@ async fn a_switch_that_cannot_be_made_to_fit_is_refused_without_compacting() {
     assert!(error.contains("cannot be compacted to fit it"), "{error}");
     assert!(error.contains("larger context window"), "{error}");
     assert!(a.bodies().is_empty() && b.bodies().is_empty());
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
     assert!(stored(&state, id, "context.compacted").await.is_empty());
     assert!(stored(&state, id, "model.changed").await.is_empty());
     let (_, _, checkpoint) = state.history().load_for_resume(id).await.unwrap().unwrap();
@@ -609,7 +610,7 @@ async fn a_switch_whose_summary_fails_changes_nothing() {
             .unwrap()
             .contains("compaction before the switch failed")
     );
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
     assert!(stored(&state, id, "model.changed").await.is_empty());
     assert!(stored(&state, id, "context.compacted").await.is_empty());
 }
@@ -633,10 +634,10 @@ async fn a_switch_off_a_broken_model_lets_the_destination_write_the_summary() {
     let summary_request = body(&b, 0);
     assert_eq!(summary_request["model"], "model-b");
     assert!(summary_request.get("tools").is_none());
-    assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
+    assert_eq!(state.summary(id).await.model, "b/model-b");
     assert_eq!(stored(&state, id, "context.compacted").await.len(), 1);
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "go on").await;
     collect_until(sub, |e| e.kind == "turn.end").await;
     assert_eq!(a.bodies().len(), 1, "the broken model is not used again");
@@ -778,7 +779,7 @@ async fn the_fallback_summary_is_cut_down_to_the_destinations_window() {
         summary.contains("output elided to save context"),
         "the destination reads the part through its own window"
     );
-    assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
+    assert_eq!(state.summary(id).await.model, "b/model-b");
     assert_eq!(stored(&state, id, "context.compacted").await.len(), 1);
 }
 
@@ -799,7 +800,7 @@ async fn a_fallback_summary_without_elidable_outputs_rolls_through_the_destinati
     assert!(out.ok, "{out:?}");
     assert_eq!(a.bodies().len(), 1, "the current model was tried");
     assert!(b.bodies().len() > 1, "the destination uses rolling chunks");
-    assert_eq!(state.session_summary(id).await.unwrap().model, "b/model-b");
+    assert_eq!(state.summary(id).await.model, "b/model-b");
     assert_eq!(stored(&state, id, "context.compacted").await.len(), 1);
     let (_, _, checkpoint) = state.history().load_for_resume(id).await.unwrap().unwrap();
     assert!(checkpoint.is_some());
@@ -943,8 +944,8 @@ async fn a_switched_session_with_large_old_reasoning_compacts_and_continues() {
             ]
         })
         .collect();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state.close_session(id).await.unwrap();
+    let id = state.open(&env.ws).await;
+    state.close(id).await;
     state.history().save_transcript(id, heavy).await.unwrap();
     state
         .create_or_resume_session(&env.ws, None, false, Some(id))
@@ -957,7 +958,7 @@ async fn a_switched_session_with_large_old_reasoning_compacts_and_continues() {
         "the stripped history already fits: no compaction was needed to switch"
     );
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "now read big.txt twice").await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;
     let end = events.iter().find(|e| e.kind == "turn.end").unwrap();
@@ -1062,7 +1063,7 @@ async fn controls_during_an_automatic_summary_are_refused_or_wait_their_turn() {
     assert!(compact.ok, "{compact:?}");
     assert_eq!(compact.data.as_ref().unwrap()["applies"], "after_turn");
 
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     release.notify_one();
     // The turn, then the manual compaction (a second summary).
     collect_until(sub, |e| {
@@ -1109,7 +1110,7 @@ async fn a_failed_switch_rolls_back_the_staged_checkpoint_and_selection() {
     let before = state.history().load_for_resume(id).await.unwrap().unwrap();
     let before_gauge = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
     // Occupy the later model.changed seq, after context.compacted was inserted.
-    let head = state.session_summary(id).await.unwrap().current_seq + 1;
+    let head = state.summary(id).await.current_seq + 1;
     let conn = rusqlite::Connection::open(env.root.join("history.db")).unwrap();
     for seq in head + 1..=head + 1 {
         conn.execute(
@@ -1122,7 +1123,7 @@ async fn a_failed_switch_rolls_back_the_staged_checkpoint_and_selection() {
     let out = state.run_command(id, "model", "b/model-b").await.unwrap();
     assert!(!out.ok, "{out:?}");
     assert!(out.error.unwrap().contains("could not be saved"));
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
+    assert_eq!(state.summary(id).await.model, "a/model-a");
     assert!(stored(&state, id, "model.changed").await.is_empty());
     // Neither the staged checkpoint nor its notice survives the failed transaction.
     let notices = stored(&state, id, "context.compacted").await;
@@ -1150,8 +1151,8 @@ async fn a_failed_switch_rolls_back_the_staged_checkpoint_and_selection() {
     .unwrap();
 
     // The same actor must still send the original history after the refusal.
-    assert_eq!(state.session_summary(id).await.unwrap().model, "a/model-a");
-    let sub = state.subscribe(id, None).await.unwrap();
+    assert_eq!(state.summary(id).await.model, "a/model-a");
+    let sub = state.follow(id).await;
     send_text(&state, id, "go on").await;
     collect_until(sub, |e| e.kind == "turn.end").await;
     assert!(b.bodies().is_empty());
@@ -1209,7 +1210,7 @@ async fn a_stop_after_selection_commit_completes_the_new_identity_before_teardow
         )
         .await
         .unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     let barrier = state.history().arm_selection_commit_barrier();
     let mut switching = tokio::spawn({
         let state = state.clone();
@@ -1306,11 +1307,11 @@ async fn a_stop_after_selection_commit_completes_the_new_identity_before_teardow
         .create_or_resume_session(&env.ws, None, false, Some(id))
         .await
         .unwrap();
-    let live = state.session_summary(id).await.unwrap();
+    let live = state.summary(id).await;
     assert_eq!(live.agent.as_deref(), Some("scribe"));
     assert_eq!(live.model, "b/model-b");
     assert_eq!(live.variant.as_deref(), Some("high"));
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "continue after stop").await;
     collect_until(sub, |e| e.kind == "turn.end").await;
     let request = body(&b, 0);
@@ -1335,7 +1336,7 @@ async fn a_failed_switch_preserves_an_existing_checkpoint_and_the_same_live_runt
     let state = two_models(&env, &a, &b, 20_000);
     let id = seeded(&state, &env.ws, 8).await;
     assert!(state.run_command(id, "compact", "").await.unwrap().ok);
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     let (_, mut transcript, checkpoint) =
         state.history().load_for_resume(id).await.unwrap().unwrap();
     let checkpoint = checkpoint.expect("valid prior compaction");
@@ -1351,7 +1352,7 @@ async fn a_failed_switch_preserves_an_existing_checkpoint_and_the_same_live_runt
         .unwrap();
     let before = state.history().load_for_resume(id).await.unwrap().unwrap();
     withnav::agent::compaction::validate(before.2.as_ref().unwrap(), &before.1).unwrap();
-    let live = state.session_summary(id).await.unwrap();
+    let live = state.summary(id).await;
     let gauge = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
     let notices = stored(&state, id, "context.compacted").await;
     let head = live.current_seq + 1;
@@ -1385,7 +1386,7 @@ async fn a_failed_switch_preserves_an_existing_checkpoint_and_the_same_live_runt
     assert_eq!(after.0.reasoning_floor, before.0.reasoning_floor);
     assert_eq!(after.0.agent_overrides, before.0.agent_overrides);
     assert_eq!(after.0.provenance, before.0.provenance);
-    let current = state.session_summary(id).await.unwrap();
+    let current = state.summary(id).await;
     assert_eq!(
         (current.agent, current.model, current.variant),
         (live.agent, live.model, live.variant)
@@ -1405,7 +1406,7 @@ async fn a_failed_switch_preserves_an_existing_checkpoint_and_the_same_live_runt
         rusqlite::params![id.to_string(), (head + 1) as i64],
     )
     .unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "same runtime continues").await;
     let events = collect_until(sub, |e| e.kind == "turn.end").await;
     assert_eq!(

@@ -8,6 +8,7 @@ mod common;
 use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{spawn_streaming_provider, text_chunk};
+use common::talk::Talk;
 
 #[tokio::test]
 async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_restore() {
@@ -18,13 +19,13 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(service.create_session(&ws, None, false)).await;
+    let parent = service.open(&ws).await;
     soon(service.send(common::server::text_command(parent, "work"))).await;
-    let (_, parent_stream) = soon(provider.requests.recv()).await;
+    let (_, parent_stream) = provider.next().await;
     let a = soon(service.create_child_with_delivery(parent, "vigie", "A", "steer")).await;
-    let (_, stream_a) = soon(provider.requests.recv()).await;
+    let (_, stream_a) = provider.next().await;
     let b = soon(service.create_child_with_delivery(parent, "vigie", "B", "steer")).await;
-    let (_, stream_b) = soon(provider.requests.recv()).await;
+    let (_, stream_b) = provider.next().await;
     stream_a
         .send(text_chunk("first committed finding"))
         .unwrap();
@@ -83,7 +84,7 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
         }
     })
     .await;
-    soon(service.close_session(parent)).await;
+    service.close(parent).await;
     let loaded = soon(service.history().load(parent)).await.unwrap();
     let transcript = serde_json::to_string(&loaded.transcript).unwrap();
     assert!(transcript.contains("first committed finding"));
@@ -93,7 +94,7 @@ async fn failed_second_steer_commit_preserves_the_acknowledged_prefix_after_rest
     assert_eq!(pending[0].0, b);
     service.fail_delivery_commit(0);
     soon(service.create_or_resume_session(&ws, None, false, Some(parent))).await;
-    let (request, resumed) = soon(provider.requests.recv()).await;
+    let (request, resumed) = provider.next().await;
     assert!(request.contains("first committed finding"));
     assert!(request.contains("second pending finding"));
     let events = soon(service.history().replay(parent, None, u64::MAX)).await;
@@ -121,10 +122,10 @@ async fn delivered_result_is_live_and_replayed_once_before_the_woken_turn() {
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let mut subscription = soon(service.subscribe(parent, None)).await;
-    let child = soon(service.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let mut subscription = service.follow(parent).await;
+    let child = service.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(text_chunk(&"parser finding ".repeat(3000)))
         .unwrap();
@@ -146,7 +147,7 @@ async fn delivered_result_is_live_and_replayed_once_before_the_woken_turn() {
             break;
         }
     }
-    let (_, parent_stream) = soon(provider.requests.recv()).await;
+    let (_, parent_stream) = provider.next().await;
     let replay = soon(service.history().replay(parent, None, u64::MAX)).await;
     let messages = replay
         .iter()
@@ -247,11 +248,11 @@ async fn a_runtime_that_ends_on_its_own_is_closed_and_can_be_resumed() {
     let service = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128000)
         .state();
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let mut subscription = soon(service.subscribe(parent, None)).await;
+    let parent = service.open(&ws).await;
+    let mut subscription = service.follow(parent).await;
     service.fail_delivery_commit(1);
-    let child = soon(service.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let child = service.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     stream.send(text_chunk("late finding")).unwrap();
     drop(stream);
 
@@ -288,13 +289,13 @@ async fn a_runtime_that_ends_on_its_own_is_closed_and_can_be_resumed() {
         matches!(refused, Err(withnav::error::ServerError::ResumeRequired)),
         "{refused:?}"
     );
-    let summary = service.session_summary(parent).await.unwrap();
+    let summary = service.summary(parent).await;
     assert_eq!(summary.actor_state, "stopped");
 
     // Once it fired, the injected failure stays armed: disarm it for the resume.
     service.fail_delivery_commit(0);
     soon(service.create_or_resume_session(&ws, None, false, Some(parent))).await;
-    let (request, resumed) = soon(provider.requests.recv()).await;
+    let (request, resumed) = provider.next().await;
     assert!(request.contains("late finding"), "{request}");
     let _ = child;
     drop(resumed);

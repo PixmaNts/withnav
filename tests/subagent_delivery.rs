@@ -9,6 +9,7 @@ use withnav_provider::openai::ClientCache;
 mod common;
 use common::deadline::{WAIT, soon, within};
 use common::sse::request_matching;
+use common::talk::Talk;
 
 async fn spawn_linked_child(
     state: &AppState,
@@ -16,8 +17,8 @@ async fn spawn_linked_child(
     agent: &str,
     prompt: &str,
 ) -> (ulid::Ulid, ulid::Ulid) {
-    let parent = soon(state.create_session(ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, agent, prompt)).await;
+    let parent = state.open(ws).await;
+    let child = state.child(parent, agent, prompt).await;
     (parent, child)
 }
 
@@ -88,9 +89,9 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
         .chat_tools(128_000)
         .allow_everything()
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let other = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "vigie", "inspect")).await;
+    let parent = state.open(&ws).await;
+    let other = state.open(&ws).await;
+    let child = state.child(parent, "vigie", "inspect").await;
     let mut pending = Vec::new();
     let (_, first) = request_matching(
         &mut provider.requests,
@@ -131,8 +132,7 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     }
     soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) =
-                soon(state.subscribe(child, None)).await.replay
+            if let withnav::bus::ResumeOutcome::Replay(events) = state.follow(child).await.replay
                 && events
                     .iter()
                     .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
@@ -150,9 +150,7 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     })
     .await;
     assert!(notice.contains("top-ups used 0/3"), "{notice}");
-    if let withnav::bus::ResumeOutcome::Replay(events) =
-        soon(state.subscribe(parent, None)).await.replay
-    {
+    if let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay {
         assert!(
             events
                 .iter()
@@ -194,10 +192,7 @@ async fn owner_continue_admits_one_budget_renewal_and_child_finishes() {
     // budget notice is pending too and must not match.
     let (_, stream) =
         request_matching(&mut provider.requests, &mut pending, is_completion_wake).await;
-    assert_eq!(
-        soon(state.child_metadata(child)).await.unwrap().status,
-        "done"
-    );
+    assert_eq!(state.link(child).await.status, "done");
     assert_eq!(state.reserved_child_count(parent), 0);
     within(state.close_all()).await;
     drop(stream);
@@ -237,8 +232,7 @@ async fn exhaust_child_budget(
     }
     soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) =
-                soon(state.subscribe(child, None)).await.replay
+            if let withnav::bus::ResumeOutcome::Replay(events) = state.follow(child).await.replay
                 && events
                     .iter()
                     .any(|e| e.kind == "agent.yield" && e.payload["kind"] == "budget")
@@ -294,9 +288,7 @@ async fn failed_budget_notice_write_is_retried_and_delivered_once() {
         "the first enqueue must have failed"
     );
     assert!(notice.contains("top-ups used 0/3"), "{notice}");
-    let withnav::bus::ResumeOutcome::Replay(events) =
-        soon(state.subscribe(parent, None)).await.replay
-    else {
+    let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay else {
         panic!("expected parent event replay");
     };
     let notices = events
@@ -344,7 +336,7 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
     .await;
     let steps = withnav::agent::run_loop::max_steps();
     let service = state.service();
-    let foreign = soon(state.create_session(&ws, None, false)).await;
+    let foreign = state.open(&ws).await;
     assert!(matches!(
         within(service.decide_subagent(foreign, child, false, None)).await,
         Err(withnav::error::ServerError::ChildReadOnly)
@@ -426,10 +418,7 @@ async fn parent_tops_up_a_budget_parked_child_three_times_then_the_captain_conti
     let (_, wake) =
         request_matching(&mut provider.requests, &mut pending, is_completion_wake).await;
     drop(wake);
-    assert_eq!(
-        soon(state.child_metadata(child)).await.unwrap().status,
-        "done"
-    );
+    assert_eq!(state.link(child).await.status, "done");
     within(state.close_all()).await;
 }
 
@@ -511,9 +500,7 @@ async fn topup_racing_the_budget_notice_never_delivers_a_stale_notice() {
         "stale notice delivered: {notice}"
     );
     assert!(notice.contains("top-ups used 1/3"), "{notice}");
-    let withnav::bus::ResumeOutcome::Replay(events) =
-        soon(state.subscribe(parent, None)).await.replay
-    else {
+    let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay else {
         panic!("expected parent event replay");
     };
     let budget_notices: Vec<_> = events
@@ -564,7 +551,7 @@ async fn owner_stop_on_a_budget_park_terminalizes_with_partial_output() {
     drop(parent_turn);
 
     soon(state.service().decide_subagent(parent, child, true, None)).await;
-    let meta = soon(state.child_metadata(child)).await.unwrap();
+    let meta = state.link(child).await;
     assert_eq!(meta.status, "stopped", "stop terminalizes the parked child");
     assert!(
         meta.result_text
@@ -616,23 +603,15 @@ async fn queued_captain_correction_precedes_completion_only_wake() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(
-        parent,
-        "original instruction".into(),
-    )))
-    .await;
-    let (_, parent_stream) = soon(provider.requests.recv()).await;
-    soon(state.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, child_stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "original instruction").await;
+    let (_, parent_stream) = provider.next().await;
+    state.child(parent, "vigie", "inspect").await;
+    let (_, child_stream) = provider.next().await;
     child_stream.send(text_chunk("child answer")).unwrap();
     drop(child_stream);
     within(notice_count(&state, parent, 1)).await;
-    soon(state.send(common::server::captain_command(
-        parent,
-        "captain correction".into(),
-    )))
-    .await;
+    state.say(parent, "captain correction").await;
     parent_stream.send(text_chunk("old turn done")).unwrap();
     drop(parent_stream);
     let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
@@ -683,7 +662,7 @@ async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
         .chat_tools(128_000)
         .state();
     let (parent, child) = spawn_linked_child(&state, &ws, "writer", "write").await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk(
             "pending",
@@ -694,8 +673,7 @@ async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
     drop(stream);
     let request = soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) =
-                soon(state.subscribe(parent, None)).await.replay
+            if let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay
                 && let Some(e) = events
                     .into_iter()
                     .find(|e| e.kind == "permission.requested")
@@ -706,11 +684,9 @@ async fn mirrored_child_permission_is_resolved_after_parent_stop_and_resume() {
         }
     }))
     .await;
-    soon(state.close_session(parent)).await;
+    state.close(parent).await;
     soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
-    let withnav::bus::ResumeOutcome::Replay(events) =
-        soon(state.subscribe(parent, None)).await.replay
-    else {
+    let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay else {
         panic!("replay");
     };
     let resolved = events
@@ -766,9 +742,7 @@ async fn abandoned_mirrored_permission_is_expired_on_resume() {
     drop(store);
     let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
     soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
-    let withnav::bus::ResumeOutcome::Replay(events) =
-        soon(state.subscribe(parent, None)).await.replay
-    else {
+    let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay else {
         panic!("replay");
     };
     let resolved = events
@@ -827,10 +801,7 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
     let alias = config.history_db.clone();
     other_config.history_db = alias;
     let second = AppState::new(other_config, std::sync::Arc::new(ClientCache::new())).unwrap();
-    assert_eq!(
-        soon(second.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(second.link(child).await.status, "running");
     assert!(
         soon(second.history().pending_completions(parent))
             .await
@@ -838,7 +809,7 @@ async fn recovery_leaves_live_instance_children_and_recovers_stale_owner() {
     );
     drop(first);
     let third = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
-    let link = soon(third.child_metadata(child)).await.unwrap();
+    let link = third.link(child).await;
     assert_eq!(link.status, "stopped");
     assert_eq!(link.terminal_reason.as_deref(), Some("restart"));
     assert_eq!(
@@ -904,7 +875,7 @@ async fn finished_child_wakes_idle_parent_and_consumes_once() {
         .chat_tools(128_000)
         .state();
     let (parent, child) = spawn_linked_child(&state, &ws, "vigie", "inspect").await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     stream.send(text_chunk("a useful answer")).unwrap();
     drop(stream);
     let (request, stream) = soon(tokio::time::timeout(WAIT, provider.requests.recv()))
@@ -921,7 +892,7 @@ async fn finished_child_wakes_idle_parent_and_consumes_once() {
     );
     stream.send(text_chunk("processed")).unwrap();
     drop(stream);
-    soon(state.close_session(parent)).await;
+    state.close(parent).await;
     soon(state.create_or_resume_session(&ws, None, false, Some(parent))).await;
     assert!(
         within(tokio::time::timeout(
@@ -947,17 +918,13 @@ async fn busy_parent_consumes_several_notices_in_order_at_next_boundary() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(
-        parent,
-        "parent working".into(),
-    )))
-    .await;
-    let (_, parent_stream) = soon(provider.requests.recv()).await;
-    let first = soon(state.create_child_session(parent, "vigie", "first")).await;
-    let (_, first_stream) = soon(provider.requests.recv()).await;
-    let second = soon(state.create_child_session(parent, "vigie", "second")).await;
-    let (_, second_stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "parent working").await;
+    let (_, parent_stream) = provider.next().await;
+    let first = state.child(parent, "vigie", "first").await;
+    let (_, first_stream) = provider.next().await;
+    let second = state.child(parent, "vigie", "second").await;
+    let (_, second_stream) = provider.next().await;
     first_stream.send(text_chunk("first answer")).unwrap();
     drop(first_stream);
     within(notice_count(&state, parent, 1)).await;
@@ -1014,8 +981,8 @@ async fn unconsumed_notice_survives_child_delete_and_service_recreation() {
         .config();
     let state = AppState::new(config.clone(), std::sync::Arc::new(ClientCache::new())).unwrap();
     let (parent, child) = spawn_linked_child(&state, &ws, "vigie", "inspect").await;
-    let (_, stream) = soon(provider.requests.recv()).await;
-    soon(state.close_session(parent)).await;
+    let (_, stream) = provider.next().await;
+    state.close(parent).await;
     soon(state.delete(child)).await;
     drop(stream);
     within(notice_count(&state, parent, 1)).await;
@@ -1042,7 +1009,7 @@ async fn parent_delete_removes_child_tree_and_notices() {
         .chat_tools(128_000)
         .state();
     let (parent, child) = spawn_linked_child(&state, &ws, "vigie", "inspect").await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     soon(state.delete(parent)).await;
     assert!(!state.session_has_runtime(child));
     assert!(!soon(state.history().exists(child)).await);
@@ -1087,7 +1054,7 @@ async fn recovery_terminalizes_unfinished_child_without_tool_replay() {
     .await;
     drop(history);
     let state = AppState::new(config, std::sync::Arc::new(ClientCache::new())).unwrap();
-    let link = soon(state.child_metadata(child)).await.unwrap();
+    let link = state.link(child).await;
     assert_eq!(link.status, "stopped");
     assert_eq!(link.terminal_reason.as_deref(), Some("restart"));
     assert_eq!(state.reserved_child_count(parent), 0);
@@ -1116,10 +1083,10 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    let other = soon(state.create_session(&ws, None, false)).await;
-    let child = soon(state.create_child_session(parent, "writer", "write")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    let other = state.open(&ws).await;
+    let child = state.child(parent, "writer", "write").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk(
             "write-once",
@@ -1130,7 +1097,7 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
     drop(stream);
     let request = soon(tokio::time::timeout(WAIT, async {
         loop {
-            let replay = soon(state.subscribe(parent, None)).await.replay;
+            let replay = state.follow(parent).await.replay;
             if let withnav::bus::ResumeOutcome::Replay(events) = replay
                 && let Some(e) = events
                     .into_iter()
@@ -1181,14 +1148,14 @@ async fn child_permission_is_answered_by_owner_without_parent_interaction() {
         .await
         .is_err()
     );
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     assert_eq!(
         std::fs::read_to_string(ws.join("approval-count")).unwrap(),
         "x"
     );
     stream.send(text_chunk("written")).unwrap();
     drop(stream);
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     assert_eq!(
         std::fs::read_to_string(ws.join("approval-count")).unwrap(),
         "x"
@@ -1212,9 +1179,9 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url)
         .chat_tools(128_000)
         .state();
-    let parent = soon(state.create_session(&ws, None, false)).await;
-    soon(state.send(common::server::captain_command(parent, "ask me".into()))).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = state.open(&ws).await;
+    state.say(parent, "ask me").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk(
             "parent-ask",
@@ -1225,8 +1192,7 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
     drop(stream);
     soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) =
-                soon(state.subscribe(parent, None)).await.replay
+            if let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay
                 && events.iter().any(|e| e.kind == "agent.yield")
             {
                 break;
@@ -1235,8 +1201,8 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
         }
     }))
     .await;
-    let child = soon(state.create_child_session(parent, "writer", "write")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let child = state.child(parent, "writer", "write").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk(
             "child-bash",
@@ -1247,8 +1213,7 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
     drop(stream);
     let request_id = soon(tokio::time::timeout(WAIT, async {
         loop {
-            if let withnav::bus::ResumeOutcome::Replay(events) =
-                soon(state.subscribe(parent, None)).await.replay
+            if let withnav::bus::ResumeOutcome::Replay(events) = state.follow(parent).await.replay
                 && let Some(e) = events.iter().find(|e| {
                     e.kind == "permission.requested"
                         && e.payload["child_session_id"] == child.to_string()
@@ -1266,7 +1231,7 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
         withnav::agent::permissions::PermissionDecision::AllowOnce,
     ))
     .await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let (_, stream) = provider.next().await;
     stream.send(text_chunk("child finished")).unwrap();
     drop(stream);
     within(notice_count(&state, parent, 1)).await;
@@ -1282,7 +1247,7 @@ async fn child_permission_and_result_do_not_answer_parent_ask() {
     assert!(!transcript.iter().any(
         |m| matches!(m, ChatMessage::Tool { tool_call_id, .. } if tool_call_id == "parent-ask")
     ));
-    soon(state.send(common::server::captain_command(parent, "my answer".into()))).await;
+    state.say(parent, "my answer").await;
     let (request, stream) = match within(tokio::time::timeout(
         common::deadline::WAIT,
         provider.requests.recv(),

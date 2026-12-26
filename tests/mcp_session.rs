@@ -5,8 +5,9 @@ use std::{path::Path, time::Duration};
 use withnav::server::{AppState, ServerConfig};
 
 mod common;
-use common::server::{TestServerConfig, captain_command, wait_for};
+use common::server::{TestServerConfig, wait_for};
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_response, tool_calls_chunk};
+use common::talk::Talk;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py");
 
@@ -58,11 +59,8 @@ async fn shutdown_stops_sessions_before_mcp_so_a_queued_call_never_runs() {
     )
     .unwrap();
     ready(&state).await;
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state
-        .send(captain_command(id, "slow then write".into()))
-        .await
-        .unwrap();
+    let id = state.open(&env.ws).await;
+    state.say(id, "slow then write").await;
     wait_for("the slow MCP call", || !provider.bodies().is_empty()).await;
     // The provider answered; give the actor time to dispatch the slow call.
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -133,19 +131,8 @@ async fn subagents_receive_mcp_tools_within_parent_and_definition_limits() {
             .create_session_as(&env.ws, None, false, Some(parent_agent))
             .await
             .unwrap();
-        let child = state
-            .create_child_session(parent, child_agent, "inspect")
-            .await
-            .unwrap();
-        let policy: Value = serde_json::from_str(
-            &state
-                .child_metadata(child)
-                .await
-                .unwrap()
-                .unwrap()
-                .policy_snapshot,
-        )
-        .unwrap();
+        let child = state.child(parent, child_agent, "inspect").await;
+        let policy: Value = serde_json::from_str(&state.link(child).await.policy_snapshot).unwrap();
         assert_eq!(
             policy["mcp__fake__echo"],
             json!(expected),
@@ -240,25 +227,12 @@ async fn a_child_keeps_the_tools_it_was_created_with_and_a_later_one_gets_the_pa
     )
     .unwrap();
     // The parent starts before the server is ready, and so does the first child.
-    let parent = state.create_session(&env.ws, None, false).await.unwrap();
-    let sub = state.subscribe(parent, None).await.unwrap();
-    let early = state
-        .create_child_session(parent, "mcpchild", "inspect")
-        .await
-        .unwrap();
+    let parent = state.open(&env.ws).await;
+    let sub = state.follow(parent).await;
+    let early = state.child(parent, "mcpchild", "inspect").await;
     let policy = |id| {
         let state = state.clone();
-        async move {
-            serde_json::from_str::<Value>(
-                &state
-                    .child_metadata(id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .policy_snapshot,
-            )
-            .unwrap()
-        }
+        async move { serde_json::from_str::<Value>(&state.link(id).await.policy_snapshot).unwrap() }
     };
     assert!(policy(early).await.get("mcp__fake__echo").is_none());
     // The idle parent takes the server's tools once it is ready, and says so.
@@ -274,10 +248,7 @@ async fn a_child_keeps_the_tools_it_was_created_with_and_a_later_one_gets_the_pa
             .iter()
             .all(|e| !mcp_note(e))
     );
-    let late = state
-        .create_child_session(parent, "mcpchild", "inspect again")
-        .await
-        .unwrap();
+    let late = state.child(parent, "mcpchild", "inspect again").await;
     assert_eq!(policy(late).await["mcp__fake__echo"], json!(true));
     let tools = tool_names(&provider, 0).await;
     assert!(!tools.iter().any(|t| t.starts_with("mcp__")), "{tools:?}");
@@ -301,7 +272,7 @@ async fn the_mcp_app_call_route_refuses_oversized_and_deep_arguments() {
     )
     .unwrap();
     ready(&state).await;
-    let session = state.create_session(&env.ws, None, false).await.unwrap();
+    let session = state.open(&env.ws).await;
     let router = withnav::server::app(state.clone());
     let call = |arguments: Value| {
         let router = router.clone();
@@ -386,14 +357,11 @@ async fn tools_list_changed_reaches_an_idle_session_only_between_turns() {
     )
     .unwrap();
     ready(&state).await;
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state
-        .send(captain_command(id, "first".into()))
-        .await
-        .unwrap();
+    let id = state.open(&env.ws).await;
+    state.say(id, "first").await;
     // The first turn is in flight (its request is held) while the server adds a tool.
     wait_for("the first request", || !provider.bodies().is_empty()).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     tools_file(&env.root, &["echo", "alpha"]);
     serving(&state, 2).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -410,10 +378,7 @@ async fn tools_list_changed_reaches_an_idle_session_only_between_turns() {
     assert_eq!(note["added"], json!(["mcp__fake__alpha"]));
     assert!(note.get("removed").is_none(), "{note}");
     // The next turn offers it; the one that was running did not.
-    state
-        .send(captain_command(id, "second".into()))
-        .await
-        .unwrap();
+    state.say(id, "second").await;
     let first = tool_names(&provider, 0).await;
     let second = tool_names(&provider, 1).await;
     assert!(!first.iter().any(|t| t == "mcp__fake__alpha"), "{first:?}");
@@ -431,17 +396,14 @@ async fn tools_list_changed_reaches_an_idle_session_only_between_turns() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(finished, 2, "the second turn ends");
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     tools_file(&env.root, &["alpha"]);
     let events = common::server::collect_until(sub, |e| {
         mcp_note(e) && e.payload["data"]["removed"] == json!(["mcp__fake__echo"])
     })
     .await;
     assert!(events.iter().any(mcp_note));
-    state
-        .send(captain_command(id, "third".into()))
-        .await
-        .unwrap();
+    state.say(id, "third").await;
     let third = tool_names(&provider, 2).await;
     assert!(!third.iter().any(|t| t == "mcp__fake__echo"), "{third:?}");
     assert!(third.iter().any(|t| t == "mcp__fake__alpha"), "{third:?}");
@@ -471,8 +433,8 @@ async fn a_live_session_hears_the_mcp_status_and_the_route_returns_the_same_snap
         std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
     )
     .unwrap();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let id = state.open(&env.ws).await;
+    let sub = state.follow(id).await;
     std::fs::write(&gate, "").unwrap();
     let events = common::server::collect_until(sub, |e| {
         e.kind == "mcp.status" && e.payload["servers"][0]["state"] == "ready"
@@ -565,7 +527,7 @@ async fn mcp_app_routes_map_each_failure_class_and_bound_server_errors() {
     })
     .await;
     let router = withnav::server::app(state.clone());
-    let session = state.create_session(&env.ws, None, false).await.unwrap();
+    let session = state.open(&env.ws).await;
     let call = |server: &str, mut body: Value| {
         let router = router.clone();
         let path = format!("/v1/mcp/{server}/call");

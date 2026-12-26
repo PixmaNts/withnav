@@ -15,6 +15,7 @@ use withnav::server::{AppState, ServerConfig, app};
 
 mod common;
 use common::server::{TestServerConfig, request_json, text_command};
+use common::talk::Talk;
 
 /// SIGTERM is PROCESS-GLOBAL: the real-signal test must not fire while
 /// another test's server (which installs its own shutdown_signal handler)
@@ -79,7 +80,7 @@ async fn editor_is_explicit_saved_context_and_resume_rejects_selection_fields() 
             let (status, _) = request_json(&router, "POST", "/v1/sessions", Some(&body)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
-        state.close_session(id).await.unwrap();
+        state.close(id).await;
         let (status, body) = request_json(
             &router,
             "POST",
@@ -310,12 +311,9 @@ async fn close_session_removes_the_entry_and_get_answers_from_the_store() {
         .expect("ulid");
 
     // THE TEST (not the manager) subscribes to observe session.end.
-    let sub = state
-        .subscribe(id, None)
-        .await
-        .expect("subscribe before close");
+    let sub = state.follow(id).await;
 
-    state.close_session(id).await.expect("close");
+    state.close(id).await;
 
     let mut seqs = Vec::new();
     let mut end_kind: Option<String> = None;
@@ -340,14 +338,14 @@ async fn close_session_removes_the_entry_and_get_answers_from_the_store() {
     );
 
     // The store answers GET with session.end's seq; routing is gone.
-    let summary = state.session_summary(id).await.expect("store answers");
+    let summary = state.summary(id).await;
     assert_eq!(summary.actor_state, "stopped");
     assert_eq!(summary.current_seq, *seqs.last().expect("seqs"));
     assert_not_routable(&state, id).await;
 
-    state.close_session(id).await.expect("idempotent close");
+    state.close(id).await;
     assert_eq!(state.session_count(), 0, "the registry holds no entry");
-    let again = state.session_summary(id).await.expect("still answers");
+    let again = state.summary(id).await;
     assert_eq!(
         again.current_seq, summary.current_seq,
         "no second session.end"
@@ -375,22 +373,13 @@ async fn sigterm_drives_graceful_shutdown_sessions_end_and_clean_exit() {
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws).expect("workspace dir");
 
-    let id_a = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create a");
-    let id_b = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create b");
+    let id_a = state.open(&ws).await;
+    let id_b = state.open(&ws).await;
 
     // The TEST subscribes before shutdown so session.end is observable.
     let mut subs = Vec::new();
     for id in [id_a, id_b] {
-        let sub = state
-            .subscribe(id, None)
-            .await
-            .expect("subscribe before shutdown");
+        let sub = state.follow(id).await;
         subs.push((id, sub));
     }
 
@@ -452,7 +441,7 @@ async fn sigterm_drives_graceful_shutdown_sessions_end_and_clean_exit() {
     // from the store).
     assert_eq!(state.session_count(), 0);
     for id in [id_a, id_b] {
-        let summary = state.session_summary(id).await.expect("stored");
+        let summary = state.summary(id).await;
         assert_eq!(summary.actor_state, "stopped");
         assert_not_routable(&state, id).await;
     }

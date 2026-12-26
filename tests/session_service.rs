@@ -9,6 +9,7 @@ use withnav_provider::openai::ClientCache;
 mod common;
 use common::server::TestServerConfig;
 use common::sse::{SseEnd, read_sse};
+use common::talk::Talk;
 
 // Given a Service over a provider nothing listens on
 // When a session is created without any router
@@ -25,12 +26,9 @@ async fn service_create_without_http_emits_start_zero() {
     )
     .expect("service");
 
-    let id = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create without http");
+    let id = service.open(&ws).await;
 
-    let mut reply = service.subscribe(id, None).await.expect("subscribe");
+    let mut reply = service.follow(id).await;
     let ResumeOutcome::Replay(events) = &reply.replay else {
         panic!("a fresh subscription replays: {:?}", reply.replay);
     };
@@ -62,10 +60,7 @@ async fn service_send_rejects_invalid_content_without_event() {
         std::sync::Arc::new(ClientCache::new()),
     )
     .expect("service");
-    let id = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let id = service.open(&ws).await;
 
     let command = |target: &str, content: Vec<ContentBlock>| Command {
         command_id: ulid::Ulid::generate(),
@@ -96,7 +91,7 @@ async fn service_send_rejects_invalid_content_without_event() {
         Err(ServerError::MalformedBody(_))
     ));
 
-    let reply = service.subscribe(id, None).await.expect("subscribe");
+    let reply = service.follow(id).await;
     let ResumeOutcome::Replay(events) = &reply.replay else {
         panic!("a fresh subscription replays");
     };
@@ -113,7 +108,7 @@ async fn service_replay(
     server: &common::server::TestServer,
     id: ulid::Ulid,
 ) -> Vec<withnav::bus::event::EventEnvelope> {
-    let sub = server.state.subscribe(id, None).await.expect("subscribe");
+    let sub = server.state.follow(id).await;
     match sub.replay {
         ResumeOutcome::Replay(events) => events,
         other => panic!("expected a replay: {other:?}"),
@@ -168,7 +163,7 @@ async fn service_subscription_matches_http_replay() {
     );
 
     // Live session.
-    let live = server.state.subscribe(id, None).await.expect("subscribe");
+    let live = server.state.follow(id).await;
     assert!(live.live.is_some(), "a live session has a live receiver");
     assert_eq!(
         expected,
@@ -182,7 +177,7 @@ async fn service_subscription_matches_http_replay() {
         .await
         .expect("stop");
     assert_eq!(stop.status(), 200);
-    let stopped = server.state.subscribe(id, None).await.expect("subscribe");
+    let stopped = server.state.follow(id).await;
     assert!(
         stopped.live.is_none(),
         "a stopped session has no live receiver"
@@ -251,7 +246,7 @@ async fn stored_replay_of_a_resumed_session_hides_intermediate_session_end() {
 
     // First stop: the stored replay ends with the stop's `session.end`.
     stop(&server, id).await;
-    let stopped_sub = server.state.subscribe(id, None).await.expect("subscribe");
+    let stopped_sub = server.state.follow(id).await;
     assert!(
         stopped_sub.live.is_none(),
         "a stopped session has no live receiver"
@@ -340,10 +335,7 @@ async fn service_delete_removes_listing_and_routing() {
     let service = Service::new(config, std::sync::Arc::new(ClientCache::new())).expect("service");
     let ws_str = ws.display().to_string();
 
-    let id = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let id = service.open(&ws).await;
     let listed = service.list(&ws_str).await.expect("list");
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].id, id);
@@ -457,10 +449,7 @@ async fn concurrent_resume_stop_delete_never_creates_two_runtimes() {
 
     for round in 0..16 {
         let with_delete = round % 2 == 1;
-        let id = service
-            .create_session(&ws, None, false)
-            .await
-            .expect("create");
+        let id = service.open(&ws).await;
         let mut calls = Vec::new();
         for step in 0..12 {
             let service = service.clone();
@@ -554,7 +543,7 @@ fn image_command(
 }
 
 async fn replay_kinds(service: &Service, id: withnav::session::SessionId) -> Vec<String> {
-    let reply = service.subscribe(id, None).await.expect("subscribe");
+    let reply = service.follow(id).await;
     let ResumeOutcome::Replay(events) = reply.replay else {
         panic!("a fresh subscription replays: {:?}", reply.replay);
     };
@@ -580,8 +569,8 @@ async fn service_send_refuses_a_foreign_session_image_before_sequencing() {
     )
     .expect("service");
 
-    let a = service.create_session(&ws, None, false).await.expect("A");
-    let b = service.create_session(&ws, None, false).await.expect("B");
+    let a = service.open(&ws).await;
+    let b = service.open(&ws).await;
     let store = service.attachments().expect("attachment store");
     let foreign = store
         .insert(&b.to_string(), Some("b.png"), &one_pixel_png())
@@ -614,7 +603,7 @@ async fn service_send_refuses_a_foreign_session_image_before_sequencing() {
     };
     let kinds = replay_kinds(&service, a).await;
     assert!(kinds.contains(&"message.received".to_string()), "{kinds:?}");
-    let reply = service.subscribe(a, None).await.expect("subscribe");
+    let reply = service.follow(a).await;
     let ResumeOutcome::Replay(events) = reply.replay else {
         panic!("replay: {:?}", reply.replay);
     };
@@ -643,7 +632,7 @@ async fn service_send_refuses_an_unknown_attachment_id_before_sequencing() {
     )
     .expect("service");
 
-    let a = service.create_session(&ws, None, false).await.expect("A");
+    let a = service.open(&ws).await;
 
     let refused = service
         .send(image_command(a, "look at this", "01NOPE"))
@@ -681,18 +670,11 @@ async fn a_failed_history_write_ends_only_its_own_session() {
         std::sync::Arc::new(ClientCache::new()),
     )
     .expect("service");
-    let broken = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
-    let healthy = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let broken = service.open(&ws).await;
+    let healthy = service.open(&ws).await;
     let mut broken_live = service
-        .subscribe(broken, None)
+        .follow(broken)
         .await
-        .expect("subscribe")
         .live
         .take()
         .expect("live receiver");

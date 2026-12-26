@@ -172,7 +172,7 @@ async fn streaming_provider_never_forwards_cancelled_partial_requests() {
     let mut provider = within(spawn_streaming_provider()).await;
     cancelled_connections(&provider.url).await;
     let mut stream = complete_connection(&provider.url).await;
-    let (request, chunks) = soon(provider.requests.recv()).await;
+    let (request, chunks) = provider.next().await;
     assert_eq!(request.split_once("\r\n\r\n").unwrap().1, "{}");
     drop(chunks);
     let mut response = String::new();

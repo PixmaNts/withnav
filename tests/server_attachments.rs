@@ -14,6 +14,7 @@ use withnav::server::app;
 
 mod common;
 use common::server::{TestServerConfig, request_json};
+use common::talk::Talk;
 
 /// A valid 1×1 RGBA PNG that satisfies full raster decoding.
 fn png(_width: u32, _height: u32) -> Vec<u8> {
@@ -108,7 +109,7 @@ async fn uploads_follow_the_conversation_state() {
 
     // Stopped: the conversation has no runtime, yet the upload is accepted; a
     // resume keeps the id, and a message carrying the stored image is admitted.
-    state.close_session(parsed).await.unwrap();
+    state.close(parsed).await;
     assert!(!state.session_has_runtime(parsed), "runtime is closed");
     let (status, image) = upload(&router, &id, "resume.png", png(5, 3)).await;
     assert_eq!(status, StatusCode::OK, "{image}");
@@ -155,7 +156,7 @@ async fn uploads_follow_the_conversation_state() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    state.close_session(parsed).await.unwrap();
+    state.close(parsed).await;
 
     // Archived: refused with the message route's error and nothing stored.
     let (status, created) = request_json(
@@ -168,7 +169,7 @@ async fn uploads_follow_the_conversation_state() {
     assert_eq!(status, StatusCode::OK, "{created}");
     let archived = created["session_id"].as_str().unwrap().to_string();
     let archived_id: ulid::Ulid = archived.parse().unwrap();
-    state.close_session(archived_id).await.unwrap();
+    state.close(archived_id).await;
     state
         .mark_archive(
             archived_id,

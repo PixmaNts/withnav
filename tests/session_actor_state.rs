@@ -17,9 +17,10 @@ use common::server::{
 use common::sse::{
     http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body, text_response as answer,
 };
+use common::talk::Talk;
 
 async fn summary_actor_state(state: &AppState, id: ulid::Ulid) -> String {
-    state.session_summary(id).await.unwrap().actor_state
+    state.summary(id).await.actor_state
 }
 
 // Given a turn whose model request is held back by the mock provider
@@ -31,11 +32,8 @@ async fn a_held_turn_is_reported_running_and_an_ended_one_idle() {
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_gated_provider(vec![answer("the turn answer")], release.clone()).await;
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
-    let sub = state.subscribe(id, None).await.expect("sub");
+    let id = state.open(&ws).await;
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
     // The gated provider records the request before holding it, so one
@@ -71,11 +69,8 @@ async fn a_message_accepted_mid_turn_is_acked_running() {
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
     let (addr, _task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
-    let sub = state.subscribe(id, None).await.expect("sub");
+    let id = state.open(&ws).await;
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
     common::server::wait_for("the turn's request", || provider.bodies().len() == 1).await;
@@ -132,11 +127,8 @@ async fn a_pending_ask_is_reported_waiting_until_it_is_answered() {
     .await;
     let (tmp, ws) = tmp_ws();
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
-    let sub = state.subscribe(id, None).await.expect("sub");
+    let id = state.open(&ws).await;
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
     collect_until(sub, |e| {
@@ -149,7 +141,7 @@ async fn a_pending_ask_is_reported_waiting_until_it_is_answered() {
         "the answer is owed to the Captain"
     );
 
-    let sub = state.subscribe(id, None).await.expect("sub");
+    let sub = state.follow(id).await;
     send_text(&state, id, "local").await;
     collect_until(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"

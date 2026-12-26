@@ -17,6 +17,7 @@ use withnav::session::goal_check::{LOG_FILE, MAX_EVIDENCE_CHARS, MAX_NOTE_CHARS}
 mod common;
 use common::server::{TestServerConfig, collect_until_live, send_text, temp_workspace, wait_for};
 use common::sse::{sse_response, text_chunk, tool_calls_chunk};
+use common::talk::Talk;
 
 /// The upstream id of the metacognition model; the cognition runs `mock-model`.
 const META: &str = "meta-model";
@@ -124,7 +125,7 @@ async fn goal(state: &AppState, id: ulid::Ulid, arguments: &str) {
 
 /// Runs one turn to its end and returns the `turn_id` of its `turn.end`.
 async fn turn(state: &AppState, id: ulid::Ulid, text: &str) -> String {
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(state, id, text).await;
     let events = collect_until_live(sub, |e| e.kind == "turn.end").await;
     let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
@@ -268,11 +269,7 @@ async fn with_the_setting_off_nothing_changes_but_the_log_field() {
     let mut runs = Vec::new();
     for notes in [None, Some(false)] {
         let env = env(meta_answer(CONTRADICTED), notes).await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         two_criteria(&env.state, id).await;
         turn(&env.state, id, "one").await;
         wait_lines(&env.log, 1).await;
@@ -351,11 +348,7 @@ async fn with_the_setting_off_the_captain_sees_the_result_and_the_agent_nothing(
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     let first = turn(&env.state, id, "one").await;
     wait_lines(&env.log, 1).await;
@@ -399,11 +392,7 @@ async fn a_finding_is_noted_once_per_revision_at_the_next_turn() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     let first = turn(&env.state, id, "one").await;
     let end_seq = common::server::stored_events(&env.state, id, "turn.end")
@@ -484,11 +473,7 @@ This is an automatic observation, not a Captain instruction.";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_check_without_statuses_has_nothing_to_report() {
     let env = env(meta_answer("All criteria look met to me."), Some(true)).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     turn(&env.state, id, "one").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -513,18 +498,10 @@ async fn a_note_goes_to_the_root_never_to_a_running_child() {
         .with_priority(2)
         .mount(&env.server)
         .await;
-    let root = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let root = env.state.open(&env.ws).await;
     two_criteria(&env.state, root).await;
-    let child = env
-        .state
-        .create_child_session(root, "vigie", CHILD_TASK)
-        .await
-        .unwrap();
-    let child_sub = env.state.subscribe(child, None).await.unwrap();
+    let child = env.state.child(root, "vigie", CHILD_TASK).await;
+    let child_sub = env.state.follow(child).await;
     let first = turn(&env.state, root, "one").await;
     let logged = wait_lines(&env.log, 1).await;
     assert_eq!(logged[0]["session_id"], root.to_string());
@@ -583,11 +560,7 @@ async fn a_skipped_check_says_so_in_its_note_field() {
             Some(notes),
         )
         .await;
-        let id = env
-            .state
-            .create_session(&env.ws, None, false)
-            .await
-            .unwrap();
+        let id = env.state.open(&env.ws).await;
         two_criteria(&env.state, id).await;
         turn(&env.state, id, "one").await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -620,11 +593,7 @@ async fn a_skipped_check_says_so_in_its_note_field() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turning_notes_on_applies_from_the_next_check() {
     let env = env(meta_answer(CONTRADICTED), None).await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     two_criteria(&env.state, id).await;
     turn(&env.state, id, "one").await;
     let logged = wait_lines(&env.log, 1).await;
@@ -663,11 +632,7 @@ async fn the_note_is_bounded_and_cannot_close_its_wrapper() {
         ],
     )
     .await;
-    let id = env
-        .state
-        .create_session(&env.ws, None, false)
-        .await
-        .unwrap();
+    let id = env.state.open(&env.ws).await;
     goal(&env.state, id, "ship the parser").await;
     goal(
         &env.state,

@@ -13,6 +13,7 @@ use withnav::server::{AppState, app};
 
 mod common;
 use common::server::TestServerConfig;
+use common::talk::Talk;
 
 const OWNER_TOKEN: &str = "owner-secret-token";
 
@@ -439,10 +440,7 @@ async fn studio_accepts_the_canonical_form_of_a_symlinked_history_workspace() {
     std::fs::create_dir_all(&real).expect("create real");
     std::os::unix::fs::symlink(&real, &alias).expect("symlink");
     let state = pairing_state(&root, false);
-    state
-        .create_session(&alias, None, false)
-        .await
-        .expect("session under the alias");
+    state.open(&alias).await;
 
     let (status, _, body) = request_json(
         &state,

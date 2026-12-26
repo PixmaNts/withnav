@@ -16,6 +16,7 @@ use common::sse::{
     CapturingProvider, http_sse, spawn_capturing_provider, spawn_gated_provider, sse_body,
     text_response as answer, tool_call_chunk,
 };
+use common::talk::Talk;
 
 /// A window small enough that four long turns overrun its budget.
 const WINDOW: u64 = 20_000;
@@ -49,8 +50,8 @@ fn state(tmp: &std::path::Path, provider: &CapturingProvider) -> AppState {
 
 /// A live session that resumed from a stored conversation of `turns` turns.
 async fn seeded(state: &AppState, ws: &std::path::Path, turns: usize) -> ulid::Ulid {
-    let id = state.create_session(ws, None, false).await.expect("create");
-    state.close_session(id).await.expect("close");
+    let id = state.open(ws).await;
+    state.close(id).await;
     state
         .history()
         .save_transcript(id, history(turns))
@@ -79,7 +80,7 @@ async fn estimate(state: &AppState, id: ulid::Ulid) -> u64 {
 }
 
 async fn stored(state: &AppState, id: ulid::Ulid, kind: &str) -> Vec<EventEnvelope> {
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     match sub.replay {
         withnav::bus::ResumeOutcome::Replay(events) => {
             events.into_iter().filter(|e| e.kind == kind).collect()
@@ -100,7 +101,7 @@ async fn compact_when_idle_summarizes_and_the_next_request_is_the_effective_prom
     let state = state(tmp.path(), &provider);
     let id = seeded(&state, &ws, 4).await;
     let before = estimate(&state, id).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     let out = state
         .run_command(id, "compact", "the parser")
@@ -173,7 +174,7 @@ async fn a_resume_after_a_compaction_keeps_the_effective_prompt() {
     assert!(out.ok, "{out:?}");
     let after = estimate(&state, id).await;
 
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     state
         .create_or_resume_session(&ws, None, false, Some(id))
         .await
@@ -201,7 +202,7 @@ async fn compact_during_a_turn_runs_after_it() {
     .await;
     let state = state(tmp.path(), &provider);
     let id = seeded(&state, &ws, 4).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
     common::server::wait_for("the turn's request", || provider.bodies().len() == 1).await;
@@ -239,7 +240,7 @@ async fn compact_during_an_ask_is_refused() {
     let provider = spawn_capturing_provider(vec![http_sse(&sse_body(&[&ask]))]).await;
     let state = state(tmp.path(), &provider);
     let id = seeded(&state, &ws, 4).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     send_text(&state, id, "go").await;
     collect_until(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
@@ -269,8 +270,8 @@ async fn nothing_to_compact_and_a_tail_that_cannot_fit_are_clear_errors() {
     assert!(out.error.unwrap().starts_with("nothing to compact"));
 
     // Turns so long that the last two cannot fit the budget with a summary.
-    let big = state.create_session(&ws, None, false).await.unwrap();
-    state.close_session(big).await.unwrap();
+    let big = state.open(&ws).await;
+    state.close(big).await;
     let huge: Vec<ChatMessage> = (0..4)
         .flat_map(|n| {
             [
@@ -311,7 +312,7 @@ async fn a_summary_in_flight_never_holds_up_a_stop_or_another_session() {
     let provider = spawn_gated_provider(vec![answer(SUMMARY)], release.clone()).await;
     let state = state(tmp.path(), &provider);
     let id = seeded(&state, &ws, 4).await;
-    let other = state.create_session(&ws, None, false).await.unwrap();
+    let other = state.open(&ws).await;
 
     let compacting = {
         let state = state.clone();
@@ -366,7 +367,7 @@ async fn a_deferred_compact_is_cancelled_with_its_own_id_when_the_session_stops(
     let accepted = state.run_command(id, "compact", "").await.unwrap();
     assert_eq!(accepted.data.as_ref().unwrap()["accepted"], true);
 
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
 
     let results = compact_results(&state, id).await;
     assert_eq!(results.len(), 2, "{results:?}");
@@ -381,7 +382,7 @@ async fn a_deferred_compact_is_cancelled_with_its_own_id_when_the_session_stops(
             .unwrap()
             .contains("nothing was compacted")
     );
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
     let withnav::bus::ResumeOutcome::Replay(all) = sub.replay else {
         panic!("replay expected")
     };
@@ -403,7 +404,7 @@ async fn a_deferred_compact_refused_after_an_ask_keeps_its_operation_id() {
     let provider = spawn_gated_provider(vec![http_sse(&sse_body(&[&ask]))], release.clone()).await;
     let state = state(tmp.path(), &provider);
     let id = seeded(&state, &ws, 4).await;
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     send_text(&state, id, "go").await;
     common::server::wait_for("the turn's request", || provider.bodies().len() == 1).await;
@@ -451,7 +452,7 @@ async fn an_agent_change_during_a_summary_is_refused_and_the_gauge_keeps_the_rol
             .expect("system tokens")
     };
     let before = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
-    let sub = state.subscribe(id, None).await.unwrap();
+    let sub = state.follow(id).await;
 
     let compacting = {
         let state = state.clone();

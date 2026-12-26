@@ -1,6 +1,7 @@
 #![cfg(feature = "test-support")]
 use serde_json::json;
 mod common;
+use common::talk::Talk;
 #[cfg(windows)]
 use std::path::Path;
 use std::time::Duration;
@@ -565,10 +566,7 @@ async fn service_mcp_paths_report_unknown_disconnected_and_unknown_servers() {
     assert_eq!(resource["mime_type"], "text/html;profile=mcp-app");
     let mut arguments = serde_json::Map::new();
     arguments.insert("text".into(), json!("hi"));
-    let session = service
-        .create_session(tmp.path(), None, false)
-        .await
-        .expect("session");
+    let session = service.open(tmp.path()).await;
     let approved = |server, arguments| withnav::session::McpAppCall {
         session,
         server,

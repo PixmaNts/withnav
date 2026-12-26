@@ -13,6 +13,7 @@ use withnav::session::store::HistoryStore;
 
 mod common;
 use common::server::{TestServerConfig, captain_command, request_json};
+use common::talk::Talk;
 
 const REASON: &str = "Historic model identity has no proven resolution";
 
@@ -68,7 +69,7 @@ async fn pending_fresh_root_cannot_be_archived_before_publication() {
             .envelopes
             .is_empty()
     );
-    state.close_session(id).await.unwrap();
+    state.close(id).await;
     state.mark_archive(id, REASON).await.unwrap();
 }
 
@@ -126,7 +127,7 @@ async fn service_marking_requires_offline_and_raw_live_marker_refuses_all_admiss
     let ws = tmp.path().join("ws");
     std::fs::create_dir(&ws).unwrap();
     let state = TestServerConfig::unreachable(tmp.path()).state();
-    let id = state.create_session(&ws, None, false).await.unwrap();
+    let id = state.open(&ws).await;
     let store = state.history();
     let before = store.load(id).await.unwrap().unwrap();
     assert!(state.mark_archive(id, REASON).await.is_err());
@@ -229,8 +230,8 @@ async fn service_marking_requires_offline_and_raw_live_marker_refuses_all_admiss
     state.delete(id).await.unwrap();
     assert!(!store.exists(id).await.unwrap());
 
-    let stopped = state.create_session(&ws, None, false).await.unwrap();
-    state.close_session(stopped).await.unwrap();
+    let stopped = state.open(&ws).await;
+    state.close(stopped).await;
     state.mark_archive(stopped, REASON).await.unwrap();
     assert!(store.meta(stopped).await.unwrap().unwrap().read_only());
     assert!(matches!(
@@ -499,10 +500,7 @@ async fn archived_legacy_http_reads_work_and_resume_and_mutations_refuse() {
         serde_json::to_value(after.envelopes).unwrap(),
         json!([event])
     );
-    assert_eq!(
-        state.session_summary(id).await.unwrap().actor_state,
-        "stopped"
-    );
+    assert_eq!(state.summary(id).await.actor_state, "stopped");
     assert_eq!(
         state.session_count(),
         0,

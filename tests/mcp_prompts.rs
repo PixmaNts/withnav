@@ -15,6 +15,7 @@ mod common;
 use common::TestEnv as Env;
 use common::server::{TestServerConfig, request_json, stored_events};
 use common::sse::{spawn_capturing_provider, text_response};
+use common::talk::Talk;
 
 const SECRET: &str = "prompt-secret-sentinel";
 
@@ -291,7 +292,7 @@ async fn a_prompt_runs_as_a_captain_command_through_the_session() {
         .unwrap_or_else(|| panic!("{names:?}"));
     assert_eq!(review["args_hint"], "<topic> [depth]");
 
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let path = format!("/v1/sessions/{id}/commands");
     let (status, refused) = request_json(
         &router,

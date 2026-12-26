@@ -11,6 +11,7 @@ use withnav::session::store::HistoryStore;
 
 mod common;
 use common::server::{TestServerConfig, post_create_session, post_message_ok, spawn_server};
+use common::talk::Talk;
 
 /// A provider whose stream stalls mid-turn: one content delta, then silence
 /// with the connection held open.
@@ -62,7 +63,7 @@ async fn a_stopped_mid_turn_session_keeps_its_transcript() {
     let id = created["session_id"].as_str().expect("id").to_string();
     let ulid: ulid::Ulid = id.parse().unwrap();
 
-    let sub = state.subscribe(ulid, None).await.expect("sub");
+    let sub = state.follow(ulid).await;
     let mut live = sub.live.expect("live queue");
     post_message_ok(&base, &id, "remember pineapple").await;
     // The turn is in flight once its first delta streamed.
@@ -76,7 +77,7 @@ async fn a_stopped_mid_turn_session_keeps_its_transcript() {
         }
     }
 
-    state.close_session(ulid).await.expect("stop");
+    state.close(ulid).await;
     drop(state);
     task.abort();
 

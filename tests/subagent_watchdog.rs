@@ -12,6 +12,7 @@ mod common;
 use common::deadline::{soon, within};
 use common::server::TestServerConfig;
 use common::sse::{spawn_streaming_provider, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 use common::watchdog::{FakeClock, ScriptedJudge};
 
 use withnav::provider::systemone::{Answer, Answers, DecisionError, DecisionModel, Questions};
@@ -79,7 +80,7 @@ async fn repeat_a_failing_call(
             .send(tool_call_chunk(&format!("loop{n}"), tool, args))
             .unwrap();
         drop(stream);
-        (_, stream) = soon(provider.requests.recv()).await;
+        (_, stream) = provider.next().await;
     }
     within(async {
         loop {
@@ -144,9 +145,9 @@ async fn verdict_for_a_turn_that_parked_on_permission_is_discarded() {
         release: Default::default(),
     });
     service.install_watchdog_test(clock.clone(), judge.clone());
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let child = soon(service.create_child_session(parent, "writer", "write")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let child = service.child(parent, "writer", "write").await;
+    let (_, stream) = provider.next().await;
     let tick = soon(sleeps.recv()).await;
     *clock.now.lock().unwrap() += Duration::from_secs(300);
     tick.send(()).unwrap();
@@ -192,7 +193,7 @@ async fn concurrent_continue_decisions_inject_only_the_winning_note() {
     let mut f = Fixture::new(vec![Ok(Verdict::Doubt)]).await;
     f.tick(300).await;
     f.wait_verdict("doubt").await;
-    let (_, parent_stream) = soon(f.provider.requests.recv()).await;
+    let (_, parent_stream) = f.provider.next().await;
     let (a, b) = tokio::join!(
         f.service
             .decide_subagent(f.parent, f.child, false, Some("winning candidate alpha")),
@@ -204,7 +205,7 @@ async fn concurrent_continue_decisions_inject_only_the_winning_note() {
         .send(tool_call_chunk("glob", "glob", &json!({"pattern":"*"})))
         .unwrap();
     drop(f.stream);
-    let (request, child_stream) = soon(f.provider.requests.recv()).await;
+    let (request, child_stream) = f.provider.next().await;
     assert_eq!(request.contains("winning candidate alpha"), a.is_ok());
     assert_eq!(request.contains("winning candidate beta"), b.is_ok());
     drop(child_stream);
@@ -228,7 +229,7 @@ impl Fixture {
     async fn reach_doubt_boundary(&mut self) -> mpsc::UnboundedSender<String> {
         self.tick(300).await;
         self.wait_verdict("doubt").await;
-        let (_, parent_stream) = soon(self.provider.requests.recv()).await;
+        let (_, parent_stream) = self.provider.next().await;
         self.stream
             .send(tool_call_chunk("boundary", "glob", &json!({"pattern":"*"})))
             .unwrap();
@@ -277,7 +278,7 @@ async fn doubt_boundary_keeps_steer_queued_until_the_decision() {
             .contains("queued after doubt")
     );
     soon(f.service.decide_subagent(f.parent, f.child, false, None)).await;
-    let (request, child_stream) = soon(f.provider.requests.recv()).await;
+    let (request, child_stream) = f.provider.next().await;
     assert!(request.contains("queued after doubt"));
     assert!(request.contains("\"role\":\"tool\""));
     drop(child_stream);
@@ -294,7 +295,7 @@ async fn doubt_boundary_interrupt_cancels_hold_and_runs_replacement_without_pend
             .steer_child(f.parent, f.child, "replacement after doubt", true),
     )
     .await;
-    let (request, child_stream) = soon(f.provider.requests.recv()).await;
+    let (request, child_stream) = f.provider.next().await;
     assert!(request.contains("replacement after doubt"));
     assert!(
         within(f.service.decide_subagent(f.parent, f.child, false, None))
@@ -326,13 +327,7 @@ async fn doubt_boundary_interrupt_cancels_hold_and_runs_replacement_without_pend
         1
     );
     assert_eq!(events.iter().filter(|e| e.kind == "turn.start").count(), 2);
-    assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .status,
-        "running"
-    );
+    assert_eq!(f.service.link(f.child).await.status, "running");
     drop(child_stream);
     drop(parent_stream);
     f.close().await;
@@ -350,7 +345,7 @@ async fn doubt_boundary_model_stop_delivers_one_terminal_notice_and_releases_cap
         ))
         .unwrap();
     drop(parent_stream);
-    let (request, model_stream) = soon(f.provider.requests.recv()).await;
+    let (request, model_stream) = f.provider.next().await;
     assert!(request.contains("\"role\":\"tool\""));
     within(async {
         loop {
@@ -369,11 +364,7 @@ async fn doubt_boundary_model_stop_delivers_one_terminal_notice_and_releases_cap
     })
     .await;
     assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .terminal_reason
-            .as_deref(),
+        f.service.link(f.child).await.terminal_reason.as_deref(),
         Some("watchdog")
     );
     assert_eq!(f.service.reserved_child_count(f.parent), 0);
@@ -394,16 +385,10 @@ async fn doubt_boundary_model_stop_delivers_one_terminal_notice_and_releases_cap
 async fn doubt_boundary_captain_stop_finishes_promptly_with_one_notice_and_one_slot_release() {
     let mut f = Fixture::new(vec![Ok(Verdict::Doubt)]).await;
     let parent_stream = f.reach_doubt_boundary().await;
-    soon(f.service.close_session(f.child)).await;
-    soon(f.service.close_session(f.child)).await;
+    f.service.close(f.child).await;
+    f.service.close(f.child).await;
     assert_eq!(f.service.reserved_child_count(f.parent), 0);
-    assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .status,
-        "stopped"
-    );
+    assert_eq!(f.service.link(f.child).await.status, "stopped");
     assert_eq!(
         f.events()
             .await
@@ -422,7 +407,7 @@ async fn doubt_boundary_captain_continue_releases_the_same_turn() {
     let mut f = Fixture::new(vec![Ok(Verdict::Doubt)]).await;
     let parent_stream = f.reach_doubt_boundary().await;
     soon(f.service.continue_child(f.parent, f.child)).await;
-    let (request, child_stream) = soon(f.provider.requests.recv()).await;
+    let (request, child_stream) = f.provider.next().await;
     assert!(request.contains("\"role\":\"tool\""));
     let events = soon(f.service.history().replay(f.child, None, u64::MAX)).await;
     assert_eq!(events.iter().filter(|e| e.kind == "turn.start").count(), 1);
@@ -486,10 +471,7 @@ async fn delete_rechecks_owned_teardown_before_claiming_stopping() {
             .await
             .is_err()
     );
-    assert_eq!(
-        soon(f.service.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(f.service.link(child).await.status, "running");
     teardown.release.notify_one();
     soon(deletion).await.unwrap();
     f.close().await;
@@ -507,17 +489,11 @@ async fn replacement_between_stuck_verdict_and_ownership_is_not_stopped() {
             .steer_child(f.parent, f.child, "replacement must survive", true),
     )
     .await;
-    let (request, stream) = soon(f.provider.requests.recv()).await;
+    let (request, stream) = f.provider.next().await;
     assert!(request.contains("replacement must survive"));
     barrier.release.notify_one();
     let _next = soon(f.sleeps.recv()).await;
-    assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .status,
-        "running"
-    );
+    assert_eq!(f.service.link(f.child).await.status, "running");
     assert!(!f.events().await.iter().any(|e| e.kind == "subagent.done"));
     assert_eq!(f.service.reserved_child_count(f.parent), 1);
     drop(stream);
@@ -540,9 +516,9 @@ async fn failed_provisional_claim_finalizes_the_retained_natural_completion() {
     within(f.service.watchdog_natural_retained(f.child)).await;
     assert_eq!(f.service.reserved_child_count(f.parent), 1);
     barrier.release.notify_one();
-    let (request, parent_stream) = soon(f.provider.requests.recv()).await;
+    let (request, parent_stream) = f.provider.next().await;
     assert!(request.contains("natural completed result"));
-    let link = soon(f.service.child_metadata(f.child)).await.unwrap();
+    let link = f.service.link(f.child).await;
     assert_eq!(link.status, "done");
     assert_eq!(f.service.reserved_child_count(f.parent), 0);
     assert_eq!(
@@ -562,7 +538,7 @@ async fn failed_stop_write_restores_doubt_and_captain_continue_releases_waiter()
     let mut f = Fixture::new(vec![Ok(Verdict::Doubt)]).await;
     f.tick(300).await;
     f.wait_verdict("doubt").await;
-    let (_, parent_stream) = soon(f.provider.requests.recv()).await;
+    let (_, parent_stream) = f.provider.next().await;
     f.stream
         .send(tool_call_chunk("glob", "glob", &json!({"pattern":"*"})))
         .unwrap();
@@ -594,14 +570,8 @@ async fn failed_stop_write_restores_doubt_and_captain_continue_releases_waiter()
     );
     assert!(f.provider.requests.try_recv().is_err());
     soon(f.service.continue_child(f.parent, f.child)).await;
-    let (_, child_stream) = soon(f.provider.requests.recv()).await;
-    assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .status,
-        "running"
-    );
+    let (_, child_stream) = f.provider.next().await;
+    assert_eq!(f.service.link(f.child).await.status, "running");
     drop(child_stream);
     drop(parent_stream);
     within(f.service.close_all()).await;
@@ -701,9 +671,9 @@ async fn parent_stop_joins_its_preclaimed_child_before_releasing_capacity() {
         Arc::new(withnav_provider::openai::ClientCache::new()),
     )
     .unwrap();
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let child = soon(service.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let child = service.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk("held", "glob", &json!({"pattern":"*"})))
         .unwrap();
@@ -718,10 +688,7 @@ async fn parent_stop_joins_its_preclaimed_child_before_releasing_capacity() {
             .is_err()
     );
     assert_eq!(service.reserved_child_count(parent), 1);
-    assert_eq!(
-        soon(service.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(service.link(child).await.status, "running");
     assert!(
         soon(service.history().unconsumed_completions(parent))
             .await
@@ -761,7 +728,7 @@ async fn shutdown_reclaims_the_child_after_a_provisional_watchdog_stop_rolls_bac
     soon(shutdown).await;
     assert_eq!(f.service.session_count(), 0);
     assert_eq!(f.service.reserved_child_count(f.parent), 0);
-    let link = soon(f.service.child_metadata(f.child)).await.unwrap();
+    let link = f.service.link(f.child).await;
     assert_eq!(link.status, "stopped");
     let events = soon(f.service.history().replay(f.child, None, u64::MAX)).await;
     assert_eq!(events.iter().filter(|e| e.kind == "session.end").count(), 1);
@@ -785,25 +752,13 @@ async fn shutdown_snapshot_retains_ownership_when_stop_rolls_back_before_waiting
     // Complete rollback while shutdown holds its already-captured snapshot.
     claim.release.notify_one();
     let _next = soon(f.sleeps.recv()).await;
-    assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .status,
-        "running"
-    );
+    assert_eq!(f.service.link(f.child).await.status, "running");
     assert_eq!(f.service.reserved_child_count(f.parent), 1);
     snapshot.release.notify_one();
     soon(shutdown).await;
     assert_eq!(f.service.session_count(), 0);
     assert_eq!(f.service.reserved_child_count(f.parent), 0);
-    assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .status,
-        "stopped"
-    );
+    assert_eq!(f.service.link(f.child).await.status, "stopped");
     assert_eq!(
         soon(f.service.history().replay(f.child, None, u64::MAX))
             .await
@@ -850,9 +805,9 @@ async fn running_tool_keeps_capacity_and_completion_until_it_has_ended() {
             checked,
         })),
     );
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let child = soon(service.create_child_session(parent, "vigie", "inspect")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let child = service.child(parent, "vigie", "inspect").await;
+    let (_, stream) = provider.next().await;
     // The counts must show a loop for a stop to stand, and a call in flight stops nothing unless
     // it repeats that loop: the same failing glob twice, then the same glob held.
     tool.fast_failures
@@ -877,10 +832,7 @@ async fn running_tool_keeps_capacity_and_completion_until_it_has_ended() {
     tick.send(()).unwrap();
     within(tool.cancelled.notified()).await;
     assert!(!tool.ended.load(std::sync::atomic::Ordering::Acquire));
-    assert_eq!(
-        soon(service.child_metadata(child)).await.unwrap().status,
-        "running"
-    );
+    assert_eq!(service.link(child).await.status, "running");
     assert!(
         within(service.create_child_session(parent, "vigie", "replacement"))
             .await
@@ -894,14 +846,10 @@ async fn running_tool_keeps_capacity_and_completion_until_it_has_ended() {
     );
     assert!(provider.requests.try_recv().is_err());
     tool.release.notify_one();
-    let (_, parent_stream) = soon(provider.requests.recv()).await;
+    let (_, parent_stream) = provider.next().await;
     assert!(tool.ended.load(std::sync::atomic::Ordering::Acquire));
     assert_eq!(
-        soon(service.child_metadata(child))
-            .await
-            .unwrap()
-            .terminal_reason
-            .as_deref(),
+        service.link(child).await.terminal_reason.as_deref(),
         Some("watchdog")
     );
     drop(parent_stream);
@@ -930,9 +878,9 @@ impl Fixture {
                 checked: tx,
             })),
         );
-        let parent = soon(service.create_session(&ws, None, false)).await;
-        let child = soon(service.create_child_session(parent, "vigie", "inspect parser")).await;
-        let (initial_request, mut stream) = soon(provider.requests.recv()).await;
+        let parent = service.open(&ws).await;
+        let child = service.child(parent, "vigie", "inspect parser").await;
+        let (initial_request, mut stream) = provider.next().await;
         // A stop needs a loop in the counts: the child fails the same call twice first.
         if answers.iter().any(|a| matches!(a, Ok(Verdict::Stuck))) {
             stream = repeat_a_failure(&service, child, &mut provider, stream, 2).await;
@@ -988,13 +936,7 @@ async fn active_records_replayable_verdict_without_waking_or_stopping() {
     let payload = f.wait_verdict("active").await;
     assert_eq!(payload["child_session_id"], f.child.to_string());
     assert!(payload["checked_at"].as_str().unwrap().ends_with('Z'));
-    assert_eq!(
-        soon(f.service.child_metadata(f.child))
-            .await
-            .unwrap()
-            .status,
-        "running"
-    );
+    assert_eq!(f.service.link(f.child).await.status, "running");
     assert!(f.provider.requests.try_recv().is_err());
     let waiter = soon(f.sleeps.recv()).await;
     assert!(f.checked.try_recv().is_err(), "missed ticks were discarded");
@@ -1007,7 +949,7 @@ async fn active_records_replayable_verdict_without_waking_or_stopping() {
 #[tokio::test]
 async fn stuck_stops_with_partial_output_and_wakes_parent() {
     let mut f = Fixture::new(vec![Ok(Verdict::Stuck)]).await;
-    let mut subscription = soon(f.service.subscribe(f.child, None)).await;
+    let mut subscription = f.service.follow(f.child).await;
     f.stream
         .send(text_chunk("partial parser findings"))
         .unwrap();
@@ -1031,10 +973,10 @@ async fn stuck_stops_with_partial_output_and_wakes_parent() {
     .await;
     f.tick(300).await;
     f.wait_verdict("stuck").await;
-    let (request, parent_stream) = soon(f.provider.requests.recv()).await;
+    let (request, parent_stream) = f.provider.next().await;
     assert!(request.contains("stopped by watchdog"));
     assert!(request.contains("partial parser findings"));
-    let link = soon(f.service.child_metadata(f.child)).await.unwrap();
+    let link = f.service.link(f.child).await;
     assert_eq!(link.status, "stopped");
     assert_eq!(link.terminal_reason.as_deref(), Some("watchdog"));
     let messages = f
@@ -1061,7 +1003,7 @@ async fn doubt_holds_next_request_and_model_decision_continues_same_turn() {
     let mut f = Fixture::new(vec![Ok(Verdict::Doubt)]).await;
     f.tick(300).await;
     f.wait_verdict("doubt").await;
-    let (parent_request, parent_stream) = soon(f.provider.requests.recv()).await;
+    let (parent_request, parent_stream) = f.provider.next().await;
     assert!(parent_request.contains("may be stuck: continue or stop it?"));
     assert!(parent_request.contains("since_last_tool_call_secs"));
     assert!(parent_request.contains("decide_subagent"));
@@ -1097,7 +1039,7 @@ async fn doubt_holds_next_request_and_model_decision_continues_same_turn() {
     drop(parent_stream);
     let mut child_request = None;
     for _ in 0..2 {
-        let (request, stream) = soon(f.provider.requests.recv()).await;
+        let (request, stream) = f.provider.next().await;
         if request.contains("keep inspecting") {
             child_request = Some(request);
         }
@@ -1123,9 +1065,9 @@ async fn one_failure_is_silent_two_failures_park_and_stop_decision_delivers_part
     *f.clock.now.lock().unwrap() += Duration::from_secs(300);
     waiter.send(()).unwrap();
     assert_eq!(f.wait_verdict("doubt").await["reason"], "invalid");
-    let (_, parent_stream) = soon(f.provider.requests.recv()).await;
+    let (_, parent_stream) = f.provider.next().await;
     soon(f.service.decide_subagent(f.parent, f.child, true, None)).await;
-    let link = soon(f.service.child_metadata(f.child)).await.unwrap();
+    let link = f.service.link(f.child).await;
     assert_eq!(link.terminal_reason.as_deref(), Some("watchdog"));
     assert!(link.result_text.unwrap().contains("stopped by watchdog"));
     drop(parent_stream);
@@ -1136,11 +1078,7 @@ async fn one_failure_is_silent_two_failures_park_and_stop_decision_delivers_part
 async fn ownership_wrong_state_and_root_only_schema_are_enforced() {
     let f = Fixture::new(vec![]).await;
     assert!(!f.initial_request.contains("decide_subagent"));
-    let foreign = soon(
-        f.service
-            .create_session(&f._tmp.path().join("ws"), None, false),
-    )
-    .await;
+    let foreign = f.service.open(&f._tmp.path().join("ws")).await;
     assert!(
         within(f.service.decide_subagent(foreign, f.child, false, None))
             .await
@@ -1175,7 +1113,7 @@ async fn doubt_is_skipped_on_later_ticks_and_captain_continue_resumes() {
     f.tick(300).await;
     f.wait_verdict("doubt").await;
     soon(f.checked.recv()).await;
-    let (_, parent_stream) = soon(f.provider.requests.recv()).await;
+    let (_, parent_stream) = f.provider.next().await;
     f.tick(300).await;
     let _waiter = soon(f.sleeps.recv()).await;
     assert!(f.checked.try_recv().is_err());
@@ -1184,7 +1122,7 @@ async fn doubt_is_skipped_on_later_ticks_and_captain_continue_resumes() {
         .unwrap();
     drop(f.stream);
     soon(f.service.continue_child(f.parent, f.child)).await;
-    let (_, child_stream) = soon(f.provider.requests.recv()).await;
+    let (_, child_stream) = f.provider.next().await;
     assert!(
         within(f.service.decide_subagent(f.parent, f.child, false, None))
             .await
@@ -1221,9 +1159,9 @@ async fn interval_zero_starts_no_supervisor_and_children_have_no_decision_tool()
             checked,
         }),
     );
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    soon(service.create_child_session(parent, "vigie", "inspect")).await;
-    let (request, stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    service.child(parent, "vigie", "inspect").await;
+    let (request, stream) = provider.next().await;
     assert!(!request.contains("decide_subagent"));
     assert!(sleeps.try_recv().is_err());
     drop(stream);
@@ -1244,7 +1182,7 @@ async fn budget_parked_child_is_skipped_without_asking_instinct() {
         .unwrap();
         drop(tx);
         if step + 1 < withnav::agent::run_loop::max_steps() {
-            stream = Some(soon(f.provider.requests.recv()).await.1);
+            stream = Some(f.provider.next().await.1);
         }
     }
     within(async {
@@ -1303,9 +1241,9 @@ async fn permission_parked_child_is_skipped_and_decision_cannot_approve_it() {
             checked: tx,
         }),
     );
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let child = soon(service.create_child_session(parent, "writer", "write file")).await;
-    let (_, stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let child = service.child(parent, "writer", "write file").await;
+    let (_, stream) = provider.next().await;
     stream
         .send(tool_call_chunk(
             "write",
@@ -1429,9 +1367,9 @@ async fn failed_metadata_read_keeps_the_child_watchdog_running() {
             checked: checked_tx,
         }),
     );
-    let parent = soon(service.create_session(&ws, None, false)).await;
-    let _child = soon(service.create_child_session(parent, "vigie", "inspect parser")).await;
-    let (_initial_request, _stream) = soon(provider.requests.recv()).await;
+    let parent = service.open(&ws).await;
+    let _child = service.child(parent, "vigie", "inspect parser").await;
+    let (_initial_request, _stream) = provider.next().await;
     let tick = soon(sleeps.recv()).await;
     // The read fails while its table is away. Moving the open database file would do it on Unix
     // only: Windows refuses to rename a file SQLite holds open.

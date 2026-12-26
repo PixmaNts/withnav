@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::server::{TestServerConfig, collect_until, send_text, text_command};
 use common::sse::{http_sse, spawn_mock_provider, sse_body, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 use withnav::agent::actor::AgentActor;
 use withnav::error::ServerError;
 use withnav::secrets::{SecretScope, SecretSubmission, SecretTtl};
@@ -86,11 +87,10 @@ async fn root_session_access_vs_child_rejection() {
             .allow_everything()
             .state();
 
-        let root_id = state.create_session(&ws, None, false).await.unwrap();
+        let root_id = state.open(&ws).await;
         let child_id = state
-            .create_child_session(root_id, "vigie", "inspect child behavior")
-            .await
-            .unwrap();
+            .child(root_id, "vigie", "inspect child behavior")
+            .await;
 
         // Child session rejections
         let list_err = state.list_secrets(child_id).await.unwrap_err();
@@ -164,7 +164,7 @@ async fn session_vs_workspace_scoped_revoke() {
             .allow_everything()
             .state();
 
-        let id = state.create_session(&ws, None, false).await.unwrap();
+        let id = state.open(&ws).await;
 
         // 1. Distinct secret names with distinct scopes
         state
@@ -292,9 +292,9 @@ async fn first_answer_wins_race() {
             .allow_everything()
             .state();
 
-        let id = state.create_session(&ws, None, false).await.unwrap();
+        let id = state.open(&ws).await;
 
-        let sub = state.subscribe(id, None).await.unwrap();
+        let sub = state.follow(id).await;
         send_text(&state, id, "begin operation requiring secret").await;
         collect_until(sub, |e| e.kind == "agent.yield").await;
 
@@ -364,9 +364,9 @@ async fn stale_decline_rejected() {
             .allow_everything()
             .state();
 
-        let id = state.create_session(&ws, None, false).await.unwrap();
+        let id = state.open(&ws).await;
 
-        let sub = state.subscribe(id, None).await.unwrap();
+        let sub = state.follow(id).await;
         send_text(&state, id, "authenticate now").await;
         collect_until(sub, |e| e.kind == "agent.yield").await;
 
@@ -437,9 +437,9 @@ async fn late_provision_replaces_and_announces() {
             .allow_everything()
             .state();
 
-        let id = state.create_session(&ws, None, false).await.unwrap();
+        let id = state.open(&ws).await;
 
-        let sub = state.subscribe(id, None).await.unwrap();
+        let sub = state.follow(id).await;
         send_text(&state, id, "deploy service").await;
         collect_until(sub, |e| e.kind == "agent.yield").await;
 
@@ -501,7 +501,7 @@ async fn late_provision_replaces_and_announces() {
         assert_eq!(updated[0].last4, "2222");
 
         // 3. Unprompted late provision introduces a new secret and routes a host note
-        let note_sub = state.subscribe(id, None).await.unwrap();
+        let note_sub = state.follow(id).await;
         let unprompted = state
             .submit_secret(
                 id,
@@ -572,10 +572,10 @@ async fn failed_routing_after_storage_preserves_secret() {
         )
         .unwrap();
 
-        let id = state.create_session(&ws, None, false).await.unwrap();
+        let id = state.open(&ws).await;
         let session_cancel = cancel_rx.await.unwrap();
 
-        let sub = state.subscribe(id, None).await.unwrap();
+        let sub = state.follow(id).await;
         send_text(&state, id, "perform secure task").await;
         collect_until(sub, |e| e.kind == "agent.yield").await;
 
@@ -637,8 +637,8 @@ async fn two_sessions_sharing_workspace() {
             .allow_everything()
             .state();
 
-        let id_a = state.create_session(&ws, None, false).await.unwrap();
-        let id_b = state.create_session(&ws, None, false).await.unwrap();
+        let id_a = state.open(&ws).await;
+        let id_b = state.open(&ws).await;
 
         // Session A adds a workspace-scoped secret and a session-scoped secret
         state

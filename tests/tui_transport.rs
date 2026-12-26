@@ -19,6 +19,7 @@ use withnav_tui::protocol::{CreateSessionRequest, SubmitRequest};
 mod common;
 use common::server::{CuttableProxy, TestServer, TestServerConfig, spawn_server};
 use common::sse::{http_sse, sse_body, text_chunk, tool_call_chunk};
+use common::talk::Talk;
 
 const WAIT: Duration = Duration::from_secs(15);
 
@@ -41,21 +42,13 @@ async fn question_client_sends_structured_answer_as_a_captain_message() {
     let server = TestServer::start(vec![http_sse(&sse_body(&[ask])), answer("ok")]).await;
     let client = Client::new(&server.base, None);
     let id = create(&client, &server).await;
-    let sub = server
-        .state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .unwrap();
+    let sub = server.state.follow(id.parse().unwrap()).await;
     client.send(&id, submit("Choose")).await.unwrap();
     common::server::collect_until(sub, |e| {
         e.kind == "agent.state" && e.payload["to"] == "yielded"
     })
     .await;
-    let sub = server
-        .state
-        .subscribe(id.parse().unwrap(), None)
-        .await
-        .unwrap();
+    let sub = server.state.follow(id.parse().unwrap()).await;
     client
         .answer_question(
             &id,

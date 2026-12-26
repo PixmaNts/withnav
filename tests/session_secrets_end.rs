@@ -11,6 +11,7 @@ use withnav::session::{Service, SessionId};
 
 mod common;
 use common::server::TestServerConfig;
+use common::talk::Talk;
 
 /// Submits a secret value to `session` with the chosen `scope` and `ttl`.
 async fn submit_secret(
@@ -92,14 +93,8 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
     )
     .expect("service");
 
-    let session_a = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session A");
-    let session_b = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session B");
+    let session_a = service.open(&ws).await;
+    let session_b = service.open(&ws).await;
 
     // Session A stores both a session-scoped secret (lasts as long as the conversation)
     // and a workspace-scoped secret (persisted across conversations in the workspace).
@@ -174,10 +169,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
     // Close session A.
     // In src/session/lifecycle.rs:69-72, Service::close_session invokes
     // self.secrets.end_session(id) when parent_session_id.is_none().
-    service
-        .close_session(session_a)
-        .await
-        .expect("close session A");
+    service.close(session_a).await;
 
     // While closed, listing secrets on A requires a resume because the handle is gone from memory.
     assert!(matches!(
@@ -186,10 +178,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
     ));
 
     // The event log for A terminates with `session.end`.
-    let sub = service
-        .subscribe(session_a, None)
-        .await
-        .expect("subscribe to closed A");
+    let sub = service.follow(session_a).await;
     assert!(
         sub.live.is_none(),
         "a closed session has no live event channel"
@@ -266,14 +255,8 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
     )
     .expect("service");
 
-    let session_c = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session C");
-    let session_b = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session B");
+    let session_c = service.open(&ws).await;
+    let session_b = service.open(&ws).await;
 
     submit_secret(
         &service,
@@ -361,10 +344,7 @@ async fn closing_child_session_does_not_purge_root_secrets() {
     )
     .expect("service");
 
-    let parent = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create parent session");
+    let parent = service.open(&ws).await;
 
     submit_secret(
         &service,
@@ -492,14 +472,8 @@ async fn delete_session_ends_conversation_secrets_and_keeps_timed_workspace_ones
     )
     .expect("service");
 
-    let a = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create A");
-    let b = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create B");
+    let a = service.open(&ws).await;
+    let b = service.open(&ws).await;
 
     store_secret(
         &service,
@@ -602,10 +576,7 @@ async fn deleting_a_child_keeps_the_roots_secrets() {
     )
     .expect("service");
 
-    let root = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create root");
+    let root = service.open(&ws).await;
     store_secret(
         &service,
         root,
@@ -625,10 +596,7 @@ async fn deleting_a_child_keeps_the_roots_secrets() {
     )
     .await;
 
-    let child = service
-        .create_child_session(root, "vigie", "check the build")
-        .await
-        .expect("create child");
+    let child = service.child(root, "vigie", "check the build").await;
 
     service.delete(child).await.expect("delete child");
 

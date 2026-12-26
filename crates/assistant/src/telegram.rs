@@ -1855,7 +1855,10 @@ impl Inner {
                     chat_id: private_chat,
                     topic: None,
                 };
-                self.send_automatic(&target, &text).await?;
+                // Each one is marked already: a failure must not take the next ones with it.
+                if let Err(error) = self.send_automatic(&target, &text).await {
+                    tracing::warn!(%error, "Telegram notification");
+                }
             }
         }
         Ok(())

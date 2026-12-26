@@ -6616,6 +6616,30 @@ async fn a_result_ready_while_telegram_is_unreachable_arrives_later() {
     host.personas.close().await;
 }
 
+// Given three task results ready at once
+// When the connection drops under the first
+// Then the two others still leave
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_lost_message_does_not_hold_back_the_others() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    for n in 1..=3 {
+        let id = host.budget_todo_marked(&format!("Compte {n}"), true).await;
+        host.finish_manual_task_with(&id, 0, &format!("REPONSE-{n}"))
+            .await;
+    }
+    bot.cuts_send("REPONSE-1").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent[1].contains("REPONSE-2"), "{sent:?}");
+    assert!(sent[2].contains("REPONSE-3"), "{sent:?}");
+    host.personas.close().await;
+}
+
 // Given notify on with one message an hour, the hour's slot already spent, and three failing
 //   workflows whose first one fails again while the budget is full
 // When the channel polls twice while the budget is full, then after the hour is free

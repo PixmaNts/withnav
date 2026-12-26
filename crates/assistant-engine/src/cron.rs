@@ -20,7 +20,7 @@ use assistant_core::time::cron::{Cron, Schedule, occurrence_text};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::store::demo::StoredDefinition;
+use crate::store::definitions::StoredDefinition;
 
 pub const KIND: &str = "clock.cron";
 pub const KIND_VERSION: i64 = 1;

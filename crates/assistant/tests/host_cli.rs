@@ -1,10 +1,10 @@
-//! The engine host's command line: `serve` on a fresh home, `pair`, and `seed-demo`.
+//! The engine host's command line: `serve` on a fresh home and `pair`.
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[path = "support/vault.rs"]
 mod vault_support;
@@ -63,25 +63,16 @@ fn assistant(home: &Path) -> Command {
     command
 }
 
-fn seed_demo(home: &Path) -> std::process::Output {
-    assistant(home).arg("seed-demo").output().unwrap()
-}
-
-/// Every task and card id in a home's engine.db, read after its server stopped.
-fn engine_rows(home: &Path) -> (Vec<String>, Vec<String>) {
-    let db = rusqlite::Connection::open(home.join("data/engine.db")).unwrap();
-    let ids = |sql: &str| {
-        db.prepare(sql)
-            .unwrap()
-            .query_map([], |r| r.get::<_, String>(0))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-    };
-    (
-        ids("SELECT id FROM task ORDER BY id"),
-        ids("SELECT id FROM card ORDER BY id"),
-    )
+/// Fills a home with the sample tasks and workflows.
+fn seed(home: &Path) {
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(assistant_engine::test_support::sample::seed(
+            &home.join("data/engine.db"),
+            std::time::SystemTime::now(),
+        ))
+        .unwrap();
 }
 
 /// `serve` on an ephemeral port; returns the child and its address once it listens.
@@ -103,64 +94,6 @@ fn serve(home: &Path) -> (Child, String) {
     // Keep reading: the server's next message on a closed pipe would panic and stop it.
     std::thread::spawn(move || lines.for_each(drop));
     (child, address)
-}
-
-#[test]
-fn seed_demo_marks_an_empty_home_and_adds_nothing_the_second_time() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("demo");
-    let first = seed_demo(&home);
-    assert!(first.status.success(), "{first:?}");
-    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert_eq!(report["tasks_created"], 3);
-    assert_eq!(report["workflows_created"], 2);
-    assert_eq!(report["events_admitted"], 1);
-    assert_eq!(report["runs_finished"], 2);
-    assert_eq!(
-        report["engine_db"].as_str().unwrap(),
-        home.join("data/engine.db").to_str().unwrap()
-    );
-    assert!(home.join("data/demo-home").is_file());
-    let second = seed_demo(&home);
-    assert!(second.status.success(), "{second:?}");
-    let report: Value = serde_json::from_slice(&second.stdout).unwrap();
-    for count in [
-        "tasks_created",
-        "workflows_created",
-        "events_admitted",
-        "runs_finished",
-    ] {
-        assert_eq!(report[count], 0, "{count}");
-    }
-}
-
-#[test]
-fn seed_demo_refuses_a_home_holding_other_data_and_an_implicit_home() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("real");
-    std::fs::create_dir_all(home.join("data")).unwrap();
-    std::fs::write(home.join("data/work.db"), b"preserve").unwrap();
-    let refused = seed_demo(&home);
-    assert!(!refused.status.success());
-    assert!(refused.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("not a demo home"),
-        "{refused:?}"
-    );
-    assert!(!home.join("data/engine.db").exists());
-    assert!(!home.join("data/demo-home").exists());
-    assert_eq!(
-        std::fs::read(home.join("data/work.db")).unwrap(),
-        b"preserve"
-    );
-    let implicit = Command::new(BIN)
-        .arg("seed-demo")
-        .env("BOSCO_HOME", root.path().join("other"))
-        .output()
-        .unwrap();
-    assert!(!implicit.status.success());
-    assert!(String::from_utf8_lossy(&implicit.stderr).contains("explicit --home"));
-    assert!(!root.path().join("other").exists());
 }
 
 #[test]
@@ -224,33 +157,10 @@ fn refused_within(command: &mut Command) -> String {
 }
 
 #[test]
-fn seed_demo_refuses_a_served_home_without_the_demo_mark_and_writes_nothing() {
+fn a_second_server_on_a_served_home_is_refused() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("served");
+    let home = root.path().join("home");
     let (mut child, _) = serve(&home);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    let before = engine_rows(&home);
-    let refused = seed_demo(&home);
-    assert!(!refused.status.success());
-    assert!(refused.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("not a demo home"),
-        "{refused:?}"
-    );
-    assert!(!home.join("data/demo-home").exists());
-    assert_eq!(engine_rows(&home), before);
-    assert_eq!(before, (vec![], vec![]));
-}
-
-#[test]
-fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("demo");
-    std::fs::create_dir_all(home.join("data")).unwrap();
-    std::fs::write(home.join("data/demo-home"), "demo\n").unwrap();
-    let (mut child, _) = serve(&home);
-    let refused = seed_demo(&home);
     let second = refused_within(
         assistant(&home)
             .args(["serve", "--listen", "127.0.0.1:0"])
@@ -258,26 +168,13 @@ fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
     );
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(!refused.status.success(), "{refused:?}");
-    assert!(refused.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("stop `bosco serve`"),
-        "{refused:?}"
-    );
-    assert_eq!(engine_rows(&home), (vec![], vec![]));
-    // A second server on the same home is refused the same way.
     assert!(
         second.contains("stop `bosco serve`"),
         "the second server did not stop with the expected error: {second}"
     );
-    // Once the server stopped, the demo home seeds.
-    let seeded = seed_demo(&home);
-    assert!(seeded.status.success(), "{seeded:?}");
-    assert_eq!(engine_rows(&home).0.len(), 3);
-    assert!(engine_rows(&home).1.is_empty(), "a demo home holds no card");
 }
 
-// Given a demo home holding a queued demonstration run that cannot be claimed (a trigger refuses
+// Given a home holding a queued run that cannot be claimed (a trigger refuses
 //   the queued -> running step)
 // When the owner starts `serve`
 // Then the server listens and answers /api/v1/health, and the drain, which runs in the
@@ -285,8 +182,8 @@ fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
 #[test]
 fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("demo");
-    assert!(seed_demo(&home).status.success());
+    let home = root.path().join("home");
+    seed(&home);
     {
         let db = rusqlite::Connection::open(home.join("data/engine.db")).unwrap();
         db.execute_batch(
@@ -294,7 +191,7 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
                                received,admission_sequence,content_hash,payload)
                SELECT 900, source_id, 'stalled', kind, kind_version, trust, occurred, received,
                       900, 'stalled', payload
-               FROM event WHERE source_id='demo' ORDER BY admission_id LIMIT 1;
+               FROM event ORDER BY admission_id LIMIT 1;
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,
                              admission_sequence,remaining_allowance_ms)
                SELECT 'stalled', 900, workflow_id, definition_version, 'queued', 900, 60000

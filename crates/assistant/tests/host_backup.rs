@@ -25,13 +25,16 @@ fn assistant(home: &Path) -> Command {
     command
 }
 
-fn seed_demo(home: &Path) {
-    let output = assistant(home).arg("seed-demo").output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// Fills a home with the sample tasks and workflows.
+fn seed(home: &Path) {
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(assistant_engine::test_support::sample::seed(
+            &home.join("data/engine.db"),
+            std::time::SystemTime::now(),
+        ))
+        .unwrap();
 }
 
 fn backup(home: &Path, target: &Path) -> Output {
@@ -134,7 +137,7 @@ fn verify_manifest(
 fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    seed_demo(&home);
+    seed(&home);
 
     write_file(&home.join("config/auth.json"), b"{\"providers\":{}}", 0o600);
     write_file(
@@ -227,7 +230,6 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         "data/assistant.db",
         "data/browser.db",
         "data/credentials/secrets.json",
-        "data/demo-home",
         "data/engine.db",
         "data/extra.db",
         "data/personas/coordinator.db",
@@ -368,7 +370,7 @@ fn backup_refuses_an_existing_target() {
 fn backup_reads_a_consistent_snapshot_while_another_connection_holds_a_write_transaction() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    seed_demo(&home);
+    seed(&home);
     let source = home.join("data/engine.db");
     let writer = rusqlite::Connection::open(&source).unwrap();
     writer.busy_timeout(Duration::from_secs(5)).unwrap();

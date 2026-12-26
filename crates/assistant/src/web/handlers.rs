@@ -5,14 +5,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use assistant_api::web::{
-    CardAnswer, CardQuery, DemoInvoiceRequest, DemoInvoiceResult, PairExchange, RunQuery, Session,
-    TaskQuery, WorkflowQuery,
+    CardAnswer, CardQuery, PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery,
 };
 use assistant_engine::cards::Surface;
-use assistant_engine::demo::invoices::DemoInvoice;
-use assistant_engine::{
-    AutoTaskCounts, CardAnswered, Edit, Engine, EngineError, Finish, InvoiceSubmitted,
-};
+use assistant_engine::{AutoTaskCounts, CardAnswered, Edit, Engine, EngineError, Finish};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -839,56 +835,6 @@ pub(super) async fn answer_card(
             tracing::error!(%error, "answering a card failed");
             problem::internal()
         }
-    })
-}
-
-/// The most bytes a sample invoice body takes: four short fields.
-const MAX_INVOICE_BYTES: usize = 1024;
-
-/// `POST /api/v1/demo/invoices`: admit one synthetic invoice in a demo home and run the workflows
-/// subscribed to `demo.invoice@1`. Outside a demo home the route does not exist (404).
-pub(super) async fn submit_demo_invoice(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    if matches!(caller, Caller::Bearer) {
-        return Err(problem::forbidden("owner_only").into());
-    }
-    let request: DemoInvoiceRequest = object(body, MAX_INVOICE_BYTES)?;
-    let invoice = DemoInvoice {
-        reference: request.reference,
-        supplier: request.supplier,
-        amount_cents: request.amount_cents,
-        issued_on: request.issued_on,
-    };
-    Ok(match state.engine.submit_demo_invoice(&invoice).await {
-        Ok(InvoiceSubmitted::Admitted {
-            admission_id,
-            runs_finished,
-        }) => (
-            StatusCode::CREATED,
-            Json(DemoInvoiceResult {
-                outcome: "admitted".into(),
-                admission_id,
-                runs_finished,
-            }),
-        )
-            .into_response(),
-        Ok(InvoiceSubmitted::Duplicate {
-            admission_id,
-            runs_finished,
-        }) => Json(DemoInvoiceResult {
-            outcome: "duplicate".into(),
-            admission_id,
-            runs_finished,
-        })
-        .into_response(),
-        Ok(InvoiceSubmitted::Conflict) => {
-            problem::problem(StatusCode::CONFLICT, "event_conflict", vec![])
-        }
-        Ok(InvoiceSubmitted::NotDemo) => problem::not_found(),
-        Err(error) => problem::engine_failure(error, "submitting a sample invoice failed"),
     })
 }
 

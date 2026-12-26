@@ -756,109 +756,6 @@ describe("engine host", () => {
     })
   })
 
-  describe("a workflow subscribed to the sample invoices", () => {
-    const INVOICES = { id: "tache-par-facture", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.invoice", version: 1 }], sentence: "Quand un événement demo.invoice@1 arrive : vous crée une tâche « event.payload.subject » (factures).", failure_streak: 0 }
-    const detail = { ...INVOICES, definition_hash: "c".repeat(64), outputs: [], graph: { nodes: [{ id: "event", kind: "trigger", label: "demo.invoice@1" }, { id: "invoice_task", kind: "task", label: "tâche « event.payload.subject » (factures)" }], edges: [{ from: "event", to: "invoice_task" }] } }
-    const invoiceHost = (reply: (c: Call) => Reply) => {
-      const host = engineHost({ paired: true })
-      return (c: Call) => {
-        if (c.method === "POST" && c.path === "/api/v1/demo/invoices") return reply(c)
-        if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: [INVOICES, ...WORKFLOWS], watermark: 0 } }
-        if (c.path === "/api/v1/workflows/tache-par-facture") return { status: 200, body: detail }
-        if (c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")) return { status: 200, body: { items: [], watermark: 0 } }
-        return host(c)
-      }
-    }
-    const form = () => document.querySelector<HTMLElement>('[data-section="invoice"]')!
-    const fill = async () => {
-      await waitFor(() => expect(form()).toBeTruthy())
-      const f = within(form())
-      fireEvent.change(f.getByLabelText("Référence"), { target: { value: "F-2026-001" } })
-      fireEvent.change(f.getByLabelText("Fournisseur"), { target: { value: "EDF" } })
-      fireEvent.change(f.getByLabelText("Montant (€)"), { target: { value: "82,5" } })
-      fireEvent.change(f.getByLabelText("Date d’émission"), { target: { value: "2026-12-01" } })
-      fireEvent.click(f.getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
-      await settle()
-      return form()
-    }
-    const said = () => within(form()).getByRole("status").textContent
-
-    it("sends the four fields with the CSRF header, keeps what it said, and reads the runs again", async () => {
-      serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3, runs_finished: 1 } })))
-      await open("workflows/tache-par-facture")
-      const runsBefore = calls.filter((c) => c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")).length
-      await fill()
-      expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")).length).toBe(runsBefore + 1)
-      expect(said()).toBe("Facture admise : 1 exécution terminée. Sa tâche est dans Travail. Ouvrir Travail")
-      expect(within(form()).getByRole("link", { name: "Ouvrir Travail" }).getAttribute("href")).toBe("#taches")
-      const post = calls.find((c) => c.method === "POST")!
-      expect(JSON.parse(post.body!)).toEqual({ reference: "F-2026-001", supplier: "EDF", amount_cents: 8250, issued_on: "2026-12-01" })
-      expect(post.headers["x-assistant-request"]).toBe("1")
-      // Switching to its runs and back keeps the form and what it said.
-      fireEvent.click(screen.getByRole("tab", { name: "Exécutions" }))
-      await settle()
-      fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))
-      expect(said()).toMatch(/^Facture admise : 1 exécution terminée/)
-      expect(screen.getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
-    })
-
-    it.each([
-      ["admitted", 2, "Facture admise : 2 exécutions terminées. Leurs tâches sont dans Travail. Ouvrir Travail"],
-      ["admitted", 0, "Facture admise, mais son exécution n’a pas pu tourner : renvoyez la même facture pour la relancer."],
-      ["duplicate", 0, "Cette facture a déjà été envoyée : rien de nouveau."],
-      ["duplicate", 1, "Cette facture a déjà été envoyée ; 1 exécution restée en attente est maintenant terminée. Les tâches créées sont dans Travail. Ouvrir Travail"],
-    ])("says what a %s invoice with %i finished run(s) did", async (outcome, runs, text) => {
-      serve(invoiceHost(() => ({ status: outcome === "admitted" ? 201 : 200, body: { outcome, admission_id: 3, runs_finished: runs } })))
-      await open("workflows/tache-par-facture")
-      await fill()
-      await waitFor(() => expect(said()).toBe(text))
-    })
-
-    it("does not read an answer without its count of finished runs", async () => {
-      serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3 } })))
-      await open("workflows/tache-par-facture")
-      await fill()
-      expect(said()).toMatch(/résultat inconnu/)
-    })
-
-    it("names each field the server refused", async () => {
-      serve(invoiceHost(() => ({ status: 422, problem: "invalid", errors: [{ code: "invalid_invoice", path: "amount_cents", message: "between 1 and 100000000 cents" }] })))
-      await open("workflows/tache-par-facture")
-      await fill()
-      expect(said()).toMatch(/un champ est hors limites \(Montant : between 1 and 100000000 cents\)/)
-    })
-
-    it("says a lost answer is unknown and that sending it again does not count it twice", async () => {
-      serve(invoiceHost(() => ({ status: 504, raw: "" })))
-      await open("workflows/tache-par-facture")
-      await fill()
-      expect(said()).toMatch(/résultat inconnu ; renvoyer la même facture ne la compte pas deux fois/)
-      expect(calls.filter((c) => c.method === "POST").length).toBe(1)
-    })
-
-    it("says a resubmission adds nothing and a changed one is refused", async () => {
-      let first = true
-      serve(invoiceHost(() => {
-        const reply: Reply = first ? { status: 200, body: { outcome: "duplicate", admission_id: 3, runs_finished: 0 } } : { status: 409, problem: "event_conflict" }
-        first = false
-        return reply
-      }))
-      await open("workflows/tache-par-facture")
-      await fill()
-      expect(said()).toBe("Cette facture a déjà été envoyée : rien de nouveau.")
-      fireEvent.click(within(form()).getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
-      await settle()
-      expect(said()).toMatch(/cette référence a déjà été envoyée avec d’autres valeurs/)
-    })
-
-    it("offers the form only on a workflow that takes sample invoices", async () => {
-      serve(invoiceHost(() => ({ status: 500 })))
-      await open("workflows/demo-releve-matin")
-      expect(await screen.findByRole("heading", { level: 1, name: "demo-releve-matin" })).toBeTruthy()
-      expect(form()).toBeNull()
-    })
-  })
-
   it("keeps the workflow roster beside its detail and defaults to Steps in a narrow pane", async () => {
     serve(engineHost({ paired: true }))
     await open("workflows")
@@ -1100,23 +997,6 @@ describe("engine host", () => {
       expect(link?.getAttribute("href") ?? null).toBe(option === "approve" ? "#workflows/matin" : null)
     })
   }
-
-  it("says an activated workflow runs on sample invoices only when it subscribes to them", async () => {
-    const host = engineHost({ paired: true })
-    const definition = (subscribe: unknown, title: string) => JSON.stringify({ id: "matin", kind: "workflow", subscribe, steps: [{ id: "t", task: { create: { title, category: "demo.invoice@1" } } }] }, null, 2)
-    for (const [subscribe, title, expected] of [
-      [[{ event: "demo.invoice@1" }], "event.payload.subject", /il tournera à chaque facture d’exemple/],
-      [[{ event: "demo.reading@1" }], "'x'", /aucune exécution automatique/],
-    ] as const) {
-      const card = { ...CARDS[0], change: { ...CARDS[0].change, definition: definition(subscribe, title) } }
-      serve((c) => (c.method === "POST" && c.path.endsWith("/answer") ? { status: 200, body: { ...card, state: "approved" } }
-        : c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [card], watermark: 0 } } : host(c)))
-      await open("aujourdhui")
-      fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
-      expect(await screen.findByText(expected)).toBeTruthy()
-      cleanup()
-    }
-  })
 
   it("says why an answer was refused and reads the cards again", async () => {
     const host = engineHost({ paired: true })

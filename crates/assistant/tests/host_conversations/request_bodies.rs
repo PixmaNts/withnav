@@ -274,14 +274,6 @@ pub(super) fn object_only() -> Vec<Case> {
             json!([null, true]),
         )
         .within(256 * 1024),
-        case(
-            "POST",
-            "/api/v1/demo/invoices",
-            json!({"reference": "r", "supplier": "s", "amount_cents": 1,
-                    "issued_on": "2026-01-01"}),
-            json!(["r", "s", 1, "2026-01-01"]),
-        )
-        .within(1024),
     ]
 }
 

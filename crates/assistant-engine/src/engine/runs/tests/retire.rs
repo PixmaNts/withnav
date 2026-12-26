@@ -108,10 +108,10 @@ async fn a_retired_workflow_takes_no_note_and_takes_one_again_once_back() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_demonstration_event_starts_no_run_of_a_retired_workflow_and_is_not_replayed() {
-    let home = demo_home(invoice_workflow("event.payload.subject")).await;
+    let home = sample_home(invoice_workflow("event.payload.subject")).await;
     retire(&home.engine, "tache-par-facture").await;
     home.engine
-        .submit_demo_invoice(&invoice("F-1", "EDF", 100))
+        .submit_sample_invoice(&invoice("F-1", "EDF", 100))
         .await
         .unwrap();
     assert!(states(&home.engine, "tache-par-facture").is_empty());

@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::{Arc, Mutex};
 
 /// Verified by the transport; the store must recheck it against current state.
-pub(super) struct SourceProof {
+pub(crate) struct SourceProof {
     pub(super) source_id: String,
     pub(super) credential_id: String,
     pub(super) credential_version: i64,
@@ -22,7 +22,7 @@ pub(super) struct SourceProof {
 impl SourceProof {
     /// The proof of a trigger the store raises itself, which holds no secret: the source is its
     /// own credential, at its first and only version.
-    pub(super) fn internal(source: &str) -> Self {
+    pub(crate) fn internal(source: &str) -> Self {
         Self {
             source_id: source.into(),
             credential_id: source.into(),
@@ -31,7 +31,7 @@ impl SourceProof {
         }
     }
 
-    pub(super) fn is_internal(&self, source: &str) -> bool {
+    pub(crate) fn is_internal(&self, source: &str) -> bool {
         self.source_id == source && self.credential_id == source && self.credential_version == 1
     }
 
@@ -44,7 +44,7 @@ impl SourceProof {
 
 /// What a trigger decides about its own admission. Implementations read through the admission's
 /// transaction and may record there why they refused; a failed check is never a permission.
-pub(super) trait Policy: Send + Sync {
+pub(crate) trait Policy: Send + Sync {
     fn recheck(
         &self,
         tx: &Transaction<'_>,
@@ -330,7 +330,7 @@ impl Store {
     }
 
     /// [`Store::admit_batch`] for a trigger that raises one event: what became of it.
-    pub(super) async fn admit_one(
+    pub(crate) async fn admit_one(
         &self,
         proof: SourceProof,
         event: ParsedEvent,

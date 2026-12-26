@@ -46,6 +46,25 @@ use crate::source::{self, Configuration, SourceState};
 pub(crate) mod callable;
 pub(crate) mod simulation;
 
+/// A definition as stored: canonical JSON text and its SHA-256 in lowercase hex.
+pub(crate) struct StoredDefinition {
+    pub(crate) id: String,
+    pub(crate) hash: String,
+    pub(crate) text: String,
+}
+
+impl StoredDefinition {
+    /// `value` in its canonical form, stored under `id`.
+    pub(crate) fn of(id: &str, value: &serde_json::Value) -> Result<Self, String> {
+        let canonical = assistant_core::canonical::encode(value).map_err(|e| e.to_string())?;
+        Ok(Self {
+            id: id.into(),
+            hash: hex::encode(canonical.sha256),
+            text: String::from_utf8(canonical.bytes).map_err(|e| e.to_string())?,
+        })
+    }
+}
+
 /// The step executors a proposed workflow may use: those the engine runs today.
 const SUPPORTED_STEPS: &[&str] = &[
     "output",
@@ -272,8 +291,7 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     // Only a kind whose payload the server builds from a closed schema is readable by a
-    // workflow today: the demonstration's synthetic kinds (`demo::invoices`) and the owner's
-    // notes (`notes`).
+    // workflow today: synthetic ones and the owner's notes (`notes`).
     let event_schemas = tx
         .prepare(
             "SELECT target_id || '@' || version, json_extract(definition,'$.payload') FROM definition_version

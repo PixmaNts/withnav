@@ -12,7 +12,7 @@
 use crate::ids::once_event;
 use serde_json::{Value, json};
 
-use crate::store::demo::StoredDefinition;
+use crate::store::definitions::StoredDefinition;
 
 pub const KIND: &str = "clock.once";
 pub const KIND_VERSION: i64 = 1;

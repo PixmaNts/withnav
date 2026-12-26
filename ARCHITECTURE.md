@@ -931,8 +931,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   service's `EngineHooks` records that persona as the creator).
   A workflow is installed only by the owner's approval of its proposal card, which activates the
   exact numbered version the card binds in the transaction that records the answer.
-  Demo-home data, including the demonstration workflows and the event that runs them, is written
-  only by `assistant_engine::demo` (`seed-demo`); it is not the production install path. Runs are
+  Runs are
   executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
   the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose
   tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it

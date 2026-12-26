@@ -117,7 +117,7 @@ const STARTS: [string, object][] = [
   ["cron", { event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris" }], ["cron unreadable", { event: "clock.cron@1" }],
   ["owner done", { event: "kanban.owner_done@1", task_id: "t-1", revision: 2 }], ["owner done unreadable", { event: "kanban.owner_done@1" }],
   ["webhook", { event: "webhook.wake@1", source: "s", generation: 1 }], ["webhook unreadable", { event: "webhook.wake@1" }],
-  ["invoices", { event: "demo.invoice@1" }], ["note", { event: "owner.note@1" }],
+  ["note", { event: "owner.note@1" }],
 ]
 
 const callable = { description: "Range.", input: { type: "object", properties: { a: { type: "string" } }, required: ["a"] }, allow: ["shopper"], pin: ["shopper"] }
@@ -213,7 +213,6 @@ const VERDICT: Record<string, string> = {
   "start clock unreadable": "clock",
   "start cron": "Activer",
   "start cron unreadable": "cron",
-  "start invoices": "Activer",
   "start note": "Activer",
   "start owner done": "Activer",
   "start owner done unreadable": "ownerDone",

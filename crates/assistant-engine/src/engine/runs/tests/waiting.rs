@@ -228,7 +228,7 @@ fn wait_key_rows(engine: &Engine) -> String {
 // Then the task is waiting with the evaluated pairs stored, and the index holds one row per pair
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_create_step_with_waiting_for_creates_a_waiting_task_and_indexes_each_pair() {
-    let home = demo_home(waiting_workflow(
+    let home = sample_home(waiting_workflow(
         "event.payload.subject",
         json!({
             "reference": "event.payload.reference",
@@ -238,7 +238,7 @@ async fn a_create_step_with_waiting_for_creates_a_waiting_task_and_indexes_each_
     .await;
     let engine = &home.engine;
     engine
-        .submit_demo_invoice(&invoice("F-2026-301", "EDF", 8200))
+        .submit_sample_invoice(&invoice("F-2026-301", "EDF", 8200))
         .await
         .unwrap();
     assert_eq!(invoice_runs(engine)[0].1, "succeeded");
@@ -259,14 +259,14 @@ async fn a_create_step_with_waiting_for_creates_a_waiting_task_and_indexes_each_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invalid_waiting_for_value_fails_the_run_and_creates_nothing() {
     for value in ["'   '".to_owned(), format!("'{}'", "x".repeat(201))] {
-        let home = demo_home(waiting_workflow(
+        let home = sample_home(waiting_workflow(
             "event.payload.subject",
             json!({"reference": value}),
         ))
         .await;
         let engine = &home.engine;
         engine
-            .submit_demo_invoice(&invoice("F-2026-302", "EDF", 8200))
+            .submit_sample_invoice(&invoice("F-2026-302", "EDF", 8200))
             .await
             .unwrap();
         assert_eq!(invoice_runs(engine)[0].1, "failed");
@@ -289,14 +289,14 @@ async fn an_invalid_waiting_for_value_fails_the_run_and_creates_nothing() {
 // Then the created task is shown as outside text
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_for_expression_reading_the_event_marks_the_task_outside_text() {
-    let home = demo_home(waiting_workflow(
+    let home = sample_home(waiting_workflow(
         "'Facture en attente'",
         json!({"reference": "event.payload.reference"}),
     ))
     .await;
     let engine = &home.engine;
     engine
-        .submit_demo_invoice(&invoice("F-2026-303", "EDF", 8200))
+        .submit_sample_invoice(&invoice("F-2026-303", "EDF", 8200))
         .await
         .unwrap();
     let tasks = invoice_tasks(engine);
@@ -310,7 +310,7 @@ async fn a_waiting_for_expression_reading_the_event_marks_the_task_outside_text(
 // Then the run succeeds and the find names the task it matched
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_find_step_matches_a_waiting_task_by_its_structured_wait() {
-    let home = demo_home(steps_workflow(json!([
+    let home = sample_home(steps_workflow(json!([
         {"id": "created", "task": {"create": {
             "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
             "data": {}, "waiting_for": {"reference": "event.payload.reference"}
@@ -322,7 +322,7 @@ async fn a_find_step_matches_a_waiting_task_by_its_structured_wait() {
     .await;
     let engine = &home.engine;
     engine
-        .submit_demo_invoice(&invoice("F-2026-401", "EDF", 8200))
+        .submit_sample_invoice(&invoice("F-2026-401", "EDF", 8200))
         .await
         .unwrap();
     assert_eq!(invoice_runs(engine)[0].1, "succeeded");
@@ -344,7 +344,7 @@ async fn a_find_step_matches_a_waiting_task_by_its_structured_wait() {
 // Then it fails at the find step under task_not_found and no task changes
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_find_matching_nothing_fails_under_task_not_found() {
-    let home = demo_home(steps_workflow(json!([
+    let home = sample_home(steps_workflow(json!([
         {"id": "created", "task": {"create": {
             "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
             "data": {}, "waiting_for": {"reference": "event.payload.reference"}
@@ -356,7 +356,7 @@ async fn a_waiting_find_matching_nothing_fails_under_task_not_found() {
     .await;
     let engine = &home.engine;
     engine
-        .submit_demo_invoice(&invoice("F-2026-402", "EDF", 8200))
+        .submit_sample_invoice(&invoice("F-2026-402", "EDF", 8200))
         .await
         .unwrap();
     assert_eq!(invoice_runs(engine)[0].1, "failed");
@@ -381,7 +381,7 @@ async fn a_waiting_find_matching_nothing_fails_under_task_not_found() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_find_matching_several_fails_and_lists_them() {
     let pair = json!({"reference": "event.payload.reference"});
-    let home = demo_home(steps_workflow(json!([
+    let home = sample_home(steps_workflow(json!([
         {"id": "first", "task": {"create": {
             "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
             "data": {}, "waiting_for": pair.clone()
@@ -395,7 +395,7 @@ async fn a_waiting_find_matching_several_fails_and_lists_them() {
     .await;
     let engine = &home.engine;
     engine
-        .submit_demo_invoice(&invoice("F-2026-403", "EDF", 8200))
+        .submit_sample_invoice(&invoice("F-2026-403", "EDF", 8200))
         .await
         .unwrap();
     assert_eq!(invoice_runs(engine)[0].1, "failed");
@@ -441,7 +441,7 @@ async fn a_waiting_find_matching_several_fails_and_lists_them() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_find_with_an_invalid_value_fails_and_changes_nothing() {
     for value in ["'   '".to_owned(), format!("'{}'", "x".repeat(201))] {
-        let home = demo_home(steps_workflow(json!([
+        let home = sample_home(steps_workflow(json!([
             {"id": "created", "task": {"create": {
                 "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
                 "data": {}, "waiting_for": {"reference": "event.payload.reference"}
@@ -453,7 +453,7 @@ async fn a_waiting_find_with_an_invalid_value_fails_and_changes_nothing() {
         .await;
         let engine = &home.engine;
         engine
-            .submit_demo_invoice(&invoice("F-2026-404", "EDF", 8200))
+            .submit_sample_invoice(&invoice("F-2026-404", "EDF", 8200))
             .await
             .unwrap();
         assert_eq!(invoice_runs(engine)[0].1, "failed");
@@ -481,14 +481,14 @@ async fn a_waiting_find_with_an_invalid_value_fails_and_changes_nothing() {
 // Then the find succeeds and names that task
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_category_only_find_is_unchanged() {
-    let home = demo_home(steps_workflow(json!([
+    let home = sample_home(steps_workflow(json!([
         create_step("created", "plain-cat"),
         {"id": "found", "task": {"find": {"category": "'plain-cat'"}}}
     ])))
     .await;
     let engine = &home.engine;
     engine
-        .submit_demo_invoice(&invoice("F-2026-405", "EDF", 8200))
+        .submit_sample_invoice(&invoice("F-2026-405", "EDF", 8200))
         .await
         .unwrap();
     assert_eq!(invoice_runs(engine)[0].1, "succeeded");
@@ -1506,14 +1506,14 @@ async fn a_committed_find_tasks_several_resumes_into_several_after_a_wait_closes
 //   the task id and revision it always returned
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_create_step_without_waiting_for_is_unchanged() {
-    let home = demo_home(steps_workflow(json!([create_step(
+    let home = sample_home(steps_workflow(json!([create_step(
         "created",
         "simple-cat"
     )])))
     .await;
     let engine = &home.engine;
     engine
-        .submit_demo_invoice(&invoice("F-2026-304", "EDF", 8200))
+        .submit_sample_invoice(&invoice("F-2026-304", "EDF", 8200))
         .await
         .unwrap();
     assert_eq!(invoice_runs(engine)[0].1, "succeeded");

@@ -33,7 +33,6 @@ copy the configuration whole, so the key is beside it and never in it.
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
 | `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password; while an identity provider is set, its address, the client identifier and the owner's `sub` there. |
-| `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
 
@@ -49,7 +48,6 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 bosco --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://bosco.example]
       [--trusted-proxy <address or CIDR>]... [--dangerously-disable-authentication]
 bosco --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
-bosco --home <fresh-dir> seed-demo
 bosco --home <dir> health
 bosco --home <dir> backup <new-dir>
 bosco restore <backup-dir> --home <new-empty-home>
@@ -75,19 +73,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   Appareils does the same for the others. It needs a home `serve` already created. For ten minutes, a
   browser opened by this link may replace a forgotten password once without the current one;
   `--revoke-all` keeps the password and the linked identity.
-- `seed-demo` writes three demonstration tasks (labelled `démo`) into the
-  engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
-  `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
-  reading and runs it through both, each run to its declared output. It also installs the
-  synthetic `demo.invoice@1` kind: once the owner activates a workflow subscribed to it, each
-  sample invoice sent from the Workflows screen (`POST /api/v1/demo/invoices`) runs it, and a
-  `task` step gives one owner task per invoice. It prints what it added as
-  JSON (`tasks_created`, `workflows_created`, `events_admitted`,
-  `runs_finished`). An empty home becomes a demo home (`data/demo-home`); a home
-  holding anything else without that marker is refused, and the engine checks the marker again
-  before writing. Running it again adds nothing. It is refused while `serve` runs on that home:
-  the engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
-  same home is refused too.
+- The engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
+  same home is refused.
 - `health` prints, without starting the server or the personas (the engine database is opened
   read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, a
   migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
@@ -192,9 +179,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ## Use it from a browser
 
 ```sh
-bosco --home ~/bosco-demo seed-demo            # optional: demonstration data
-BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-demo serve
-bosco --home ~/bosco-demo pair --url http://127.0.0.1:8711
+BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-try serve
+bosco --home ~/bosco-try pair --url http://127.0.0.1:8711
 ```
 
 Open the printed link within five minutes. It works once and signs the browser in without
@@ -316,7 +302,7 @@ only in the owner's conversations of a persona with full access. The other engin
 (`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`, `workflow_test`, `source_propose`)
 reach only the Coordinator's sessions whatever another definition grants.
 
-Every home (demo or not) has the approved event kind `owner.note@1`, installed with the owner
+Every home has the approved event kind `owner.note@1`, installed with the owner
 source at the first proposal or note: a closed payload the server builds, `{"reference"` (1 to
 80 characters), `"text"` (one line, 1 to 200), optional `"items"` (0 to 20 strings, each 1 to 200 characters)`}`, its tasks labelled « note du propriétaire ». A
 workflow subscribed to it is proposed and activated like any other (`workflow_propose`, the

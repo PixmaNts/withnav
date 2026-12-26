@@ -13,7 +13,7 @@
 use crate::ids::owner_done_event;
 use serde_json::{Value, json};
 
-use crate::store::demo::StoredDefinition;
+use crate::store::definitions::StoredDefinition;
 
 pub const KIND: &str = "kanban.owner_done";
 pub const KIND_VERSION: i64 = 1;

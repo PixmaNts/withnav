@@ -1355,9 +1355,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   files and commands. One tool-free chat call to the metacognition model follows
   (`MAX_OUTPUT_TOKENS` 1000, the layer's variant, `CHECK_DEADLINE` 60 s, no retry, cancelled with
   the session). The answer is read against what was sent: a status for a criterion not sent is
-  dropped, and `supported` stands only on a quote of a command or file-change line sent. Each
-  claim also carries an `invented` judgment ("Does the claim report having run a command, or having
-  obtained a result, that the evidence here does not record?"); a JSON `true` makes it
+  dropped, and `supported` or `contradicted` stands only on a quote of a command or file-change
+  line sent. Each claim also carries an `invented` judgment ("Does the claim report having run a
+  command, or having obtained a result, that the evidence here does not record?"); a JSON `true` makes it
   `contradicted` with `INVENTED_REASON` as its evidence, but only when the claim's `kind` is
   `command` or `file` (the only things the ledger records; `other`, an unknown kind or none never
   reads the flag) and `Input::complete` says the digest held every command and file change of the

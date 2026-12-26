@@ -1528,111 +1528,8 @@ async fn drive(
                 } else {
                     let done = if let Some(schedule) = located.step.get("schedule") {
                         break 'step wait_until(&here, schedule).await?;
-                    } else if let Some(outputs) = ports
-                        .canned
-                        .as_deref()
-                        .filter(|_| located.step.get("call").is_some())
-                        .and_then(|c| c.calls.get(&at.next_node))
-                    {
-                        Some(StepDone::result(json!({"outputs": outputs})))
                     } else if let Some(call) = located.step.get("call") {
-                        use crate::store::calls::CallOutcome;
-                        let workflow = call["workflow"].as_str().unwrap_or_default();
-                        let env = reading.env();
-                        let arguments = call["arguments"].as_object().and_then(|fields| {
-                            fields
-                                .iter()
-                                .map(|(name, expr)| {
-                                    Some((
-                                        name.clone(),
-                                        value_to_json(&evaluate_value(expr, &env)?)?,
-                                    ))
-                                })
-                                .collect::<Option<serde_json::Map<_, _>>>()
-                        });
-                        let Some(arguments) = arguments else {
-                            break 'step StepEnd::coded(
-                                "invalid_workflow_call_arguments",
-                                json!({}),
-                                started,
-                            );
-                        };
-                        match store
-                            .call_from_run(
-                                token.clone(),
-                                at.next_node.clone(),
-                                origin.persona.into(),
-                                workflow.into(),
-                                Value::Object(arguments),
-                                clock.clone(),
-                            )
-                            .await?
-                        {
-                            CallOutcome::Parked => break 'step StepEnd::Left(Driven::Waited),
-                            CallOutcome::CancelRequested => {
-                                break 'step StepEnd::ended(FinishOutcome::Cancelled);
-                            }
-                            CallOutcome::WaitExpired { run_id } => {
-                                break 'step StepEnd::coded(
-                                    "workflow_call_wait_expired",
-                                    json!({"run_id":run_id}),
-                                    started,
-                                );
-                            }
-                            CallOutcome::Duplicate { .. } | CallOutcome::Admitted { .. } => {
-                                let request =
-                                    crate::ids::call_request(token.run_id(), &at.next_node);
-                                let Some(child) = store.workflow_call_state(
-                                    origin.persona.into(),
-                                    request,
-                                    workflow.into(),
-                                )?
-                                else {
-                                    break 'step StepEnd::coded(
-                                        "workflow_call_missing",
-                                        json!({}),
-                                        started,
-                                    );
-                                };
-                                if child.state != "succeeded" {
-                                    break 'step StepEnd::coded(
-                                        "workflow_call_child_failed",
-                                        json!({"run_id": child.run_id, "state": child.state,
-                                    "cause": child.failure_cause}),
-                                        started,
-                                    );
-                                }
-                                if !store.nested_outputs_match(
-                                    token.run_id(),
-                                    &at.next_node,
-                                    &child,
-                                )? {
-                                    break 'step StepEnd::coded(
-                                        "workflow_call_output_mismatch",
-                                        json!({"run_id": child.run_id}),
-                                        started,
-                                    );
-                                }
-                                Some(StepDone::result(json!({"outputs": child.outputs})))
-                            }
-                            CallOutcome::Refused(reason) if reason == "stale_parent_claim" => {
-                                break 'step StepEnd::Left(Driven::Lost);
-                            }
-                            CallOutcome::Refused(reason) => {
-                                break 'step StepEnd::coded(
-                                    reason.split(':').next().unwrap_or("workflow_call_refused"),
-                                    json!({"reason": reason}),
-                                    started,
-                                );
-                            }
-                            CallOutcome::Conflict => {
-                                break 'step StepEnd::coded(
-                                    "workflow_call_conflict",
-                                    json!({}),
-                                    started,
-                                );
-                            }
-                        }
+                        break 'step call_step(&here, call).await?;
                     } else if let Some(transform) = located.step.get("transform") {
                         // One supervised worker process per transform: the runner spawns it and blocks on its
                         // stdout, so it is called off the async runtime. An absent runner, a failed worker, a
@@ -2278,6 +2175,84 @@ async fn wait_until<'d>(step: &Step<'_, 'd>, schedule: &Value) -> Result<StepEnd
         Scheduled::TooFar => step.coded("schedule_too_far", json!({})),
         Scheduled::Invalid => step.coded("schedule_at_invalid", json!({})),
     })
+}
+
+/// A `call` step runs another workflow and waits for it: the run is parked until the called run
+/// ends, and reads its outputs when it succeeded.
+async fn call_step<'d>(step: &Step<'_, 'd>, call: &Value) -> Result<StepEnd<'d>, EngineError> {
+    use crate::store::calls::CallOutcome;
+    let canned = step.ports.canned.as_deref();
+    if let Some(outputs) = canned.and_then(|c| c.calls.get(&step.at.next_node)) {
+        return Ok(step.done(json!({"outputs": outputs})));
+    }
+    let workflow = call["workflow"].as_str().unwrap_or_default();
+    let env = step.reading.env();
+    let arguments = call["arguments"].as_object().and_then(|fields| {
+        fields
+            .iter()
+            .map(|(name, expr)| Some((name.clone(), value_to_json(&evaluate_value(expr, &env)?)?)))
+            .collect::<Option<serde_json::Map<_, _>>>()
+    });
+    let Some(arguments) = arguments else {
+        return Ok(step.coded("invalid_workflow_call_arguments", json!({})));
+    };
+    let outcome = step
+        .store
+        .call_from_run(
+            step.token.clone(),
+            step.at.next_node.clone(),
+            step.origin.persona.into(),
+            workflow.into(),
+            Value::Object(arguments),
+            step.clock.clone(),
+        )
+        .await?;
+    Ok(match outcome {
+        CallOutcome::Parked => StepEnd::Left(Driven::Waited),
+        CallOutcome::CancelRequested => StepEnd::ended(FinishOutcome::Cancelled),
+        CallOutcome::WaitExpired { run_id } => {
+            step.coded("workflow_call_wait_expired", json!({"run_id":run_id}))
+        }
+        CallOutcome::Duplicate { .. } | CallOutcome::Admitted { .. } => {
+            called_run_ended(step, workflow)?
+        }
+        CallOutcome::Refused(reason) if reason == "stale_parent_claim" => {
+            StepEnd::Left(Driven::Lost)
+        }
+        CallOutcome::Refused(reason) => step.coded(
+            reason.split(':').next().unwrap_or("workflow_call_refused"),
+            json!({"reason": reason}),
+        ),
+        CallOutcome::Conflict => step.coded("workflow_call_conflict", json!({})),
+    })
+}
+
+/// What a `call` step reads of the run it called, once that run has ended.
+fn called_run_ended<'d>(step: &Step<'_, 'd>, workflow: &str) -> Result<StepEnd<'d>, EngineError> {
+    let request = crate::ids::call_request(step.token.run_id(), &step.at.next_node);
+    let Some(child) =
+        step.store
+            .workflow_call_state(step.origin.persona.into(), request, workflow.into())?
+    else {
+        return Ok(step.coded("workflow_call_missing", json!({})));
+    };
+    if child.state != "succeeded" {
+        return Ok(step.coded(
+            "workflow_call_child_failed",
+            json!({"run_id": child.run_id, "state": child.state,
+                "cause": child.failure_cause}),
+        ));
+    }
+    if !step
+        .store
+        .nested_outputs_match(step.token.run_id(), &step.at.next_node, &child)?
+    {
+        return Ok(step.coded(
+            "workflow_call_output_mismatch",
+            json!({"run_id": child.run_id}),
+        ));
+    }
+    Ok(step.done(json!({"outputs": child.outputs})))
 }
 
 /// Where a run goes after the step `at.next_node` committed with successor `next` and

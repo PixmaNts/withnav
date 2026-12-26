@@ -22,6 +22,11 @@ impl Group {
         (pid > 0).then(|| Self(Pid::from_raw(pid)))
     }
 
+    /// Leaves the group running: its command ended by itself.
+    pub(crate) fn release(self) {
+        std::mem::forget(self);
+    }
+
     /// Stops the group and reaps `child`, whose standard input the caller has already closed:
     /// time for the cooperative EOF, then SIGTERM, then SIGKILL after `grace`.
     pub async fn stop(self, child: &mut Child, grace: Duration) {

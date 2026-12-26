@@ -77,6 +77,9 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(3);
 /// After a failed refresh the endpoint is not asked again for this long, so
 /// callers queued behind the failure do not each repeat it.
 const FAILURE_BACKOFF: Duration = Duration::from_secs(5);
+/// A model missing from a fresh list has the endpoint asked again, but no more
+/// often than this: a model nobody serves must not cost a request per message.
+const MISSING_MODEL_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Limits {
     pub context_length: Option<u64>,
@@ -160,6 +163,8 @@ struct Mem {
     cache: Option<CacheFile>,
     error: Option<String>,
     failed_at: Option<Instant>,
+    /// When the endpoint last answered or failed.
+    asked_at: Option<Instant>,
 }
 #[derive(Clone, Debug)]
 pub struct ModelCatalog {
@@ -316,7 +321,10 @@ impl ModelCatalog {
             .failed_at
             .is_some_and(|t| t.elapsed() < FAILURE_BACKOFF);
         if !backing_off {
-            match self.fetch(resolved, key, clients).await {
+            let fetched = self.fetch(resolved, key, clients).await;
+            // Set once the answer is in, so callers arriving meanwhile wait for it.
+            ep.mem.lock().expect("catalog state poisoned").asked_at = Some(Instant::now());
+            match fetched {
                 Ok(fetched) => {
                     let old = self.current(&ep, path.as_deref());
                     let (models, carried) = merge(old.as_ref(), fetched);
@@ -361,6 +369,18 @@ impl ModelCatalog {
     }
     fn fresh(&self, ep: &Endpoint, path: Option<&Path>, model: &str) -> Option<CatalogData> {
         let c = self.current(ep, path)?;
+        // A model the list lacks may have been added since it was read.
+        if !c.models.contains_key(model)
+            && now().saturating_sub(c.fetched_at) >= MISSING_MODEL_INTERVAL.as_secs()
+            && ep
+                .mem
+                .lock()
+                .expect("catalog state poisoned")
+                .asked_at
+                .is_none_or(|t| t.elapsed() >= MISSING_MODEL_INTERVAL)
+        {
+            return None;
+        }
         // The list is current, so it is not asked again; a model whose kept
         // values are older than the TTL still reports itself as stale.
         // A file from before the tiers were kept is refreshed once even when

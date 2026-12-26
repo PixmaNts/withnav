@@ -14,6 +14,12 @@ requests land in `develop`.
 - Bosco, extensions: the page says why « Lancer maintenant » did not run, a refused button keeps the
   file you dropped, a draft survives a stop while it is saved, and approval cards and the
   Coordinator write hours in your time zone.
+- nav and Bosco: a file changed by `write` or `edit` keeps its permissions, so a script stays
+  executable and a new file follows the umask; deleting a conversation removes a subagent being
+  created; a host without the `skill` tool lists no skills; a subagent's watchdog survives a
+  failed read of the history database; after a restart an invalid `request_secret` is no longer
+  restored as an empty question; and a permission question answered by bypass no longer stays
+  pending in the history.
 
 ## [0.16.0] - 2026-12-25
 

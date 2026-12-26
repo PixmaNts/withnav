@@ -1023,6 +1023,27 @@ fn select_skill(session: Ulid) -> Command {
     command
 }
 
+// Given a personal host whose ceiling has no `skill` tool, and a real skill on disk
+// When the conversation lists its skills
+// Then the list is empty and names the same reason a selection is refused with
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_without_the_skill_ceiling_lists_no_skills() {
+    let env = TestEnv::new();
+    with_skill(&env);
+    let service = service(
+        asking_config(&env, "http://127.0.0.1:1/v1"),
+        Some(personal(&["read"])),
+    );
+    let id = service.create_session(&env.ws, None, false).await.unwrap();
+    let listed = service.skills(id).await.unwrap();
+    assert!(listed.skills.is_empty(), "{listed:?}");
+    assert_eq!(
+        listed.disabled_reason.as_deref(),
+        Some("this agent cannot use the skill tool")
+    );
+    service.close_all().await;
+}
+
 // Given a personal host with a real skill on disk, whose gate refuses skill
 // When the model calls the skill, and when the Captain selects it
 // Then the model reads the host's refusal, not a lookup result, and the selection is refused

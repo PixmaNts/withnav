@@ -189,6 +189,55 @@ async fn stopping_parent_during_task_preparation_does_not_wait_or_leak() {
         .await;
 }
 
+// Given a parent whose child is held after its publication checks, before its
+//   parent link is written
+// When the parent is deleted, then the child creation resumes
+// Then the child never appears as a conversation of the owner
+#[tokio::test]
+async fn deleting_parent_during_child_publication_leaves_no_orphan() {
+    let fx = fixture();
+    install_agents(&fx.root, &fx.ws);
+    let parent = fx
+        .state
+        .create_session(&fx.ws, Some("mock/mock-model"), false)
+        .bounded(file!(), line!())
+        .await
+        .unwrap();
+    let barrier = withnav::session::ChildPreparationBarrier::default();
+    fx.state.pause_child_commit(barrier.clone());
+    let service = fx.state.service();
+    let spawn = tokio::spawn(async move {
+        service
+            .create_child_session(parent, "vigie", "inspect")
+            .bounded(file!(), line!())
+            .await
+    });
+    barrier.reached.notified().bounded(file!(), line!()).await;
+    let service = fx.state.service();
+    let delete = tokio::spawn(async move { service.delete(parent).await });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !fx.state.session_is_cancelled(parent) {
+            tokio::task::yield_now().bounded(file!(), line!()).await;
+        }
+    })
+    .bounded(file!(), line!())
+    .await
+    .unwrap();
+    barrier.release.notify_one();
+    let _ = spawn.bounded(file!(), line!()).await.unwrap();
+    delete.bounded(file!(), line!()).await.unwrap().unwrap();
+    let listed = fx
+        .state
+        .list(&fx.ws.display().to_string())
+        .bounded(file!(), line!())
+        .await
+        .unwrap();
+    assert!(
+        listed.is_empty(),
+        "an orphan conversation remains: {listed:?}"
+    );
+}
+
 #[tokio::test]
 async fn stop_cancels_parent_before_waiting_for_child_publication() {
     let fx = fixture();

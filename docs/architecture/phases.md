@@ -98,7 +98,7 @@ cannot write.
 ## A workflow run
 
 Sources: `store/admission/`, `store/claim/`, `store/effects/`, `store/cards/`,
-`workers/drive.rs`.
+`workers/drive/`.
 
 ```mermaid
 sequenceDiagram

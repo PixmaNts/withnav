@@ -1,22 +1,20 @@
-//! Drive queued runs of supported work to their end: the runs of events admitted from the
-//! demonstration source and from the owner's notes ([`crate::notes`]), whose pinned definitions
-//! use only `output`, `task`, `if` and `tool` steps.
+//! Drive queued runs to their end. A run belongs to the source of the event that started it (a
+//! demonstration invoice, an owner's note, a clock, a finished task, a webhook, a called workflow,
+//! an HTTP source): [`drain`] claims the queued runs of the sources it is given, several at once
+//! but one per workflow, and [`drive`] takes each from its stored position until it ends or waits.
+//! The engine drains at startup and after an admission; each worker that wakes runs drains those of
+//! its own source.
 //!
-//! Each run goes through the store's real operations: a claim fences it (and binds its entry
-//! step), each step's result, declared outputs and task commit with the next position in one
-//! checkpoint, and `finish_run` ends it. An `if` step commits its condition's value and the
-//! branch it takes; the position then moves to that arm's first step, so a resumed run follows
-//! the committed branch and never evaluates the condition again. After the arm's last step the
-//! run goes on with the step after the `if`.
-//!
-//! Runs are driven one after the other when the engine is asked to ([`drain`]): at `assistant
-//! serve` start, after a demonstration invoice is admitted, and while seeding a demo home. There
-//! is no background scheduler.
+//! Every step goes through the store under the run's claim. Its result, its declared outputs, its
+//! task and the run's next position commit together (a tool call is recorded before it is sent,
+//! and commits with its answer), so a resumed run reads what was committed and never runs a
+//! committed step again. An `if` step commits the branch it takes, which a resumed run follows
+//! without evaluating the condition again.
 //!
 //! A process that stops mid-run leaves its claim behind. Until the claim's lease expires, a later
-//! drain leaves that run alone (another process may still be driving it); once expired, the run
-//! is queued again and resumed from its last committed step, so a committed task is never
-//! created twice.
+//! drain leaves that run alone (another process may still be driving it); once expired, the run is
+//! queued again and resumed. A call that may have acted is never sent again: its run is stopped
+//! with an incident, or held until the effect is verified.
 
 mod agent;
 mod compute;

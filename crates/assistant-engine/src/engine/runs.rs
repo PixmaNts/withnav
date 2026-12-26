@@ -36,8 +36,8 @@ pub enum InvoiceSubmitted {
 
 impl Engine {
     /// Requeue the expired claims of the runs the engine drives, then run every queued one to its
-    /// end; returns how many runs finished. Called at `bosco serve` start and after each
-    /// sample invoice: there is no background scheduler.
+    /// end; returns how many runs finished. Called at `bosco serve` start; the workers that wake
+    /// runs later drain those of their own source.
     pub async fn drain_runs(&self) -> Result<u64, EngineError> {
         let finished = drive::drain(
             &self.store,

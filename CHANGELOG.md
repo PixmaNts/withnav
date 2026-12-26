@@ -13,6 +13,12 @@ requests land in `develop`.
 
 ### Fixed
 
+- nav and Bosco: a long conversation can be compacted even when one round of tool results is
+  larger than a summary chunk, the estimate counts what is really sent, and a subagent's report no
+  longer reads as your own message in the summary.
+- nav: a global flow you validate, delete or reload applies in every open project; a flow run that
+  applied no effect says « not applied »; and an Instinct provider answering 408 or 429 is treated
+  as not answering instead of as a configuration error.
 - Bosco: a failed task of a persona starts again only through « Relancer », now on the board too,
   which warns when the first attempt may already have acted; a display the model wrote wrongly no
   longer closes the conversation; a persona's turn that ends without a word is a failure, also for

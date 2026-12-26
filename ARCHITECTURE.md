@@ -9,6 +9,22 @@ This file is the one map of the code, kept with it. The other documents are list
 [`docs/README.md`](docs/README.md). One of them does not describe the code: the target design of
 November 2026 ([`docs/architecture/v1/`](docs/architecture/v1/README.md)), whose future is not decided.
 
+## The architecture pages
+
+Short pages under [`docs/architecture/`](docs/architecture/), each with verified Mermaid diagrams
+and the files it was read from:
+
+| Page | Question it answers |
+| --- | --- |
+| [`overview.md`](docs/architecture/overview.md) | What runs and who talks to whom (nav, Bosco, clients, models, MCP, Telegram)? |
+| [`crates.md`](docs/architecture/crates.md) | Which crate owns what; the workspace dependency graph (from `cargo metadata`). |
+| [`entities.md`](docs/architecture/entities.md) | What each database stores; the central types. |
+| [`states.md`](docs/architecture/states.md) | The state machines: task, run, effect, card, session, turn. |
+| [`phases.md`](docs/architecture/phases.md) | The sequences: a nav turn, a permission decision, a task, a workflow run, a restart. |
+
+Below this map: the principles, the module tables, what lives on disk, the selection contract, and
+where new code goes.
+
 Layers, models and agents follow [ADR 0011](docs/adr/0011-layers-models-and-agent-overrides.md);
 their contract is in [Selection and wire ownership](#selection-and-wire-ownership).
 
@@ -28,73 +44,33 @@ their contract is in [Selection and wire ownership](#selection-and-wire-ownershi
 
 ## What runs
 
-```txt
-VS Code ── vscode-withnav (TypeScript)
-   │   ├─ LSP over stdio ── nav lsp (a bridge) ── GET /v1/lsp upgraded ─┐  edits, remarks, completion
-   │   └─ HTTP + SSE, owner token (from withnav/serverInfo) ───────────┐ │  the conversation
-   ▼                                                                   ▼ ▼
-nav serve   (the one owner of withnav.db, started in the background by the first client, ADR 0041;
-             the LSP and HTTP channels meet in this process, one LSP connection per editor)
-   ├─ navigator/   Language Server, the four layers, editor flows, log, replay
-   ├─ server/      session HTTP/SSE API, SQLite conversation history
-   │  ── below: the shared harness, crates/withnav-harness, re-exported at the same paths ──
-   ├─ bus/         per-session sequencer, event envelopes, inboxes, the agent runtime task
-   ├─ agent/       the coding-agent loop (the cognition runs on it)
-   ├─ tools/       nine registry tools: read, write, edit, grep, glob, fetch, bash, ask, request_secret; each session adds `skill`
-   ├─ secrets/     the Captain's secrets: store, bash environment, redaction
-   ├─ mcp/         service-owned stdio and HTTP clients; root tools refreshed between turns, child tools frozen
-   └─ provider/    model access, re-exported from withnav-provider (config, auth, one HTTP client, chat SSE, FIM, System One) plus the assignments and layers that read `config.json`
-
-bosco      (the personal assistant: a second product on the same harness, its own directories,
-            no editor; its own engine tools, `crates/assistant/src/engine_tools.rs`; `crates/assistant`)
-   └─ withnav-harness (Service::with_composition with Bosco's HostComposition)
-
-nav tui, nav web, nav run, nav permissions, nav doctor, nav acp (stdio adapter for ACP clients)
-          (clients of `nav serve` through `app/connect.rs`; `nav tui --url` reaches any server)
-   └─ withnav-tui → withnav-client (HTTP + SSE) → withnav-client-api (wire contract)
-                 └→ withnav-client-state (events → conversation state)
-```
-
-The single binary, `nav` (`src/main.rs`, `src/app.rs`), is a thin CLI over the same library:
-`lsp` (the editor server above, or offline `lsp replay`), `run` (one task in a terminal),
-`serve` (the session server alone), `auth`, `tui` (the terminal
-chat client, a separate crate: see Workspace crates) and `web` (the browser chat client, below), `acp` (`app/acp/`: an Agent Client Protocol version 1 adapter on stdin and stdout, one task per open session turning its event stream into `session/update`; it holds no state the server does not have, and writes its own JSON-RPC because the protocol's crates enable `serde_json/preserve_order` for the whole workspace). `POST /v1/sessions/{id}/cancel` (`Service::cancel_turn`) cancels a turn and keeps the session. `nav run` exits 3 when permission is required and 130 when interrupted.
+The diagram of processes and channels — nav serve as the one owner of `withnav.db`, Bosco as a
+second product on the same harness, the clients (VS Code, tui, web, acp, run) — is in
+[`docs/architecture/overview.md`](docs/architecture/overview.md). The single binary `nav`
+(`src/main.rs`, `src/app.rs`) is a thin CLI over the same library: `lsp` (the editor server, or
+offline `lsp replay`), `run` (one task in a terminal; exits 3 when permission is required, 130
+when interrupted), `serve` (the session server alone), `auth`, `tui`, `web`, `acp` (`app/acp/`: an
+Agent Client Protocol v1 adapter on stdin/stdout, one task per open session turning its event
+stream into `session/update`; it holds no state the server does not have, and writes its own
+JSON-RPC because the protocol's crates enable `serde_json/preserve_order` for the whole
+workspace). `POST /v1/sessions/{id}/cancel` (`Service::cancel_turn`) cancels a turn and keeps the
+session.
 
 ## Workspace crates
 
-The root package `withnav` is the editor host, the HTTP server and the `nav` binary; the session
-harness they run on (the agent loop, tools, bus, session service, MCP, flows, permissions, memory,
-secrets) is `withnav-harness`, which a second product, `bosco`, also runs on. The terminal client is
-split into four crates under `crates/` so that a change to it rebuilds and tests without the
-server (`cargo test -p withnav-tui` does not compile `withnav`); the model access layer is a fifth,
-`withnav-provider` (`cargo test -p withnav-provider` does not compile `withnav` either).
-
-| Crate | Owns | Depends on (normal dependencies) |
-| --- | --- | --- |
-| `withnav-client-api` | the wire contract: the event envelope and every payload (`event.rs`), the HTTP request and response bodies (`protocol.rs`), the settings bodies (`settings.rs`), the session ledger and its bounds (`ledger.rs`), the session goal, its bounds, its two event payloads and `GoalLog`, the fold of its events (`goal.rs`), and the value types they refer to (`provider.rs`, `tools.rs`, `permissions.rs`, `command.rs`). Data only. | `serde`, `serde_json`, `ulid`, `time`, `thiserror`; no tokio, no reqwest, no ratatui |
-| `withnav-client` | the Rust HTTP client of the session server (`client.rs`) and the SSE subscription with reconnect and `Last-Event-ID` resume (`stream.rs`, which yields its own `StreamEvent` and ends the subscription on a frame past `MAX_FRAME_BYTES`, 4 MiB, counted since the last blank line) | `withnav-client-api`, `reqwest`, `tokio`, `sse-stream` |
-| `withnav-client-state` | what a client keeps of one conversation, rebuilt from the events: blocks, activity, the model selection, child agents, pending requests (`apply_envelope`, `SessionState`); no I/O, no terminal | `withnav-client-api`; no tokio, no reqwest, no ratatui |
-| `withnav-tui` | the ratatui client: input and editor, reducer, views, themes, the settings screen, the runtime loop and the effects | `withnav-client`, `withnav-client-state`, `withnav-client-api`, `ratatui`, `crossterm`; never `withnav` |
-| `withnav-provider` | the model access layer: the `models.json` catalogue and its model-list cache (`config.rs`, `catalog.rs`), canonical identities (`model_name.rs`), keys (`auth.rs`, with `auth/windows.rs` for the credential-file DACL), the config and data directories and their `WITHNAV_CONFIG_DIR` / `WITHNAV_DATA_DIR` overrides (`dirs.rs`), one `ModelClient` per endpoint (`client.rs`, `openai.rs`), the chat SSE adapter over `sse-stream` (`sse.rs`: delivers an unterminated last event, fails an event past `MAX_FRAME_BYTES`, 4 MiB) and the chat-completion accumulator (`lib.rs`), the FIM and System One wire clients (`fim.rs`, `systemone.rs`), the provider errors (`error.rs`). The `test-support` feature exposes `test_support` (scripted SSE bodies) to other crates' tests. | `withnav-client-api`, `instinct-flow`, `reqwest`, `sse-stream`, `tokio`, `serde_json`; no `withnav`, no axum, no rusqlite, no ratatui |
-| `withnav-harness` | the session harness, every module of the Modules table below except `app/`, `navigator/` and `server/`: the agent loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions, memory, secrets, settings, the provider assignments. A host composes its sessions through `agent::host::HostComposition` and passes its own directories in `session::SessionConfig`. The `test-support` feature exposes the test points and the test-only service accessors to the hosts' tests. Its build script computes the same `WITHNAV_VERSION` as the root's. | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow`, `rmcp`, `rusqlite`, `reqwest`, `tokio`; no `withnav`, no axum, no tower-lsp |
-| `withnav-session-http` | the session operations over HTTP that every host of the harness serves the same way: request bodies, the server-assigned sender and a posted message's command (`request.rs`), create and resume validation (`create.rs`), the list body (`listing.rs`), the model catalogue body (`catalog.rs`), the permission answer mapping (`permission.rs`), and a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and keep-alive (`sse.rs`). Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards, session scope and error mapping. Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not already enable. | `withnav-harness`, `withnav-client-api`, `axum`, `futures`; never `withnav` or an `assistant*` crate |
-| `assistant` | Bosco, the personal assistant: the `bosco` program, whose `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, Bosco's configuration, definitions or data, WithNav's directories or the earlier `bosco` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. `acp/`: the client that drives a declared outside agent over the Agent Client Protocol (version 1, hand-written JSON-RPC like `nav acp`): one process in its own group, one session, one prompt, permission questions relayed to the caller, everything bounded and never retried (`link.rs` the process and its lines, sharing the MCP environment, group stop and stderr redaction; `session.rs` the protocol; `calls.rs` the unfinished tool calls, so a permission request is shown whole or flagged; `mode.rs` the announced modes and the exact ids that are bypass). `acp_agents.rs` holds the agents the owner declares (`config/acp-agents.json`, a damaged file never rewritten) and the Coordinator's `acp_agent_draft`; `web/acp.rs` saves them and tries one on the owner's press (`probe`, no prompt). `agent_work.rs` gives them the Coordinator's work; `agent_asks.rs` holds the permission questions of the running works, answered once through `web/agent_asks.rs` or the cards of `telegram/approvals.rs`. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
-| `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
-| `assistant-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
-| `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, guard, displays, extensions; no I/O | `assistant-api` |
-| `assistant-engine` | Bosco's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
-| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an extension), and the supervisor that starts and stops it | `assistant-api` |
-| `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
-
-Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
-`withnav-client-api`, `withnav` → `withnav-harness` → `withnav-provider` → `withnav-client-api`, and
-`withnav`, `assistant` → `withnav-session-http` → `withnav-harness`, and
-`assistant` → `withnav-harness` (`cargo tree -p withnav-harness -e normal` and `cargo tree -p assistant
--e normal` show no `withnav v`, no axum). A crate never imports
-one that depends on it, and `withnav-tui` and `withnav-provider` never import the root
-(`cargo tree -p withnav-tui -e normal` and `cargo tree -p withnav-provider -e normal` show no `withnav v`). The server and the root keep their own
-copies of the route bodies; the root re-exports the moved wire types at their old paths
-(`bus::event`, `provider`, `tools::ToolStatus`, `agent::permissions`) so server code is unchanged.
+The dependency graph, generated from `cargo metadata`, is in
+[`docs/architecture/crates.md`](docs/architecture/crates.md). The summary: the root package
+`withnav` is the editor host, the HTTP server and the `nav` binary; the session harness they run
+on (agent loop, tools, bus, session service, MCP, flows, permissions, memory, secrets) is
+`withnav-harness`, which `bosco` also runs on. The terminal client is split into four crates
+under `crates/` so a change to it rebuilds and tests without the server
+(`cargo test -p withnav-tui` does not compile `withnav`); the model access layer is a fifth,
+`withnav-provider` (`cargo test -p withnav-provider` does not compile `withnav` either). A crate
+never imports one that depends on it; `withnav-tui` and `withnav-provider` never import the root
+(`cargo tree -p … -e normal` shows no `withnav v`); the harness never imports `withnav`, axum or
+tower-lsp; `tests/boundaries.rs` pins the `withnav-session-http` manifest. The root re-exports
+the harness modules and the moved wire types at their old paths (`bus::event`, `provider`,
+`tools::ToolStatus`, `agent::permissions`) so server code is unchanged.
 
 What the terminal client needs from the machine goes through the `TuiHost` trait in `TuiOptions`,
 implemented by `Host` in `src/app/tui.rs`: the saved theme and favourite models (`settings::load`,
@@ -242,41 +218,12 @@ parsed `.withnav/intent.md`.
 
 ## Data flows
 
-**A message, from the client to the model and back.**
-
-```mermaid
-sequenceDiagram
-  participant C as Client
-  participant S as server/routes.rs
-  participant V as session Service
-  participant Q as bus sequencer
-  participant R as bus runtime
-  participant A as run_agent
-  participant M as ModelClient
-  C->>S: POST /v1/sessions/{id}/messages
-  S->>V: send (skill, images, secrets hidden)
-  V->>Q: accept_command
-  Q->>Q: give it a seq, store it
-  Q-->>C: SSE message.received
-  Q->>R: inbox
-  R->>A: start the turn
-  loop each step
-    A->>A: safe boundary, budget, image plan
-    A->>M: chat_turn
-    M-->>A: text, reasoning and tool-call deltas
-    A->>A: decide, then run each tool call in turn
-    A-->>R: AgentEvent
-    R->>Q: publish
-    Q-->>C: SSE llm.*, tool.*
-  end
-  R->>Q: turn.end
-  Q-->>C: SSE turn.end
-```
-
-A step that finds the request over its budget goes back to the runtime, which compacts and carries the
-same turn on. A tool call that needs the Captain ends the turn as yielded. The request and response
-bodies are listed at the top of `src/server/routes.rs`, the event payloads in
-`crates/withnav-client-api/src/event.rs`.
+**A message, from the client to the model and back** — the sequence diagram (client → routes →
+Service → sequencer → runtime → `run_agent` → ModelClient → SSE events) is in
+[`docs/architecture/phases.md`](docs/architecture/phases.md). A step over its budget goes back to
+the runtime, which compacts and carries the same turn on. A tool call that needs the Captain ends
+the turn as yielded. The request and response bodies are listed at the top of
+`src/server/routes.rs`, the event payloads in `crates/withnav-client-api/src/event.rs`.
 
 **Two records of one conversation.** `withnav.db` keeps the events, which clients replay, and the
 transcript, which is what the model sees. Neither is rebuilt from the other. A resume loads the

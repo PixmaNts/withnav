@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use withnav::bus::event::EventEnvelope;
 
 mod common;
-use common::server::{TestServerConfig, post_create_session, post_message_ok, spawn_server};
+use common::server::{TestServerConfig, collect_until, post_create_session, post_message_ok, spawn_server};
 use common::sse::{http_sse, sse_body};
 
 type Requests = Arc<Mutex<Vec<String>>>;
@@ -45,30 +45,6 @@ fn state(tmp: &Path, url: &str, db: &Path) -> withnav::server::AppState {
         .model_alias("cognition", "mock-opus")
         .history_db(db.to_path_buf())
         .assigned_navigator_state()
-}
-
-async fn collect_until(
-    sub: withnav::session::Subscription,
-    pred: impl Fn(&EventEnvelope) -> bool,
-) -> Vec<EventEnvelope> {
-    let mut out = Vec::new();
-    if let withnav::bus::ResumeOutcome::Replay(replay) = sub.replay {
-        out.extend(replay);
-    }
-    if let Some(mut live) = sub.live {
-        while let Some(env) = tokio::time::timeout(Duration::from_secs(5), live.recv())
-            .await
-            .ok()
-            .flatten()
-        {
-            let matched = pred(&env);
-            out.push(env);
-            if matched {
-                break;
-            }
-        }
-    }
-    out
 }
 
 // Given a cognition that yielded on `ask` and a conversation resumed in a

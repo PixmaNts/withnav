@@ -144,15 +144,7 @@ pub(super) async fn agent_step<'d>(
     // One deadline for everything from here: the checks below, the host's preparation and the
     // model's answer. An answer after it is never taken.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(budget);
-    let generation = token.stored_generation().map_err(run_error)?;
-    match store.pinned_at(
-        token.run_id().to_owned(),
-        token.owner().to_owned(),
-        generation,
-        at.next_node.clone(),
-        at.iteration,
-        now,
-    )? {
+    match step.pinned(now)? {
         Pinned::Stale => return Ok(StepEnd::left(Driven::Lost)),
         Pinned::CancelRequested => {
             return fail(FinishOutcome::Cancelled, "the owner cancelled the run");
@@ -216,14 +208,7 @@ pub(super) async fn agent_step<'d>(
         // unless one of its calls may have acted.
         if matches!(reason, Pinned::Withdrawn | Pinned::PersonaPaused)
             && matches!(
-                store.pinned_at(
-                    token.run_id().to_owned(),
-                    token.owner().to_owned(),
-                    generation,
-                    at.next_node.clone(),
-                    at.iteration,
-                    crate::run::clock_ms(clock.as_ref()).map_err(run_error)?,
-                )?,
+                step.pinned(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)?,
                 Pinned::PersonaPaused | Pinned::Ready
             )
             && store

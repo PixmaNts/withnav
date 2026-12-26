@@ -143,7 +143,7 @@ impl Store {
 const MAX_FIND: usize = 33;
 
 impl Store {
-    /// The owner's request to finish a task: [`Store::update_task_state`] by the owner to done,
+    /// The owner's request to finish a task: [`apply_state_update`] by the owner to done,
     /// and, in the same transaction, the wake of every workflow owed this transition
     /// ([`wake_on_owner_done`]), or nothing of either.
     pub(crate) async fn finish_task_as_owner(

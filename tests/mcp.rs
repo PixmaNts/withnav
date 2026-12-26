@@ -174,7 +174,6 @@ async fn registry_call_pagination_conversion_cancel_crash_and_restart() {
             manager.call_admitted_ui_tool(&tool, arguments).await
         }
     };
-    let _ = &manager;
     let direct = ui_call(json!({"text": "from-ui"})).await.unwrap();
     assert_eq!(direct["content"][0]["text"], "{\"text\": \"from-ui\"}");
     let oversized = ui_call(json!({"repeat": 9 * 1024 * 1024}))

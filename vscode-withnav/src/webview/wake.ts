@@ -5,7 +5,6 @@
 //   ```diff ... ```
 //   Intent on record:
 //   <intent>
-//
 
 export type WakeNote = {
   /** Short reason for the summary row, without the score. */
@@ -13,13 +12,11 @@ export type WakeNote = {
   score?: string;
   path?: string;
   line?: number;
-  /** Legacy only: the original opening sentence, shown in the details. */
   diff?: string;
   intent?: string;
   /** Anything not recognised, rendered as Markdown in the details. */
   rest: string;
 };
-
 
 // Sections only move forward: a later header cannot reopen an earlier one,
 // so a wake quoted inside the conversation digest stays dropped.

@@ -715,8 +715,8 @@ async fn admission_fans_out_and_holds_what_it_cannot_admit() {
             ("paused".into(), "held".into(), None)
         ]
     );
-    // Enabling the workflow later does not release the run it held: nothing in the product
-    // does, and the run keeps the state the admission gave it.
+    // Enabling the workflow later does not release the run it held. Only resuming a persona
+    // releases held runs (`store/persona.rs`), those of its enabled workflows.
     store
         .write(|tx| {
             tx.execute(

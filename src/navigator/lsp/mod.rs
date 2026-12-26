@@ -44,7 +44,7 @@ impl NavigatorBackend {
         }
     }
 
-    /// The runtime this service drives;  keeps a handle to detach it at exit.
+    /// The runtime this service drives; [`serve`] keeps a handle to detach it at exit.
     pub(crate) fn runtime(&self) -> &Arc<Runtime> {
         &self.runtime
     }

@@ -715,18 +715,8 @@ impl ConversationFeed {
         false
     }
 
-    /// Drops a session unconditionally; its queued wake, if any, goes with it.
-    pub fn forget_session(&self, session_id: Ulid) {
-        let mut state = self.lock();
-        state.sessions.remove(&session_id);
-        state.session_editors.remove(&session_id);
-        if state.active == Some(session_id) {
-            state.active = None;
-        }
-    }
-
     /// Invalidates a session incarnation (e.g. after a lagged subscription, resync, or disconnect).
-    /// Drops queued wakes and marks the entry unavailable without removing transcript history.
+    /// Marks the entry unavailable without removing transcript history.
     pub fn invalidate_session_incarnation(&self, session_id: Ulid, incarnation: Ulid) -> bool {
         let mut state = self.lock();
         if let Some(entry) = state.sessions.get_mut(&session_id)

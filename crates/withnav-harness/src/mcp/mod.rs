@@ -897,10 +897,9 @@ impl McpManager {
     }
 
     /// Calls exactly the tool [`Self::ui_tool`] found: a list that changed since then and no
-    /// longer holds it under both names refuses the call instead of naming another tool.
-    /// Calls a tool an MCP App named, once [`Self::ui_tool`] admitted it. Arguments come from app
-    /// code in a client, so they are bounded before anything is sent; the response is bounded
-    /// before it is copied into a JSON value and again after redaction, which can lengthen it.
+    /// longer holds it under both names refuses the call instead of naming another tool. The
+    /// response is bounded before it is copied into a JSON value and again after redaction,
+    /// which can lengthen it.
     pub async fn call_admitted_ui_tool(
         &self,
         admitted: &McpTool,

@@ -6,8 +6,8 @@
 //! subscriptions and its tool grants while runs already pinned to the old version keep it.
 //!
 //! A change that asks for rights (non-empty `inputs`), a persona the host does not know, and any
-//! step outside [`SUPPORTED_STEPS`] are refused with a diagnostic, and nothing is stored. A `tool` step names an MCP tool its persona may call now, as the host
-//! describes it; the card lists each as an added or removed right `mcp:<server>/<tool>`, and
+//! step outside [`SUPPORTED_STEPS`] are refused with a diagnostic, and nothing is stored. A
+//! `tool` step names an MCP tool its persona may call now, as the host describes it; the card lists each as an added or removed right `mcp:<server>/<tool>`, and
 //! approving it grants exactly those calls to that version. A step naming one of the host's
 //! read-only native tools is held to the same rules, under a right `native:<name>`. An optional `callable` contract names
 //! personas allowed to execute the workflow and the separate pinned subset; the card lists each

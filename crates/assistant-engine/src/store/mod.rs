@@ -1,5 +1,4 @@
 //! SQLite connection ownership for the engine. Domain operations will live here.
-#![allow(dead_code)] // The runtime and domain repositories are not wired yet.
 #![allow(clippy::disallowed_types)] // SQLite types stay inside the store module.
 
 use std::{

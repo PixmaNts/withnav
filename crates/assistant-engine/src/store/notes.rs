@@ -159,8 +159,8 @@ impl Store {
         .await
         .map_err(|error| match error {
             BatchError::Store(error) => error,
-            BatchError::Clock(_) => StoreError::Input("the clock is out of range"),
-            BatchError::DiskFloor(_) => StoreError::Input("too little disk space to admit"),
+            BatchError::Clock => StoreError::Input("the clock is out of range"),
+            BatchError::DiskFloor => StoreError::Input("too little disk space to admit"),
         })?;
         let outcome = outcome.lock().expect("not poisoned").take();
         outcome.ok_or(StoreError::Input("admission returned no outcome"))

@@ -159,17 +159,6 @@ fn apply_batch(
         .collect()
 }
 
-fn release_held(
-    tx: &Transaction<'_>,
-    workflow_id: &str,
-    allowance_ms: i64,
-) -> rusqlite::Result<usize> {
-    if allowance_ms < 0 {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    tx.execute("UPDATE run SET state='queued', definition_version=(SELECT active_version FROM workflow WHERE id=run.workflow_id), remaining_allowance_ms=?1 WHERE workflow_id=?2 AND state='held' AND EXISTS (SELECT 1 FROM workflow w LEFT JOIN persona p ON p.id=w.persona_id WHERE w.id=run.workflow_id AND w.state='enabled' AND w.active_version IS NOT NULL AND (w.persona_id IS NULL OR p.state='enabled')) AND EXISTS (SELECT 1 FROM event e JOIN subscription s ON s.kind=e.kind AND s.kind_version=e.kind_version AND s.workflow_id=run.workflow_id WHERE e.admission_id=run.event_admission_id)", params![allowance_ms,workflow_id])
-}
-
 pub(super) fn resolve_identity(
     tx: &Transaction<'_>,
     proof: &SourceProof,
@@ -259,8 +248,8 @@ pub(super) fn check_boundary(tx: &Transaction<'_>, boundary: &Boundary) -> Resul
             .check(tx)
     };
     #[cfg(unix)]
-    if let Err(error) = identity_check() {
-        return Err(BatchError::DiskFloor(DiskFloor::Unavailable(error)));
+    if identity_check().is_err() {
+        return Err(BatchError::DiskFloor);
     }
     #[cfg(unix)]
     let measured_path = boundary
@@ -272,11 +261,11 @@ pub(super) fn check_boundary(tx: &Transaction<'_>, boundary: &Boundary) -> Resul
     let measured_path = boundary.path.as_path();
     let floor = DiskFloor::check(boundary.probe.as_ref(), measured_path);
     #[cfg(unix)]
-    if let Err(error) = identity_check() {
-        return Err(BatchError::DiskFloor(DiskFloor::Unavailable(error)));
+    if identity_check().is_err() {
+        return Err(BatchError::DiskFloor);
     }
     if !floor.is_sufficient() {
-        return Err(BatchError::DiskFloor(floor));
+        return Err(BatchError::DiskFloor);
     }
     Ok(())
 }
@@ -314,7 +303,7 @@ impl Store {
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
-                Err(error) => return Ok(Err(BatchError::Clock(error))),
+                Err(_) => return Ok(Err(BatchError::Clock)),
             };
             admit_within(tx, &boundary, &proof, &events, now, policy.as_ref())
         })
@@ -358,8 +347,8 @@ impl Store {
 #[derive(Debug)]
 pub(super) enum BatchError {
     Store(StoreError),
-    Clock(crate::run::RunError),
-    DiskFloor(DiskFloor),
+    Clock,
+    DiskFloor,
 }
 
 #[cfg(test)]

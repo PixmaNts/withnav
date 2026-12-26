@@ -4058,6 +4058,9 @@ impl FlowRuntime {
             .await
     }
 
+    /// The compiled node's answer through the workspace runtime's sink: a test convenience, since
+    /// every session reports through its own sink.
+    #[cfg(test)]
     async fn protected_check_with(
         &self,
         compiled: Option<CompiledDefinition>,
@@ -4069,6 +4072,8 @@ impl FlowRuntime {
             .0
     }
 
+    /// [`Self::protected_check_with`] with the run that answered it.
+    #[cfg(test)]
     async fn protected_check_traced_with(
         &self,
         compiled: Option<CompiledDefinition>,

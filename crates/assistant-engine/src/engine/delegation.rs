@@ -779,7 +779,6 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::engine::{Edit, TaskEdit};
-    use crate::kanban::StateUpdate;
     use std::sync::Arc;
 
     fn engine() -> (tempfile::TempDir, Engine) {
@@ -3949,20 +3948,13 @@ mod tests {
                 .unwrap();
             assert!(matches!(outcome, Edit::Refused(_)), "{state}: {outcome:?}");
         }
-        let by_creator = engine
-            .store
-            .update_task_state(StateUpdate {
-                task_id: id.clone(),
-                expected_revision: revision,
-                target: TaskState::Todo,
-                actor: Actor::Creator,
-            })
-            .await
-            .unwrap();
-        assert!(
-            matches!(by_creator, UpdateResult::Refused),
-            "{by_creator:?}"
-        );
+        // The actor matrix refuses a creator's move out of failure, whoever asks: the shared
+        // transition write owns that rule, and `edit_task_as_owner` goes through it.
+        assert!(!assistant_core::kanban::may_transition(
+            Actor::Creator,
+            TaskState::Failure,
+            TaskState::Todo
+        ));
         assert!(
             auto_claim(&engine, &["coordinator"], 4, 4, 4, "auto")
                 .await

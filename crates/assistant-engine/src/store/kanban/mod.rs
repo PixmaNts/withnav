@@ -78,58 +78,6 @@ fn parse_state(state: &str) -> Option<TaskState> {
 }
 
 impl Store {
-    /// Internal primitive only. The caller must authenticate the actor.
-    /// Running session and recovery writes are refused until fencing is wired.
-    pub(crate) async fn update_task_state(
-        &self,
-        update: StateUpdate,
-    ) -> Result<UpdateResult, StoreError> {
-        self.write(move |tx| apply_state_update(tx, update)).await
-    }
-
-    pub(crate) async fn enter_waiting(
-        &self,
-        update: StateUpdate,
-        waiting_for: serde_json::Value,
-    ) -> Result<UpdateResult, StoreError> {
-        self.write(move |tx| {
-            if update.target != TaskState::Waiting {
-                return Ok(UpdateResult::Refused);
-            }
-            let id = update.task_id.clone();
-            let result = apply_state_update_inner(tx, update, Some(&waiting_for), None)?;
-            if matches!(result, UpdateResult::Applied { .. }) {
-                index_waiting(tx, &id, &waiting_for)?;
-            }
-            Ok(result)
-        })
-        .await
-    }
-
-    pub(crate) async fn close_with_receipt(
-        &self,
-        update: StateUpdate,
-        receipt: String,
-    ) -> Result<UpdateResult, StoreError> {
-        self.write(move |tx| {
-            if update.target != TaskState::Done {
-                return Ok(UpdateResult::Refused);
-            }
-            let id = update.task_id.clone();
-            let result = apply_state_update(tx, update)?;
-            if matches!(result, UpdateResult::Applied { .. }) {
-                tx.execute(
-                    "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
-                    params![id, receipt],
-                )?;
-            }
-            Ok(result)
-        })
-        .await
-    }
-}
-
-impl Store {
     /// The ids of the ordinary tasks a find step's literal fields select, in id order, at most
     /// [`MAX_FIND`] of them. The read never picks one: a definition that names a task this way is
     /// answered by the driver, which refuses none and several rather than choosing.

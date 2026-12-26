@@ -92,7 +92,9 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     ORDER BY r.admission_sequence, r.id";
 
 impl Store {
-    /// Bounded discovery for terminal runs whose effect audit was interrupted.
+    /// Bounded discovery for terminal runs whose effect audit was interrupted. Test-only: the
+    /// journey fixture walks it; the product leaves a timed-out run terminal.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn timed_out_with_dispatching_effects(
         &self,
         limit: u32,
@@ -131,6 +133,8 @@ impl Store {
     }
 
     /// Pilot: timed-out runs remain terminal while unresolved effects are inspected.
+    /// Test-only, with [`Self::timed_out_with_dispatching_effects`].
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn recover_timed_out_effect(
         &self,
         run_id: String,

@@ -192,6 +192,9 @@ impl Store {
         Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 
+    /// The writer over a connection the caller already opened. Test-only: production goes
+    /// through [`Self::start_writer_holding`], which takes the cross-process lock first.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     fn start_writer(path: PathBuf, connection: Connection, capacity: usize) -> Result<Self> {
         Self::start_writer_holding(path, connection, capacity, None)
     }

@@ -3,15 +3,20 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, claim::map_store_error};
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+use crate::Permit;
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+use crate::run::ClaimToken;
 use crate::{
-    Permit,
     ports::clock::Clock,
-    run::{ClaimToken, RunError, clock_ms},
+    run::{RunError, clock_ms},
 };
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 use assistant_core::execution::EffectClass;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) struct EffectCheckpoint {
     pub(crate) result: String,
     pub(crate) next_node: String,
@@ -19,6 +24,7 @@ pub(crate) struct EffectCheckpoint {
     pub(crate) remaining_ms: i64,
 }
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) struct BeginEffect {
     pub(crate) token: ClaimToken,
     pub(crate) id: String,
@@ -31,6 +37,7 @@ pub(crate) struct BeginEffect {
     pub(crate) checkpoint: EffectCheckpoint,
 }
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 fn class_name(class: EffectClass) -> &'static str {
     match class {
         EffectClass::Read => "read",
@@ -40,6 +47,7 @@ fn class_name(class: EffectClass) -> &'static str {
     }
 }
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 type ExistingEffect = (
     String,
     String,
@@ -100,6 +108,8 @@ pub(super) fn insert_unknown_incident(
 
 impl Store {
     /// Pilot timeout ruling: audit a verifiable effect without resuming its timed-out run.
+    /// Test-only: reached by the crash and journey fixtures, which drive the pilot path.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn resolve_timed_out_verification(
         &self,
         run_id: String,
@@ -129,6 +139,7 @@ impl Store {
     }
     /// Consumes a caller's permit only after checking that it names this exact effect. Test-only:
     /// the product records a call through `begin_tool_effect`, which issues the permit itself.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn begin_effect(
         &self,
         request: BeginEffect,
@@ -158,6 +169,8 @@ impl Store {
     }
 
     /// Record a successful effect and its saved node result and next position together.
+    /// Test-only, with [`Self::begin_effect`].
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn settle_sent(
         &self,
         token: ClaimToken,

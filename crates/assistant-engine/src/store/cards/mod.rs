@@ -410,6 +410,7 @@ type CardRow = (
     Option<String>,
 );
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 fn answer(
     tx: &Transaction<'_>,
     answering: &Answering,

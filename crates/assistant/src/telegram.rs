@@ -1644,8 +1644,9 @@ impl Inner {
         let first_time = snapshot.notified.is_none();
         let cursor = snapshot.finished_cursor;
         let backups = self.backups.get().cloned();
+        let announced: Vec<String> = snapshot.notified.clone().unwrap_or_default();
         let (found, latest, runs, stopped) = tokio::task::spawn_blocking(move || {
-            let mut found = alerts(&engine, web_url.as_deref())?;
+            let mut found = alerts(&engine, web_url.as_deref(), &announced)?;
             if let Some((key, line)) = backups.and_then(|backups| backups.problem()) {
                 found.lines.push(Alert { key, line });
             }
@@ -2538,7 +2539,13 @@ pub(crate) fn skip_replayed(
 /// in the web app. A task whose creation asked for its result and ended done with a text answer
 /// becomes a result message of its own instead of a line, whoever started it; an unmarked task
 /// never becomes a result, and a board-started one keeps its line.
-fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError> {
+/// `announced` holds the attempt keys already said, so the task scan drops them before its limit
+/// instead of after it: a task that ends after fifty newer ones were announced is still read.
+fn alerts(
+    engine: &Engine,
+    web_url: Option<&str>,
+    announced: &[String],
+) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
     let persona_incidents = engine
@@ -2678,7 +2685,9 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
             ),
         });
     }
-    let tasks = engine.terminal_notice_tasks(ALERT_SCAN).map_err(failed)?;
+    let tasks = engine
+        .terminal_notice_tasks(ALERT_SCAN, announced)
+        .map_err(failed)?;
     for (task, generation) in tasks.into_iter().rev() {
         let persona = task
             .assignee
@@ -5393,7 +5402,7 @@ mod tests {
             .close_agent_task(&task.task.item.id, &lock, task.generation, end)
             .await
             .unwrap();
-        let found = alerts(&engine, None).unwrap();
+        let found = alerts(&engine, None, &[]).unwrap();
         let lines: Vec<&str> = found.lines.iter().map(|a| a.line.as_str()).collect();
         assert!(lines.iter().any(|l| l.contains("Shelf")), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("secret answer")));

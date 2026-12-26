@@ -75,10 +75,17 @@ impl Store {
     /// filters run before the limit, so a task created long ago that ends now is not pushed out
     /// by newer tasks; the table records no ended instant, so creation order is the only
     /// available order.
+    ///
+    /// `announced` holds the keys the channel already said (its `task-end:<id>:<generation>`
+    /// and `task-result:<id>:<generation>`). They are filtered here, before the limit, so a task
+    /// that ends after fifty newer ones were announced is still read; filtering them afterwards
+    /// left it out of the page and the owner was told nothing (measured 2026-12-26).
     pub(crate) fn terminal_notice_tasks(
         &self,
         limit: u32,
+        announced: &[String],
     ) -> Result<Vec<(TaskItem, u64)>, StoreError> {
+        let announced = serde_json::Value::from(announced).to_string();
         self.read(move |tx| {
             let mut items = tx
                 .prepare(&format!(
@@ -88,9 +95,12 @@ impl Store {
                                    WHERE entry.value = 'start:board:' || task.last_lock_generation)
                             OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)
                             OR EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=task.id))
+                       AND NOT EXISTS(SELECT 1 FROM json_each(?2) said
+                                      WHERE said.value = 'task-end:' || task.id || ':' || task.last_lock_generation
+                                         OR said.value = 'task-result:' || task.id || ':' || task.last_lock_generation)
                      ORDER BY rowid DESC LIMIT ?1"
                 ))?
-                .query_map([i64::from(limit)], |row| {
+                .query_map(params![i64::from(limit), announced], |row| {
                     let generation = u64::try_from(row.get::<_, i64>(27)?)
                         .map_err(|_| invalid(27, "negative lock generation"))?;
                     Ok((task_item(row)?, generation))

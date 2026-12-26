@@ -7395,6 +7395,98 @@ async fn persona_attempt_incidents_seed_then_notify_once() {
     assert_eq!(bot.sent().await.len(), 1);
 }
 
+// Given notifications already on, and fifty-two tasks the board started and ended: one older
+//   task created before fifty-one newer ones
+// When the channel polls for notifications
+// Then the scan reaches the older task too, instead of stopping at the fifty newest created
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_ends_after_fifty_announced_ones_is_still_announced() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 60}}));
+    let engine = host.engine.clone();
+    // One task the board starts by itself and its persona ends: the real board path, whose
+    // evidence records `start:board:<generation>`.
+    let started = |title: String| {
+        let engine = engine.clone();
+        async move {
+            let wanted = title.clone();
+            engine
+                .create_task(
+                    "coordinator",
+                    assistant_engine::NewTask {
+                        title,
+                        description: "Range the shelf".into(),
+                        category: "delegation".into(),
+                        due_at: None,
+                        assignee: "persona:coordinator".into(),
+                        result_request: false,
+                    },
+                    SystemTime::now(),
+                )
+                .await
+                .unwrap();
+            let (lock, task) = engine
+                .claim_auto_task(
+                    &["coordinator".to_owned()],
+                    1,
+                    1,
+                    60,
+                    "board",
+                    Duration::from_secs(60),
+                )
+                .await
+                .unwrap()
+                .expect("the board started one task");
+            assert!(
+                task.task.item.title.starts_with(&wanted),
+                "{}",
+                task.task.item.title
+            );
+            engine
+                .close_agent_task(
+                    &task.task.item.id,
+                    &lock,
+                    task.generation,
+                    assistant_engine::AgentEnd {
+                        state: assistant_core::kanban::TaskState::Done,
+                        result: json!({"answer": "done"}),
+                        mode: None,
+                        version: None,
+                    },
+                )
+                .await
+                .unwrap();
+            task.task.item.id
+        }
+    };
+    let oldest = started("Oldest".to_owned()).await;
+    for index in 0..51 {
+        started(format!("Later {index}")).await;
+    }
+    // Notifications already on, with nothing said yet: the first poll of a channel whose
+    // `notified` is absent seeds what exists instead of announcing it, and this test is about
+    // the scan, not about that first start.
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        json!({"offset": 0, "notified": [], "notices": []}).to_string(),
+    )
+    .unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let first = bot.sent().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(!first[0].contains("Oldest"), "{}", first[0]);
+    // A second poll sees the same board: nothing new is said, and the oldest is still unsaid.
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let all = bot.sent().await;
+    assert!(
+        all.iter()
+            .any(|text| text.contains(&oldest) || text.contains("Oldest")),
+        "the oldest task was never announced: {all:?}"
+    );
+}
+
 // Given a persona task interrupted with a write in doubt, and another with only a read
 // When the owner reads each task
 // Then the first names the tool, the attempt, the conversation and the incident, the second is

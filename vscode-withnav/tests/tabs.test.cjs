@@ -592,6 +592,45 @@ test("page: the session list filters by chip and by title, lifts the sessions wa
   dom.window.close();
 });
 
+test("page: favorites sent ahead of the tabs reach the first and later tabs, with their stars full", () => {
+  const { dom, send, tab, tabs } = page();
+  send({ type: "favorites", items: ["gw/fav"] });
+  send({ type: "favoriteAgents", items: ["lux"] });
+  tabs(["t1"], "t1");
+  tab("t1", { type: "conversationOpened", id: "S1", title: "One" });
+  const models = [
+    { name: "gw/fav", gateway: "gw", provider_group: "gw", upstream_id: "fav", api: "chat", enabled: true },
+    { name: "gw/other", gateway: "gw", provider_group: "gw", upstream_id: "other", api: "chat", enabled: true },
+  ];
+  const assignments = {
+    type: "assignments",
+    agents: [{ id: "build", description: "Build", mode: "primary", effective: null }, { id: "lux", description: "Review", mode: "primary", effective: null }],
+    layers: [], current: "build", model: "gw/fav",
+  };
+  const check = id => {
+    const view = dom.window.document.querySelector(`#panel-${id}`);
+    view.querySelector(".model-btn").click();
+    const favourite = [...view.querySelectorAll('.picker-options [role="option"]')].find(option => option.title === "gw/fav");
+    assert.ok(favourite, "the favourite model is listed");
+    const star = favourite.querySelector(".favorite-toggle");
+    assert.equal(star.textContent, "★", "the model star is full");
+    assert.equal(star.getAttribute("aria-pressed"), "true");
+    assert.ok(view.querySelector(".picker-section"), "the Favorites section is shown");
+    view.querySelector(".agent-btn").click();
+    const lux = view.querySelector('.agent-row[data-id="lux"] .agent-star');
+    assert.equal(lux.textContent, "★", "the agent star is full");
+  };
+  tab("t1", { type: "models", items: models, locked: false });
+  tab("t1", assignments);
+  check("t1");
+  tabs(["t1", "t2"], "t2");
+  tab("t2", { type: "conversationOpened", id: "S2", title: "Two" });
+  tab("t2", { type: "models", items: models, locked: false });
+  tab("t2", assignments);
+  check("t2");
+  dom.window.close();
+});
+
 test("page: the composer has one toolbar, a context chip with a close button and no hint row or usage bar", () => {
   const { dom, d, send, tab, tabs, posts } = page();
   tabs(["t1"], "t1");

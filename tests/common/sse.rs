@@ -417,7 +417,11 @@ async fn read_sse_inner(
     connected: Option<tokio::sync::oneshot::Sender<()>>,
     until: impl Fn(&[SseFrame]) -> bool,
 ) -> SseRead {
-    let mut req = super::server::http_client().get(format!("{base}/v1/sessions/{id}/events"));
+    // The client bounds a whole request: left to it, a stream that goes quiet would end as a broken
+    // one just before the ceiling below, and never as a timeout.
+    let mut req = super::server::http_client()
+        .get(format!("{base}/v1/sessions/{id}/events"))
+        .timeout(SSE_CEILING * 2);
     if let Some(k) = last_event_id {
         req = req.header("last-event-id", k.to_string());
     }

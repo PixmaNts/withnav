@@ -3748,7 +3748,7 @@ async fn the_owner_schedules_scheduled_tasks_that_run_without_a_browser() {
         .find(|c| c.contains(LINE))
         .unwrap();
     assert!(
-        brief.contains("The owner scheduled the scheduled_task below"),
+        brief.contains("The owner scheduled the task below"),
         "{brief}"
     );
 

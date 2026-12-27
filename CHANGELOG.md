@@ -8,6 +8,12 @@ requests land in `develop`.
 
 ### After updating
 
+- Bosco: one word, one meaning. On screen, « carte » is now a question, a proposal or a widget,
+  « mission » a tâche programmée, « rendez-vous » a déclencheur and « canal » Telegram. The routes,
+  the data, the tools (`questions_read`, `reminders_read`, `reminder_create`, `reminder_cancel`,
+  `scheduled_tasks_read`) and the `[triggers.<name>]` section of an app's `extension.toml` follow.
+  Older data is refused, and a persona definition or an app that names an old word is too: start
+  from a new data directory and a new configuration directory.
 - Bosco: a workflow or a source to accept is a proposal, under the message that prepared it, in
   Aujourd'hui and under the versions of a workflow. It does not expire: one that can no longer be
   accepted says why. Those waiting as cards before the update are lost with the older data.

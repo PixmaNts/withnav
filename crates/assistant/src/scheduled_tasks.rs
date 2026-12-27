@@ -33,7 +33,7 @@ const SOURCE: &str = "schedule:owner";
 const BRIEF: &str = "The owner scheduled the task below for you; it runs now, at its \
 deadline. The owner is not in this conversation: nobody can answer a question or approve an \
 action here. Work with what you are allowed to do, then end with your answer for the owner.\n\n\
-ScheduledTask:\n";
+Task:\n";
 
 /// Claims every firing due now and starts its turn; returns the turns started.
 pub(crate) async fn fire_due(

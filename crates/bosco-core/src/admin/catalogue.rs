@@ -802,13 +802,4 @@ impl Catalogue {
         root.insert("models".into(), Value::Object(models));
         Value::Object(root)
     }
-
-    /// The providers a given set of aliases goes through, for the removal impact.
-    pub fn providers_of(&self, aliases: &BTreeSet<String>) -> BTreeSet<String> {
-        self.models
-            .iter()
-            .filter(|model| aliases.contains(&model.alias()))
-            .map(|model| model.provider.clone())
-            .collect()
-    }
 }

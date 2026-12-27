@@ -984,6 +984,12 @@ impl McpTool {
             .map(|r| (r.peer.clone(), r.disconnected.clone()))
     }
 
+    /// `result` of a request that was sent and got no usable answer.
+    fn unanswered(&self, mut result: ToolResult) -> ToolResult {
+        result.may_have_acted = !self.declared.read_only;
+        result
+    }
+
     /// The tool result for a request that produced no usable response.
     pub(super) fn failure(&self, error: RequestError) -> ToolResult {
         match error {
@@ -1288,8 +1294,13 @@ impl Tool for McpTool {
                                 result
                             }
                         }
-                        Err(_) => self.error("mcp_tool_error", "invalid MCP tool result"),
+                        Err(_) => {
+                            self.unanswered(self.error("mcp_tool_error", "invalid MCP tool result"))
+                        }
                     },
+                    Err(error @ (RequestError::Timeout | RequestError::Disconnected)) => {
+                        self.unanswered(self.failure(error))
+                    }
                     Err(error) => self.failure(error),
                 },
             )

@@ -369,7 +369,7 @@ async fn a_call_that_may_not_be_made_is_said_and_the_turn_goes_on() {
     assert_eq!(run["state"], "succeeded", "{run}");
     assert_eq!(support::calls(&w.mcp).await.len(), 1);
     assert!(
-        w.heard()[0].contains("a written rule refuses this call"),
+        w.heard()[0].contains("the owner's written rule"),
         "{:?}",
         w.heard()
     );

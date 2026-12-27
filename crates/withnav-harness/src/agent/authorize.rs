@@ -342,6 +342,8 @@ fn control(actor: &AgentActor) -> Control {
         .enabled
     {
         Control::Bypass
+    } else if actor.listed {
+        Control::Listed
     } else {
         Control::Normal
     }

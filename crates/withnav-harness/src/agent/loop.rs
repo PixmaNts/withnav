@@ -576,6 +576,26 @@ async fn run_steps_inner(
                     reject_call(actor, call, reason, observe);
                     continue;
                 }
+                // The same decision as a conversation's, with nobody to ask. Nothing is published,
+                // so a call that runs carries no permission evidence into what the model reads.
+                match authorize::authorize_bound(actor, call, 1, None, false, target.as_deref())
+                    .await
+                {
+                    Authorized::Run(_) => {}
+                    Authorized::Denied { message, note } => {
+                        deny_call(actor, call, message, note, observe);
+                        continue;
+                    }
+                    Authorized::Refused(message) => {
+                        reject_call(actor, call, message, observe);
+                        continue;
+                    }
+                    Authorized::Ask(request) => {
+                        reject_call(actor, call, request.reason, observe);
+                        continue;
+                    }
+                    Authorized::Interrupted => return Ok(RunOutcome::Interrupted),
+                }
                 let result = execute_call_observed(
                     actor,
                     call,

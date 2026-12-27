@@ -27,7 +27,8 @@ use super::meetings::{Outcome, Seen};
 use super::real::{self, Real};
 use super::{Draft, Extensions, Running, blocking, drafts};
 use crate::AssistantDirs;
-use crate::persona_host::{PersonaHost, Sent};
+use crate::persona_host::PersonaHost;
+use withnav_harness::session::Consent;
 
 /// The tables a draft is tried on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -570,7 +571,7 @@ impl Extensions {
         .map_err(|(_, why)| why)?;
         let host = PersonaHost::from_core(self.core()?);
         let cancel = CancellationToken::new();
-        let answer = real::granted(&host, &tool, args, &cancel, Sent::File).await?;
+        let answer = real::granted(&host, &tool, args, &cancel, Consent::File).await?;
         handover::read(name, answer).map_err(|(_, why)| why)
     }
 }

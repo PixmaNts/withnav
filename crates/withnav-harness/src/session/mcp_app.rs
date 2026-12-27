@@ -11,7 +11,7 @@
 use serde_json::{Map, Value, json};
 use withnav_client_api::protocol::{McpAppApproval, McpAppQuestion};
 
-use super::mcp_dispatch::NoFlows;
+use super::alone::NoFlows;
 use super::service::{Service, SessionHandle, SessionId};
 use crate::agent::host::{GatePoint, GateQuery};
 use crate::error::ServerError;

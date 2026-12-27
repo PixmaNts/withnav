@@ -7,7 +7,6 @@ use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::web::{HostConfig, HostState, router};
@@ -934,7 +933,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     let restored_clock = Arc::new(HandClock::new(instant("2026-12-09T09:05:00Z")));
     let engine =
         Engine::open_with_clock(restored_dirs.engine_db(), restored_clock.clone()).unwrap();
-    let personas = PersonaHost::start(&restored_dirs, None, &engine, Presence::Owner).unwrap();
+    let personas = PersonaHost::start(&restored_dirs, None, &engine).unwrap();
     let config = HostConfig {
         listen: "127.0.0.1:8711".parse().unwrap(),
         public_origin: None,

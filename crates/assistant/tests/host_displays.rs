@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::Persona;
 use assistant::web::{Conversations, HostConfig, HostState, router};
@@ -103,14 +102,8 @@ impl Host {
             UNIX_EPOCH + Duration::from_secs(1_798_020_000),
         ));
         let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
-        let personas = PersonaHost::start_only(
-            &dirs,
-            None,
-            &[Persona::Coordinator],
-            &engine,
-            Presence::Owner,
-        )
-        .unwrap();
+        let personas =
+            PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
         personas
             .service(Persona::Coordinator)
             .unwrap()

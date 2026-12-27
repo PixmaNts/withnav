@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::{Persona, definition_file};
@@ -472,8 +471,8 @@ impl Host {
         only: Option<&[Persona]>,
     ) -> Self {
         let personas = match only {
-            Some(only) => PersonaHost::start_only(&dirs, None, only, &engine, Presence::Owner),
-            None => PersonaHost::start(&dirs, None, &engine, Presence::Owner),
+            Some(only) => PersonaHost::start_only(&dirs, None, only, &engine),
+            None => PersonaHost::start(&dirs, None, &engine),
         }
         .unwrap();
         let config = HostConfig {
@@ -3411,6 +3410,148 @@ async fn a_delegation_fails_cleanly() {
             .session_has_runtime(conversation.parse().unwrap()),
         "the blocked conversation is stopped, not left on its card"
     );
+    host.personas.close().await;
+}
+
+/// A host whose Shopper holds `bash`, `fetch` and the search tool of `mcp`, which may act, and
+/// whose model answers its turn with `calls`, then « done »; the permission judge says no to
+/// everything.
+async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>) -> Host {
+    let judge = support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    };
+    let model = support::scripted_model_judging(Some(judge)).await;
+    wiremock::Mock::given(wiremock::matchers::path_regex("completions$"))
+        .respond_with(move |request: &wiremock::Request| {
+            if String::from_utf8_lossy(&request.body).contains("\"tool_call_id\"") {
+                return support::text("done");
+            }
+            let numbered: Vec<String> = (0..calls.len()).map(|at| format!("c{at}")).collect();
+            let calls: Vec<(&str, &str, Value)> = numbered
+                .iter()
+                .zip(&calls)
+                .map(|(id, (tool, args))| (id.as_str(), *tool, args.clone()))
+                .collect();
+            support::call_tools(&calls)
+        })
+        .with_priority(1)
+        .mount(&model)
+        .await;
+    let declared = json!({"searxng": {"type": "http", "url": format!("{}/mcp", mcp.uri()),
+        "call_timeout_ms": 1000}});
+    let shopper = include_str!("../assets/personas/shopper.md")
+        .replace("tools:\n", "tools:\n  bash: true\n  fetch: true\n");
+    Host::build(model, Some(declared), &[("shopper.md", &shopper)], true).await
+}
+
+/// Schedules Shopper on `goal`, fires it, and reads the task it made.
+async fn scheduled(host: &Host, goal: &str) -> Value {
+    host.personas
+        .service(Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let (status, mission) = host
+        .schedule(&json!({"persona": "shopper", "goal": goal, "in_minutes": 1}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{mission}");
+    host.clock.advance(Duration::from_secs(60));
+    for turn in host.personas.fire_due_missions(&host.engine).await {
+        turn.await.unwrap();
+    }
+    let fired = host.settled(mission["id"].as_str().unwrap()).await;
+    host.task_detail(fired["last_task"]["id"].as_str().unwrap())
+        .await
+}
+
+// Given Shopper granted the shell, `fetch` and a tool that may act, and a task the owner scheduled
+// When its turn runs a command, reads a page, sends with the tool and lists its folder
+// Then the first three are refused to the model, which goes on; nothing reaches the server; the
+//   goal is never judged as his request; and the task is done with the refusals listed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_task_does_not_act_outside() {
+    const GOAL: &str = "Envoie le bilan SCHEDULED-GOAL-42";
+    let mcp = support::mcp_server().await;
+    let host = scheduling_shopper(
+        &mcp,
+        vec![
+            ("bash", json!({"command": "echo ok"})),
+            ("fetch", json!({"url": "https://nowhere.invalid/page"})),
+            (support::SEARCH_WIRE, json!({"text": "bilan"})),
+            ("glob", json!({"pattern": "*"})),
+        ],
+    )
+    .await;
+    let task = scheduled(&host, GOAL).await;
+    assert_eq!(task["state"], "done", "{task}");
+    assert!(support::calls(&mcp).await.is_empty());
+    let evidence = task["evidence"].to_string();
+    for tool in ["bash", "fetch", support::SEARCH_WIRE] {
+        assert!(evidence.contains(&format!("refusé : {tool}")), "{evidence}");
+    }
+    let requests = support::model_requests(&host.provider).await;
+    let read = requests.last().unwrap().to_string();
+    for tool in ["bash", "fetch"] {
+        let why = format!("{tool} is not used in a scheduled task");
+        assert!(read.contains(&why), "{read}");
+    }
+    let judged: Vec<String> = host
+        .provider
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/systemone"))
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(!judged.is_empty());
+    assert!(
+        judged
+            .iter()
+            .all(|state| !state.contains("SCHEDULED-GOAL-42"))
+    );
+    host.personas.close().await;
+}
+
+// Given a scheduled task whose tool that may act is allowed by a written rule, and a server that
+//   answers too late
+// When the model sends, sends the same again, then sends something else
+// Then the same call does not leave twice, the other one does, and the task says the outcome is
+//   unknown
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_with_no_answer_is_not_sent_again_by_a_task() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+        .with_priority(1)
+        .mount(&mcp)
+        .await;
+    let send = |text: &str| (support::SEARCH_WIRE, json!({ "text": text }));
+    let host = scheduling_shopper(&mcp, vec![send("un"), send("un"), send("deux")]).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let task = scheduled(&host, "Envoie.").await;
+    let sent: Vec<Value> = support::calls_with_arguments(&mcp)
+        .await
+        .into_iter()
+        .map(|(_, args)| args["text"].clone())
+        .collect();
+    assert_eq!(sent, [json!("un"), json!("deux")]);
+    let unknown = format!("lancé : {} → résultat inconnu", support::SEARCH_WIRE);
+    assert!(task["evidence"].to_string().contains(&unknown), "{task}");
+    let requests = support::model_requests(&host.provider).await;
+    let read = requests.last().unwrap().to_string();
+    assert!(read.contains("do not repeat it"), "{read}");
     host.personas.close().await;
 }
 

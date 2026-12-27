@@ -45,7 +45,6 @@ use withnav_harness::error::ToolError;
 use withnav_harness::session::{SessionHooks, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
-use crate::grants::Presence;
 use crate::personas::Persona;
 
 pub const TASKS_READ: &str = "tasks_read";
@@ -1192,8 +1191,6 @@ pub struct EngineHooks {
     /// The persona's definition's `access` now: read-only removes the engine's writes too, as it
     /// removes the harness's own write tools.
     access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
-    /// Whether the owner takes part in the service's sessions, as the host composed it.
-    presence: Presence,
 }
 
 impl std::fmt::Debug for EngineHooks {
@@ -1206,18 +1203,12 @@ impl std::fmt::Debug for EngineHooks {
 
 impl EngineHooks {
     /// The Coordinator's hook with a fixed `access`.
-    pub fn new(
-        engine: Engine,
-        owner_workspace: &Path,
-        access: AgentAccess,
-        presence: Presence,
-    ) -> Self {
+    pub fn new(engine: Engine, owner_workspace: &Path, access: AgentAccess) -> Self {
         Self::for_persona(
             engine,
             Persona::Coordinator,
             std::sync::Arc::new(std::sync::RwLock::new(owner_workspace.to_path_buf())),
             std::sync::Arc::new(move || access),
-            presence,
         )
     }
 
@@ -1227,24 +1218,21 @@ impl EngineHooks {
         persona: Persona,
         owner_workspace: crate::persona_host::LiveRoot,
         access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
-        presence: Presence,
     ) -> Self {
         Self {
             engine,
             persona,
             owner_workspace,
             access,
-            presence,
         }
     }
 
     /// The engine tools a session gets: the persona's reads always, its writes only in an owner
-    /// conversation (an owner service, not an editor session, in the persona's own workspace)
+    /// conversation (not an editor session, in the persona's own workspace)
     /// of a persona with full access. Another persona than the Coordinator gets the board's
     /// tools only. The persona's grants then decide which of them the model is offered.
     pub fn granted(&self, session: &StartedSession) -> Vec<&'static str> {
-        let owner = self.presence == Presence::Owner
-            && (self.access)() == AgentAccess::Full
+        let owner = (self.access)() == AgentAccess::Full
             && !session.editor
             && same_place(&session.workspace)
                 == same_place(&crate::persona_host::folder_of(&self.owner_workspace));

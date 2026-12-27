@@ -18,6 +18,7 @@
 
 use serde_json::{Value, json};
 
+pub(crate) use crate::source::SourceState;
 use crate::store::definitions::{StoredDefinition, payload_less_kind};
 
 pub const KIND: &str = "webhook.wake";
@@ -36,30 +37,6 @@ pub const MAX_OCCURRED: usize = 64;
 /// The kind as stored: a label and no payload schema, so no expression reads the event.
 pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
     payload_less_kind(KIND, KIND_VERSION, LABEL)
-}
-
-/// Whether the source admits events, as its owner or the offline command left it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SourceState {
-    Active,
-    Stopped,
-}
-
-impl SourceState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Stopped => "stopped",
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "active" => Some(Self::Active),
-            "stopped" => Some(Self::Stopped),
-            _ => None,
-        }
-    }
 }
 
 /// The source row's configuration: everything the engine keeps about it.

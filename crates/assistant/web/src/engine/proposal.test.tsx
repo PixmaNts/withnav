@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createPortal } from "react-dom"
 import { useLayoutEffect, useMemo, useRef, useState } from "react"
-import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ChatLabelsContext, NAV_LABELS, Transcript, emptyView, reduce, type Envelope, type SessionView } from "@withnav/chat"
 import { Drawings, placed } from "./drawn"
@@ -22,7 +22,7 @@ beforeEach(() => {
   view = VIEW
   answer = { status: 204 }
   posted = []
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} })
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     if (path === "/api/v1/proposals/proposal-1/answer") {
       const sent = JSON.parse(String(init.body)) as { accept: boolean }
@@ -31,10 +31,44 @@ beforeEach(() => {
       return new Response(answer.status === 204 ? null : JSON.stringify(answer.body), { status: answer.status })
     }
     if (path === "/api/v1/proposals/proposal-1") return new Response(JSON.stringify(view), { status: 200 })
-    return new Response("{}", { status: 404 })
+    const body = answers(path.split("?")[0])
+    if (typeof body === "string") return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+    return new Response(JSON.stringify(body ?? {}), { status: body ? 200 : 404 })
   })
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); location.hash = "" })
+
+const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-11T08:00:00Z", payload })}\n\n`
+/** The rest of the host, for the whole app: one proposal waiting, made in the Coordinator's conversation. */
+function answers(path: string): unknown {
+  const open = view.state === "open" ? [view] : []
+  return ({
+    "/api/v1/session": { via: "cookie" },
+    "/api/v1/tasks": { items: [], watermark: 0 },
+    "/api/v1/cards": { items: [], watermark: 0 },
+    "/api/v1/agent-asks": { asks: [], decided: [] },
+    "/api/v1/timers": { timers: [] },
+    "/api/v1/notices": { notices: [] },
+    "/api/v1/proposals": { proposals: open },
+    "/api/v1/personas": { personas: [{ id: "coordinator" }, { id: "budget" }] },
+    "/api/v1/personas/coordinator/conversations": { sessions: [{ id: "c1", title: "Personas", live: false }] },
+    "/api/v1/personas/coordinator/conversations/c1": { session_id: "c1", actor_state: "stopped", agent: "coordinator", model: "mock/a", current_seq: 4, read_only: false },
+    "/api/v1/personas/coordinator/conversations/c1/events": frame(0, "session.start", { agent: "coordinator", model: "mock/a" })
+      + frame(1, "turn.start", { turn_id: "t" })
+      + frame(2, "tool.pre_call", { turn_id: "t", tool_call_id: "p", name: "persona_propose", args: {} })
+      + frame(3, "tool.post_call", { turn_id: "t", tool_call_id: "p", name: "persona_propose", status: "ok", output: "{}", metadata: { proposal: "proposal-1" } })
+      + frame(4, "turn.end", { turn_id: "t", outcome: "done" }),
+  } as Record<string, unknown>)[path]
+}
+
+const settle = () => act(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)) })
+async function app(hash: string) {
+  location.hash = hash
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+}
 
 const proposal = () => screen.findByRole("article", { name: VIEW.summary })
 
@@ -125,5 +159,25 @@ describe("a proposal in its conversation", () => {
   it("is not shown for a call that was refused", () => {
     render(<Thread view={conversation({ proposal: "proposal-1" }, "error")} />)
     expect(screen.getByTestId("host").shadowRoot!.querySelector("slot")).toBeNull()
+  })
+})
+
+describe("a proposal waiting", () => {
+  it("is counted and answered in Aujourd'hui, which says what became of it", async () => {
+    await app("aujourdhui")
+    expect(await screen.findByRole("heading", { name: "1 chose vous attend." })).toBeTruthy()
+    fireEvent.click(within(await proposal()).getByRole("button", { name: "Enregistrer" }))
+    expect(await screen.findByRole("heading", { name: "Rien ne vous attend." })).toBeTruthy()
+    expect(screen.queryByRole("article", { name: VIEW.summary })).toBeNull()
+    expect(screen.getByText("Modifier le persona « budget » : acceptée.")).toBeTruthy()
+  })
+
+  it("is counted in its conversation until it is answered there", async () => {
+    await app("conversation/coordinator/c1")
+    const context = () => screen.getByRole("complementary", { name: "Contexte de la conversation" })
+    await waitFor(() => expect(context().querySelector('[data-proposal-waiting="proposal-1"]')).toBeTruthy())
+    fireEvent.click(within(await proposal()).getByRole("button", { name: "Écarter" }))
+    await waitFor(() => expect(context().querySelector("[data-proposal-waiting]")).toBeNull())
+    expect(within(await proposal()).getByRole("status").textContent).toBe("Écartée : rien n’a été écrit.")
   })
 })

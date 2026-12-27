@@ -94,7 +94,7 @@ impl Store {
         if coordinator.is_empty() {
             return Err(RunError::InvalidTransition);
         }
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         let result = self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
             let row: Option<(String,i64,String,i64)> = tx.query_row("SELECT r.workflow_id,w.failure_streak,w.state,r.cancel_requested FROM run r JOIN workflow w ON w.id=r.workflow_id WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2 AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6 AND NOT EXISTS (SELECT 1 FROM effect WHERE run_id=r.id AND state='dispatching')", params![token.run_id(),token.owner(),generation,now,expected_node,iteration], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;

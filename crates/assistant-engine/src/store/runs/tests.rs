@@ -16,7 +16,7 @@ async fn terminal_failures_invalidate_once_in_finish_order() {
     let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
     let finish = |id: &str, outcome| {
         store.finish_run(
-            ClaimToken::new(id.into(), "w".into(), 1).unwrap(),
+            ClaimToken::new(id.into(), "w".into(), 1),
             outcome,
             "done".into(),
             0,
@@ -74,7 +74,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
         assert_eq!(
             store
                 .finish_run(
-                    ClaimToken::new("r".into(), owner.into(), generation).unwrap(),
+                    ClaimToken::new("r".into(), owner.into(), generation),
                     FinishOutcome::Failed,
                     node.into(),
                     iteration,
@@ -88,7 +88,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
     assert_eq!(
         store
             .finish_run(
-                ClaimToken::new("r".into(), "w".into(), 2).unwrap(),
+                ClaimToken::new("r".into(), "w".into(), 2),
                 FinishOutcome::Cancelled,
                 "done".into(),
                 0,
@@ -102,7 +102,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
     assert_eq!(
         store
             .finish_run(
-                ClaimToken::new("r".into(), "w".into(), 2).unwrap(),
+                ClaimToken::new("r".into(), "w".into(), 2),
                 FinishOutcome::Failed,
                 "done".into(),
                 0,

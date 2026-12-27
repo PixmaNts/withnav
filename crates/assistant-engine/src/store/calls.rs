@@ -460,9 +460,7 @@ impl Store {
         let request = crate::ids::call_request(token.run_id(), &node);
         let result = self
             .write(move |tx| {
-                let generation = token
-                    .stored_generation()
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let generation = token.generation();
                 let outcome = admit_call(
                     tx,
                     Request {

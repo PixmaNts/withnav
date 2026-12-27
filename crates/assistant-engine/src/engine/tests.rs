@@ -505,7 +505,7 @@ fn finished_runs_come_back_in_finishing_order_past_the_cursor() {
             .await;
         let finish = |id: &str, outcome| {
             engine.store.finish_run(
-                ClaimToken::new(id.into(), "w".into(), 1).unwrap(),
+                ClaimToken::new(id.into(), "w".into(), 1),
                 outcome,
                 "done".into(),
                 0,

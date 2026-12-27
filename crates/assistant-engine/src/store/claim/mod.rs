@@ -4,7 +4,7 @@
 use super::{Store, StoreError};
 use crate::{
     ports::clock::Clock,
-    run::{ClaimToken, RunError, clock_ms, next_generation},
+    run::{ClaimToken, RunError, clock_ms},
 };
 use rusqlite::{OptionalExtension, params};
 use std::sync::Arc;
@@ -149,15 +149,11 @@ impl Store {
         clock: Arc<dyn Clock>,
         limits: Arc<dyn Limits>,
     ) -> Result<Option<ClaimedRun>, RunError> {
-        if lease_ms <= 0 {
-            return Err(RunError::InvalidExpiry);
-        }
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
+            let expiry = now.saturating_add(lease_ms);
             let mut statement = tx.prepare(CANDIDATES)?;
             let mut rows = statement.query([])?;
-            let mut exhausted = false;
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 let workflow: String = row.get(1)?;
@@ -175,8 +171,7 @@ impl Store {
                     active < i64::from(limit)
                 };
                 if !eligible { continue; }
-                let generation = match u64::try_from(current).ok().and_then(|g| next_generation(g).ok()) { Some(g) => g, None => { exhausted = true; continue; } };
-                let token = match ClaimToken::new(id.clone(), owner.clone(), generation) { Ok(token) => token, Err(error) => return Ok(Err(error)) };
+                let token = ClaimToken::new(id.clone(), owner.clone(), current + 1);
                 drop(rows);
                 drop(statement);
                 // A run admitted without a position starts at its pinned definition's first step, bound
@@ -184,11 +179,11 @@ impl Store {
                 let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3, wait_reason=CASE WHEN wait_reason='schedule' THEN NULL ELSE wait_reason END,
                     next_node=COALESCE(next_node,(SELECT json_extract(v.definition,'$.steps[0].id') FROM definition_version v
                       WHERE v.target_kind='workflow' AND v.target_id=run.workflow_id AND v.version=run.definition_version))
-                    WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.stored_generation().expect("validated generation"), expiry, id])?;
+                    WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.generation(), expiry, id])?;
                 if changed != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
                 return Ok(Ok(Some(ClaimedRun { token, expires_at: expiry, remaining_ms: remaining })));
             }
-            if exhausted { Ok(Err(RunError::GenerationExhausted)) } else { Ok(Ok(None)) }
+            Ok(Ok(None))
         }).await.map_err(map_store_error)?
     }
 
@@ -199,7 +194,7 @@ impl Store {
         token: ClaimToken,
         clock: Arc<dyn Clock>,
     ) -> Result<bool, RunError> {
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
             Ok(Ok(tx.execute(
@@ -219,13 +214,10 @@ impl Store {
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<i64, RunError> {
-        let generation = token.stored_generation()?;
-        if lease_ms <= 0 {
-            return Err(RunError::InvalidExpiry);
-        }
+        let generation = token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
+            let expiry = now.saturating_add(lease_ms);
             let old: Option<i64> = tx.query_row("SELECT claim_expiry FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4", params![token.run_id(), token.owner(), generation, now], |r| r.get(0)).optional()?;
             let Some(old) = old else { return Ok(Err(RunError::StaleClaim)); };
             let expiry = expiry.max(old);

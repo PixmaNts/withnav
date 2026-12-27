@@ -130,14 +130,13 @@ async fn claim_generation_fences_superseded_worker() {
         task: None,
         task_update: None,
         seen: None,
-        task_budget: None,
     };
     assert_eq!(
         store
             .checkpoint(checkpoint(&old.token), clock.clone())
             .await
             .unwrap(),
-        CheckpointOutcome::StaleFence
+        CheckpointOutcome::Moved
     );
     assert_eq!(
         store
@@ -160,7 +159,7 @@ async fn claim_generation_fences_superseded_worker() {
 }
 
 #[tokio::test]
-async fn unavailable_limits_are_skipped_and_exhausted_generation_is_reported() {
+async fn a_run_with_no_limit_is_skipped() {
     struct Selective;
     impl Limits for Selective {
         fn parallel_limit(&self, workflow: &str) -> Option<u32> {
@@ -179,95 +178,6 @@ async fn unavailable_limits_are_skipped_and_exhausted_generation_is_reported() {
         .unwrap()
         .unwrap();
     assert_eq!(selected.token.run_id(), "other");
-    store.write(|tx| {
-        tx.execute("UPDATE run SET claim_generation=?1 WHERE id IN ('r1','r2','r3')", [i64::MAX])?;
-        tx.execute("UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL WHERE id='other'", [])?;
-        Ok(())
-    }).await.unwrap();
-    let selected = store
-        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(selected.token.run_id(), "other");
-    assert_eq!(
-        store
-            .claim_next("w".into(), 10, clock, Arc::new(Limit))
-            .await
-            .unwrap_err(),
-        RunError::GenerationExhausted
-    );
-}
-
-#[tokio::test]
-async fn generation_limit_is_shared_by_claim_and_checkpoint() {
-    let (_dir, store) = fixture();
-    store
-        .write(|tx| {
-            tx.execute(
-                "UPDATE run SET claim_generation=?1 WHERE id='r1'",
-                [i64::MAX - 1],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let clock = Arc::new(Time(AtomicI64::new(10)));
-    let claimed = store
-        .claim_next("worker".into(), 10, clock.clone(), Arc::new(Limit))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claimed.token.generation(), i64::MAX as u64);
-    let checkpoint = Checkpoint {
-        token: claimed.token.clone(),
-        node_id: "first".into(),
-        iteration: 0,
-        next_iteration: 0,
-        result: "{}".into(),
-        next_node: "next".into(),
-        remaining_ms: 90,
-        duration_ms: None,
-        outputs: vec![],
-        task: None,
-        task_update: None,
-        seen: None,
-        task_budget: None,
-    };
-    assert_eq!(
-        store.checkpoint(checkpoint, clock.clone()).await.unwrap(),
-        CheckpointOutcome::Committed("{}".into())
-    );
-    store
-        .write(|tx| {
-            tx.execute(
-                "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL WHERE id='r1'",
-                [],
-            )?;
-            tx.execute(
-                "UPDATE run SET state='succeeded' WHERE id IN ('r2','r3')",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .claim_next("worker".into(), 10, clock, Arc::new(Limit))
-            .await
-            .unwrap_err(),
-        RunError::GenerationExhausted
-    );
-    let reader = open_reader(&store.path).unwrap();
-    let row: (String, i64, Option<String>) = reader
-        .query_row(
-            "SELECT state, claim_generation, claim_owner FROM run WHERE id='r1'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(row, ("queued".into(), i64::MAX, None));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -313,27 +223,14 @@ async fn queued_renewal_samples_time_after_writer_lock() {
 }
 
 #[tokio::test]
-async fn busy_writer_and_invalid_lease_are_reported_without_changing_claim() {
+async fn a_busy_writer_is_reported_without_changing_the_claim() {
     let (_dir, store) = fixture();
     let clock = Arc::new(Time(AtomicI64::new(10)));
-    assert_eq!(
-        store
-            .claim_next("worker".into(), 0, clock.clone(), Arc::new(Limit))
-            .await
-            .unwrap_err(),
-        RunError::InvalidExpiry
-    );
     let claimed = store
         .claim_next("worker".into(), 10, clock.clone(), Arc::new(Limit))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        store
-            .renew_claim(claimed.token.clone(), -1, clock.clone())
-            .await,
-        Err(RunError::InvalidExpiry)
-    );
     let mut competing = open_writer(&store.path).unwrap();
     let tx = competing
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

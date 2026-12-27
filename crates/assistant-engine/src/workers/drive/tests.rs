@@ -342,7 +342,7 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
     let reader = rusqlite::Connection::open(&path).unwrap();
     for (index, (code, record, cause, streak)) in rows.into_iter().enumerate() {
         let name = code.name().to_owned();
-        let token = ClaimToken::new(format!("r{index}"), "o".into(), 1).unwrap();
+        let token = ClaimToken::new(format!("r{index}"), "o".into(), 1);
         let started = clock.monotonic_now();
         let driven = finish_with_code(&store, &token, &at, started, clock.clone(), &code)
             .await

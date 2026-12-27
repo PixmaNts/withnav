@@ -44,7 +44,7 @@ impl Store {
         clock: Arc<dyn Clock>,
         deadline: impl FnOnce() -> ScheduleDeadline + Send + 'static,
     ) -> Result<Scheduled, RunError> {
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         let result = self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(e) => return Ok(Err(e)) };
             let (node, iteration) = position;

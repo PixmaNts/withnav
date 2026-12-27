@@ -429,7 +429,7 @@ fn start_from_locked(
     };
     let generation = u64::try_from(generation)
         .ok()
-        .and_then(|g| crate::run::next_generation(g).ok())
+        .and_then(|g| g.checked_add(1))
         .ok_or(rusqlite::Error::InvalidQuery)?;
     let stored = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let next = revision

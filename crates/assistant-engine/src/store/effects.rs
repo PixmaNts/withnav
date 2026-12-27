@@ -185,7 +185,7 @@ impl Store {
         dispatch: ToolDispatch,
         clock: Arc<dyn Clock>,
     ) -> Result<Result<Permit, DispatchRefusal>, RunError> {
-        let generation = dispatch.token.stored_generation()?;
+        let generation = dispatch.token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
@@ -288,7 +288,7 @@ impl Store {
         settlement: ToolSettlement,
         clock: Arc<dyn Clock>,
     ) -> Result<(), RunError> {
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,

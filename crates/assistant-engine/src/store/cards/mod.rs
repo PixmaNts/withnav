@@ -203,7 +203,7 @@ impl Store {
         token: &ClaimToken,
         card: NewCard,
     ) -> Result<AskResolved, RunError> {
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         let run_id = token.run_id().to_owned();
         let owner = token.owner().to_owned();
         let rules = rules.clone();

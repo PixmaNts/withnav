@@ -18,7 +18,7 @@ pub mod notes;
 pub mod owner_done;
 pub mod ports;
 mod refusal;
-pub mod run;
+mod run;
 pub mod settings;
 pub mod source;
 pub mod steps;

@@ -120,8 +120,7 @@ pub(super) async fn tool_step<'d>(
     let call = ToolCall {
         tool,
         next_node: next.unwrap_or(END_NODE).to_owned(),
-        next_iteration: i64::try_from(next_iteration)
-            .map_err(|_| run_error(RunError::IterationMismatch))?,
+        next_iteration,
         expires_at,
     };
     call_tool(step, call).await

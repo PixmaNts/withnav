@@ -34,13 +34,12 @@ use crate::engine::EngineError;
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
-use crate::run::{END_NODE, RunError};
+use crate::run::RunError;
 use crate::store::Store;
 use crate::store::claim::{ClaimedRun, Limits};
 use crate::store::runs::FinishOutcome;
-use crate::workers::checkpoint::CompletedNode;
 use assistant_core::definitions::blocks;
-use course::{Course, Script, Turn, loop_back, origin_of, position, read_script, resume};
+use course::{Course, Script, Turn, loop_back, origin_of, read_script, stored_position};
 use ending::{Stop, conclude};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 pub(super) use reading::{evaluate_value, value_to_json};
@@ -322,7 +321,7 @@ async fn drive(
 ) -> Result<Driven, EngineError> {
     let token = claimed.token;
     let expires_at = claimed.expires_at;
-    let Some(run) = resume(store, &token, expires_at, &clock).await? else {
+    let Some(at) = stored_position(store, &token, &clock).await? else {
         return Ok(Driven::Lost);
     };
     let Some(Script {
@@ -331,7 +330,6 @@ async fn drive(
         reading,
     }) = read_script(store, &token)?
     else {
-        let at = position(&run)?;
         let failed = Stop::Finish(FinishOutcome::Failed);
         return conclude(store, &token, &at, clock, failed, before_finish).await;
     };
@@ -349,7 +347,7 @@ async fn drive(
         loop_step: blocks::all(steps)
             .into_iter()
             .find(|step| step.get("loop").is_some()),
-        run,
+        at,
         reading,
         expires_at,
     };
@@ -365,7 +363,7 @@ impl Course<'_> {
     /// One turn: may the run go on from where it stands, what does its step come to, and is
     /// that committed.
     async fn turn(&mut self) -> Result<Turn, EngineError> {
-        let at = position(&self.run)?;
+        let at = self.at.clone();
         if let Some(stop) = self.closed_before(&at)? {
             return Ok(Turn::Break((at, stop)));
         }
@@ -416,17 +414,7 @@ impl Course<'_> {
                 let Some((next, iteration)) = after else {
                     return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::Failed))));
                 };
-                let completed = CompletedNode {
-                    node_id: at.next_node.clone(),
-                    result: done.result.to_string(),
-                    next_node: next.unwrap_or(END_NODE).to_owned(),
-                    next_iteration: iteration,
-                    outputs: done.outputs,
-                    task: done.task,
-                    task_update: done.task_update,
-                    seen: done.seen,
-                };
-                self.commit(at, completed, started).await
+                self.commit(at, *done, next, iteration, started).await
             }
         }
     }

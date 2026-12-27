@@ -97,7 +97,7 @@ pub(crate) fn prepare(host: &HostCore, args: Value) -> Result<Prepared, Refused>
     let args: Args = serde_json::from_value(args).map_err(|_| invalid("mcp_propose takes id and url, and optionally token_header, headers (an object of {secret:name} references), tools (a list of names), persona and replaces. A token is never an argument: the owner types it in the proposal."))?;
     let header = |name: &str| reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_ok();
     let token_header = args.token_header.filter(|name| !name.is_empty());
-    let persona = args.persona.unwrap_or_else(|| "coordinator".to_owned());
+    let persona = args.persona.unwrap_or_else(|| "bosco".to_owned());
     let words = [&args.id, &persona]
         .into_iter()
         .chain(&token_header)

@@ -64,13 +64,13 @@ async fn parent_waiting_for_an_asking_child(engine: &Engine) -> (String, String)
     child["steps"][0]["task"]["create"]["title"] = json!("event.payload.reference");
     child["steps"][1]["ask"]["context"] = json!("event.payload.reference");
     approved(engine, &child).await;
-    let mut parent = callable_definition("parent", &["coordinator"], &[]);
+    let mut parent = callable_definition("parent", &["bosco"], &[]);
     parent["outputs"] = json!({});
     parent["steps"] = json!([{"id": "invoke", "call": {"workflow": "child",
         "arguments": {"reference": "event.payload.reference"}}}]);
     approved(engine, &parent).await;
     let WorkflowCall::Admitted { run_id } = engine
-        .call_workflow("coordinator", "r", "parent", json!({"reference": "R"}))
+        .call_workflow("bosco", "r", "parent", json!({"reference": "R"}))
         .await
         .unwrap()
     else {

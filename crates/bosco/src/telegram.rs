@@ -5,9 +5,9 @@
 //! The channel long-polls the Bot API (`getUpdates`) and answers with `sendMessage`, over the
 //! crate's `reqwest`. Two places count, both the owner's alone:
 //!
-//! - the private chat with the bot (`chat_id`): the Coordinator's;
+//! - the private chat with the bot (`chat_id`): Bosco's;
 //! - one forum supergroup (`forum`): each declared topic talks to its persona, and the General
-//!   topic, which has no id of its own, to the Coordinator. A topic the file does not declare is
+//!   topic, which has no id of its own, to Bosco. A topic the file does not declare is
 //!   ignored without an answer.
 //!
 //! Reading a message or a button: `telegram/place.rs` says whether it is his and where it is,
@@ -197,7 +197,7 @@ pub struct TelegramConfig {
     pub enabled: bool,
     /// The owner's numeric Telegram user id.
     pub owner_user_id: i64,
-    /// The private chat with the bot, the Coordinator's (its id is the owner's user id).
+    /// The private chat with the bot, Bosco's (its id is the owner's user id).
     pub private_chat: Option<i64>,
     /// The forum supergroup, when the owner uses one.
     pub forum: Option<ForumConfig>,
@@ -210,7 +210,7 @@ pub struct TelegramConfig {
 pub struct ForumConfig {
     /// The supergroup's id (a negative number, `-100…`).
     pub chat_id: i64,
-    /// Topic id to persona id. The General topic is not here: it is the Coordinator's.
+    /// Topic id to persona id. The General topic is not here: it is Bosco's.
     pub topics: BTreeMap<i64, String>,
 }
 
@@ -277,7 +277,7 @@ fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
                     .ok_or_else(|| {
                         format!(
                             "{shown}: a forum topic id is a whole number above 1 (the General \
-                             topic is the Coordinator's and is not declared)"
+                             topic is Bosco's and is not declared)"
                         )
                     })?;
                 let persona = persona.trim();

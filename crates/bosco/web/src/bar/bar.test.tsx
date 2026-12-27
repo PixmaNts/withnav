@@ -20,7 +20,7 @@ let answers: unknown[]
 
 const view = (name: string, title: string, more: object = {}) => ({ name, title, place: "bar", ...more })
 const ext = (id: string, title: string, more: object = {}) => ({ id, title, state: "active", version: 1, views: [view("page", title, more)], drops: [] })
-const KEPT = { id: "display-1", name: "Courses", place: "page", mode: "as_is", created_at: "2026-12-23T08:00:00Z", read_at: "2026-12-23T08:00:00Z", refreshing: false, unreadable: true, source: { persona: "coordinator", conversation: "c1" }, answer: { display: { title: "Courses", summary: "s", blocks: [] }, reads: [], author: "coordinator", model: "m", made_at: "2026-12-23T08:00:00Z" } }
+const KEPT = { id: "display-1", name: "Courses", place: "page", mode: "as_is", created_at: "2026-12-23T08:00:00Z", read_at: "2026-12-23T08:00:00Z", refreshing: false, unreadable: true, source: { persona: "bosco", conversation: "c1" }, answer: { display: { title: "Courses", summary: "s", blocks: [] }, reads: [], author: "bosco", model: "m", made_at: "2026-12-23T08:00:00Z" } }
 
 function host() {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -47,16 +47,16 @@ function host() {
       kept = { revision: `${kept.revision}+`, items: write.items, looks: write.looks }
       return json(200, kept)
     }
-    if (p === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }] })
-    const m = p.match(/^\/api\/v1\/personas\/coordinator\/(.*)$/)
+    if (p === "/api/v1/personas") return json(200, { personas: [{ id: "bosco" }] })
+    const m = p.match(/^\/api\/v1\/personas\/bosco\/(.*)$/)
     if (!m) return json(404, { code: "not_found" })
     const rest = m[1]
     if (rest === "conversations" && c.method === "POST") return json(201, { session_id: "c3", actor_state: "idle" })
     if (rest === "conversations/c3/messages") return json(202, { command_id: "x", actor_state: "running" })
     if (rest === "conversations") return json(200, { sessions: [] })
     if (rest.endsWith("/events")) return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } })
-    if (rest.startsWith("conversations/")) return json(200, { session_id: "c3", actor_state: "stopped", agent: "coordinator", model: "mock/m", current_seq: 0, read_only: false })
-    if (rest.startsWith("tools")) return json(200, { persona: "coordinator", root: "/r", tools: [], conversation: null })
+    if (rest.startsWith("conversations/")) return json(200, { session_id: "c3", actor_state: "stopped", agent: "bosco", model: "mock/m", current_seq: 0, read_only: false })
+    if (rest.startsWith("tools")) return json(200, { persona: "bosco", root: "/r", tools: [], conversation: null })
     if (rest === "models") return json(200, { models: [] })
     return json(404, { code: "not_found" })
   }))

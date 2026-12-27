@@ -10,30 +10,30 @@ fn request(name: &str) -> String {
     format!("call request_secret {args}")
 }
 
-/// Says `text` to the Coordinator and returns the events of the turn, however it ends.
+/// Says `text` to Bosco and returns the events of the turn, however it ends.
 async fn said(host: &Host, id: &str, text: &str) -> Vec<Value> {
-    let found = host.personas.roster().persona("coordinator").cloned();
+    let found = host.personas.roster().persona("bosco").cloned();
     let service = host.personas.service(found.unwrap()).unwrap();
     let cursor = service.session_summary(id.parse().unwrap()).await;
     let cursor = cursor.unwrap().current_seq;
-    let path = format!("/api/v1/personas/coordinator/conversations/{id}/messages");
+    let path = format!("/api/v1/personas/bosco/conversations/{id}/messages");
     let body = json!({"content": [{"type": "text", "text": text}]});
     let sent = host.owner("POST", &path, &body).await;
     assert_eq!(sent.status(), StatusCode::OK);
-    host.until_turn_end("coordinator", id, cursor).await
+    host.until_turn_end("bosco", id, cursor).await
 }
 
 /// Answers `question`, and waits for the end of the turn that goes on when it is taken.
 async fn reply(host: &Host, id: &str, question: &str, reply: Value) -> StatusCode {
-    let found = host.personas.roster().persona("coordinator").cloned();
+    let found = host.personas.roster().persona("bosco").cloned();
     let service = host.personas.service(found.unwrap()).unwrap();
     // A conversation not resumed yet after a restart has its events from the start.
     let summary = service.session_summary(id.parse().unwrap()).await;
     let cursor = summary.map_or(0, |s| s.current_seq);
-    let path = format!("/api/v1/personas/coordinator/conversations/{id}/questions/{question}");
+    let path = format!("/api/v1/personas/bosco/conversations/{id}/questions/{question}");
     let status = host.owner("POST", &path, &reply).await.status();
     if status == StatusCode::OK && cursor > 0 {
-        host.until_turn_end("coordinator", id, cursor).await;
+        host.until_turn_end("bosco", id, cursor).await;
     }
     status
 }
@@ -73,7 +73,7 @@ fn stored(host: &Host, name: &str) -> Option<String> {
     bosco::secrets::get(&host.dirs.config_dir, name).unwrap()
 }
 
-// Given the Coordinator, which may ask for a secret by default, waiting for one
+// Given Bosco, which may ask for a secret by default, waiting for one
 // When Bosco restarts and the owner types the value on the page
 // Then it is in the vault under the name in lower case, the model reads that name, and the value
 //   is in no model request, log or file
@@ -81,7 +81,7 @@ fn stored(host: &Host, name: &str) -> Option<String> {
 async fn a_secret_asked_for_goes_to_the_vault_and_the_model_learns_its_name_only() {
     let logs = log_capture::Capture::start();
     let host = Host::with_provider(support::scripted_model().await, None).await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let question = asked(&said(&host, &id, &request("WEATHER_KEY")).await);
     assert!(requests(&host).await[0].contains("request_secret"));
     let host = host.restart().await;
@@ -109,7 +109,7 @@ async fn a_secret_asked_for_goes_to_the_vault_and_the_model_learns_its_name_only
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_request_is_ignored_and_a_message_is_never_taken_for_the_secret() {
     let host = Host::with_provider(support::scripted_model().await, None).await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let question = asked(&said(&host, &id, &request("WEATHER_KEY")).await);
     let ignore = json!({"kind": "ignore"});
     assert_eq!(reply(&host, &id, &question, ignore).await, StatusCode::OK);
@@ -131,7 +131,7 @@ async fn a_secret_request_is_ignored_and_a_message_is_never_taken_for_the_secret
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_bosco_keeps_for_itself_is_not_asked_for() {
     let host = Host::with_provider(support::scripted_model().await, None).await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     for name in ["OIDC_CLIENT_SECRET", "TELEGRAM_BOT_TOKEN"] {
         let events = said(&host, &id, &request(name)).await;
         assert!(events.iter().all(|e| e["kind"] != "agent.yield"), "{name}");

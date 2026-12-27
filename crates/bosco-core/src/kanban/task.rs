@@ -69,7 +69,7 @@ mod tests {
         ];
         let actors = [
             A::Owner,
-            A::Coordinator,
+            A::Bosco,
             A::AssignedPersona,
             A::Workflow,
             A::Dispatcher,
@@ -89,8 +89,8 @@ mod tests {
             (A::Recovery, S::Running, S::Todo),
             (A::System, S::Running, S::Failure),
             (A::System, S::Blocked, S::Todo),
-            (A::Coordinator, S::Blocked, S::Todo),
-            (A::Coordinator, S::Failure, S::Todo),
+            (A::Bosco, S::Blocked, S::Todo),
+            (A::Bosco, S::Failure, S::Todo),
             (A::Workflow, S::Waiting, S::Done),
             (A::Workflow, S::Waiting, S::Todo),
             (A::Persona, S::Waiting, S::Done),

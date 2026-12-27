@@ -124,7 +124,7 @@ impl SessionHooks for SessionTools {
         self.engine_tools.configure_session_actor(session, actor);
         crate::workflow_tools::install(&self.engine, &self.persona, session, actor);
         crate::displays::tool::install(&self.host, &self.persona, session, actor);
-        if self.persona.is_coordinator() {
+        if self.persona.is_bosco() {
             self.install_boscos(session, actor);
         }
         crate::secret_requests::install(actor);

@@ -225,7 +225,7 @@ pub(super) async fn reopen(path: &Path, clock: &ControlledClock) -> Engine {
         reopened = Engine::open_with_clock(path, Arc::new(clock.clone()));
     }
     let engine = reopened.unwrap();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
     engine
 }
 

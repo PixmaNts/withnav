@@ -392,9 +392,9 @@ impl Run {
             return Err(format!("Le persona « {persona} » n’existe pas ici."));
         }
         // Before the proposal, what a trial holds reaches no model he has not accepted: the
-        // Coordinator's already reads every trial.
+        // Bosco's already reads every trial.
         if self.draft().is_some()
-            && persona != "coordinator"
+            && persona != "bosco"
             && !trial::record(&apps.dirs, &self.app.id)
                 .personas
                 .contains(persona)

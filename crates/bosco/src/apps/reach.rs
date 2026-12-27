@@ -405,7 +405,7 @@ mod tests {
     }
 
     // Given a server of the home network
-    // When the Coordinator looks at it without the owner's word, then with it, and when an
+    // When Bosco looks at it without the owner's word, then with it, and when an
     //   approved program reads it
     // Then the first is refused before any request, and the two others are answered
     #[tokio::test]

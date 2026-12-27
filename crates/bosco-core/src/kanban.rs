@@ -145,7 +145,7 @@ pub fn may_create(
     assignee: &Assignee,
     kind: TaskKind,
     initial: TaskState,
-    coordinator: &str,
+    bosco: &str,
 ) -> bool {
     if kind == TaskKind::Suggestion && *assignee != Assignee::Owner {
         return false;
@@ -173,7 +173,7 @@ pub fn may_create(
         Creator::Watchdog | Creator::EffectRecovery | Creator::WorkflowFailure => {
             initial == TaskState::Todo
                 && kind == TaskKind::Incident
-                && matches!(assignee, Assignee::Persona(id) if id == coordinator)
+                && matches!(assignee, Assignee::Persona(id) if id == bosco)
         }
     }
 }
@@ -181,7 +181,7 @@ pub fn may_create(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Actor {
     Owner,
-    Coordinator,
+    Bosco,
     AssignedPersona,
     Workflow,
     Dispatcher,
@@ -213,8 +213,8 @@ pub fn may_transition(actor: Actor, from: TaskState, to: TaskState) -> bool {
         (S::Waiting, S::Done | S::Todo) => {
             matches!(actor, A::Workflow | A::Persona | A::AssignedPersona)
         }
-        (S::Blocked, S::Todo) => matches!(actor, A::System | A::Coordinator),
-        (S::Failure, S::Todo) => actor == A::Coordinator,
+        (S::Blocked, S::Todo) => matches!(actor, A::System | A::Bosco),
+        (S::Failure, S::Todo) => actor == A::Bosco,
         (S::Running, S::Todo) => actor == A::Recovery,
         (S::Todo, S::Cancelled) if actor == A::SuggestionExpiry => true,
         (S::Todo | S::Running | S::Waiting | S::Blocked, S::Cancelled) => actor == A::Creator,
@@ -316,7 +316,7 @@ mod tests {
     fn task_transition_actor_matrix() {
         for actor in [
             Actor::Owner,
-            Actor::Coordinator,
+            Actor::Bosco,
             Actor::AssignedPersona,
             Actor::Workflow,
             Actor::Recovery,
@@ -361,7 +361,7 @@ mod tests {
             TaskState::Todo
         ));
         assert!(may_transition(
-            Actor::Coordinator,
+            Actor::Bosco,
             TaskState::Blocked,
             TaskState::Todo
         ));
@@ -477,7 +477,7 @@ mod tests {
         // No other actor gains the close: the widening is keyed on the workflow actor.
         for actor in [
             Actor::Owner,
-            Actor::Coordinator,
+            Actor::Bosco,
             Actor::AssignedPersona,
             Actor::Dispatcher,
             Actor::Recovery,

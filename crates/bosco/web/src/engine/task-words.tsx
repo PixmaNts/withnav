@@ -91,7 +91,7 @@ export const afterWords = (t: EngineTask) => {
 }
 
 /** Whether a task is an ordinary task assigned to a persona.
- * The owner may launch it by hand whatever created it (owner, Coordinator, workflow, or a scheduled task whose task was
+ * The owner may launch it by hand whatever created it (owner, Bosco, workflow, or a scheduled task whose task was
  * reopened: starting it again is a plain rerun on its title and description), unless it requires rights or waits for
  * a predecessor not yet done. */
 export const personaTask = (t: EngineTask) => t.kind === "task" && t.assignee.kind === "persona" && !!t.assignee.id
@@ -127,7 +127,7 @@ export const STARTED_BY_FR: Record<string, string> = {
   board: "Lancée automatiquement",
   owner: "Lancée par vous",
   scheduled_task: "Lancée par une tâche programmée",
-  coordinator: "Confiée par le Coordinateur",
+  bosco: "Confiée par le Coordinateur",
 }
 export const startedByWords = (t: EngineTask) => (t.state === "running" && t.started_by ? STARTED_BY_FR[t.started_by] ?? null : null)
 

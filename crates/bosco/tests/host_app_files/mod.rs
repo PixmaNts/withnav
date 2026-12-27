@@ -183,7 +183,7 @@ fn kept(home: &Home) -> String {
     all
 }
 
-// Given a draft that hands a statement to a read-only tool granted to the Coordinator
+// Given a draft that hands a statement to a read-only tool granted to Bosco
 // When it is tried and looked at before the owner's word, then after it, then approved and used
 // Then nothing leaves before his word, the tool then receives exactly the file's bytes, the proposal
 //   and its rights say so in Bosco's words, and the register keeps neither content nor reference
@@ -199,7 +199,7 @@ async fn a_file_reaches_a_tool_only_as_the_owner_allowed() {
     }
     assert_eq!(got.lock().unwrap().len(), 0);
 
-    // A file the Coordinator makes up is not one the owner gave.
+    // A file Bosco makes up is not one the owner gave.
     let invented =
         json!({"name": "a.pdf", "type": "application/pdf", "size": 1, "ref": "bosco-file:x"});
     let args = json!({"id": ID, "call": "load", "args": {"file": invented}});
@@ -377,7 +377,7 @@ async fn every_refusal_is_a_plain_sentence() {
     assert_eq!(got.lock().unwrap().len(), 0);
 }
 
-// Given a tool the Coordinator is not granted, then one that does not answer
+// Given a tool Bosco is not granted, then one that does not answer
 // When the owner gives his file to the version in service
 // Then the page says which in a sentence, and the first hears nothing
 #[tokio::test(flavor = "multi_thread")]
@@ -395,10 +395,10 @@ async fn a_tool_not_granted_or_silent_is_said() {
     );
     drop(talk.bosco);
     let calls = got.lock().unwrap().len();
-    let coordinator = home.path().join("config/personas/coordinator.md");
-    let text = std::fs::read_to_string(&coordinator).unwrap();
+    let bosco = home.path().join("config/personas/bosco.md");
+    let text = std::fs::read_to_string(&bosco).unwrap();
     std::fs::write(
-        &coordinator,
+        &bosco,
         text.replace("mcp:\n  - server: docs\n    tool: read\n", ""),
     )
     .unwrap();

@@ -1,11 +1,11 @@
-//! The Coordinator's `persona_delegate`: one goal handed to another conversational persona,
+//! Bosco's `persona_delegate`: one goal handed to another conversational persona,
 //! whose turn runs now, in a new conversation of its own service, and whose answer comes back
 //! as the tool's result.
 //!
 //! The target runs as itself: its own service, model, definition, grants read live, memory,
 //! skills and working folder, exactly as a conversation the owner starts with it. Only three
-//! things differ, all of them restrictions. The goal reaches it as the Coordinator's message,
-//! never as the owner's (`delegation:coordinator`). Its
+//! things differ, all of them restrictions. The goal reaches it as Bosco's message,
+//! never as the owner's (`delegation:bosco`). Its
 //! session is a task turn ([`crate::task_turns`]) from before the
 //! first prompt: file tools inside its root only, a granted shell or fetch judged with nobody to
 //! ask, no engine write, no question to the owner, no further delegation. A call that would be a
@@ -14,10 +14,10 @@
 //! stopped and the delegation reported blocked, with the tool it needed. Nothing here answers a
 //! question.
 //!
-//! The job is a real task of the engine's board, created by the Coordinator and assigned to
+//! The job is a real task of the engine's board, created by Bosco and assigned to
 //! the target ([`bosco_engine::Engine::start_delegated_task`]): running under the target
 //! conversation's lock while the turn runs, then done with the answer, blocked with what the
-//! owner must do, failed, or cancelled with the Coordinator's call. Only the task this call
+//! owner must do, failed, or cancelled with Bosco's call. Only the task this call
 //! created is touched: a task already on the board is never started by it.
 
 use std::future::Future;
@@ -57,20 +57,20 @@ pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(600);
 /// during the turn leaves it to expire.
 pub(crate) const LEASE_MARGIN: Duration = Duration::from_secs(60);
 const OWNER_STOP_REASON: &str = "The owner requested a stop.";
-/// The source of the goal in the target's conversation: the Coordinator's brief, never the
+/// The source of the goal in the target's conversation: Bosco's brief, never the
 /// owner's words, and by itself no request the permission flow reads.
-const SOURCE: &str = "delegation:coordinator";
+const SOURCE: &str = "delegation:bosco";
 /// The most characters of the target's answer returned and stored.
 const MAX_ANSWER: usize = 8000;
 /// The longest title made of the goal when the call gives none.
 const TITLE_CHARS: usize = 80;
 
 /// What the target's conversation opens with, before the goal.
-const BRIEF: &str = "The Coordinator delegates the goal below to you, on the owner's behalf. \
+const BRIEF: &str = "Bosco delegates the goal below to you, on the owner's behalf. \
 The owner is not in this conversation: nobody can answer a question or approve an action here. \
-Work with what you are allowed to do, then end with your answer for the Coordinator.\n\nGoal:\n";
+Work with what you are allowed to do, then end with your answer for Bosco.\n\nGoal:\n";
 
-/// Installs `persona_delegate` in a Coordinator session; its grants decide whether it is
+/// Installs `persona_delegate` in Bosco session; its grants decide whether it is
 /// offered.
 pub(crate) fn install(
     host: &HostCell,
@@ -88,7 +88,7 @@ pub(crate) fn install(
 struct Delegate {
     host: HostCell,
     engine: Engine,
-    /// The Coordinator's conversation the tool was installed in.
+    /// Bosco's conversation the tool was installed in.
     session: SessionId,
 }
 
@@ -194,16 +194,13 @@ fn target<'a>(
     let Some(target) = roster.persona(args.persona.trim()).cloned() else {
         let ids: Vec<&str> = roster
             .personas()
-            .filter(|p| !p.is_coordinator())
+            .filter(|p| !p.is_bosco())
             .map(Persona::id)
             .collect();
         return Err(("unknown_persona", no_persona(&args.persona, &ids)));
     };
-    if target.is_coordinator() {
-        return Err((
-            "self_delegation",
-            "the Coordinator never delegates to itself".into(),
-        ));
+    if target.is_bosco() {
+        return Err(("self_delegation", "Bosco never delegates to itself".into()));
     }
     // Said before a conversation is opened for nothing; the engine refuses the task again itself.
     if matches!(engine.paused_personas(), Ok(paused) if paused.contains(target.id())) {
@@ -215,7 +212,7 @@ fn target<'a>(
             ),
         ));
     }
-    if let Some(refusal) = engine.refused_handover(Persona::Coordinator.id(), target.id()) {
+    if let Some(refusal) = engine.refused_handover(Persona::Bosco.id(), target.id()) {
         return Err(("other_model", refusal));
     }
     Ok((target, goal))
@@ -232,7 +229,7 @@ async fn delegate(
         Ok(found) => found,
         Err((code, message)) => return refused(code, message),
     };
-    // The goal is the Coordinator's wording: only the owner's own words of this turn make a
+    // The goal is Bosco's wording: only the owner's own words of this turn make a
     // request of it.
     let request = owner_words(host, caller)
         .await
@@ -269,7 +266,7 @@ async fn delegate(
     };
     let started = match engine
         .start_delegated_task(
-            Persona::Coordinator.id(),
+            Persona::Bosco.id(),
             task,
             &conversation,
             TURN_TIMEOUT + LEASE_MARGIN,
@@ -317,7 +314,7 @@ async fn delegate(
         "caller_only_model": host
             .live
             .current()
-            .definition(&Persona::Coordinator)
+            .definition(&Persona::Bosco)
             .is_some_and(|definition| definition.only_model),
         "tools_used": tools,
         "delegated_from": caller.to_string(),
@@ -361,10 +358,10 @@ async fn delegate(
     })
 }
 
-/// What the owner said in the Coordinator's turn running in `caller`; `None` when he did not
+/// What the owner said in Bosco's turn running in `caller`; `None` when he did not
 /// start it.
 pub(crate) async fn owner_words(host: &HostCore, caller: SessionId) -> Option<String> {
-    let service = host.service(&Persona::Coordinator)?;
+    let service = host.service(&Persona::Bosco)?;
     let subscription = service.subscribe(caller, None).await.ok()?;
     let ResumeOutcome::Replay(events) = subscription.replay else {
         return None;
@@ -864,7 +861,7 @@ mod tests {
             },
             _ => Party {
                 kind: "persona".into(),
-                id: Some("coordinator".into()),
+                id: Some("bosco".into()),
             },
         };
         TaskDetail {

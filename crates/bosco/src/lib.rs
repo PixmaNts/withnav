@@ -16,9 +16,9 @@
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
-//! - [`persona_host`], [`persona_mcp`], [`personas`]: the Coordinator, Budget, Ops and Shopper,
+//! - [`persona_host`], [`persona_mcp`], [`personas`]: Bosco, Budget, Ops and Shopper,
 //!   each in its own session service; [`off_conversation`]: what they do outside one;
-//!   [`engine_tools`]: the Coordinator's reads of the engine and its task creation; [`grants`]:
+//!   [`engine_tools`]: Bosco's reads of the engine and its task creation; [`grants`]:
 //!   the tool gate that checks each of their actions against the persona's grants.
 
 pub mod acp;

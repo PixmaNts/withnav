@@ -100,7 +100,7 @@ impl Home {
         .unwrap();
         let clock = std::sync::Arc::new(HandClock::new(std::time::SystemTime::now()));
         let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
-        engine.set_personas(["coordinator", "budget"]);
+        engine.set_personas(["bosco", "budget"]);
         if second_decision_model {
             engine.set_models(std::sync::Arc::new(Decisions));
         }
@@ -2571,7 +2571,7 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
                 "lang": 1, "kind": "workflow", "id": "classe", "persona": "budget",
                 "mode": "parallel", "sensitivity": "private", "inputs": [], "subscribe": [],
                 "limits": {"allowance_s": 60},
-                "callable": {"description": "Renvoie sa référence.", "allow": ["coordinator"],
+                "callable": {"description": "Renvoie sa référence.", "allow": ["bosco"],
                     "input": {"type": "object", "required": ["reference"],
                               "properties": {"reference": {"type": "string"}}}},
                 "outputs": {"echo": {"type": "string"}},
@@ -2593,7 +2593,7 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
     for (request, then) in [("old", 21), ("recent", 10)] {
         let WorkflowCall::Admitted { run_id } = home
             .engine
-            .call_workflow("coordinator", request, "classe", json!({"reference": "R"}))
+            .call_workflow("bosco", request, "classe", json!({"reference": "R"}))
             .await
             .unwrap()
         else {

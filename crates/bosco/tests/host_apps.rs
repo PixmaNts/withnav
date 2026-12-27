@@ -569,11 +569,11 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
     let declared = json!({"maison": {"type": "http", "url": format!("{}/mcp", server.uri())}});
     let personas = home.path().join("config/personas");
     std::fs::create_dir_all(&personas).unwrap();
-    let coordinator = include_str!("../assets/personas/coordinator.md").replace(
+    let bosco = include_str!("../assets/personas/bosco.md").replace(
         "tools:\n",
         "mcp:\n  - server: maison\n    tool: etat\ntools:\n",
     );
-    std::fs::write(personas.join("coordinator.md"), coordinator).unwrap();
+    std::fs::write(personas.join("bosco.md"), bosco).unwrap();
     std::fs::write(
         home.path().join("config/persona-mcp.json"),
         declared.to_string(),
@@ -635,7 +635,7 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
 
 // ---- what a trial, a view and a conversation may send outside
 
-/// A Bosco with its model, and one conversation of the Coordinator.
+/// Bosco with its model, and one conversation of Bosco.
 struct Talk {
     bosco: Server,
     model: wiremock::MockServer,
@@ -643,14 +643,14 @@ struct Talk {
     seen: u64,
 }
 
-/// A home whose Coordinator is granted `granted` of the `searxng` server behind `mcp`, served with
+/// A home whose Bosco is granted `granted` of the `searxng` server behind `mcp`, served with
 /// a model that calls whatever tool the owner's message names.
 async fn talking(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
     let granted: Vec<(&str, &str)> = granted.iter().map(|tool| ("searxng", *tool)).collect();
     talking_to(support::declaration(mcp), &granted).await
 }
 
-/// [`talking`] with these MCP servers, of which the Coordinator is granted `granted`.
+/// [`talking`] with these MCP servers, of which Bosco is granted `granted`.
 async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
     let home = Home::new();
     let model = support::scripted_model().await;
@@ -679,8 +679,8 @@ async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
     std::fs::create_dir_all(&personas).unwrap();
     for (file, text, tools) in [
         (
-            "coordinator.md",
-            include_str!("../assets/personas/coordinator.md"),
+            "bosco.md",
+            include_str!("../assets/personas/bosco.md"),
             granted,
         ),
         (
@@ -698,7 +698,7 @@ async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
     }
     let bosco = home.serve();
     let (status, made) = bosco
-        .post("/api/v1/personas/coordinator/conversations", "{}")
+        .post("/api/v1/personas/bosco/conversations", "{}")
         .await;
     assert_eq!(status, 200, "{made}");
     let talk = Talk {
@@ -712,10 +712,7 @@ async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
 
 impl Talk {
     fn path(&self, below: &str) -> String {
-        format!(
-            "/api/v1/personas/coordinator/conversations/{}/{below}",
-            self.id
-        )
+        format!("/api/v1/personas/bosco/conversations/{}/{below}", self.id)
     }
 
     /// The events since the last turn read, up to the next end of a turn.
@@ -763,7 +760,7 @@ impl Talk {
         self.turn_end().await
     }
 
-    /// The Coordinator calls `tool`; what the call answered.
+    /// Bosco calls `tool`; what the call answered.
     async fn call(&mut self, tool: &str, args: Value) -> String {
         let events = self.send(&format!("call {tool} {args}")).await;
         of(&events, "tool.post_call")
@@ -863,7 +860,7 @@ def ring():
 "#;
 
 // Given an app in service with a page and a button that both use a tool that acts
-// When the page is opened, the Coordinator uses the button and the page in a conversation, a new
+// When the page is opened, Bosco uses the button and the page in a conversation, a new
 //   draft is tried, and at last the owner presses the button
 // Then the tool is called once, by his press
 #[tokio::test(flavor = "multi_thread")]
@@ -1033,13 +1030,13 @@ fn rule(home: &Home, tool: &str, effect: withnav_harness::permission::rules::Eff
         .id
 }
 
-// Given four read-only tools: one granted to the Coordinator, one only to another persona, one
+// Given four read-only tools: one granted to Bosco, one only to another persona, one
 //   under a `deny` rule and one under an `ask` rule
-// When the Coordinator looks at each, then tries a draft that reads all four
+// When Bosco looks at each, then tries a draft that reads all four
 // Then only the first is called, and each other is refused in plain words; a rule added after an
 //   approval stops the trials of a later draft too
 #[tokio::test(flavor = "multi_thread")]
-async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
+async fn a_look_and_a_trial_read_only_what_the_bosco_may() {
     use withnav_harness::permission::rules::Effect;
     // The granted one last: after a private read, the same call reaches nothing more.
     let names = ["theirs", "denied", "asked", "mine"];
@@ -1094,15 +1091,15 @@ async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
     assert_eq!(calls().await.len(), before);
 }
 
-// Given a running Bosco whose Coordinator is granted one tool, and the owner who then ticks
+// Given a running Bosco whose Bosco is granted one tool, and the owner who then ticks
 //   another for him in Personas
-// When the Coordinator looks at it in the same conversation
+// When Bosco looks at it in the same conversation
 // Then it is called; a tool that was never granted is refused as before
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_granted_while_bosco_runs_is_usable_at_once() {
     let mcp = support::mcp_server_changing(&["mine|a", "theirs|b", "other|c"], None).await;
     let (_home, mut talk) = talking(&mcp, &["mine"]).await;
-    let definition = "/api/v1/personas/coordinator/definition";
+    let definition = "/api/v1/personas/bosco/definition";
     let view = talk.bosco.get(definition).await;
     let groups: Vec<Value> = view["tools"]
         .as_array()
@@ -1203,7 +1200,7 @@ def ring():
 }
 
 // Given a draft tried once, then replaced by one that uses a tool that acts
-// When the Coordinator tries it four times in one turn with the same arguments, each with a new
+// When Bosco tries it four times in one turn with the same arguments, each with a new
 //   result
 // Then the tool is never called and the owner is asked nothing about the repeated call
 #[tokio::test(flavor = "multi_thread")]

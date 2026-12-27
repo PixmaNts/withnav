@@ -1,4 +1,4 @@
-//! The Coordinator's `mcp_propose`: nothing is written before the owner accepts, his token goes
+//! Bosco's `mcp_propose`: nothing is written before the owner accepts, his token goes
 //! from the page to the vault and nowhere else, and accepting cut part way is finished by
 //! accepting again.
 
@@ -9,15 +9,15 @@ const MCP: &str = "/api/v1/admin/mcp";
 /// What the owner types in the proposal's password field: looked for everywhere afterwards.
 const TOKEN_TYPED: &str = "zz9-owner-token-7f3a9c2e5b1d4860";
 
-async fn coordinator() -> (Host, String) {
+async fn bosco() -> (Host, String) {
     let host = Host::with_provider(support::scripted_model().await, None).await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     (host, id)
 }
 
 async fn draft(host: &Host, id: &str, args: Value) -> (Vec<Value>, String) {
     let requests = host
-        .turn_all("coordinator", id, &format!("call mcp_propose {args}"))
+        .turn_all("bosco", id, &format!("call mcp_propose {args}"))
         .await;
     let result = tool_result(requests.last().unwrap());
     (requests, result)
@@ -27,8 +27,8 @@ fn declarations(host: &Host) -> Option<String> {
     std::fs::read_to_string(host.dirs.config_dir.join("persona-mcp.json")).ok()
 }
 
-fn coordinator_file(host: &Host) -> String {
-    std::fs::read_to_string(host.dirs.personas_dir.join("coordinator.md")).unwrap()
+fn bosco_file(host: &Host) -> String {
+    std::fs::read_to_string(host.dirs.personas_dir.join("bosco.md")).unwrap()
 }
 
 fn secret_names(host: &Host) -> Vec<String> {
@@ -109,14 +109,14 @@ fn warnings(view: &Value) -> String {
     view["warnings"].to_string()
 }
 
-// Given the Coordinator, whose definition grants it mcp_propose by default
+// Given Bosco, whose definition grants it mcp_propose by default
 // When it proposes a server with a token header
 // Then it runs without asking a permission, the owner reads the address, the tools and who gets
 //   them, and nothing is written
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proposal_shows_the_server_and_writes_nothing() {
-    let (host, id) = coordinator().await;
-    let file = coordinator_file(&host);
+    let (host, id) = bosco().await;
+    let file = bosco_file(&host);
     let (requests, result) = draft(&host, &id, args("https://camofox.example/mcp")).await;
     assert!(support::offered(&requests[0]).contains(&"mcp_propose".to_owned()));
     let told = tool_json(requests.last().unwrap());
@@ -136,7 +136,7 @@ async fn a_proposal_shows_the_server_and_writes_nothing() {
     );
     assert_eq!(view["choices"][0]["label"], "Enregistrer");
     assert_eq!(declarations(&host), None);
-    assert_eq!(coordinator_file(&host), file);
+    assert_eq!(bosco_file(&host), file);
     assert!(secret_names(&host).is_empty());
 }
 
@@ -146,7 +146,7 @@ async fn a_proposal_shows_the_server_and_writes_nothing() {
 //   program run on the machine is sent to Administration
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_token_in_the_arguments_is_refused_and_a_program_is_left_to_administration() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let secret = "ghp_AbCdEf0123456789AbCdEf0123456789";
     let base = json!({"id": "camofox", "url": "https://camofox.example/mcp"});
     let with = |key: &str, value: Value| {
@@ -232,7 +232,7 @@ fn untrusted() -> String {
 // Then each is named, nothing is saved, and a redirect never carries the token away
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn testing_says_what_is_wrong_and_saves_nothing() {
-    let (host, _) = coordinator().await;
+    let (host, _) = bosco().await;
     vault_support::store_secret(&host.dirs.config_dir, "mcp_camofox", TOKEN_TYPED);
     let sheet = |url: &str| json!({"url": url, "headers": {"Authorization": "Bearer {secret:mcp_camofox}"}});
     let elsewhere = answering(ResponseTemplate::new(200)).await;
@@ -309,13 +309,13 @@ async fn testing_says_what_is_wrong_and_saves_nothing() {
 }
 
 // Given a proposal the owner gives its token, tries and accepts
-// When the Coordinator then uses the server
+// When Bosco then uses the server
 // Then the secret, the server and the grant are written and the tool answers, and the token is in
 //   no file, event, model request, log or answer: only in the vault and the server's header
 #[tokio::test]
 async fn the_token_goes_to_the_vault_and_to_the_server_and_nowhere_else() {
     let logs = log_capture::Capture::start();
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
     let url = format!("{}/mcp", mcp.uri());
     let proposal = proposed(&host, &id, &args(&url)).await;
@@ -340,12 +340,10 @@ async fn the_token_goes_to_the_vault_and_to_the_server_and_nowhere_else() {
         file["camofox"]["withnav"]["headers"]["Authorization"],
         "Bearer {secret:mcp_camofox}"
     );
-    assert!(coordinator_file(&host).contains("camofox"));
+    assert!(bosco_file(&host).contains("camofox"));
     assert_eq!(host.proposal(&proposal).await["state"], "accepted");
     let wire = format!("mcp__camofox__{}", support::SEARCH);
-    let requests = host
-        .turn_all("coordinator", &id, &format!("call {wire} q"))
-        .await;
+    let requests = host.turn_all("bosco", &id, &format!("call {wire} q")).await;
     assert!(support::offered(&requests[0]).contains(&wire));
     assert_eq!(support::calls(&mcp).await, [support::SEARCH]);
     let listed = json_body(host.read(MCP).await).await;
@@ -375,7 +373,7 @@ async fn the_token_goes_to_the_vault_and_to_the_server_and_nowhere_else() {
 // Then the corrections keep the token, the other server does not, and no secret stays
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_or_replaced_proposal_erases_the_token_it_stored() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let mut asked = args("https://camofox.example/mcp");
     let first = proposed(&host, &id, &asked).await;
     typed(&host, &first, TOKEN_TYPED).await;
@@ -435,11 +433,11 @@ async fn a_refused_or_replaced_proposal_erases_the_token_it_stored() {
 // Then he is told it replaces the server, the secret gets another name, and the earlier one stays
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_existing_server_or_secret_is_never_overwritten_in_silence() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
     let url = format!("{}/mcp", mcp.uri());
     vault_support::store_secret(&host.dirs.config_dir, "mcp_camofox", "kept-by-hand");
-    connected(&host, &id, &url, "coordinator", json!([support::SEARCH])).await;
+    connected(&host, &id, &url, "bosco", json!([support::SEARCH])).await;
     assert_eq!(secret_names(&host), ["mcp_camofox", "mcp_camofox_2"]);
     assert_eq!(
         secret(&host, "mcp_camofox").as_deref(),
@@ -466,8 +464,8 @@ async fn an_existing_server_or_secret_is_never_overwritten_in_silence() {
 // Then nothing is written and the proposal stays open
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_acceptance_that_cannot_be_made_writes_nothing() {
-    let (host, id) = coordinator().await;
-    let file = coordinator_file(&host);
+    let (host, id) = bosco().await;
+    let file = bosco_file(&host);
     let proposal = proposed(&host, &id, &args("http://127.0.0.1:1/mcp")).await;
     typed(&host, &proposal, TOKEN_TYPED).await;
     let picked = json!({"persona": "nobody", "tools": [support::SEARCH]});
@@ -475,7 +473,7 @@ async fn an_acceptance_that_cannot_be_made_writes_nothing() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(host.proposal(&proposal).await["state"], "open");
     assert_eq!(declarations(&host), None);
-    assert_eq!(coordinator_file(&host), file);
+    assert_eq!(bosco_file(&host), file);
 }
 
 // Given a proposal shown on two devices
@@ -483,7 +481,7 @@ async fn an_acceptance_that_cannot_be_made_writes_nothing() {
 // Then it is applied once
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_acceptances_at_once_make_one_server() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let mcp = fixture(&[support::SEARCH]).await;
     let proposal = proposed(&host, &id, &args(&format!("{}/mcp", mcp.uri()))).await;
     typed(&host, &proposal, TOKEN_TYPED).await;
@@ -504,7 +502,7 @@ async fn two_acceptances_at_once_make_one_server() {
 // Then he is told the server is declared, and accepting finishes
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_acceptance_cut_after_the_declaration_is_finished_by_accepting_again() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let mcp = fixture(&[support::SEARCH]).await;
     let url = format!("{}/mcp", mcp.uri());
     let proposal = proposed(&host, &id, &args(&url)).await;
@@ -521,7 +519,7 @@ async fn an_acceptance_cut_after_the_declaration_is_finished_by_accepting_again(
     assert_eq!(view["choices"][0]["id"], "replace", "{view}");
     let (status, body) = accept(&host, &proposal, Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert!(coordinator_file(&host).contains("camofox"));
+    assert!(bosco_file(&host).contains("camofox"));
     assert_eq!(secret_names(&host), ["mcp_camofox"]);
 }
 
@@ -531,7 +529,7 @@ async fn an_acceptance_cut_after_the_declaration_is_finished_by_accepting_again(
 //   is not made stores nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_administration_form_takes_a_token_and_names_it() {
-    let (host, _) = coordinator().await;
+    let (host, _) = bosco().await;
     let body = json!({"revision": revision(&host).await, "id": "camofox", "type": "http",
         "url": "https://camofox.example/mcp",
         "token": {"header": "Authorization", "value": TOKEN_TYPED}});
@@ -571,7 +569,7 @@ async fn the_administration_form_takes_a_token_and_names_it() {
 // Then each comes with the server's words cut at 120 characters and whether it only reads
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_test_tells_what_each_tool_does_and_whether_it_acts() {
-    let (host, _) = coordinator().await;
+    let (host, _) = bosco().await;
     let long: &'static str = Box::leak(format!("look|{}", "é".repeat(300)).into_boxed_str());
     let mcp = fixture(&["click", long]).await;
     let sheet = json!({"url": format!("{}/mcp", mcp.uri())});
@@ -592,7 +590,7 @@ async fn a_test_tells_what_each_tool_does_and_whether_it_acts() {
 // Then the token gets another name, so the other server never receives it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_another_declaration_waits_for_is_not_free() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     std::fs::write(
         host.dirs.config_dir.join("persona-mcp.json"),
         r#"{"other":{"withnav":{"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"Bearer {secret:mcp_camofox}"}}}}"#,
@@ -604,12 +602,12 @@ async fn a_name_another_declaration_waits_for_is_not_free() {
 }
 
 // Given Budget granted a tool of a server
-// When the owner replaces that server by another, ticking a tool for the Coordinator
+// When the owner replaces that server by another, ticking a tool for Bosco
 // Then the proposal names Budget, and after he accepts Budget keeps nothing of the former
-//   server, on disk and in service, while the Coordinator has what was ticked
+//   server, on disk and in service, while Bosco has what was ticked
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacing_a_server_withdraws_the_former_grants() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let former = fixture(&[support::SEARCH, support::SIBLING]).await;
     let url = format!("{}/mcp", former.uri());
     connected(&host, &id, &url, "budget", json!([support::SEARCH])).await;
@@ -622,7 +620,7 @@ async fn replacing_a_server_withdraws_the_former_grants() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let budget = std::fs::read_to_string(host.dirs.personas_dir.join("budget.md")).unwrap();
     assert!(!budget.contains("camofox"), "{budget}");
-    assert!(coordinator_file(&host).contains("camofox"));
+    assert!(bosco_file(&host).contains("camofox"));
     let id = host.create("budget").await;
     let requests = host.turn_all("budget", &id, "Bonjour").await;
     let offered = support::offered(&requests[0]);
@@ -637,10 +635,10 @@ async fn replacing_a_server_withdraws_the_former_grants() {
 // Then the whole grant is withdrawn
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacing_a_server_withdraws_a_whole_grant() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let former = fixture(&[support::SEARCH]).await;
     let url = format!("{}/mcp", former.uri());
-    connected(&host, &id, &url, "coordinator", json!([])).await;
+    connected(&host, &id, &url, "bosco", json!([])).await;
     let view = host.definition().await;
     host.save(
         "budget",
@@ -652,7 +650,7 @@ async fn replacing_a_server_withdraws_a_whole_grant() {
     .await;
     let other = fixture(&[support::SEARCH]).await;
     let url = format!("{}/mcp", other.uri());
-    connected(&host, &id, &url, "coordinator", json!([])).await;
+    connected(&host, &id, &url, "bosco", json!([])).await;
     let budget = std::fs::read_to_string(host.dirs.personas_dir.join("budget.md")).unwrap();
     assert!(!budget.contains("camofox"), "{budget}");
 }
@@ -662,7 +660,7 @@ async fn replacing_a_server_withdraws_a_whole_grant() {
 // Then the proposal names the workflow, and its next run is refused without reaching the new one
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflow_does_not_run_blindly_on_a_replaced_server() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let former = fixture(&[support::SEARCH]).await;
     let url = format!("{}/mcp", former.uri());
     connected(&host, &id, &url, "budget", json!([support::SEARCH])).await;

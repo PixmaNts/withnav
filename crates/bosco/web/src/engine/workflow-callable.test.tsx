@@ -17,8 +17,8 @@ const callable = {
     },
     required: ["reference"],
   },
-  allow: ["coordinator", "budget"],
-  pin: ["coordinator"],
+  allow: ["bosco", "budget"],
+  pin: ["bosco"],
 }
 
 const lookup = {
@@ -50,13 +50,13 @@ const proposal = (
   change: {
     target_kind: "workflow", target_id: "classeur", version: base ? 2 : 1, base_version: base ? 1 : undefined,
     proposed_hash: "b".repeat(64), rights_delta: delta, affected_readers: [],
-    sentence: "Appelable par coordinator, budget (épinglé pour coordinator) : écrit matched = True.",
+    sentence: "Appelable par bosco, budget (épinglé pour bosco) : écrit matched = True.",
     definition: JSON.stringify(proposed, null, 2),
     base_definition: base ? JSON.stringify(base, null, 2) : undefined,
   },
 })
 
-const newProposal = () => proposal(definition(), undefined, { added: ["execute:budget", "execute:coordinator"], removed: [] })
+const newProposal = () => proposal(definition(), undefined, { added: ["execute:budget", "execute:bosco"], removed: [] })
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
@@ -64,8 +64,8 @@ describe("a callable workflow contract", () => {
   it("reads the declared surface and rejects malformed or inconsistent declarations", () => {
     expect(callableContract(parseDefinition(JSON.stringify(definition())))).toMatchObject({
       description: "Classe un document et renvoie sa décision.",
-      allow: ["coordinator", "budget"],
-      pin: ["coordinator"],
+      allow: ["bosco", "budget"],
+      pin: ["bosco"],
       input: [
         { name: "reference", type: "string", optional: false },
         { name: "lines", type: "liste de string", optional: true },
@@ -74,7 +74,7 @@ describe("a callable workflow contract", () => {
     expect(callableContract(parseDefinition(JSON.stringify(withoutCallable())))).toBeUndefined()
     const withCallable = (value: unknown) => callableContract(parseDefinition(JSON.stringify(definition(value))))
     expect(withCallable({ ...callable, pin: ["ops"] })).toBeNull()
-    expect(withCallable({ ...callable, allow: ["coordinator", "coordinator"] })).toBeNull()
+    expect(withCallable({ ...callable, allow: ["bosco", "bosco"] })).toBeNull()
     expect(withCallable({ ...callable, extra: true })).toBeNull()
     expect(withCallable({ ...callable, input: { type: "string" } })).toBeNull()
     expect(callableContract(parseDefinition("not json"))).toBeNull()
@@ -90,8 +90,8 @@ describe("a callable workflow contract", () => {
     expect(document.querySelector('[data-callable-description]')?.textContent).toContain("Classe un document")
     expect(document.querySelector('[data-callable-input]')?.textContent).toContain("reference (string)")
     expect(document.querySelector('[data-callable-input]')?.textContent).toContain("lines (liste de string, facultatif)")
-    expect(document.querySelector('[data-callable-allow]')?.textContent).toContain("coordinator, budget")
-    expect(document.querySelector('[data-callable-pin]')?.textContent).toContain("coordinator")
+    expect(document.querySelector('[data-callable-allow]')?.textContent).toContain("bosco, budget")
+    expect(document.querySelector('[data-callable-pin]')?.textContent).toContain("bosco")
     // Activation exposes the workflow to the model: a pinned persona gets it as a tool, the others find it by search.
     const limits = document.querySelector('[data-callable-limits]')?.textContent ?? ""
     expect(limits).toContain("outil direct")
@@ -103,35 +103,35 @@ describe("a callable workflow contract", () => {
   })
 
   it("shows persona additions and removals against the base version and a removed contract", () => {
-    const base = definition({ ...callable, allow: ["coordinator", "ops"], pin: ["ops"] })
-    const modified = definition({ ...callable, allow: ["coordinator", "budget"], pin: ["coordinator"] })
+    const base = definition({ ...callable, allow: ["bosco", "ops"], pin: ["ops"] })
+    const modified = definition({ ...callable, allow: ["bosco", "budget"], pin: ["bosco"] })
     const modifiedProposal = proposal(modified, base, { added: ["execute:budget"], removed: ["execute:ops"] })
     expect(activatable(readDefinitions(modifiedProposal))).toBe(true)
     render(<ProposedDefinition offered={modifiedProposal} answer={async () => {}} />)
     const changes = document.querySelector('[data-callable-changes]')?.textContent ?? ""
     expect(changes).toContain("ajoute l’exécution pour budget")
     expect(changes).toContain("retire l’exécution pour ops")
-    expect(changes).toContain("épingle coordinator")
+    expect(changes).toContain("épingle bosco")
     expect(changes).toContain("désépingle ops")
 
     cleanup()
     const removed = proposal(
       withoutCallable(),
       definition(),
-      { added: [], removed: ["execute:budget", "execute:coordinator"] },
+      { added: [], removed: ["execute:budget", "execute:bosco"] },
     )
     expect(activatable(readDefinitions(removed))).toBe(true)
     render(<ProposedDefinition offered={removed} answer={async () => {}} />)
     expect(screen.getByText("Outil appelable retiré")).toBeTruthy()
     const removal = document.querySelector('[data-callable-changes]')?.textContent ?? ""
-    expect(removal).toContain("retire l’exécution pour coordinator, budget")
+    expect(removal).toContain("retire l’exécution pour bosco, budget")
   })
 
   it("refuses activation when the callable declaration cannot be read", () => {
     const inconsistent = proposal(
-      definition({ ...callable, allow: ["coordinator"], pin: ["budget"] }),
+      definition({ ...callable, allow: ["bosco"], pin: ["budget"] }),
       undefined,
-      { added: ["execute:coordinator"], removed: [] },
+      { added: ["execute:bosco"], removed: [] },
     )
     expect(callableContract(parseDefinition(inconsistent.change!.definition))).toBeNull()
     expect(activatable(readDefinitions(inconsistent))).toBe(false)
@@ -144,7 +144,7 @@ describe("a callable workflow contract", () => {
       steps: [lookup, { id: "yes", output: { matched: "True" } }],
     })
     const subject = proposal(withTool, undefined, {
-      added: ["execute:budget", "execute:coordinator", "mcp:fixture/lookup"],
+      added: ["execute:budget", "execute:bosco", "mcp:fixture/lookup"],
       removed: [],
     })
     expect(activatable(readDefinitions(subject))).toBe(true)

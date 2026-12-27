@@ -316,7 +316,7 @@ async fn a_model_that_does_not_see_images_is_named_and_nothing_is_stored() {
     assert_eq!(turns(&host).await, 0);
     assert!(host.thread().is_none());
     assert!(
-        host.conversations("coordinator")
+        host.conversations("bosco")
             .await
             .contains("\"sessions\":[]")
     );
@@ -332,7 +332,7 @@ async fn a_full_conversation_asks_for_a_new_one() {
     let thread = host.thread().unwrap();
     let service = host
         .personas
-        .service(bosco::personas::Persona::Coordinator)
+        .service(bosco::personas::Persona::Bosco)
         .unwrap();
     let store = service.attachments().unwrap();
     for _ in 0..64 {
@@ -612,7 +612,7 @@ async fn a_photo_while_the_previous_one_is_received_is_taken_too() {
     .await;
     channel.poll_once().await.unwrap();
     assert_eq!(bot.texts().await, ["done", "done"]);
-    assert_eq!(host.conversation_count("coordinator").await, 1);
+    assert_eq!(host.conversation_count("bosco").await, 1);
     host.personas.close().await;
 }
 
@@ -726,7 +726,7 @@ async fn a_notice_for_a_deleted_topic_holds_back_no_other() {
 fn closing_before_the_turn(bot: &FakeBot, host: &Host) -> bosco::telegram::TelegramChannel {
     let service = host
         .personas
-        .service(bosco::personas::Persona::Coordinator)
+        .service(bosco::personas::Persona::Bosco)
         .unwrap();
     host.channel(bot).with_before_submit(Arc::new(move || {
         service.try_close(true);
@@ -746,7 +746,7 @@ async fn a_turn_that_does_not_start_leaves_the_new_conversation_it_opened() {
         .unwrap();
     assert_eq!(bot.texts().await, [NOT_STARTED]);
     assert_eq!(turns(&host).await, 0);
-    assert_eq!(host.conversation_count("coordinator").await, 1);
+    assert_eq!(host.conversation_count("bosco").await, 1);
     host.personas.close().await;
 }
 
@@ -766,7 +766,7 @@ async fn a_turn_that_does_not_start_removes_no_image_of_a_conversation() {
     assert_eq!(bot.texts().await, ["done", NOT_STARTED]);
     let store = host
         .personas
-        .service(bosco::personas::Persona::Coordinator)
+        .service(bosco::personas::Persona::Bosco)
         .unwrap()
         .attachments()
         .unwrap();

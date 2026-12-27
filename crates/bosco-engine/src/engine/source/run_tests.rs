@@ -26,7 +26,7 @@ fn morning() -> SystemTime {
 
 fn open(path: &Path, clock: &ControlledClock) -> Engine {
     let engine = Engine::open_with_clock(path, Arc::new(clock.clone())).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     engine
 }
 

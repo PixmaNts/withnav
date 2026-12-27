@@ -11,7 +11,7 @@ const TOKEN = "123456:secret-never-shown"
 const EMPTY = {
   revision: "absent", configured: false, problem: null, enabled: false, owner_user_id: null, chat_id: null, forum: null,
   token: { source: "none", editable: true, stored: false, vault: "unlocked", problem: null },
-  channel_running: false, personas: ["budget", "coordinator"],
+  channel_running: false, personas: ["budget", "bosco"],
 }
 const CONFIGURED = {
   ...EMPTY, revision: "sha256:one", configured: true, enabled: true, owner_user_id: 4242, chat_id: 4242,

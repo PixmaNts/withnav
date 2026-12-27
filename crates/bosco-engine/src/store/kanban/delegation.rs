@@ -1,4 +1,4 @@
-//! A task the Coordinator delegates to another persona's live turn: started under that turn's
+//! A task Bosco delegates to another persona's live turn: started under that turn's
 //! session as its lock, then closed by the host with the turn's outcome. Every transition is
 //! the kanban's own ([`may_transition`]), fenced by the lock the start took.
 
@@ -61,8 +61,8 @@ pub(crate) fn auto_task_usage_bucket(now_ms: i64) -> String {
 }
 
 /// Who started the running turn under `lock_owner`, read from the lock alone: `board` for an
-/// automatic start, `owner` for a manual one, `scheduled task` for a scheduled task firing, and `coordinator`
-/// for the Coordinator's delegation, whose lock uses the conversation id after the prefix.
+/// automatic start, `owner` for a manual one, `scheduled task` for a scheduled task firing, and `bosco`
+/// for Bosco's delegation, whose lock uses the conversation id after the prefix.
 pub(crate) fn started_by(lock_owner: &str) -> Option<&'static str> {
     let owner = lock_owner.strip_prefix(LOCK_PREFIX)?;
     if owner.starts_with(AUTO_TASK_LOCK) {
@@ -74,7 +74,7 @@ pub(crate) fn started_by(lock_owner: &str) -> Option<&'static str> {
     } else if owner.is_empty() {
         None
     } else {
-        Some("coordinator")
+        Some("bosco")
     }
 }
 
@@ -111,7 +111,7 @@ fn lock_owner(session_id: &str) -> String {
     format!("{LOCK_PREFIX}{session_id}")
 }
 
-/// The Coordinator incident task of an attempt whose outside effect is in doubt: one per task and
+/// Bosco incident task of an attempt whose outside effect is in doubt: one per task and
 /// attempt, so a second closing of the same attempt finds it instead of raising another.
 fn incident_task_id(task: &str, generation: i64) -> String {
     format!("persona-attempt:{task}:{generation}")
@@ -224,7 +224,7 @@ fn close_attempt(
         "outcome_unknown: {}. Check outside before relaunching by hand.",
         calls.join(", ")
     );
-    let coordinator = "coordinator";
+    let bosco = "bosco";
     let creator = Creator::Watchdog;
     let incident = check_task(CreateTask {
         task: bosco_core::kanban::task::Task {
@@ -234,7 +234,7 @@ fn close_attempt(
             category: "persona_attempt".into(),
             kind: bosco_core::kanban::TaskKind::Incident,
             state: TaskState::Todo,
-            assignee: Assignee::Persona(coordinator.into()),
+            assignee: Assignee::Persona(bosco.into()),
             creator: creator.clone(),
             parent: None,
             required_rights: vec![],
@@ -253,7 +253,7 @@ fn close_attempt(
             revision: 0,
         },
         creator,
-        coordinator: coordinator.into(),
+        bosco: bosco.into(),
         incident: Some(IncidentIdentity::TaskInterruption { task_id: task.into(), generation: u64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)? }),
         result_request: false,
         after: vec![],

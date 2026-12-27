@@ -229,7 +229,7 @@ fn node_task(id: &str, title: &str) -> NodeTask {
                 revision: 0,
             },
             creator,
-            coordinator: "coordinator".into(),
+            bosco: "bosco".into(),
             incident: None,
             result_request: false,
             after: vec![],

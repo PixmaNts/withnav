@@ -58,7 +58,7 @@ pub(crate) const LEASE_MS: i64 = 60_000;
 
 const LOOP_BODY_ESTIMATE_MS: i64 = 30_000;
 
-pub(crate) const COORDINATOR: &str = "coordinator";
+pub(crate) const BOSCO: &str = "bosco";
 
 /// Expired claims looked at per drain and source; these runs are a handful.
 const EXPIRED_BATCH: u32 = 64;
@@ -212,7 +212,7 @@ async fn drain_ids(
         // One run that cannot be taken back must not keep every other run from being driven:
         // it stays as it is, and the next drain tries it again.
         if let Err(error) = store
-            .reclaim_expired(run_id.clone(), clock.clone(), COORDINATOR.into())
+            .reclaim_expired(run_id.clone(), clock.clone(), BOSCO.into())
             .await
         {
             tracing::error!(

@@ -1,4 +1,4 @@
-//! Work entrusted to an outside agent, through the Coordinator's tool and the owner's routes,
+//! Work entrusted to an outside agent, through Bosco's tool and the owner's routes,
 //! with the scripted agent of `fixtures/acp_agent.py`.
 
 use super::*;
@@ -7,7 +7,7 @@ use super::*;
 mod asks;
 
 const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/acp_agent.py");
-const DEFINITION: &str = "/api/v1/personas/coordinator/definition";
+const DEFINITION: &str = "/api/v1/personas/bosco/definition";
 
 fn declare(host: &Host, folder: &std::path::Path, scenario: &str, enabled: bool) {
     let file = json!({"agents": [{
@@ -26,7 +26,7 @@ fn call() -> (&'static str, &'static str, Value) {
     ("c1", "agent_delegate", args)
 }
 
-/// A host whose Coordinator holds the agent `helper`, playing `scenario` in the given folder.
+/// A host whose Bosco holds the agent `helper`, playing `scenario` in the given folder.
 async fn agent_host(scenario: &str) -> (Host, tempfile::TempDir) {
     agent_host_calling(scenario, vec![call()]).await
 }
@@ -40,7 +40,7 @@ async fn agent_host_calling(
     let host = Host::serving(
         provider,
         &base,
-        &[Persona::Coordinator, Persona::Budget],
+        &[Persona::Bosco, Persona::Budget],
         None,
         None,
         false,
@@ -51,8 +51,8 @@ async fn agent_host_calling(
     let response = grant(&host, json!(["helper"])).await;
     assert_eq!(response.status(), StatusCode::OK);
     // `serving` hands the services the roster they started with; a restart reads the live one.
-    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
-    host.allow_tools(Persona::Coordinator, &["agent_delegate"]);
+    let host = host.restart(&[Persona::Bosco, Persona::Budget]).await;
+    host.allow_tools(Persona::Bosco, &["agent_delegate"]);
     (host, folder)
 }
 
@@ -64,8 +64,8 @@ async fn grant(host: &Host, agents: Value) -> Response {
 }
 
 async fn entrust(host: &Host) -> Value {
-    let id = host.create_for("coordinator").await;
-    single_result(&host.turn("coordinator", &id, "Fais ranger l'étagère").await)
+    let id = host.create_for("bosco").await;
+    single_result(&host.turn("bosco", &id, "Fais ranger l'étagère").await)
 }
 
 /// The id of the task a successful call made.
@@ -123,7 +123,7 @@ fn text(value: &Value) -> String {
     value.to_string()
 }
 
-// Given an agent granted to the Coordinator
+// Given an agent granted to Bosco
 // When he entrusts a work
 // Then the call returns a task id at once, the agent got the goal and the owner's words, and the
 //   task ends done with the answer, the tools, the mode and the version
@@ -135,7 +135,7 @@ async fn entrusted_work_ends_done_with_answer_tools_and_mode() {
     let task = ended(&host, &id).await;
     assert_eq!(task["state"], "done", "{task}");
     assert_eq!(task["title"], "Shelf");
-    assert_eq!(task["assignee"]["id"], "coordinator");
+    assert_eq!(task["assignee"]["id"], "bosco");
     assert_eq!(task["result"]["answer"], "Hello world", "{task}");
     assert_eq!(task["result"]["tools"][0]["title"], "read a.txt");
     assert_eq!(task["agent"]["name"], "Helper");
@@ -154,7 +154,7 @@ async fn entrusted_work_ends_done_with_answer_tools_and_mode() {
 }
 
 // Given an agent granted and then withdrawn, removed or disabled, or a persona that may not hold one
-// When the Coordinator calls, or the owner grants
+// When Bosco calls, or the owner grants
 // Then nothing is started and the reason is said
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_right_or_agent_starts_nothing() {
@@ -188,14 +188,14 @@ async fn a_missing_right_or_agent_starts_nothing() {
     let response = host.owner("PUT", path, edit).await;
     assert_ne!(response.status(), StatusCode::OK);
     let body = text(&json_body(response).await);
-    assert!(body.contains("Coordinator only"), "{body}");
+    assert!(body.contains("Bosco only"), "{body}");
     let response = grant(&host, json!(["helper", "nobody"])).await;
     assert_ne!(response.status(), StatusCode::OK);
     host.personas.close().await;
 }
 
 // Given a work under way
-// When the Coordinator calls again, and twice at once
+// When Bosco calls again, and twice at once
 // Then each further call is refused busy, naming the running task
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_work_at_a_time_per_agent() {
@@ -208,8 +208,8 @@ async fn one_work_at_a_time_per_agent() {
         }],
     )
     .await;
-    let id = host.create_for("coordinator").await;
-    let frames = host.turn("coordinator", &id, "Fais ranger").await;
+    let id = host.create_for("bosco").await;
+    let frames = host.turn("bosco", &id, "Fais ranger").await;
     let results = payloads(&frames, "tool.post_call");
     assert_eq!(results.len(), 2, "{results:?}");
     let all: Vec<String> = results.iter().map(|r| text(r)).collect();
@@ -338,7 +338,7 @@ async fn an_interrupted_work_is_never_started_again() {
     assert!(body.contains("redemandez-le"), "{body}");
 
     // A task to do with an agent's mark, which nothing should leave behind: still never taken.
-    let todo = host.new_task("To do", "", "persona:coordinator").await;
+    let todo = host.new_task("To do", "", "persona:bosco").await;
     let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
     db.execute(
         "INSERT INTO task_agent(task_id,agent_id,agent_name,mode_wanted)
@@ -347,7 +347,7 @@ async fn an_interrupted_work_is_never_started_again() {
     )
     .unwrap();
     drop(db);
-    host.set_auto_tasks("coordinator", true).await;
+    host.set_auto_tasks("bosco", true).await;
     assert!(!host.state.start_auto_task().await);
     assert_eq!(host.task_detail(&todo).await["state"], "todo");
     host.personas.close().await;
@@ -375,7 +375,7 @@ async fn a_live_work_outlives_its_lease() {
     host.personas.close().await;
 }
 
-// Given the owner's « N’utiliser que ce modèle » on the Coordinator
+// Given the owner's « N’utiliser que ce modèle » on Bosco
 // When he asks
 // Then nothing is entrusted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -393,17 +393,17 @@ async fn only_this_model_keeps_the_work_here() {
     host.personas.close().await;
 }
 
-// Given the Coordinator proposing a change of its own definition
+// Given Bosco proposing a change of its own definition
 // When it names a declared agent
 // Then the proposal shows the right and nothing is saved
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persona_proposal_can_name_an_agent() {
-    let args = json!({"persona": "coordinator", "agents": ["helper"]});
+    let args = json!({"persona": "bosco", "agents": ["helper"]});
     let (host, _folder) = agent_host_calling("bypass", vec![("c1", "persona_propose", args)]).await;
     assert_eq!(grant(&host, json!([])).await.status(), StatusCode::OK);
-    host.allow_tools(Persona::Coordinator, &["persona_propose"]);
-    let id = host.create_for("coordinator").await;
-    let frames = host.turn("coordinator", &id, "Accorde-toi helper").await;
+    host.allow_tools(Persona::Bosco, &["persona_propose"]);
+    let id = host.create_for("bosco").await;
+    let frames = host.turn("bosco", &id, "Accorde-toi helper").await;
     let results = payloads(&frames, "tool.post_call");
     let proposed = text(results[0]);
     assert!(
@@ -426,15 +426,15 @@ async fn switch_agent(host: &Host, on: bool) {
     assert_eq!(switched.status(), StatusCode::OK);
 }
 
-/// Whether the Coordinator's model is offered `agent_delegate` in a new conversation.
+/// Whether Bosco's model is offered `agent_delegate` in a new conversation.
 async fn agent_offered(host: &Host) -> bool {
-    let id = host.create_for("coordinator").await;
-    host.turn("coordinator", &id, "Bonjour").await;
+    let id = host.create_for("bosco").await;
+    host.turn("bosco", &id, "Bonjour").await;
     let requests = support::model_requests(&host.provider).await;
     support::offered(requests.last().unwrap()).contains(&"agent_delegate".to_owned())
 }
 
-// Given the Coordinator holding an outside agent that is on
+// Given Bosco holding an outside agent that is on
 // When the owner turns the agent off, restarts Bosco, then turns the agent on again
 // Then the model is offered agent_delegate only while the agent is on, each change at once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -443,7 +443,7 @@ async fn a_disabled_agent_is_no_longer_offered_to_its_persona() {
     assert!(agent_offered(&host).await);
     switch_agent(&host, false).await;
     assert!(!agent_offered(&host).await);
-    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
+    let host = host.restart(&[Persona::Bosco, Persona::Budget]).await;
     assert!(!agent_offered(&host).await);
     switch_agent(&host, true).await;
     assert!(
@@ -453,13 +453,13 @@ async fn a_disabled_agent_is_no_longer_offered_to_its_persona() {
     host.personas.close().await;
 }
 
-// Given a task of the Coordinator's own, started by the owner: a turn nobody attends
+// Given a task of Bosco's own, started by the owner: a turn nobody attends
 // When its model calls agent_delegate
 // Then nothing is entrusted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_turn_entrusts_nothing() {
     let (host, _folder) = agent_host("bypass").await;
-    let id = host.new_task("Own task", "", "persona:coordinator").await;
+    let id = host.new_task("Own task", "", "persona:bosco").await;
     let task = host.task_detail(&id).await;
     let revision = format!("\"{}\"", task["revision"]);
     let headers = [
@@ -550,12 +550,12 @@ async fn the_sweep_leaves_a_live_run_whose_lock_expired() {
     host.personas.close().await;
 }
 
-// Given the Coordinator granted `helper`
+// Given Bosco granted `helper`
 // When it reads the personas and proposes another list of agents
 // Then it sees what it holds, and the proposal names what is added and what is removed
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persona_proposal_names_the_agents_it_removes() {
-    let args = json!({"persona": "coordinator", "agents": ["other"]});
+    let args = json!({"persona": "bosco", "agents": ["other"]});
     let calls = vec![
         ("c1", "personas_list", json!({})),
         ("c2", "persona_propose", args),
@@ -568,9 +568,9 @@ async fn a_persona_proposal_names_the_agents_it_removes() {
         json!({"agents": [agent("helper"), agent("other")]}).to_string(),
     )
     .unwrap();
-    host.allow_tools(Persona::Coordinator, &["persona_propose"]);
-    let id = host.create_for("coordinator").await;
-    let frames = host.turn("coordinator", &id, "Accorde-toi other").await;
+    host.allow_tools(Persona::Bosco, &["persona_propose"]);
+    let id = host.create_for("bosco").await;
+    let frames = host.turn("bosco", &id, "Accorde-toi other").await;
     let results = payloads(&frames, "tool.post_call");
     let of = |call: &str| -> Value {
         let result = results.iter().find(|r| r["tool_call_id"] == call).unwrap();
@@ -578,17 +578,13 @@ async fn a_persona_proposal_names_the_agents_it_removes() {
             .unwrap_or_else(|_| panic!("{}", text(result)))
     };
     let listed = of("c1");
-    let coordinator = listed["personas"]
+    let bosco = listed["personas"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| p["id"] == "coordinator")
+        .find(|p| p["id"] == "bosco")
         .unwrap();
-    assert_eq!(
-        coordinator["grants"]["agents"],
-        json!(["helper"]),
-        "{coordinator}"
-    );
+    assert_eq!(bosco["grants"]["agents"], json!(["helper"]), "{bosco}");
     let lines = &of("c2")["proposed"]["lines"];
     for (label, value) in [
         ("Agents extérieurs ajoutés", "other"),
@@ -600,7 +596,7 @@ async fn a_persona_proposal_names_the_agents_it_removes() {
     host.personas.close().await;
 }
 
-// Given an agent ticked on the Coordinator
+// Given an agent ticked on Bosco
 // When the owner reads who reads what, with and without « N’utiliser que ce modèle »
 // Then the agent is named as a reader, or as what is not done
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -623,21 +619,21 @@ async fn who_reads_names_the_ticked_agent() {
 }
 
 // Given no rule of the owner's about agent_delegate and no « Décision » model
-// When the Coordinator calls it
+// When Bosco calls it
 // Then the question is asked and nothing starts before the owner answers
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_starts_before_the_question_is_answered() {
     let provider = model_calling_together(vec![call()]).await;
     let base = provider.uri();
-    let host = Host::serving(provider, &base, &[Persona::Coordinator], None, None, false).await;
+    let host = Host::serving(provider, &base, &[Persona::Bosco], None, None, false).await;
     let folder = tempfile::tempdir().unwrap();
     declare(&host, folder.path(), "bypass", true);
     assert_eq!(
         grant(&host, json!(["helper"])).await.status(),
         StatusCode::OK
     );
-    let host = host.restart(&[Persona::Coordinator]).await;
-    let id = host.create_for("coordinator").await;
+    let host = host.restart(&[Persona::Bosco]).await;
+    let id = host.create_for("bosco").await;
     assert_eq!(host.say(&id, "Fais ranger").await.status(), StatusCode::OK);
     let frames = host
         .frames(&id, None, |f| f.kind() == Some("permission.requested"))

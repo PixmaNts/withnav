@@ -869,7 +869,7 @@ mod tests {
             dirs.root_refusal_below(&root, &[other.as_path()], &withnav, Some(&base))
                 .unwrap()
         };
-        assert_eq!(refusal(base.join("roots/coordinator")), None);
+        assert_eq!(refusal(base.join("roots/bosco")), None);
         assert_eq!(refusal(dirs.persona_roots.join("ops")), None);
         assert_eq!(refusal(base.join("notes/budget")), None);
         for (root, said) in [

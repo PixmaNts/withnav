@@ -2,7 +2,7 @@
 //! `workflow_propose`, each a harness [`Tool`] over an [`Engine`] clone, installed through the
 //! session hook of each persona's service ([`EngineHooks`]). The task board's two tools
 //! ([`BOARD`]: `tasks_read`, `task_create`) may be granted to any persona; the other four are
-//! the Coordinator's alone.
+//! Bosco's alone.
 //!
 //! A tool reaches a session only when the persona's definition grants it (the service's tool
 //! ceiling and the persona's gate, [`crate::personas`]); the hook decides which of them a
@@ -98,7 +98,7 @@ fn not_started(code: &str) -> &'static str {
     }
 }
 
-/// Whether a persona other than the Coordinator may be granted engine tool `name`: the task
+/// Whether a persona other than Bosco may be granted engine tool `name`: the task
 /// board's and the reminders' tools.
 pub fn shared(name: &str) -> bool {
     BOARD.contains(&name) || REMINDERS.contains(&name)
@@ -551,7 +551,7 @@ impl EngineTool {
         Ok(body)
     }
 
-    /// One workflow with its active definition, so the Coordinator can propose a modification
+    /// One workflow with its active definition, so Bosco can propose a modification
     /// under the same id with the full current content in hand.
     async fn read_workflow(&self, args: Value) -> Result<Value, Refusal> {
         let object = match args {
@@ -1303,11 +1303,11 @@ impl std::fmt::Debug for EngineHooks {
 }
 
 impl EngineHooks {
-    /// The Coordinator's hook with a fixed `access`.
+    /// Bosco's hook with a fixed `access`.
     pub fn new(engine: Engine, owner_workspace: &Path, access: AgentAccess) -> Self {
         Self::for_persona(
             engine,
-            Persona::Coordinator,
+            Persona::Bosco,
             std::sync::Arc::new(std::sync::RwLock::new(owner_workspace.to_path_buf())),
             std::sync::Arc::new(move || access),
         )
@@ -1330,18 +1330,18 @@ impl EngineHooks {
 
     /// The engine tools a session gets: the persona's reads always, its writes only in an owner
     /// conversation (not an editor session, in the persona's own workspace)
-    /// of a persona with full access. Another persona than the Coordinator gets the board's
+    /// of a persona with full access. Another persona than Bosco gets the board's
     /// tools only. The persona's grants then decide which of them the model is offered.
     pub fn granted(&self, session: &StartedSession) -> Vec<&'static str> {
         let owner = (self.access)() == AgentAccess::Full
             && !session.editor
             && same_place(&session.workspace)
                 == same_place(&crate::persona_host::folder_of(&self.owner_workspace));
-        let coordinator = self.persona.is_coordinator();
+        let bosco = self.persona.is_bosco();
         READS
             .into_iter()
             .chain(WRITES.into_iter().filter(|_| owner))
-            .filter(|name| coordinator || shared(name))
+            .filter(|name| bosco || shared(name))
             .collect()
     }
 }

@@ -94,7 +94,7 @@ async fn open_engine(path: &Path, clock: Arc<HandClock>) -> Engine {
         engine = Engine::open_with_clock(path, clock.clone());
     }
     let engine = engine.unwrap();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
     engine
 }
 

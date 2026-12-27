@@ -102,7 +102,7 @@ async fn claim_generation_fences_superseded_worker() {
         Err(RunError::StaleClaim)
     );
     store
-        .reclaim_expired("r1".into(), clock.clone(), "coordinator".into())
+        .reclaim_expired("r1".into(), clock.clone(), "bosco".into())
         .await
         .unwrap();
     let new = store

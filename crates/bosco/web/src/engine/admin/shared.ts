@@ -162,7 +162,7 @@ export const CONTEXT_HELP = {
   doubt: "Dans le doute, mettez une taille plus petite, mais pas sous 16 000 : Bosco résumera seulement la conversation plus tôt.",
 }
 
-/** The smallest context the Coordinator's instructions and tools leave room in for a message (measured 2026-12-22). */
+/** The smallest context Bosco's instructions and tools leave room in for a message (measured 2026-12-22). */
 export const MIN_CONTEXT = 8192
 
 /**
@@ -255,7 +255,6 @@ export const CREDENTIAL: Record<string, { label: string; tone: "ok" | "warn" | "
 
 const ROLE_FR: Record<string, string> = {
   bosco: "Bosco (défaut)",
-  coordinator: "Coordinateur",
   reflex: "Réflexe (complétion)",
   instinct: "Décision",
   metacognition: "Réflexion d’arrière-plan",

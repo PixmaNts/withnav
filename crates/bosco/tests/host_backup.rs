@@ -155,13 +155,13 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         0o644,
     );
     write_file(
-        &home.join("personas/coordinator/notes.md"),
+        &home.join("personas/bosco/notes.md"),
         b"persona note\n",
         0o600,
     );
     make_db(&home.join("data/withnav.db"), "rules", "allow-bash", 0);
     make_db(
-        &home.join("data/personas/coordinator.db"),
+        &home.join("data/personas/bosco.db"),
         "events",
         "persona-event",
         0,
@@ -205,11 +205,11 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         "data/credentials/secrets.json",
         "data/engine.db",
         "data/extra.db",
-        "data/personas/coordinator.db",
+        "data/personas/bosco.db",
         "data/telegram-state.json",
         "data/withnav.db",
         "data/workspace/notes/todo.md",
-        "personas/coordinator/notes.md",
+        "personas/bosco/notes.md",
     ];
     expected.sort();
     let mut actual: Vec<String> = files.iter().cloned().collect();
@@ -225,7 +225,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         ["allow-bash"]
     );
     assert_eq!(
-        read_rows(&target.join("data/personas/coordinator.db"), "events"),
+        read_rows(&target.join("data/personas/bosco.db"), "events"),
         ["persona-event"]
     );
     assert_eq!(

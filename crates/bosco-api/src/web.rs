@@ -193,7 +193,7 @@ pub struct TaskItem {
     pub provenance: Provenance,
     /// Who started the running turn, read from its live delegation lock: `board` for an
     /// automatic start, `owner` for the owner's manual start, `scheduled task` for a scheduled task firing
-    /// and `coordinator` for a Coordinator delegation. Absent unless the task is running.
+    /// and `bosco` for Bosco delegation. Absent unless the task is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
     /// The lock generation of the task's last attempt when the board started it (its evidence
@@ -504,7 +504,7 @@ pub struct TaskInterruption {
     /// For `outcome_unknown`, the calls whose effect is in doubt, in the order they started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertain_calls: Vec<UncertainCall>,
-    /// The Coordinator's incident task for an `outcome_unknown` attempt.
+    /// Bosco's incident task for an `outcome_unknown` attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incident_id: Option<String>,
 }
@@ -1837,7 +1837,7 @@ mod tests {
     fn task_item_serializes_the_result_request_only_when_set() {
         let base = json!({
             "id": "t", "title": "Pay EDF", "description": "", "kind": "task", "category": "bills",
-            "state": "todo", "assignee": {"kind": "owner"}, "creator": {"kind": "persona", "id": "coordinator"},
+            "state": "todo", "assignee": {"kind": "owner"}, "creator": {"kind": "persona", "id": "bosco"},
             "provenance": "persona", "revision": 0
         });
         let item: TaskItem = serde_json::from_value(base.clone()).unwrap();

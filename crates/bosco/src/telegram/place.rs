@@ -99,13 +99,13 @@ impl Inner {
             target: Target { chat_id, topic },
         };
         if Some(chat_id) == self.config.private_chat {
-            return Some(place(PRIVATE.to_owned(), Persona::Coordinator, None));
+            return Some(place(PRIVATE.to_owned(), Persona::Bosco, None));
         }
         if self.config.forum.as_ref()?.chat_id != chat_id {
             return None;
         }
         Some(match topic.filter(|topic| *topic != GENERAL_TOPIC) {
-            None => place(GENERAL.to_owned(), Persona::Coordinator, None),
+            None => place(GENERAL.to_owned(), Persona::Bosco, None),
             Some(topic) => place(
                 format!("forum:topic:{topic}"),
                 self.topics.get(&topic)?.clone(),

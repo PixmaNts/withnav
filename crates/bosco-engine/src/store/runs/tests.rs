@@ -20,7 +20,7 @@ async fn terminal_failures_invalidate_once_in_finish_order() {
             outcome,
             "done".into(),
             0,
-            "coordinator".into(),
+            "bosco".into(),
             clock.clone(),
         )
     };
@@ -78,7 +78,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
                     FinishOutcome::Failed,
                     node.into(),
                     iteration,
-                    "coordinator".into(),
+                    "bosco".into(),
                     clock.clone()
                 )
                 .await,
@@ -92,7 +92,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
                 FinishOutcome::Cancelled,
                 "done".into(),
                 0,
-                "coordinator".into(),
+                "bosco".into(),
                 clock.clone()
             )
             .await,
@@ -106,7 +106,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
                 FinishOutcome::Failed,
                 "done".into(),
                 0,
-                "coordinator".into(),
+                "bosco".into(),
                 clock
             )
             .await,

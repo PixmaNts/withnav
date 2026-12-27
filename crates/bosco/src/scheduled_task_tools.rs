@@ -1,5 +1,5 @@
-//! The Coordinator's scheduled task tools, the `scheduled tasks` group of Personas, each granted by name and
-//! to the Coordinator only: `scheduled_task_propose` proposes one ([`crate::proposals`]),
+//! Bosco's scheduled task tools, the `scheduled tasks` group of Personas, each granted by name and
+//! to Bosco only: `scheduled_task_propose` proposes one ([`crate::proposals`]),
 //! `scheduled_tasks_read` lists those scheduled. Neither schedules, stops nor changes anything: only the
 //! owner does, so a scheduled task's origin stays his.
 
@@ -24,7 +24,7 @@ pub const SCHEDULED_TASKS_READ: &str = "scheduled_tasks_read";
 /// The `scheduled tasks` group's tools.
 pub const TOOLS: [&str; 2] = [SCHEDULED_TASK_PROPOSE, SCHEDULED_TASKS_READ];
 
-/// Installs both tools in a Coordinator session; its grants decide which it is offered.
+/// Installs both tools in Bosco session; its grants decide which it is offered.
 pub(crate) fn install(
     host: &HostCell,
     engine: &Engine,

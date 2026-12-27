@@ -103,7 +103,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       setLoad((l) => (l.status === "ready" ? { ...l, error: describe(e) } : { status: "error", error: describe(e) }))
     } finally { setBusy(false) }
   }, [onSignedOut])
-  // Read again on every screen change too: a task the Coordinator just created shows when Tasks opens.
+  // Read again on every screen change too: a task Bosco just created shows when Tasks opens.
   useEffect(() => {
     void refresh()
     const timer = setInterval(() => void refresh(), POLL_MS)
@@ -112,7 +112,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     return () => { clearInterval(timer); window.removeEventListener(PROPOSAL_ANSWERED, answered) }
   }, [refresh, screen])
   // Whether this home can hold a first conversation: read once when the page opens. A home that cannot gets the first-run
-  // flow instead of an empty Today or Conversation, and keeps it until the owner opens the Coordinator, even after the
+  // flow instead of an empty Today or Conversation, and keeps it until the owner opens Bosco, even after the
   // steps are done, so the last step is seen. A read that fails (no administration on this home) never shows it.
   const [setup, setSetup] = useState<"checking" | "needed" | "done">("checking")
   useEffect(() => {

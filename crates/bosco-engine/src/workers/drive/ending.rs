@@ -3,7 +3,7 @@
 //! which the store stops as it records it ([`Stop::EndedByCall`]).
 
 use super::super::failure::{Failure, FailureCode};
-use super::{BeforeFinish, COORDINATOR, Driven, run_error};
+use super::{BOSCO, BeforeFinish, Driven, run_error};
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, RunError, RunPosition};
@@ -101,7 +101,7 @@ pub(super) async fn finish_with_code(
             token.clone(),
             outcome,
             (at.next_node.clone(), at.iteration),
-            COORDINATOR.into(),
+            BOSCO.into(),
             clock,
             Some((
                 record.to_string(),
@@ -137,7 +137,7 @@ async fn finish(
             outcome,
             position.next_node.clone(),
             position.iteration,
-            COORDINATOR.into(),
+            BOSCO.into(),
             clock,
         )
         .await

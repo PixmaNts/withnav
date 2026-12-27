@@ -5,7 +5,7 @@ use std::sync::Arc;
 fn engine() -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-    engine.set_personas(["coordinator", "shopper"]);
+    engine.set_personas(["bosco", "shopper"]);
     (dir, engine)
 }
 
@@ -34,7 +34,7 @@ async fn recovery_classifies_unsettled_calls_and_creates_only_write_incidents() 
         let (_dir, engine) = engine();
         let started = engine
             .start_delegated_task(
-                "coordinator",
+                "bosco",
                 goal(),
                 "session",
                 Duration::from_secs(60),
@@ -101,7 +101,7 @@ async fn recovery_classifies_unsettled_calls_and_creates_only_write_incidents() 
             }
         );
         if let Some(incident) = incidents.first() {
-            assert_eq!(incident.assignee.id.as_deref(), Some("coordinator"));
+            assert_eq!(incident.assignee.id.as_deref(), Some("bosco"));
             let detail = engine.task(&incident.id).unwrap().unwrap();
             assert!(detail.item.description.contains("mcp_tool (call-1)"));
             assert!(
@@ -120,7 +120,7 @@ async fn recovery_and_expiry_close_the_same_attempt_only_once() {
     let (_dir, clock, engine) = auto_engine();
     let started = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             goal(),
             "session",
             Duration::from_secs(60),
@@ -172,7 +172,7 @@ async fn recovery_and_expiry_close_the_same_attempt_only_once() {
         .task(&format!("persona-attempt:{id}:{}", started.generation))
         .unwrap()
         .unwrap();
-    assert_eq!(incident.item.assignee.id.as_deref(), Some("coordinator"));
+    assert_eq!(incident.item.assignee.id.as_deref(), Some("bosco"));
 }
 
 #[tokio::test]
@@ -208,7 +208,7 @@ async fn live_ends_keep_terminal_state_and_classify_external_calls() {
         let (_dir, engine) = engine();
         let started = engine
             .start_delegated_task(
-                "coordinator",
+                "bosco",
                 goal(),
                 "session",
                 Duration::from_secs(60),
@@ -368,7 +368,7 @@ async fn owner_task_claim_checks_its_assignee_and_recovers_without_erasing_prior
         .await;
     assert!(
         engine
-            .claim_owner_task(&id, 0, "coordinator", "wrong", lease)
+            .claim_owner_task(&id, 0, "bosco", "wrong", lease)
             .await
             .unwrap()
             .is_none()
@@ -631,7 +631,7 @@ async fn only_the_turn_holding_the_lock_closes_its_task() {
     let (_dir, engine) = engine();
     let started = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             goal(),
             "s1",
             Duration::from_secs(60),
@@ -640,7 +640,7 @@ async fn only_the_turn_holding_the_lock_closes_its_task() {
         .await
         .unwrap();
     assert_eq!(started.task.item.state, "running");
-    assert_eq!(started.task.item.creator.id.as_deref(), Some("coordinator"));
+    assert_eq!(started.task.item.creator.id.as_deref(), Some("bosco"));
     let id = started.task.item.id.clone();
     let done = |evidence: &str| DelegationEnd::Done {
         answer: "two chairs".into(),
@@ -705,7 +705,7 @@ async fn each_end_takes_its_kanban_transition() {
     for (end, state) in ends {
         let started = engine
             .start_delegated_task(
-                "coordinator",
+                "bosco",
                 goal(),
                 "s",
                 Duration::from_secs(60),
@@ -734,7 +734,7 @@ async fn reopen(path: &std::path::Path) -> Engine {
             Err(EngineError::InUse(_)) => tokio::time::sleep(Duration::from_millis(50)).await,
             opened => {
                 let engine = opened.unwrap();
-                engine.set_personas(["coordinator", "shopper"]);
+                engine.set_personas(["bosco", "shopper"]);
                 return engine;
             }
         }
@@ -764,7 +764,7 @@ async fn a_restart_fails_the_delegations_it_interrupted_only() {
         let engine = engine.clone();
         async move {
             engine
-                .start_delegated_task("coordinator", goal(), session, lease, SystemTime::now())
+                .start_delegated_task("bosco", goal(), session, lease, SystemTime::now())
                 .await
                 .unwrap()
         }
@@ -816,7 +816,7 @@ async fn a_restart_fails_the_delegations_it_interrupted_only() {
 
     let next = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             goal(),
             "s-next",
             Duration::from_secs(60),
@@ -852,7 +852,7 @@ async fn a_delegation_is_assigned_to_a_persona() {
     };
     let refused = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             task,
             "s",
             Duration::from_secs(60),
@@ -871,13 +871,7 @@ async fn a_delegation_is_assigned_to_a_persona() {
 async fn an_unstartable_delegation_writes_no_task() {
     let (_dir, engine) = engine();
     let refused = engine
-        .start_delegated_task(
-            "coordinator",
-            goal(),
-            "s",
-            Duration::ZERO,
-            SystemTime::now(),
-        )
+        .start_delegated_task("bosco", goal(), "s", Duration::ZERO, SystemTime::now())
         .await;
     match refused {
         Err(EngineError::Store(_)) => {}
@@ -899,7 +893,7 @@ async fn a_delegation_with_a_refused_field_writes_no_task() {
     };
     let refused = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             task,
             "s",
             Duration::from_secs(60),
@@ -925,7 +919,7 @@ async fn a_delegated_task_is_running_from_its_first_committed_state() {
     let (_dir, engine) = engine();
     let started = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             goal(),
             "s",
             Duration::from_secs(60),
@@ -966,7 +960,7 @@ fn auto_engine() -> (tempfile::TempDir, ControlledClock, Engine) {
     let clock = ControlledClock::new(auto_now());
     let engine =
         Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
     (dir, clock, engine)
 }
 
@@ -1873,9 +1867,9 @@ async fn the_sweep_fails_only_locks_expired_past_the_margin() {
 }
 
 // Given Shopper tasks, one started automatically, one manually, one left to do, and a
-//   Coordinator delegation, and a scheduled task firing
+//   Bosco delegation, and a scheduled task firing
 // When the tasks are read as details and as a list
-// Then started_by is board, owner, coordinator and scheduled task while running, and absent for
+// Then started_by is board, owner, bosco and scheduled task while running, and absent for
 //   the todo task and the closed automatic task
 #[tokio::test]
 async fn the_task_view_names_who_started_a_running_turn() {
@@ -1946,7 +1940,7 @@ async fn the_task_view_names_who_started_a_running_turn() {
     );
     let delegated = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             goal(),
             "conversation-1",
             Duration::from_secs(60),
@@ -1962,7 +1956,7 @@ async fn the_task_view_names_who_started_a_running_turn() {
             .item
             .started_by
             .as_deref(),
-        Some("coordinator")
+        Some("bosco")
     );
     engine
         .create_scheduled_task(crate::NewScheduledTask {
@@ -2054,7 +2048,7 @@ async fn automatic_task_counts_report_running_and_hourly_usage_by_persona() {
         (ops.running, ops.started_this_hour, ops.paused),
         (0, 0, true)
     );
-    assert!(!counts.personas.contains_key("coordinator"));
+    assert!(!counts.personas.contains_key("bosco"));
     engine
         .close_delegated_task(
             &shopper_task,
@@ -2428,7 +2422,7 @@ fn shelf() -> AgentTask {
 async fn start_agent(engine: &Engine, attempt: &str) -> AgentStart {
     engine
         .start_agent_task(
-            "coordinator",
+            "bosco",
             shelf(),
             attempt,
             Duration::from_secs(60),
@@ -2459,8 +2453,8 @@ async fn one_agent_runs_one_work_however_many_ask() {
 #[tokio::test]
 async fn an_entrusted_task_to_do_is_never_claimed() {
     let (_dir, _clock, engine) = auto_engine();
-    let entrusted = owner_todo(&engine, "coordinator", "Entrusted").await;
-    let plain = owner_todo(&engine, "coordinator", "Plain").await;
+    let entrusted = owner_todo(&engine, "bosco", "Entrusted").await;
+    let plain = owner_todo(&engine, "bosco", "Plain").await;
     engine
         .store
         .execute_batch_for_test(format!(
@@ -2470,11 +2464,11 @@ async fn an_entrusted_task_to_do_is_never_claimed() {
         .await;
     let lease = Duration::from_secs(60);
     let manual = engine
-        .claim_owner_task(&entrusted, 0, "coordinator", "m", lease)
+        .claim_owner_task(&entrusted, 0, "bosco", "m", lease)
         .await
         .unwrap();
     assert!(manual.is_none(), "{manual:?}");
-    let (_, started) = auto_claim(&engine, &["coordinator"], 4, 4, 4, "auto")
+    let (_, started) = auto_claim(&engine, &["bosco"], 4, 4, 4, "auto")
         .await
         .expect("the plain task starts");
     assert_eq!(started.task.item.id, plain);
@@ -2532,11 +2526,11 @@ async fn entrusted_work_is_never_started_again() {
     let lease = Duration::from_secs(60);
     for claimed in [
         engine
-            .claim_owner_task(&id, revision, "coordinator", "m", lease)
+            .claim_owner_task(&id, revision, "bosco", "m", lease)
             .await
             .unwrap(),
         engine
-            .relaunch_owner_task(&id, revision, "coordinator", "r", lease)
+            .relaunch_owner_task(&id, revision, "bosco", "r", lease)
             .await
             .unwrap(),
     ] {
@@ -2562,7 +2556,7 @@ async fn entrusted_work_is_never_started_again() {
         TaskState::Todo
     ));
     assert!(
-        auto_claim(&engine, &["coordinator"], 4, 4, 4, "auto")
+        auto_claim(&engine, &["bosco"], 4, 4, 4, "auto")
             .await
             .is_none()
     );
@@ -2577,19 +2571,13 @@ async fn a_paused_persona_entrusts_nothing() {
     engine
         .store
         .execute_batch_for_test(
-            "INSERT INTO persona(id,state) VALUES ('coordinator','paused') \
+            "INSERT INTO persona(id,state) VALUES ('bosco','paused') \
              ON CONFLICT(id) DO UPDATE SET state='paused';"
                 .into(),
         )
         .await;
     let refused = engine
-        .start_agent_task(
-            "coordinator",
-            shelf(),
-            "a",
-            Duration::from_secs(60),
-            auto_now(),
-        )
+        .start_agent_task("bosco", shelf(), "a", Duration::from_secs(60), auto_now())
         .await;
     assert!(
         matches!(refused, Err(EngineError::Invalid(_))),

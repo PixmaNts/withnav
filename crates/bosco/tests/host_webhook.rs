@@ -54,7 +54,7 @@ async fn open_engine(path: &Path) -> Engine {
         engine = Engine::open(path);
     }
     let engine = engine.unwrap();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
     engine
 }
 

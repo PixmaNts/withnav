@@ -142,9 +142,9 @@ function ShadowScope({ children, outside, style, host }: { children: ReactNode; 
 
 /** The chat's words for a persona and its conversations. */
 function labelsFor(persona: string): ChatLabels {
-  const coordinator = persona === DEFAULT_PERSONA
-  const to = coordinator ? "au coordinateur" : `à ${nameOf(persona)}`
-  const who = coordinator ? "le coordinateur" : nameOf(persona)
+  const bosco = persona === DEFAULT_PERSONA
+  const to = bosco ? "au bosco" : `à ${nameOf(persona)}`
+  const who = bosco ? "le bosco" : nameOf(persona)
   const capital = who.charAt(0).toUpperCase() + who.slice(1)
   return {
     placeholder: `Votre message ${to}…  /skill pour une compétence`,
@@ -457,7 +457,7 @@ function mentioned<B extends { type: string; text?: string }>(about: { id: strin
 export const workflowDraft = (workflow: string) => `Je voudrais modifier le workflow « ${workflow} » : `
 
 /**
- * Opened from a workflow's « Change it » link (`#conversation/coordinator?workflow=<id>`): says which workflow the
+ * Opened from a workflow's « Change it » link (`#conversation/bosco?workflow=<id>`): says which workflow the
  * conversation is about and prepares the message in the composer, once, only while the composer is empty. Text the
  * owner already typed is never replaced: the prepared words can then be inserted after it by hand. Nothing is sent.
  */
@@ -736,7 +736,7 @@ const toolsFr = ({ n, atLeast }: { n: number; atLeast: boolean }) =>
 
 function Empty({ id, persona, loading }: { id: string | null; persona: string; loading: boolean }) {
   if (id) return loading ? <div className="muted" style={{ margin: "auto" }}>Lecture de la conversation…</div> : null
-  const who = persona === DEFAULT_PERSONA ? "le coordinateur" : nameOf(persona)
+  const who = persona === DEFAULT_PERSONA ? "le bosco" : nameOf(persona)
   return (
     <EmptySession title="Nouvelle conversation">
       <div>Le premier message ouvre une conversation avec {who}. Choisissez un modèle ci-dessous avant d’envoyer, ou gardez celui configuré.</div>

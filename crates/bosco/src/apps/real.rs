@@ -49,7 +49,7 @@ pub(super) async fn granted_read(
     granted(host, tool, args, cancel, Consent::Read).await
 }
 
-/// A read-only tool the Coordinator is granted, called with `consent`.
+/// A read-only tool Bosco is granted, called with `consent`.
 pub(super) async fn granted(
     host: &PersonaHost,
     tool: &McpTool,
@@ -60,7 +60,7 @@ pub(super) async fn granted(
     let (server, original, _) = tool.described().ok_or_else(|| not_granted(""))?;
     let wire = tool.wire();
     host.call_mcp_tool(
-        &Persona::Coordinator,
+        &Persona::Bosco,
         "app",
         GrantedMcpTool {
             server,

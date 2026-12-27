@@ -89,8 +89,8 @@ impl Host {
                 support::declaration(server).to_string(),
             )
             .unwrap();
-            let file = dirs.personas_dir.join("coordinator.md");
-            let granted = include_str!("../assets/personas/coordinator.md").replacen(
+            let file = dirs.personas_dir.join("bosco.md");
+            let granted = include_str!("../assets/personas/bosco.md").replacen(
                 "tools:\n",
                 "mcp_servers: [searxng]\ntools:\n",
                 1,
@@ -102,10 +102,9 @@ impl Host {
             UNIX_EPOCH + Duration::from_secs(1_798_020_000),
         ));
         let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
-        let personas =
-            PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
+        let personas = PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine).unwrap();
         personas
-            .service(Persona::Coordinator)
+            .service(Persona::Bosco)
             .unwrap()
             .wait_for_mcp()
             .await;
@@ -167,7 +166,7 @@ impl Host {
     /// The owner says `text` in a new conversation; its id and the tool calls of the turn, each
     /// as its event tells it, with its name and arguments.
     async fn says(&self, text: &str) -> (String, Vec<Value>) {
-        let conversations = "/api/v1/personas/coordinator/conversations";
+        let conversations = "/api/v1/personas/bosco/conversations";
         let (_, created) = self.send("POST", conversations, json!({})).await;
         let id = created["session_id"]
             .as_str()
@@ -178,7 +177,7 @@ impl Host {
     }
 
     async fn goes_on(&self, id: &str, text: &str) -> Vec<Value> {
-        let service = self.personas.service(Persona::Coordinator).unwrap();
+        let service = self.personas.service(Persona::Bosco).unwrap();
         let session: ulid::Ulid = id.parse().unwrap();
         let ends = |events: &[Value]| events.iter().filter(|e| e["kind"] == "turn.end").count();
         let events = async || -> Vec<Value> {
@@ -193,7 +192,7 @@ impl Host {
                 .collect()
         };
         let before = ends(&events().await);
-        let path = format!("/api/v1/personas/coordinator/conversations/{id}/messages");
+        let path = format!("/api/v1/personas/bosco/conversations/{id}/messages");
         let (status, body) = self
             .send(
                 "POST",
@@ -233,7 +232,7 @@ impl Host {
     async fn offer(&self, conversation: &str, call: &Value) -> Value {
         let call = call["tool_call_id"].as_str().unwrap();
         self.get(&format!(
-            "{DISPLAYS}/offer?persona=coordinator&conversation={conversation}&call={call}"
+            "{DISPLAYS}/offer?persona=bosco&conversation={conversation}&call={call}"
         ))
         .await
     }
@@ -245,7 +244,7 @@ impl Host {
     }
 
     async fn keeping(&self, conversation: &str, call: &Value, more: Value) -> (u16, Value) {
-        let mut body = json!({"source": {"persona": "coordinator", "conversation": conversation, "call": call["tool_call_id"]},
+        let mut body = json!({"source": {"persona": "bosco", "conversation": conversation, "call": call["tool_call_id"]},
             "name": "Mes tâches", "place": "today", "mode": "as_is"});
         for (name, value) in more.as_object().unwrap() {
             body[name] = value.clone();
@@ -290,7 +289,7 @@ impl Host {
             result_request: false,
         };
         self.engine
-            .create_task("coordinator", task, SystemTime::now())
+            .create_task("bosco", task, SystemTime::now())
             .await
             .unwrap();
     }
@@ -365,7 +364,7 @@ async fn an_answer_is_drawn_without_a_question_and_names_its_author() {
     let answer = drawn(&calls[1]);
     assert_eq!(
         (&answer["author"], &answer["model"], &answer["reads"]),
-        (&json!("coordinator"), &json!("mock/m"), &json!([null]))
+        (&json!("bosco"), &json!("mock/m"), &json!([null]))
     );
     assert_eq!(
         answer["display"]["blocks"][0]["items"][0],
@@ -678,7 +677,7 @@ async fn a_changed_tool_is_not_called_again() {
     assert_eq!(fresh["failure"], Value::Null, "{fresh}");
     assert_eq!(support::calls(&server).await.len(), 2);
 
-    let service = host.personas.service(Persona::Coordinator).unwrap();
+    let service = host.personas.service(Persona::Bosco).unwrap();
     let declaration = || {
         service
             .admitted_mcp_tool("searxng", support::SEARCH)
@@ -779,7 +778,7 @@ async fn his_words_prepare_the_box_and_only_he_keeps() {
         .send("POST", &format!("{path}/refresh"), Value::Null)
         .await;
     assert_eq!((status, &refused["code"]), (409, &json!("a_copy")));
-    let gone = format!("/api/v1/personas/coordinator/conversations/{id}");
+    let gone = format!("/api/v1/personas/bosco/conversations/{id}");
     assert!(host.send("DELETE", &gone, Value::Null).await.0 < 300);
     assert_eq!(host.kept().await[0]["answer"]["display"]["summary"], "Un.");
     assert_eq!(host.send("DELETE", &path, Value::Null).await.0, 204);
@@ -796,8 +795,7 @@ async fn his_words_prepare_the_box_and_only_he_keeps() {
 async fn a_failed_read_is_not_a_missing_answer() {
     let host = Host::new(keeping, false, None).await;
     let (id, calls) = host.says("montre").await;
-    let db =
-        rusqlite::Connection::open(host.dirs.data_dir.join("personas/coordinator.db")).unwrap();
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("personas/bosco.db")).unwrap();
     let first: String = db
         .query_row("SELECT envelope FROM events WHERE seq = 1", [], |row| {
             row.get(0)
@@ -806,7 +804,7 @@ async fn a_failed_read_is_not_a_missing_answer() {
     db.execute("UPDATE events SET envelope = 'broken' WHERE seq = 1", [])
         .unwrap();
     let call = calls[0]["tool_call_id"].as_str().unwrap();
-    let path = format!("{DISPLAYS}/offer?persona=coordinator&conversation={id}&call={call}");
+    let path = format!("{DISPLAYS}/offer?persona=bosco&conversation={id}&call={call}");
     let (status, body) = host.send("GET", &path, Value::Null).await;
     assert_eq!(
         (status, &body["code"]),

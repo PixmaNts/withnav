@@ -469,7 +469,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
               <label htmlFor={onlySwitch} className="font-medium">N’utiliser que ce modèle</label>
             </div>
             <p className="m-0 text-meta text-muted-foreground">Tout ce qui lit ses conversations passe par son modèle, ou n’est pas fait.</p>
-            {view.readers.coordinator_note && <p className="m-0 text-meta text-warn">{view.readers.coordinator_note}</p>}
+            {view.readers.bosco_note && <p className="m-0 text-meta text-warn">{view.readers.bosco_note}</p>}
             <ReadersList persona={persona} readers={view.readers} unsaved={draft.onlyModel !== base.onlyModel || draft.model !== base.model} />
           </>
         )}
@@ -745,17 +745,17 @@ const GROUP_FR: Record<string, [string, string]> = {
 /** What a group with nothing grantable says, from the server's reasons rather than from the persona's name. */
 function unavailableLabel(group: DefinitionGroup) {
   const reasons = group.tools.map((t) => t.reason ?? "")
-  if (reasons.length > 0 && reasons.every((r) => /granted to the Coordinator only/.test(r))) return "Réservé au Coordinateur"
+  if (reasons.length > 0 && reasons.every((r) => /granted to Bosco only/.test(r))) return "Réservé au Coordinateur"
   return "Rien à accorder"
 }
 
 /** Why a tool cannot be granted, in French when the server's reason is one this page knows. */
 function reasonFr(reason: string | undefined) {
   if (!reason) return "indisponible"
-  if (/delegates to a persona, granted to the Coordinator only/.test(reason)) return "délègue à un persona, réservé au Coordinateur"
-  if (/prepares the owner's scheduled tasks, granted to the Coordinator only/.test(reason)) return "prépare vos tâches programmées, réservé au Coordinateur"
-  if (/reads the host, granted to the Coordinator only/.test(reason)) return "lit la configuration de Bosco, réservé au Coordinateur"
-  if (/granted to the Coordinator only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
+  if (/delegates to a persona, granted to Bosco only/.test(reason)) return "délègue à un persona, réservé au Coordinateur"
+  if (/prepares the owner's scheduled tasks, granted to Bosco only/.test(reason)) return "prépare vos tâches programmées, réservé au Coordinateur"
+  if (/reads the host, granted to Bosco only/.test(reason)) return "lit la configuration de Bosco, réservé au Coordinateur"
+  if (/granted to Bosco only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
   if (/never granted to a persona/.test(reason)) return "jamais accordé à un persona"
   if (/^unknown tool/.test(reason)) return "outil inconnu de cette version"
   return reason
@@ -849,13 +849,13 @@ function OutsideNote({ kind, granted, readOnly, skill, judged }: { kind: "shell"
   )
 }
 
-/** The declared outside agents the Coordinator may entrust work to, ticked one by one. */
+/** The declared outside agents Bosco may entrust work to, ticked one by one. */
 function AgentsCard({ view, granted, invalid, onlyModel, onChange }: { view: DefinitionView; onlyModel: boolean; granted: string[]; invalid: boolean; onChange: (agents: string[]) => void }) {
   const declared = view.declared_agents ?? []
   // A granted agent since removed stays shown, so that it can be unticked.
   const rows = [...declared, ...granted.filter((id) => !declared.some((a) => a.id === id)).map((id) => ({ id, name: id, enabled: false, gone: true }))]
   const headId = useId()
-  if (view.persona !== "coordinator") return null
+  if (view.persona !== "bosco") return null
   return (
     <div role="group" aria-labelledby={headId} data-section="agents-rights" className={cn("rounded-xl border bg-card", invalid && "border-destructive")}>
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">

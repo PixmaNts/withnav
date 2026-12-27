@@ -11,19 +11,19 @@ type Reply = { status: number; body?: unknown }
 let calls: Call[] = []
 
 const GROUPS = [
-  { id: "files", whole_allowed: true, tools: ["read", "write"], coordinator: false },
-  { id: "tasks", whole_allowed: true, tools: ["tasks_read"], coordinator: false },
-  { id: "workflows", whole_allowed: true, tools: ["workflows_read"], coordinator: true },
+  { id: "files", whole_allowed: true, tools: ["read", "write"], bosco: false },
+  { id: "tasks", whole_allowed: true, tools: ["tasks_read"], bosco: false },
+  { id: "workflows", whole_allowed: true, tools: ["workflows_read"], bosco: true },
 ]
 function viewOf(persona: string, over: Record<string, unknown> = {}) {
-  const coordinator = persona === "coordinator"
+  const bosco = persona === "bosco"
   return {
     persona, name: null, file: `/home/o/${persona}.md`, revision: `sha256:${persona}`, description: `Description de ${persona}`, role: `Rôle de ${persona}`, role_note: "",
     model: { configured: "mock/a", assignment: null, default_agent: "mock/a", host_override: null, effective: "mock/a", source: "definition", options: "" },
     access: "read-only", root: { configured: null, default: `/home/o/.bosco/${persona}`, running: `/home/o/.bosco/${persona}` },
     tools: GROUPS.map((g) => {
-      const allowed = coordinator || !g.coordinator
-      return { id: g.id, whole: coordinator && g.coordinator, whole_allowed: allowed && g.whole_allowed, tools: g.tools.map((name) => ({ name, granted: allowed && name !== "write", available: allowed, ...(allowed ? {} : { reason: `${name} is an engine tool, granted to the Coordinator only` }) })) }
+      const allowed = bosco || !g.bosco
+      return { id: g.id, whole: bosco && g.bosco, whole_allowed: allowed && g.whole_allowed, tools: g.tools.map((name) => ({ name, granted: allowed && name !== "write", available: allowed, ...(allowed ? {} : { reason: `${name} is an engine tool, granted to Bosco only` }) })) }
     }),
     mcp: { servers: [{ id: "searxng", declared: true, state: "ready", granted: persona === "shopper" ? ["search"] : [], whole: false, offered: ["search"] }] },
     memory: false, auto_tasks: false, auto_tasks_concurrent: null, auto_tasks_per_hour: null, pending_restart: [], ...over,
@@ -37,7 +37,7 @@ const deletionOf = (persona: string, over: Record<string, unknown> = {}) => ({
 
 type Listed = { id: string; name?: string; paused?: boolean }
 function host(opts: { personas?: Listed[]; changes?: unknown[]; override?: (c: Call) => Reply | undefined } = {}) {
-  const state = { personas: opts.personas ?? [{ id: "coordinator" }, { id: "shopper" }], changes: opts.changes ?? [] as unknown[], names: {} as Record<string, string | null> }
+  const state = { personas: opts.personas ?? [{ id: "bosco" }, { id: "shopper" }], changes: opts.changes ?? [] as unknown[], names: {} as Record<string, string | null> }
   calls = []
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1:8711")
@@ -105,7 +105,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("Un cinquième persona", () => {
   it("is listed in Personas, the conversation picker and task assignment", async () => {
-    host({ personas: ["coordinator", "budget", "ops", "shopper", "bibliothecaire"].map((id) => ({ id })) })
+    host({ personas: ["bosco", "budget", "ops", "shopper", "bibliothecaire"].map((id) => ({ id })) })
     await open("personas/bibliothecaire")
     const roster = await screen.findByRole("navigation", { name: "Personas" })
     await waitFor(() => expect(within(roster).getAllByRole("link").map((a) => a.getAttribute("href"))).toContain("#personas/bibliothecaire"))
@@ -149,13 +149,13 @@ describe("Créer un persona", () => {
     expect(screen.queryByRole("region", { name: "Changements en attente" })).toBeNull()
   })
 
-  it("copies another persona's role and rights, never its name, folder or a right only the Coordinator may hold", async () => {
+  it("copies another persona's role and rights, never its name, folder or a right only Bosco may hold", async () => {
     host()
     await open("#personas/+nouveau")
     const form = screen.getByRole("form", { name: "Créer un persona" })
-    type("Partir de", "coordinator", within(form))
+    type("Partir de", "bosco", within(form))
     await settle()
-    expect((within(form).getByLabelText("Rôle") as HTMLTextAreaElement).value).toBe("Rôle de coordinator")
+    expect((within(form).getByLabelText("Rôle") as HTMLTextAreaElement).value).toBe("Rôle de bosco")
     type("Identifiant", "second", within(form))
     await click(within(form).getByRole("button", { name: "Créer ce persona" }))
     const body = sent("PUT", /second\/definition$/)[0].body as { tools: { group: string; whole: boolean; granted: string[] }[]; root: unknown; access: string; name?: unknown }
@@ -191,7 +191,7 @@ describe("Renommer un persona", () => {
     expect(screen.getByText(/Enregistré à/).textContent).toMatch(/nom affiché/)
   })
   it("leaves the name out of a save that does not change it", async () => {
-    host({ personas: [{ id: "coordinator" }, { id: "shopper", name: "Courses" }] })
+    host({ personas: [{ id: "bosco" }, { id: "shopper", name: "Courses" }] })
     await open("#personas/shopper")
     type("Description courte", "Autre")
     await click(screen.getByRole("button", { name: "Enregistrer" }))
@@ -285,9 +285,9 @@ describe("Supprimer un persona", () => {
     expect(section.textContent).toMatch(/Rien n’a été supprimé/)
     expect(section.textContent).toMatch(/Comparer/)
   })
-  it("says the Coordinator cannot be deleted instead of offering it", async () => {
+  it("says Bosco cannot be deleted instead of offering it", async () => {
     host()
-    await open("#personas/coordinator")
+    await open("#personas/bosco")
     const section = screen.getByRole("region", { name: "Supprimer ce persona" })
     expect(section.textContent).toMatch(/Coordinateur ne peut pas être supprimé/)
     expect(section.querySelector("details")).toBeNull()
@@ -296,7 +296,7 @@ describe("Supprimer un persona", () => {
 
 describe("Restaurer un persona fourni", () => {
   it("offers each built-in persona that was never added, without calling it deleted or restored", async () => {
-    host({ personas: [{ id: "coordinator" }], changes: ["budget", "ops", "shopper"].map((persona) => ({ persona, builtin: true, state: "available" })) })
+    host({ personas: [{ id: "bosco" }], changes: ["budget", "ops", "shopper"].map((persona) => ({ persona, builtin: true, state: "available" })) })
     await open("personas")
     const offered = await screen.findByRole("group", { name: "Ajouter un persona fourni : Budget, Ops, Shopper" })
     expect(screen.queryByRole("region", { name: "Changements en attente" })).toBeNull()
@@ -307,8 +307,8 @@ describe("Restaurer un persona fourni", () => {
   })
 
   it("offers to restore a deleted built-in one, and tells a deletion that failed", async () => {
-    host({ personas: [{ id: "coordinator" }], changes: [{ persona: "shopper", builtin: true, state: "deleted" }, { persona: "ops", builtin: true, state: "failed", error: "/x: Permission denied" }] })
-    await open("#personas/coordinator")
+    host({ personas: [{ id: "bosco" }], changes: [{ persona: "shopper", builtin: true, state: "deleted" }, { persona: "ops", builtin: true, state: "failed", error: "/x: Permission denied" }] })
+    await open("#personas/bosco")
     const waiting = screen.getByRole("region", { name: "Changements en attente" })
     expect(waiting.textContent).toMatch(/ops.*n’est pas terminée.*Permission denied/)
     expect(within(waiting).getAllByRole("button")).toHaveLength(1)
@@ -319,7 +319,7 @@ describe("Restaurer un persona fourni", () => {
 })
 
 describe("Le nom affiché, ailleurs que dans Personas", () => {
-  const personas = [{ id: "coordinator" }, { id: "shopper", name: "Courses" }]
+  const personas = [{ id: "bosco" }, { id: "shopper", name: "Courses" }]
   const task = { id: "t1", title: "Comparer", kind: "task", state: "todo", revision: 1, creator: { kind: "owner" }, assignee: { kind: "persona", id: "shopper" }, provenance: "owner", created_at: "2026-12-12T19:00:00Z", updated_at: "2026-12-12T19:00:00Z" }
   it("is on the task board and in its choices, Personas never opened", async () => {
     host({ personas, override: (c) => c.path === "/api/v1/tasks" ? { status: 200, body: { items: [task], watermark: 0 } } : undefined })

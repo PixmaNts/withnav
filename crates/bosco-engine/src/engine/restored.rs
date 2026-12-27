@@ -1,7 +1,7 @@
 //! The first start of a restored home ([`crate::store::restored`]).
 
 use super::{Engine, EngineError};
-use crate::workers::drive::COORDINATOR;
+use crate::workers::drive::BOSCO;
 
 /// What the restore recorded of itself.
 #[derive(Clone, Debug)]
@@ -34,7 +34,7 @@ impl Engine {
     ) -> Result<RestoreSettled, EngineError> {
         Ok(self
             .store
-            .settle_restored(home, auto_personas, COORDINATOR, self.clock.clone())
+            .settle_restored(home, auto_personas, BOSCO, self.clock.clone())
             .await?)
     }
 }

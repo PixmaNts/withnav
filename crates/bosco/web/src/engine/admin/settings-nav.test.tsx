@@ -20,7 +20,7 @@ const ACCESS = {
 const TELEGRAM = {
   revision: "sha256:one", configured: true, problem: null, enabled: true, owner_user_id: 4242, chat_id: 4242, forum: null,
   token: { source: "secret", editable: true, stored: true, vault: "unlocked", problem: null },
-  channel_running: true, restart_needed: false, start_problem: null, personas: ["coordinator"],
+  channel_running: true, restart_needed: false, start_problem: null, personas: ["bosco"],
 }
 const BODIES: Record<string, unknown> = { "/api/v1/admin": STATE, "/api/v1/admin/settings": SETTINGS, "/api/v1/admin/timezone": ZONES, "/api/v1/admin/telegram": TELEGRAM, "/api/v1/admin/public-access": ACCESS }
 

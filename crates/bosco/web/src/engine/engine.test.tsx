@@ -120,22 +120,22 @@ function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
   }
 }
 
-/** The Coordinator's conversations: c1 live with one exchange, c2 stopped. */
+/** Bosco's conversations: c1 live with one exchange, c2 stopped. */
 const CONVERSATIONS = [
-  { id: "c1", title: "Bonjour", created_at: "2026-12-11T08:00:00Z", updated_at: "2026-12-11T08:01:00Z", message_count: 2, agent: "coordinator", model: "mock/mock-model", variant: null, live: true, read_only: false, resume_disabled_reason: null },
-  { id: "c2", title: "Hier", created_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:01:00Z", message_count: 2, agent: "coordinator", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
+  { id: "c1", title: "Bonjour", created_at: "2026-12-11T08:00:00Z", updated_at: "2026-12-11T08:01:00Z", message_count: 2, agent: "bosco", model: "mock/mock-model", variant: null, live: true, read_only: false, resume_disabled_reason: null },
+  { id: "c2", title: "Hier", created_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:01:00Z", message_count: 2, agent: "bosco", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
 ]
-const summaryOf = (id: string, state: string) => ({ session_id: id, actor_state: state, workspace: "/a/workspace", agent: "coordinator", model: "mock/mock-model", variant: null, source: null, variant_source: null, gateway: "mock", upstream_id: "mock-model", current_seq: 4, read_only: false, resume_disabled_reason: null })
-const MODELS = { default_agent: "coordinator", models: [
+const summaryOf = (id: string, state: string) => ({ session_id: id, actor_state: state, workspace: "/a/workspace", agent: "bosco", model: "mock/mock-model", variant: null, source: null, variant_source: null, gateway: "mock", upstream_id: "mock-model", current_seq: 4, read_only: false, resume_disabled_reason: null })
+const MODELS = { default_agent: "bosco", models: [
   { name: "mock/mock-model", gateway: "mock", provider_group: "mock", upstream_id: "mock-model", api: "chat", supports_tools: true, supports_parallel_tool_calls: null, context_window: 128000, variants: ["low", "high"] },
   { name: "mock/other-model", gateway: "mock", provider_group: "mock", upstream_id: "other-model", api: "chat", supports_tools: true, supports_parallel_tool_calls: null, context_window: 64000 },
 ] }
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-11T08:00:00Z", payload })}\n\n`
 const EVENTS = [
-  frame(0, "session.start", { agent: "coordinator", model: "mock/mock-model" }),
+  frame(0, "session.start", { agent: "bosco", model: "mock/mock-model" }),
   frame(1, "message.received", { source: "user:http", content: "Bonjour marker-c1" }),
   frame(2, "turn.start", { turn_id: "t1" }),
-  frame(3, "llm.response", { turn_id: "t1", step_id: "s1", message: { text: "Réponse du **coordinateur**" } }),
+  frame(3, "llm.response", { turn_id: "t1", step_id: "s1", message: { text: "Réponse du **bosco**" } }),
   frame(4, "turn.end", { turn_id: "t1", outcome: "done" }),
 ]
 
@@ -144,7 +144,7 @@ const SHOPPER_CONVERSATIONS = [
   { id: "s1", title: "Lampe", created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, agent: "shopper", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
 ]
 const TOOLS: Record<string, { persona: string; root: string; tools: unknown[] }> = {
-  coordinator: { persona: "coordinator", root: "/home/o/.bosco/coordinator", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
+  bosco: { persona: "bosco", root: "/home/o/.bosco/bosco", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
   shopper: { persona: "shopper", root: "/home/o/.bosco/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" },
     // A server granted whole, as the host serves it: no tool, the name is the prefix of every tool of it.
     { name: "mcp__docs", kind: "mcp_server", server: "docs", server_state: "failed" },
@@ -159,13 +159,13 @@ const SERVERS = [{ id: "searxng", declared: true, state: "ready", granted: ["sea
 const OFFERS: Record<string, string[] | null> = { c1: ["skill"], c2: null, s1: null, s3: [] }
 
 /**
- * The engine host serving the Coordinator's and the Shopper's conversations under their persona; a stream replays the
- * events after its Last-Event-ID. `hold` keeps the Coordinator's c1 stream open after its replay, as a live one.
+ * The engine host serving Bosco's and the Shopper's conversations under their persona; a stream replays the
+ * events after its Last-Event-ID. `hold` keeps Bosco's c1 stream open after its replay, as a live one.
  */
 function conversationHost(host = engineHost({ paired: true }), opts: { hold?: boolean } = {}) {
-  const lists: Record<string, unknown[]> = { coordinator: CONVERSATIONS, shopper: SHOPPER_CONVERSATIONS }
+  const lists: Record<string, unknown[]> = { bosco: CONVERSATIONS, shopper: SHOPPER_CONVERSATIONS }
   return (c: Call): Reply | undefined => {
-    if (c.path === "/api/v1/personas") return { status: 200, body: { personas: [{ id: "coordinator" }, { id: "shopper" }] } }
+    if (c.path === "/api/v1/personas") return { status: 200, body: { personas: [{ id: "bosco" }, { id: "shopper" }] } }
     const scoped = c.path.match(/^\/api\/v1\/personas\/([^/]+)(\/.*)$/)
     if (!scoped || !lists[scoped[1]]) return host(c)
     const [, persona, rest] = scoped
@@ -282,18 +282,18 @@ describe("engine host", () => {
     expect(screen.queryByText("Pas encore branché sur le moteur")).toBeNull()
   })
 
-  it("shows the Coordinator's conversation as nav's chat, with the cookie only", async () => {
+  it("shows Bosco's conversation as nav's chat, with the cookie only", async () => {
     serve(conversationHost())
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
-    expect((await chat().findByText("coordinateur")).tagName).toBe("STRONG")
+    expect((await chat().findByText("bosco")).tagName).toBe("STRONG")
     // The list, newest first, with the open one marked, beside the thread rather than inside nav's chat.
     const list = await screen.findByRole("list", { name: "Conversations avec Coordinateur" })
     const rows = within(list).getAllByRole("link")
     expect(rows.map((a) => [a.querySelector("span")?.textContent, a.getAttribute("aria-current")])).toEqual([["Bonjour", "page"], ["Hier", null]])
     // The thread is the persona's: its face and name head it.
     expect(screen.getByRole("heading", { level: 1, name: "Coordinateur" })).toBeTruthy()
-    // Only what the Coordinator's server offers: no image, agent, delegate, bypass or command palette.
+    // Only what Bosco's server offers: no image, agent, delegate, bypass or command palette.
     expect(chat().queryByRole("button", { name: "Attach images" })).toBeNull()
     expect(chat().queryByRole("button", { name: "Delegate" })).toBeNull()
     expect(chat().queryByRole("button", { name: /Safe mode|Bypass/ })).toBeNull()
@@ -303,24 +303,24 @@ describe("engine host", () => {
     const shadow = document.querySelector("[data-chat-host]")!.shadowRoot!
     expect(document.querySelectorAll("main").length + shadow.querySelectorAll("main").length).toBe(1)
     // Bosco's words for its agent and conversations, never nav's.
-    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message au coordinateur…  /skill pour une compétence")
+    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message au bosco…  /skill pour une compétence")
     expect(screen.getByRole("button", { name: "Supprimer la conversation Bonjour" })).toBeTruthy()
     expect(chat().queryByText(/Untitled session|Delete session|\/command/)).toBeNull()
     // Every request is the page's own /api/v1, cookie only; the stream is the conversation's.
     expect(calls.every((c) => c.path.startsWith("/api/v1/") && !("authorization" in c.headers))).toBe(true)
-    expect(calls.some((c) => c.path === "/api/v1/personas/coordinator/conversations/c1/events")).toBe(true)
+    expect(calls.some((c) => c.path === "/api/v1/personas/bosco/conversations/c1/events")).toBe(true)
     expect(screen.queryByText("Pas encore branché sur le moteur")).toBeNull()
   })
 
   it("sends a message with a selected skill, CSRF and no target", async () => {
     serve(conversationHost())
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await chat().findByText("Bonjour marker-c1")
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "/skill demo do it" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
     await settle()
-    const sent = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations/c1/messages")
+    const sent = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/bosco/conversations/c1/messages")
     expect(sent).toHaveLength(1)
     expect(JSON.parse(sent[0].body!)).toEqual({ mode: "next-turn", content: [{ type: "text", text: "do it" }, { type: "skill", name: "demo" }] })
     expect(sent[0].headers["x-bosco-request"]).toBe("1")
@@ -339,28 +339,28 @@ describe("engine host", () => {
     fireEvent.change(prompt, { target: { value: "Premier message" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
     await settle()
-    const created = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations")
+    const created = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/bosco/conversations")
     expect(created.map((c) => JSON.parse(c.body!))).toEqual([{ model: "mock/other-model" }])
-    expect(location.hash).toBe("#conversation/coordinator/c3")
-    expect(calls.filter((c) => c.path === "/api/v1/personas/coordinator/conversations/c3/messages")).toHaveLength(1)
+    expect(location.hash).toBe("#conversation/bosco/c3")
+    expect(calls.filter((c) => c.path === "/api/v1/personas/bosco/conversations/c3/messages")).toHaveLength(1)
   })
 
   it("lists skills only for a live conversation and never wakes a stopped one by browsing", async () => {
     serve(conversationHost())
-    await open("conversation/coordinator/c2")
+    await open("conversation/bosco/c2")
     await settle()
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "/skills" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
     expect(await chat().findByText(/envoyez un message pour la reprendre/)).toBeTruthy()
-    expect(calls.some((c) => c.path.endsWith("/skills") || (c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations"))).toBe(false)
+    expect(calls.some((c) => c.path.endsWith("/skills") || (c.method === "POST" && c.path === "/api/v1/personas/bosco/conversations"))).toBe(false)
   })
 
   it("returns to pairing when the cookie is refused", async () => {
     let paired = true
     const host = conversationHost()
     serve((c) => (paired ? host(c) : { status: 401, problem: "unauthenticated" }))
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await chat().findByText("Bonjour marker-c1")
     paired = false
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
@@ -371,7 +371,7 @@ describe("engine host", () => {
     expect(document.querySelector("[data-chat-host]")).toBeNull()
   })
 
-  it("talks to the Coordinator by default and to the Shopper's own list once the Shopper is picked", async () => {
+  it("talks to Bosco by default and to the Shopper's own list once the Shopper is picked", async () => {
     serve(conversationHost())
     await open("conversation")
     const picker = await screen.findByRole("group", { name: "Persona" })
@@ -400,18 +400,18 @@ describe("engine host", () => {
 
   it("leaves an open conversation alone when another persona is picked, its stream closed", async () => {
     serve(conversationHost(engineHost({ paired: true }), { hold: true }))
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
     const before = calls.length
-    const live = streams.find((s) => s.path === "/api/v1/personas/coordinator/conversations/c1/events")!
+    const live = streams.find((s) => s.path === "/api/v1/personas/bosco/conversations/c1/events")!
     expect(live.signal?.aborted).toBe(false)
     fireEvent.click(within(await screen.findByRole("group", { name: "Persona" })).getByRole("button", { name: "Shopper" }))
     await settle()
     expect(location.hash).toBe("#conversation/shopper")
     expect(live.signal?.aborted).toBe(true)
-    // Nothing was sent to the Coordinator's conversation: picking a persona never switches an existing transcript's agent.
+    // Nothing was sent to Bosco's conversation: picking a persona never switches an existing transcript's agent.
     expect(calls.slice(before).filter((c) => c.method !== "GET")).toEqual([])
-    expect(calls.slice(before).some((c) => c.path.startsWith("/api/v1/personas/coordinator/conversations/c1"))).toBe(false)
+    expect(calls.slice(before).some((c) => c.path.startsWith("/api/v1/personas/bosco/conversations/c1"))).toBe(false)
     expect(chat().queryByText("Bonjour marker-c1")).toBeNull()
   })
 
@@ -420,21 +420,21 @@ describe("engine host", () => {
     const created = new Promise<void>((resolve) => { release = resolve })
     const host = conversationHost()
     serve(async (c) => {
-      if (c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations") await created
+      if (c.method === "POST" && c.path === "/api/v1/personas/bosco/conversations") await created
       return host(c)
     })
-    await open("conversation/coordinator")
+    await open("conversation/bosco")
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "Premier message" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
     await settle()
-    expect(calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations")).toHaveLength(1)
+    expect(calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/bosco/conversations")).toHaveLength(1)
     fireEvent.click(within(await screen.findByRole("group", { name: "Persona" })).getByRole("button", { name: "Shopper" }))
     await settle()
     expect(location.hash).toBe("#conversation/shopper")
     await act(async () => { release() })
     await settle()
-    // The late answer neither takes the owner back to the Coordinator nor opens its conversation under the Shopper.
+    // The late answer neither takes the owner back to Bosco nor opens its conversation under the Shopper.
     expect(location.hash).toBe("#conversation/shopper")
     await waitFor(() => expect(within(screen.getByRole("group", { name: "Persona" })).getByRole("button", { name: "Shopper" }).getAttribute("aria-pressed")).toBe("true"))
     expect(calls.some((c) => c.path.startsWith("/api/v1/personas/shopper/conversations/c3"))).toBe(false)
@@ -484,41 +484,41 @@ describe("engine host", () => {
   })
 
   it("counts natives one by one, singular and none, and says when the grants cannot be read", async () => {
-    const before = TOOLS.coordinator.tools
+    const before = TOOLS.bosco.tools
     try {
       serve(conversationHost())
-      await open("conversation/coordinator/c1")
+      await open("conversation/bosco/c1")
       const panel = await screen.findByRole("region", { name: "Persona Coordinateur" })
       // The grants, not the narrower live offer (skill only).
       await waitFor(() => expect(countLink(panel)?.textContent).toBe("2 outils"))
       expect(calls.some((c) => c.path.endsWith("/definition"))).toBe(false)
       cleanup()
-      TOOLS.coordinator.tools = [before[0]]
-      await open("conversation/coordinator/c1")
+      TOOLS.bosco.tools = [before[0]]
+      await open("conversation/bosco/c1")
       await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Coordinateur" }))?.textContent).toBe("1 outil"))
       cleanup()
-      TOOLS.coordinator.tools = []
-      await open("conversation/coordinator/c1")
+      TOOLS.bosco.tools = []
+      await open("conversation/bosco/c1")
       await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Coordinateur" }))?.textContent).toBe("aucun outil"))
       cleanup()
       const host = conversationHost()
-      serve((c) => (c.path.startsWith("/api/v1/personas/coordinator/tools") ? { status: 500, problem: "internal" } : host(c)))
-      await open("conversation/coordinator/c1")
+      serve((c) => (c.path.startsWith("/api/v1/personas/bosco/tools") ? { status: 500, problem: "internal" } : host(c)))
+      await open("conversation/bosco/c1")
       const broken = screen.getByRole("region", { name: "Persona Coordinateur" })
       await waitFor(() => expect(summary(broken).textContent).toBe("illisibles"))
       expect(countLink(broken)).toBeNull()
-    } finally { TOOLS.coordinator.tools = before }
+    } finally { TOOLS.bosco.tools = before }
   })
 
   it("updates the count when the conversation's tools change, and keeps it when it stops", async () => {
-    const before = TOOLS.coordinator.tools
+    const before = TOOLS.bosco.tools
     serve(conversationHost(engineHost({ paired: true }), { hold: true }))
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
     const panel = await screen.findByRole("region", { name: "Persona Coordinateur" })
     await waitFor(() => expect(countLink(panel)?.textContent).toBe("2 outils"))
     try {
-      TOOLS.coordinator.tools = [...before, { name: "tasks_read", kind: "native" }]
+      TOOLS.bosco.tools = [...before, { name: "tasks_read", kind: "native" }]
       await act(async () => { pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "mcp_tools", ok: true, data: { added: ["tasks_read"] } })) })
       await waitFor(() => expect(countLink(panel)?.textContent).toBe("3 outils"))
       OFFERS.c1 = null
@@ -527,14 +527,14 @@ describe("engine host", () => {
       expect(countLink(panel)?.textContent).toBe("3 outils")
     } finally {
       OFFERS.c1 = ["skill"]
-      TOOLS.coordinator.tools = before
+      TOOLS.bosco.tools = before
     }
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
   it("says in one line which tools a change added and removed", async () => {
     serve(conversationHost(engineHost({ paired: true }), { hold: true }))
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
     await act(async () => {
       pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "tools_changed", ok: true, data: { added: ["mcp__searxng__search"], removed: ["write", "edit"], changed: ["mcp__searxng__images"] } }))
@@ -561,7 +561,7 @@ describe("engine host", () => {
     const created = { id: "demo-task-edf", title: "Payer la facture EDF", state: "todo" }
     const host = conversationHost(engineHost({ paired: true }))
     serve((c) => {
-      if (c.path === "/api/v1/personas/coordinator/conversations/c1/events") return { status: 200, sse: [
+      if (c.path === "/api/v1/personas/bosco/conversations/c1/events") return { status: 200, sse: [
         ...EVENTS,
         frame(5, "turn.start", { turn_id: "t2" }),
         frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "task_create", args: { title: "Payer la facture EDF" } }),
@@ -573,7 +573,7 @@ describe("engine host", () => {
       ].join("") }
       return host(c)
     })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
     const work = await within(context).findByRole("list", { name: "Travail créé dans cette conversation" })
     // Its title and state are the engine's, not the tool call's words.
@@ -588,7 +588,7 @@ describe("engine host", () => {
 
   it("says a conversation that created nothing has no linked work", async () => {
     serve(conversationHost())
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
     expect(await within(context).findByText("Aucune tâche créée dans cette conversation.")).toBeTruthy()
     expect(within(context).getByText("Rien à répondre dans cette conversation.")).toBeTruthy()
@@ -603,8 +603,8 @@ describe("engine host", () => {
       `id: ${i + 1}\ndata: ${JSON.stringify({ schema_version: 1, seq: i + 1, event_id: `e${i}`, session_id: "c1", actor_id: "agent:main", kind, occurred_at: "2026-12-27T08:00:00Z", payload })}\n\n`)
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
     const host = conversationHost()
-    serve((c) => c.path === "/api/v1/personas/coordinator/conversations/c1/events" ? { status: 200, sse: events.join("") } : host(c))
-    await open("conversation/coordinator/c1")
+    serve((c) => c.path === "/api/v1/personas/bosco/conversations/c1/events" ? { status: 200, sse: events.join("") } : host(c))
+    await open("conversation/bosco/c1")
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
     expect(await within(context).findByText(title)).toBeTruthy()
     expect(within(context).queryByText("Rien à répondre dans cette conversation.")).toBeNull()
@@ -632,7 +632,7 @@ describe("engine host", () => {
     const graph = screen.getByRole("list", { name: "Graphe de demo-releve-matin" })
     expect(within(graph).getByRole("button", { name: "Déclencheur : demo.reading@1" })).toBeTruthy()
     expect(within(graph).getByRole("button", { name: "Sortie : morning_check" })).toBeTruthy()
-    expect(screen.getByRole("link", { name: "Modifier avec le Coordinateur" }).getAttribute("href")).toBe("#conversation/coordinator?workflow=demo-releve-matin")
+    expect(screen.getByRole("link", { name: "Modifier avec le Coordinateur" }).getAttribute("href")).toBe("#conversation/bosco?workflow=demo-releve-matin")
     expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
   })
 

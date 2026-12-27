@@ -14,7 +14,7 @@ pub enum IncidentIdentity {
 pub struct CreateTask {
     pub task: bosco_core::kanban::task::Task,
     pub creator: bosco_core::kanban::Creator,
-    pub coordinator: String,
+    pub bosco: String,
     pub incident: Option<IncidentIdentity>,
     /// The creating workflow or the engine asked for the task's result to be sent to the owner
     /// on Telegram when the task ends done.

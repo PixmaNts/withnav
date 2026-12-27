@@ -70,7 +70,7 @@ pub fn reader(persona: &str, now: Option<&ModelNow>) -> String {
 
 /// « le Coordinateur », or the persona by its id.
 fn thinker(persona: &str) -> String {
-    if persona == "coordinator" {
+    if persona == "bosco" {
         "le modèle du Coordinateur".to_owned()
     } else {
         format!("le modèle du persona « {persona} »")

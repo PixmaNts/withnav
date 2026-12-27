@@ -75,7 +75,7 @@ type Read = (Map<String, Value>, Vec<Held>, Vec<String>);
 pub(crate) enum Giver {
     /// The page: the token of a file dropped on it.
     Page,
-    /// The Coordinator: the path of a file the owner attached to a conversation.
+    /// Bosco: the path of a file the owner attached to a conversation.
     Conversation,
 }
 
@@ -198,10 +198,10 @@ impl Apps {
             .collect()
     }
 
-    /// The Coordinator's folder, where the attachments of his conversations are.
+    /// Bosco's folder, where the attachments of his conversations are.
     fn folder(&self) -> Result<&Path, String> {
         let folder = self.folder.get().map(PathBuf::as_path);
-        folder.ok_or_else(|| "the Coordinator has no folder".to_owned())
+        folder.ok_or_else(|| "Bosco has no folder".to_owned())
     }
 }
 

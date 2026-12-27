@@ -74,13 +74,13 @@ pub(in crate::store) fn check_task(
             &task.assignee,
             task.kind,
             task.state,
-            &input.coordinator,
+            &input.bosco,
         )
     {
         return Err(CreateResult::Refused);
     }
     if task.id.is_empty()
-        || input.coordinator.is_empty()
+        || input.bosco.is_empty()
         || task.revision != 0
         || task.ever_terminal
         || task.last_lock_generation != 0

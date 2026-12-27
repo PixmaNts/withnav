@@ -15,7 +15,7 @@ use bosco_core::admin::{ASSIGNMENTS_KEY, CATALOGUE_KEY};
 fn engine() -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     let admin = ScriptedAdmin::new();
     engine.set_admin_environment(admin.clone());
     (dir, engine, admin)

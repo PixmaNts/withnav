@@ -303,9 +303,9 @@ async fn a_count_the_proposal_shows_is_compared_again() {
     assert_eq!(home.rows(), 2);
 }
 
-// Given a first version whose schema writes a row, tried with a value the Coordinator typed
+// Given a first version whose schema writes a row, tried with a value Bosco typed
 // When it is proposed
-// Then the note to the Coordinator says « without the trial data »: the owner does not start empty,
+// Then the note to Bosco says « without the trial data »: the owner does not start empty,
 //   he starts with the program's rows
 #[tokio::test]
 async fn starting_without_trial_data_is_not_called_empty_when_rows_come_with_the_program() {

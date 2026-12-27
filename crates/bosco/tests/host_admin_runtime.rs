@@ -24,7 +24,7 @@ struct Home {
     engine: Engine,
 }
 
-/// A home serving the `budget` and `coordinator` personas, with `models` and `config` on disk.
+/// A home serving the `budget` and `bosco` personas, with `models` and `config` on disk.
 fn home(models: Value, config: Value) -> Home {
     let root = tempfile::tempdir().unwrap();
     let dirs = BoscoDirs::under(root.path()).unwrap();
@@ -39,7 +39,7 @@ fn home(models: Value, config: Value) -> Home {
         serde_json::to_vec_pretty(&config).unwrap(),
     )
     .unwrap();
-    let conversations: BTreeMap<String, std::path::PathBuf> = ["budget", "coordinator"]
+    let conversations: BTreeMap<String, std::path::PathBuf> = ["budget", "bosco"]
         .into_iter()
         .map(|persona| {
             (
@@ -56,7 +56,7 @@ fn home(models: Value, config: Value) -> Home {
         conversations,
     ));
     let engine = Engine::open(dirs.engine_db()).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     engine.set_admin_environment(admin.clone());
     Home {
         _root: root,
@@ -144,9 +144,11 @@ async fn an_assignment_the_session_runtime_would_refuse_is_never_saved() {
     );
     assert!(message.contains("invalid variant 'turbo'"), "{message}");
 
+    // `bosco` is now the default agent and the persona's own id: another role is what a persona's
+    // sessions may not know.
     let (revision, default) = assignments_with(&home, |document| {
-        document["agents"]["coordinator"] = json!({"model": "local/chat"});
-        document["default_agent"] = json!("coordinator");
+        document["agents"]["shopper"] = json!({"model": "local/chat"});
+        document["default_agent"] = json!("shopper");
     });
     let message = refusal(
         home.engine
@@ -155,7 +157,7 @@ async fn an_assignment_the_session_runtime_would_refuse_is_never_saved() {
             .unwrap(),
     );
     assert!(message.contains("persona budget"), "{message}");
-    assert!(!message.contains("persona coordinator"), "{message}");
+    assert!(!message.contains("persona shopper"), "{message}");
 
     assert_eq!(
         std::fs::read(home.dirs.config_dir.join("config.json")).unwrap(),

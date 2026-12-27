@@ -27,7 +27,7 @@ const BLOCKED: &str = "Bosco a été restauré depuis une sauvegarde : ce person
 
 /// Records what a run's calls without an outcome came to. One that may have acted keeps the
 /// incident a crash would have opened; a read is simply over.
-fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite::Result<()> {
+fn settle_calls(tx: &Transaction<'_>, run: &str, bosco: &str) -> rusqlite::Result<()> {
     const REASON: &str = "the home was restored while the outcome of this call was unknown";
     let effects: Vec<(String, String)> = tx
         .prepare(
@@ -42,7 +42,7 @@ fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite:
                 params![effect, REASON],
             )?;
         } else {
-            super::effects::mark_unknown(tx, run, &effect, coordinator, REASON)?;
+            super::effects::mark_unknown(tx, run, &effect, bosco, REASON)?;
         }
     }
     let (node, iteration): (Option<String>, i64) = tx.query_row(
@@ -54,14 +54,14 @@ fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite:
         && let Some(seq) = super::agent_calls::in_doubt(tx, run, &node, iteration)?
     {
         let call = crate::ids::agent_call(run, &node, seq);
-        super::effects::insert_unknown_incident(tx, run, &call, coordinator, REASON)?;
+        super::effects::insert_unknown_incident(tx, run, &call, bosco, REASON)?;
     }
     Ok(())
 }
 
 /// Stops every unfinished run; their workflow and id, in admission order. The failure streak of
 /// their workflows is left alone.
-fn stop_runs(tx: &Transaction<'_>, coordinator: &str, now: i64) -> rusqlite::Result<Vec<String>> {
+fn stop_runs(tx: &Transaction<'_>, bosco: &str, now: i64) -> rusqlite::Result<Vec<String>> {
     let runs: Vec<(String, String)> = tx
         .prepare(concat!(
             "SELECT id, workflow_id FROM run WHERE state IN (",
@@ -73,7 +73,7 @@ fn stop_runs(tx: &Transaction<'_>, coordinator: &str, now: i64) -> rusqlite::Res
         .collect::<rusqlite::Result<_>>()?;
     let mut stopped = Vec::with_capacity(runs.len());
     for (run, workflow) in runs {
-        settle_calls(tx, &run, coordinator)?;
+        settle_calls(tx, &run, bosco)?;
         super::cancel::end_as(tx, &run, "stopped", Some(CAUSE), now)?;
         stopped.push(format!("{workflow} ({run})"));
     }
@@ -161,7 +161,7 @@ impl Store {
         &self,
         home: RestoredHome,
         auto_personas: Vec<String>,
-        coordinator: &'static str,
+        bosco: &'static str,
         clock: Arc<dyn Clock>,
     ) -> Result<RestoreSettled, StoreError> {
         self.write(move |tx| {
@@ -183,7 +183,7 @@ impl Store {
             }
             // A backup brings back what he may have withdrawn or answered since: buttons ask again.
             super::app_actions::forget_consents(tx, None)?;
-            let runs = stop_runs(tx, coordinator, now)?;
+            let runs = stop_runs(tx, bosco, now)?;
             let schedules = skip_schedules(tx, now)?;
             let sources = super::source::skip_missed(tx, now)?;
             let scheduled_tasks = skip_scheduled_tasks(tx, now)?;

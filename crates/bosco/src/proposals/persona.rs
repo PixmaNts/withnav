@@ -36,7 +36,7 @@ pub(crate) fn schema() -> Value {
                 "model": {"type": ["string", "null"], "description": "a model name from models_list, or null for the default"},
                 "access": {"type": "string", "enum": ["full", "read-only"]},
                 "only_model": {"type": "boolean", "description": "true: only this persona's model may read what it reads (« N'utiliser que ce modèle »); give it only when the owner asks"},
-                "agents": {"type": "array", "items": {"type": "string"}, "description": "the ids of the declared outside agents this persona may entrust work to (the Coordinator only), replacing the current ones (personas_list shows them in grants.agents: keep those the owner did not ask to remove); give it only when the owner asks"},
+                "agents": {"type": "array", "items": {"type": "string"}, "description": "the ids of the declared outside agents this persona may entrust work to (Bosco only), replacing the current ones (personas_list shows them in grants.agents: keep those the owner did not ask to remove); give it only when the owner asks"},
                 "add_tools": names.clone(),
                 "remove_tools": names,
                 "mcp": {"type": "array", "items": {"type": "object", "properties": {

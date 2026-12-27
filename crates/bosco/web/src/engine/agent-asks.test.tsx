@@ -12,7 +12,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const task: EngineTask = {
   id: "t1", title: "Shelf", description: "Range", kind: "task", category: "agent", state: "running",
-  assignee: { kind: "persona", id: "coordinator" }, creator: { kind: "persona", id: "coordinator" }, provenance: "external",
+  assignee: { kind: "persona", id: "bosco" }, creator: { kind: "persona", id: "bosco" }, provenance: "external",
   agent: { id: "helper", name: "Helper", mode_wanted: "own" }, revision: 2,
 }
 const ask = {

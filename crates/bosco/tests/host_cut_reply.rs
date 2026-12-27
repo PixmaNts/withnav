@@ -78,7 +78,7 @@ fn configure(home: &Path, base: &str) {
     std::fs::write(config.join("config.json"), roles.to_string()).unwrap();
 }
 
-const ROUTE: &str = "/api/v1/personas/coordinator/conversations";
+const ROUTE: &str = "/api/v1/personas/bosco/conversations";
 
 /// The open event stream of the conversation at `route`: a reply's pieces are never replayed, so
 /// it is opened before the message that starts the reply.
@@ -144,7 +144,7 @@ async fn post(server: &Server, cookie: &str, route: &str, body: Value) -> Value 
     serde_json::from_str(&body).unwrap()
 }
 
-/// Has the Coordinator start a reply that never ends, sends the service `signal` once the owner
+/// Has Bosco start a reply that never ends, sends the service `signal` once the owner
 /// read its first words, starts it again, and checks what the owner finds.
 async fn cut(signal: &str) {
     let provider = Holding::start();

@@ -336,7 +336,7 @@ fn the_checks_of_a_change_and_the_bearers_limits_stay() {
     assert_eq!(event.code(), (401, "unauthenticated".to_owned()));
 }
 
-/// A home whose Coordinator has a model, so that a conversation can be opened.
+/// A home whose Bosco has a model, so that a conversation can be opened.
 fn with_model(home: &Home) {
     let config = home.path().join("config");
     let models = json!({
@@ -358,7 +358,7 @@ fn a_website_whose_name_leads_here_reads_nothing() {
     let home = Home::with(json!(OFF));
     with_model(&home);
     let server = home.serve();
-    let all = "/api/v1/personas/coordinator/conversations";
+    let all = "/api/v1/personas/bosco/conversations";
     let made = server.change("POST", all, &json!({}));
     assert!(made.status < 300, "{}", made.json());
     let id = made.json()["session_id"].as_str().unwrap().to_owned();
@@ -865,7 +865,7 @@ fn a_get_that_acts_asks_for_the_pages_header() {
     for route in ROUTES.iter().filter(|route| route.method == "GET") {
         let path = route
             .path
-            .replace("{persona}", "coordinator")
+            .replace("{persona}", "bosco")
             .replace("{id}", "mock");
         let answer = server.get(&format!("{path}?refresh=1"));
         if route.class == Class::OwnerAct {

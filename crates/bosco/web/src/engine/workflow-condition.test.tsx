@@ -6,10 +6,10 @@ import type { RunDetail, WorkflowDetail } from "./api"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { branchInto, CARD_WIDTH, definitionPlaces, definitionSteps, layoutGraph, runTrace, takenBranch, type WorkflowGraph } from "./workflow-graph"
 
-// The owner-note triage the Coordinator proposes: an `if` with a task then an output on `then`,
+// The owner-note triage Bosco proposes: an `if` with a task then an output on `then`,
 // an output on `else`, and a common output after both.
 const definition = {
-  lang: 1, kind: "workflow", id: "tri-notes", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  lang: 1, kind: "workflow", id: "tri-notes", persona: "bosco", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 60 },
   outputs: { matched: { type: "boolean" }, reference: { type: "string" } },
   steps: [

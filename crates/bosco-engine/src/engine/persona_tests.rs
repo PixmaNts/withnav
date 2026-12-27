@@ -17,7 +17,7 @@ fn engine() -> (tempfile::TempDir, Engine, ControlledClock) {
     let clock = ControlledClock::new(morning());
     let engine =
         Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
-    engine.set_personas(["coordinator", "shopper", "ops"]);
+    engine.set_personas(["bosco", "shopper", "ops"]);
     (dir, engine, clock)
 }
 
@@ -104,7 +104,7 @@ async fn a_persona_is_paused_and_resumed_once() {
 }
 
 // Given a task to do for a paused persona
-// When the board, the owner by hand and the Coordinator's delegation would start work for it
+// When the board, the owner by hand and Bosco's delegation would start work for it
 // Then nothing starts and no task is created; after the resume the board starts the waiting task
 #[tokio::test]
 async fn a_paused_persona_starts_no_task_and_its_tasks_wait() {
@@ -128,7 +128,7 @@ async fn a_paused_persona_starts_no_task_and_its_tasks_wait() {
     );
     let refused = engine
         .start_delegated_task(
-            "coordinator",
+            "bosco",
             new_task("Delegated", "persona:shopper"),
             "session",
             LEASE,

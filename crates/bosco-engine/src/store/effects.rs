@@ -156,7 +156,7 @@ pub(crate) enum ToolSettlement {
     /// The host sent nothing.
     Refused(String),
     /// The call may have been performed: the run stops and an incident is opened.
-    Unknown { reason: String, coordinator: String },
+    Unknown { reason: String, bosco: String },
 }
 
 impl Store {
@@ -351,9 +351,9 @@ impl Store {
                 }
                 ToolSettlement::Unknown {
                     reason,
-                    coordinator,
+                    bosco,
                 } => {
-                    record_unknown(tx, run, &effect_id, &coordinator, &reason)?;
+                    record_unknown(tx, run, &effect_id, &bosco, &reason)?;
                 }
             }
             Ok(Ok(()))
@@ -368,10 +368,10 @@ pub(super) fn mark_unknown(
     tx: &Transaction<'_>,
     run_id: &str,
     effect_id: &str,
-    coordinator: &str,
+    bosco: &str,
     reason: &str,
 ) -> rusqlite::Result<()> {
-    let incident = insert_unknown_incident(tx, run_id, effect_id, coordinator, reason)?;
+    let incident = insert_unknown_incident(tx, run_id, effect_id, bosco, reason)?;
     if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
     Ok(())
 }
@@ -381,10 +381,10 @@ pub(super) fn record_unknown(
     tx: &Transaction<'_>,
     run_id: &str,
     effect_id: &str,
-    coordinator: &str,
+    bosco: &str,
     reason: &str,
 ) -> rusqlite::Result<()> {
-    mark_unknown(tx, run_id, effect_id, coordinator, reason)?;
+    mark_unknown(tx, run_id, effect_id, bosco, reason)?;
     if tx.execute("UPDATE run SET state='stopped',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running'", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
     Ok(())
 }
@@ -393,7 +393,7 @@ pub(super) fn insert_unknown_incident(
     tx: &Transaction<'_>,
     run_id: &str,
     effect_id: &str,
-    coordinator: &str,
+    bosco: &str,
     reason: &str,
 ) -> rusqlite::Result<String> {
     let incident = crate::ids::effect_recovery(effect_id);
@@ -401,7 +401,7 @@ pub(super) fn insert_unknown_incident(
         tx,
         &incident,
         "effect_recovery",
-        coordinator,
+        bosco,
         "Effect outcome unknown",
         reason,
         &format!("run={run_id} effect={effect_id}"),

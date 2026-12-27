@@ -33,13 +33,13 @@ def run(report, world):
     drawn = Call("display", DRAWING, then="Une seule tâche.")
     model.replies[ASKED] = Call("tasks_read", {"state": "todo"}, then=drawn)
     # Read again with nobody there, the board needs a rule of the owner, as any other read.
-    asked, results = bosco.say("coordinator", ASKED, decision="allow_always")
+    asked, results = bosco.say("bosco", ASKED, decision="allow_always")
     report.equal("reading the board is asked once", asked, ["tasks_read"])
     report.equal("drawing asks the owner nothing", "display" in asked, False)
     answer = results["display"].get("metadata", {}).get("display") or {}
     report.equal("its values are the ones Bosco read", answer.get("reads"), ["tasks_read"])
 
-    session = bosco.get("personas/coordinator/conversations")["sessions"][0]["id"]
+    session = bosco.get("personas/bosco/conversations")["sessions"][0]["id"]
     prompts = len(model.prompts)
     # Made after the answer was drawn: only a new reading can show it.
     bosco.request("POST", "tasks", {"title": "Rendre les livres", "category": "maison"})

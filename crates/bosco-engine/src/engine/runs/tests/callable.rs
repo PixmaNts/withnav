@@ -47,7 +47,7 @@ fn mixed_definition(input: Value) -> Value {
         "callable": {
             "description": "Classe un document et renvoie sa décision.",
             "input": input,
-            "allow": ["coordinator"]
+            "allow": ["bosco"]
         },
         "outputs": {"echo": {"type": "string"}},
         "steps": [{"id": "reply", "output": {"echo": "event.payload.text"}}]
@@ -107,7 +107,7 @@ fn call_runs(engine: &Engine, workflow: &str) -> Vec<(String, String)> {
 }
 
 fn invoking(id: &str, target: &str) -> Value {
-    let mut parent = callable_definition(id, &["coordinator", "budget"], &[]);
+    let mut parent = callable_definition(id, &["bosco", "budget"], &[]);
     parent["outputs"] = json!({});
     parent["steps"] = json!([
         {"id":"invoke", "call":{"workflow":target,
@@ -118,7 +118,7 @@ fn invoking(id: &str, target: &str) -> Value {
 
 async fn invoke(engine: &Engine, workflow: &str, request: &str) -> String {
     let WorkflowCall::Admitted { run_id } = engine
-        .call_workflow("coordinator", request, workflow, json!({"reference":"R-9"}))
+        .call_workflow("bosco", request, workflow, json!({"reference":"R-9"}))
         .await
         .unwrap()
     else {
@@ -149,7 +149,7 @@ async fn queued_nested_child(engine: &Engine) -> String {
     propose(engine, &parent, true).await;
     let WorkflowCall::Admitted { run_id } = engine
         .call_workflow(
-            "coordinator",
+            "bosco",
             "parent",
             "parent",
             json!({"reference":"R-9", "text":"note"}),
@@ -288,7 +288,7 @@ async fn nested_call_preserves_cap_diagnostics_without_admitting_a_second_child(
     // Given that the callee has spent its only run today.
     let home = call_home();
     let engine = &home.engine;
-    let mut child = callable_definition("child", &["coordinator", "budget"], &[]);
+    let mut child = callable_definition("child", &["bosco", "budget"], &[]);
     child["limits"]["runs_per_day"] = json!(1);
     propose(engine, &child, true).await;
     propose(engine, &invoking("parent", "child"), true).await;
@@ -323,7 +323,7 @@ async fn nested_call_refusal_and_child_failure_end_the_parent_step() {
     // Given one unauthorized callee and one that fails during a task step.
     let home = call_home();
     let engine = &home.engine;
-    let denied = callable_definition("denied", &["coordinator"], &[]);
+    let denied = callable_definition("denied", &["bosco"], &[]);
     propose(engine, &denied, true).await;
     let mut broken = callable_definition("broken", &["budget"], &[]);
     broken["steps"][0]["task"]["create"]["title"] = json!("''");
@@ -424,7 +424,7 @@ async fn nested_call_refuses_a_cycle_through_an_older_pinned_version() {
     propose(engine, &plain_b, true).await;
     propose(engine, &invoking("a", "b"), true).await;
     let a = invoke(engine, "a", "root").await;
-    let plain_a = callable_definition("a", &["coordinator", "budget"], &[]);
+    let plain_a = callable_definition("a", &["bosco", "budget"], &[]);
     propose(engine, &plain_a, true).await;
     propose(engine, &invoking("b", "a"), true).await;
     // When the pinned A runs, then B is admitted but cannot start a second A.
@@ -446,7 +446,7 @@ async fn nested_call_releases_worker_and_returns_the_child_output_after_restart(
         "context":"event.payload.reference", "options":["keep"], "on_answer":{"keep":[]}, "on_refused":[]
     }}));
     propose(engine, &child, true).await;
-    let mut parent = callable_definition("parent", &["coordinator"], &[]);
+    let mut parent = callable_definition("parent", &["bosco"], &[]);
     parent["steps"] = json!([
         {"id":"invoke", "call":{"workflow":"child", "arguments":{"reference":"event.payload.reference"}}},
         {"id":"reply", "output":{"echo":"invoke.outputs.echo"}}
@@ -454,12 +454,7 @@ async fn nested_call_releases_worker_and_returns_the_child_output_after_restart(
     propose(engine, &parent, true).await;
     // When the parent runs, its first claim is released so the child can run.
     let WorkflowCall::Admitted { run_id } = engine
-        .call_workflow(
-            "coordinator",
-            "nested",
-            "parent",
-            json!({"reference":"R-9"}),
-        )
+        .call_workflow("bosco", "nested", "parent", json!({"reference":"R-9"}))
         .await
         .unwrap()
     else {
@@ -491,7 +486,7 @@ async fn nested_call_releases_worker_and_returns_the_child_output_after_restart(
         vec![(children[0].0.clone(), "succeeded".into())]
     );
     let state = engine
-        .workflow_call_state("coordinator", "nested", "parent")
+        .workflow_call_state("bosco", "nested", "parent")
         .unwrap()
         .unwrap();
     assert_eq!(state.run_id, run_id);
@@ -502,7 +497,7 @@ async fn nested_call_releases_worker_and_returns_the_child_output_after_restart(
     );
 }
 
-// Given an approved callable workflow allowed for coordinator and budget
+// Given an approved callable workflow allowed for bosco and budget
 // When each persona calls it with the same request id and different typed arguments, then the
 //   call runs, then an unallowed persona and malformed arguments call it
 // Then each caller gets its own run and declared output, retrieval is scoped to its caller, and
@@ -513,24 +508,19 @@ async fn callable_admits_two_personas_with_typed_arguments_and_returns_declared_
     let engine = &home.engine;
     propose(
         engine,
-        &callable_definition("classeur", &["coordinator", "budget"], &["coordinator"]),
+        &callable_definition("classeur", &["bosco", "budget"], &["bosco"]),
         true,
     )
     .await;
-    let coordinator = engine
-        .call_workflow(
-            "coordinator",
-            "req-1",
-            "classeur",
-            json!({"reference": "C-1"}),
-        )
+    let bosco = engine
+        .call_workflow("bosco", "req-1", "classeur", json!({"reference": "C-1"}))
         .await
         .unwrap();
     let budget = engine
         .call_workflow("budget", "req-1", "classeur", json!({"reference": "B-1"}))
         .await
         .unwrap();
-    let (run_c, run_b) = match (coordinator, budget) {
+    let (run_c, run_b) = match (bosco, budget) {
         (WorkflowCall::Admitted { run_id: run_c }, WorkflowCall::Admitted { run_id: run_b }) => {
             (run_c, run_b)
         }
@@ -541,9 +531,9 @@ async fn callable_admits_two_personas_with_typed_arguments_and_returns_declared_
         "the same request id from two callers is two runs"
     );
     let pending: Option<WorkflowCallState> = engine
-        .workflow_call_state("coordinator", "req-1", "classeur")
+        .workflow_call_state("bosco", "req-1", "classeur")
         .unwrap();
-    let pending = pending.expect("the coordinator's call");
+    let pending = pending.expect("the bosco's call");
     assert_eq!(
         (
             pending.run_id.as_str(),
@@ -561,13 +551,13 @@ async fn callable_admits_two_personas_with_typed_arguments_and_returns_declared_
     );
     assert_eq!(
         engine
-            .workflow_call_state("coordinator", "req-1", "autre")
+            .workflow_call_state("bosco", "req-1", "autre")
             .unwrap(),
         None
     );
     assert_eq!(engine.drain_runs().await.unwrap(), 2);
     let coord_state = engine
-        .workflow_call_state("coordinator", "req-1", "classeur")
+        .workflow_call_state("bosco", "req-1", "classeur")
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -658,20 +648,20 @@ async fn callable_duplicate_request_is_idempotent_across_restart_and_concurrency
     let engine = home.engine;
     propose(
         &engine,
-        &callable_definition("classeur", &["coordinator"], &[]),
+        &callable_definition("classeur", &["bosco"], &[]),
         true,
     )
     .await;
     propose(
         &engine,
-        &callable_definition("autre", &["coordinator"], &[]),
+        &callable_definition("autre", &["bosco"], &[]),
         true,
     )
     .await;
     let args = json!({"reference": "D-1"});
     let (first, second) = tokio::join!(
-        engine.call_workflow("coordinator", "req-dup", "classeur", args.clone()),
-        engine.call_workflow("coordinator", "req-dup", "classeur", args.clone())
+        engine.call_workflow("bosco", "req-dup", "classeur", args.clone()),
+        engine.call_workflow("bosco", "req-dup", "classeur", args.clone())
     );
     let run_id = match (first.unwrap(), second.unwrap()) {
         (WorkflowCall::Admitted { run_id }, WorkflowCall::Duplicate { run_id: same })
@@ -685,7 +675,7 @@ async fn callable_duplicate_request_is_idempotent_across_restart_and_concurrency
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     assert_eq!(
         engine
-            .workflow_call_state("coordinator", "req-dup", "classeur")
+            .workflow_call_state("bosco", "req-dup", "classeur")
             .unwrap()
             .unwrap()
             .outputs
@@ -715,19 +705,14 @@ async fn callable_duplicate_request_is_idempotent_across_restart_and_concurrency
     );
     assert_eq!(
         engine
-            .call_workflow(
-                "coordinator",
-                "req-dup",
-                "classeur",
-                json!({"reference": "D-2"})
-            )
+            .call_workflow("bosco", "req-dup", "classeur", json!({"reference": "D-2"}))
             .await
             .unwrap(),
         WorkflowCall::Conflict
     );
     assert_eq!(
         engine
-            .call_workflow("coordinator", "req-dup", "autre", args.clone())
+            .call_workflow("bosco", "req-dup", "autre", args.clone())
             .await
             .unwrap(),
         WorkflowCall::Conflict
@@ -747,7 +732,7 @@ async fn callable_duplicate_request_is_idempotent_across_restart_and_concurrency
     let engine = open(&dir.path().join("engine.db"), &clock);
     assert_eq!(
         engine
-            .call_workflow("coordinator", "req-dup", "classeur", args)
+            .call_workflow("bosco", "req-dup", "classeur", args)
             .await
             .unwrap(),
         WorkflowCall::Duplicate {
@@ -756,12 +741,7 @@ async fn callable_duplicate_request_is_idempotent_across_restart_and_concurrency
     );
     assert_eq!(
         engine
-            .call_workflow(
-                "coordinator",
-                "req-dup",
-                "classeur",
-                json!({"reference": "D-3"})
-            )
+            .call_workflow("bosco", "req-dup", "classeur", json!({"reference": "D-3"}))
             .await
             .unwrap(),
         WorkflowCall::Conflict
@@ -785,7 +765,7 @@ async fn callable_duplicate_request_is_idempotent_across_restart_and_concurrency
         "the restarted engine still holds one event"
     );
     let state = engine
-        .workflow_call_state("coordinator", "req-dup", "classeur")
+        .workflow_call_state("bosco", "req-dup", "classeur")
         .unwrap()
         .unwrap();
     assert_eq!(state.run_id, run_id);
@@ -801,26 +781,21 @@ async fn callable_duplicate_request_is_idempotent_across_restart_and_concurrency
 async fn callable_call_pins_the_active_version_through_a_new_version() {
     let home = call_home();
     let engine = &home.engine;
-    let first = callable_definition("classeur", &["coordinator"], &[]);
+    let first = callable_definition("classeur", &["bosco"], &[]);
     propose(engine, &first, true).await;
     let call = engine
-        .call_workflow(
-            "coordinator",
-            "req-pin",
-            "classeur",
-            json!({"reference": "old"}),
-        )
+        .call_workflow("bosco", "req-pin", "classeur", json!({"reference": "old"}))
         .await
         .unwrap();
     let WorkflowCall::Admitted { run_id: pinned_run } = call else {
         panic!("the call is admitted: {call:?}");
     };
-    let mut second = callable_definition("classeur", &["coordinator"], &[]);
+    let mut second = callable_definition("classeur", &["bosco"], &[]);
     second["steps"][1]["output"]["echo"] = json!("'v2'");
     propose(engine, &second, true).await;
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let pinned = engine
-        .workflow_call_state("coordinator", "req-pin", "classeur")
+        .workflow_call_state("bosco", "req-pin", "classeur")
         .unwrap()
         .unwrap();
     assert_eq!(pinned.run_id, pinned_run);
@@ -836,7 +811,7 @@ async fn callable_call_pins_the_active_version_through_a_new_version() {
     );
     let next = engine
         .call_workflow(
-            "coordinator",
+            "bosco",
             "req-pin-2",
             "classeur",
             json!({"reference": "new"}),
@@ -848,7 +823,7 @@ async fn callable_call_pins_the_active_version_through_a_new_version() {
     };
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let latest = engine
-        .workflow_call_state("coordinator", "req-pin-2", "classeur")
+        .workflow_call_state("bosco", "req-pin-2", "classeur")
         .unwrap()
         .unwrap();
     assert_eq!(latest.run_id, next_run);
@@ -864,7 +839,7 @@ async fn callable_call_pins_the_active_version_through_a_new_version() {
     );
 }
 
-// Given an approved callable workflow allowed for coordinator and budget, a revoked grant, a
+// Given an approved callable workflow allowed for bosco and budget, a revoked grant, a
 //   paused workflow, a paused persona, a disabled workflow, an event-only workflow and an
 //   unknown workflow
 // When each rejected call is attempted
@@ -875,7 +850,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
     let engine = &home.engine;
     propose(
         engine,
-        &callable_definition("classeur", &["coordinator", "budget"], &[]),
+        &callable_definition("classeur", &["bosco", "budget"], &[]),
         true,
     )
     .await;
@@ -917,7 +892,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         .execute_batch_for_test("UPDATE workflow SET paused=1 WHERE id='classeur';".into())
         .await;
     assert_eq!(
-        call("coordinator", "r3", "classeur").await,
+        call("bosco", "r3", "classeur").await,
         WorkflowCall::Refused(crate::Refusal::WorkflowPaused)
     );
     engine
@@ -929,7 +904,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         )
         .await;
     assert_eq!(
-        call("coordinator", "r4", "classeur").await,
+        call("bosco", "r4", "classeur").await,
         WorkflowCall::Refused(crate::Refusal::PersonaPaused)
     );
     engine
@@ -941,7 +916,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         )
         .await;
     assert_eq!(
-        call("coordinator", "r5", "classeur").await,
+        call("bosco", "r5", "classeur").await,
         WorkflowCall::Refused(crate::Refusal::WorkflowNotEnabled)
     );
     engine
@@ -949,11 +924,11 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
         .execute_batch_for_test("UPDATE workflow SET state='enabled' WHERE id='classeur';".into())
         .await;
     assert_eq!(
-        call("coordinator", "r6", "matin").await,
+        call("bosco", "r6", "matin").await,
         WorkflowCall::Refused(crate::Refusal::NotCallable)
     );
     assert_eq!(
-        call("coordinator", "r7", "ghost").await,
+        call("bosco", "r7", "ghost").await,
         WorkflowCall::Refused(crate::Refusal::UnknownWorkflow)
     );
     for sql in [
@@ -974,16 +949,11 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
 async fn callable_daily_cap_counts_new_calls_once_and_refuses_more() {
     let home = call_home();
     let engine = &home.engine;
-    let mut workflow = callable_definition("classeur", &["coordinator"], &[]);
+    let mut workflow = callable_definition("classeur", &["bosco"], &[]);
     workflow["limits"]["runs_per_day"] = json!(1);
     propose(engine, &workflow, true).await;
     let first = engine
-        .call_workflow(
-            "coordinator",
-            "cap-1",
-            "classeur",
-            json!({"reference": "C-1"}),
-        )
+        .call_workflow("bosco", "cap-1", "classeur", json!({"reference": "C-1"}))
         .await
         .unwrap();
     let WorkflowCall::Admitted { run_id } = first else {
@@ -991,12 +961,7 @@ async fn callable_daily_cap_counts_new_calls_once_and_refuses_more() {
     };
     assert_eq!(
         engine
-            .call_workflow(
-                "coordinator",
-                "cap-1",
-                "classeur",
-                json!({"reference": "C-1"})
-            )
+            .call_workflow("bosco", "cap-1", "classeur", json!({"reference": "C-1"}))
             .await
             .unwrap(),
         WorkflowCall::Duplicate {
@@ -1005,12 +970,7 @@ async fn callable_daily_cap_counts_new_calls_once_and_refuses_more() {
     );
     assert_eq!(
         engine
-            .call_workflow(
-                "coordinator",
-                "cap-2",
-                "classeur",
-                json!({"reference": "C-2"})
-            )
+            .call_workflow("bosco", "cap-2", "classeur", json!({"reference": "C-2"}))
             .await
             .unwrap(),
         WorkflowCall::Refused(crate::Refusal::RunsPerDayReached)
@@ -1063,17 +1023,12 @@ async fn callable_call_leaves_event_only_workflows_and_their_events_unchanged() 
     );
     propose(
         engine,
-        &callable_definition("classeur", &["coordinator"], &[]),
+        &callable_definition("classeur", &["bosco"], &[]),
         true,
     )
     .await;
     let call = engine
-        .call_workflow(
-            "coordinator",
-            "req-old",
-            "classeur",
-            json!({"reference": "C-1"}),
-        )
+        .call_workflow("bosco", "req-old", "classeur", json!({"reference": "C-1"}))
         .await
         .unwrap();
     let WorkflowCall::Admitted { run_id } = call else {
@@ -1119,7 +1074,7 @@ async fn callable_mixed_workflow_reuses_typed_event_payload_for_call_and_event()
     propose(engine, &mixed_definition(mixed_input()), true).await;
     let call = engine
         .call_workflow(
-            "coordinator",
+            "bosco",
             "req-mix",
             "mix",
             json!({"reference": "C-1", "text": "bonjour"}),
@@ -1131,7 +1086,7 @@ async fn callable_mixed_workflow_reuses_typed_event_payload_for_call_and_event()
     };
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let state = engine
-        .workflow_call_state("coordinator", "req-mix", "mix")
+        .workflow_call_state("bosco", "req-mix", "mix")
         .unwrap()
         .unwrap();
     assert_eq!(state.run_id, run_id);
@@ -1187,13 +1142,13 @@ async fn callable_mixed_workflow_reuses_typed_event_payload_for_call_and_event()
 async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_outputs() {
     let home = call_home();
     let engine = &home.engine;
-    let mut definition = callable_definition("classeur", &["coordinator"], &[]);
+    let mut definition = callable_definition("classeur", &["bosco"], &[]);
     definition["callable"]["input"]["properties"]["meta"] =
         json!({"type": "object", "properties": {"source": {"type": "string"}}});
     propose(engine, &definition, true).await;
     let arguments = json!({"reference": "R-1", "meta": {"source": "mail"}});
     let WorkflowCall::Admitted { run_id } = engine
-        .call_workflow("coordinator", "first", "classeur", arguments.clone())
+        .call_workflow("bosco", "first", "classeur", arguments.clone())
         .await
         .unwrap()
     else {
@@ -1212,7 +1167,7 @@ async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_o
         )
         .await;
     let state = engine
-        .workflow_call_state("coordinator", "first", "classeur")
+        .workflow_call_state("bosco", "first", "classeur")
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1230,7 +1185,7 @@ async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_o
     let before = counts();
     let nested = engine
         .call_workflow(
-            "coordinator",
+            "bosco",
             "nested",
             "classeur",
             json!({"reference": "R-2", "meta": {"source": "mail", "extra": 1}}),
@@ -1248,20 +1203,20 @@ async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_o
         .store
         .execute_batch_for_test(
             "UPDATE grant_right SET revoked_at=1
-             WHERE holder_id='coordinator' AND target_id='classeur' AND right_name='execute';"
+             WHERE holder_id='bosco' AND target_id='classeur' AND right_name='execute';"
                 .into(),
         )
         .await;
     assert_eq!(
         engine
-            .call_workflow("coordinator", "second", "classeur", arguments.clone())
+            .call_workflow("bosco", "second", "classeur", arguments.clone())
             .await
             .unwrap(),
         WorkflowCall::Refused(crate::Refusal::Unauthorized)
     );
     assert_eq!(
         engine
-            .call_workflow("coordinator", "first", "classeur", arguments)
+            .call_workflow("bosco", "first", "classeur", arguments)
             .await
             .unwrap(),
         WorkflowCall::Duplicate { run_id }

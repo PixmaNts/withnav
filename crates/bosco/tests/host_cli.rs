@@ -499,7 +499,7 @@ fn the_served_program_fetches_a_page_as_markdown_for_a_workflow() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let engine = bosco_engine::Engine::open(dirs.data_dir.join("engine.db")).unwrap();
-        engine.set_personas(["coordinator", "budget"]);
+        engine.set_personas(["bosco", "budget"]);
         engine.set_tools(std::sync::Arc::new(FetchHeld));
         let proposed = engine
             .propose_workflow(serde_json::to_vec(&workflow).unwrap())

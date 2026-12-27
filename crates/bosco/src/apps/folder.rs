@@ -1,4 +1,4 @@
-//! An app written in the owner's editor: checked, then handed to the Bosco service of its home.
+//! An app written in the owner's editor: checked, then handed to Bosco service of its home.
 
 use super::*;
 
@@ -28,7 +28,7 @@ pub fn check_folder(dirs: &BoscoDirs, folder: &Path) -> Result<Vec<String>, Vec<
     Ok(shows.collect())
 }
 
-/// Hands the app in `folder` to the Bosco service of this home, and waits for its proposal.
+/// Hands the app in `folder` to Bosco service of this home, and waits for its proposal.
 /// `None` when no Bosco answered in time: the proposal comes at its next start.
 pub fn propose_folder(
     dirs: &BoscoDirs,

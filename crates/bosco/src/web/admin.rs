@@ -7,7 +7,7 @@
 //! provider the owner removed in the meantime.
 //!
 //! `GET /api/v1/admin` is Read: it shows base URLs, model ids and which credential a connection
-//! resolves to, never a credential. The coordinator already names models in workflows it proposes,
+//! resolves to, never a credential. The bosco already names models in workflows it proposes,
 //! and the bearer token already reads every run's path, so hiding this adds no protection while
 //! making a missing key impossible to diagnose.
 

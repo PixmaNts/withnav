@@ -1,4 +1,4 @@
-//! Outside agents: declared by the owner, tried only on his press, prepared by the Coordinator's
+//! Outside agents: declared by the owner, tried only on his press, prepared by Bosco's
 //! `acp_agent_propose`, which writes and starts nothing.
 
 use super::*;
@@ -246,7 +246,7 @@ async fn a_try_given_up_stops_the_process() {
     assert!(!running(), "the process outlived the request");
 }
 
-// Given the Coordinator
+// Given Bosco
 // When it proposes an agent, with or without a token in its arguments, and the owner accepts it
 //   once as it is and once corrected, then proposes the same id again
 // Then nothing is written or started before he accepts, a token is refused without being
@@ -255,11 +255,11 @@ async fn a_try_given_up_stops_the_process() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proposed_agent_is_declared_only_when_accepted_and_starts_nothing() {
     let host = Host::with_provider(support::scripted_model().await, None).await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let marker = host._root.path().join("started");
     let args = json!({"id": "nav", "command": ["touch", marker], "folder": "/srv"});
     let call = |args: &Value| format!("call acp_agent_propose {args}");
-    let requests = host.turn_all("coordinator", &id, &call(&args)).await;
+    let requests = host.turn_all("bosco", &id, &call(&args)).await;
     assert!(support::offered(&requests[0]).contains(&"acp_agent_propose".to_owned()));
     let first = tool_json(requests.last().unwrap())["proposal"].clone();
     let shown = host.proposal(first.as_str().unwrap()).await;
@@ -281,7 +281,7 @@ async fn a_proposed_agent_is_declared_only_when_accepted_and_starts_nothing() {
         for (key, value) in extra.as_object().unwrap() {
             args[key] = value.clone();
         }
-        let requests = host.turn_all("coordinator", &id, &call(&args)).await;
+        let requests = host.turn_all("bosco", &id, &call(&args)).await;
         let result = tool_result(requests.last().unwrap());
         assert!(result.contains("Administration › Secrets"), "{result}");
         assert!(!result.contains(secret), "{result}");
@@ -346,7 +346,7 @@ async fn a_proposed_agent_is_declared_only_when_accepted_and_starts_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_correction_under_another_id_replaces_the_proposed_agent() {
     let host = Host::with_provider(support::scripted_model().await, None).await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let mut args = json!({"id": "nav", "command": ["true"], "folder": "/srv"});
     let call = |args: &Value| format!("call acp_agent_propose {args}");
     let first = host.propose(&id, &call(&args)).await;

@@ -1502,7 +1502,7 @@ async fn a_loop_body_tool_call_is_listed_in_the_proposal_rights_and_an_ungranted
 
     let mut ungranted = flow.clone();
     ungranted["id"] = json!("loop-tool-ungranted");
-    ungranted["persona"] = json!("coordinator");
+    ungranted["persona"] = json!("bosco");
     let Proposal::Invalid(errors) = engine
         .propose_workflow(serde_json::to_vec(&ungranted).unwrap())
         .await
@@ -1672,7 +1672,7 @@ async fn calls_nested_in_a_loop_branch_are_checked_and_slow_calls_keep_the_claim
     let p = "/steps/0/then/0/loop/do";
     *w.pointer_mut(p).unwrap() = json!([loop_stock_step("first"),{"id":"gate","if":"first.in_stock","then":[loop_stock_step("last")],"else":[]}]);
     let mut bad = w.clone();
-    bad["persona"] = json!("coordinator");
+    bad["persona"] = json!("bosco");
     let Proposal::Invalid(errors) = e
         .propose_workflow(bad.to_string().into_bytes())
         .await

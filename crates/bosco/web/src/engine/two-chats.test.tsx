@@ -17,10 +17,10 @@ let made = 0
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-12T08:00:00Z", payload })}\n\n`
 const events = (id: string) => [
-  frame(0, "session.start", { agent: "coordinator", model: "mock/mock-model" }),
+  frame(0, "session.start", { agent: "bosco", model: "mock/mock-model" }),
   frame(1, "message.received", { source: "user:http", content: `Bonjour marker-${id}` }),
   frame(2, "turn.start", { turn_id: "t1" }),
-  ...(running.has(id) ? [] : asking.has(id) ? [frame(3, "permission.requested", { request_id: `p-${id}`, turn_id: "t1", call_id: "k1", tool: "bash", arguments: "{\"command\":\"ls\"}", agent: "coordinator" })] : [frame(3, "turn.end", { turn_id: "t1", outcome: "done" })]),
+  ...(running.has(id) ? [] : asking.has(id) ? [frame(3, "permission.requested", { request_id: `p-${id}`, turn_id: "t1", call_id: "k1", tool: "bash", arguments: "{\"command\":\"ls\"}", agent: "bosco" })] : [frame(3, "turn.end", { turn_id: "t1", outcome: "done" })]),
 ].join("")
 
 function host() {
@@ -36,7 +36,7 @@ function host() {
     if (p === "/api/v1/reminders") return json(200, { reminders: [] })
     if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
     if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })
-    if (p === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }] })
+    if (p === "/api/v1/personas") return json(200, { personas: [{ id: "bosco" }] })
     const m = p.match(/^\/api\/v1\/personas\/([^/]+)\/(.*)$/)
     if (!m) return json(404, { code: "not_found" })
     const [, persona, rest] = m
@@ -73,7 +73,7 @@ const settle = () => act(async () => { for (let i = 0; i < 12; i++) await new Pr
 async function open(hash: string) {
   location.hash = hash
   // The entry a reload finds: setting the address made a new one.
-  if (kept) history.replaceState({ "bosco.chat-beside": { persona: "coordinator", id: kept } }, "")
+  if (kept) history.replaceState({ "bosco.chat-beside": { persona: "bosco", id: kept } }, "")
   vi.resetModules()
   const { App } = await import("../app")
   render(<App />)
@@ -125,7 +125,7 @@ describe("two chats on the Conversation screen", () => {
   it("shows the page's conversation on the left and the one beside on the right, each with its own composer", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(shown()).toHaveLength(2)
     await waitFor(() => expect([text(left()).includes("marker-c1"), text(right()).includes("marker-c2")]).toEqual([true, true]))
     expect([text(left()).includes("marker-c2"), text(right()).includes("marker-c1")]).toEqual([false, false])
@@ -135,18 +135,18 @@ describe("two chats on the Conversation screen", () => {
     // Sent from the side, it reaches the side's conversation alone.
     await act(async () => { fireEvent.keyDown(area(right()), { key: "Enter" }) })
     await settle()
-    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/v1/personas/coordinator/conversations/c2/messages"])
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/v1/personas/bosco/conversations/c2/messages"])
     expect(area(left()).value).toBe("à gauche")
   })
 
   it("moves the side chat to the one last used when the left opens what is beside, losing nothing typed", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(left(), "brouillon c1")
     await type(right(), "brouillon c2")
-    await go("conversation/coordinator/c2")
-    expect(location.hash).toBe("#conversation/coordinator/c2")
+    await go("conversation/bosco/c2")
+    expect(location.hash).toBe("#conversation/bosco/c2")
     await waitFor(() => expect([text(left()).includes("marker-c2"), text(right()).includes("marker-c1")]).toEqual([true, true]))
     expect([area(left()).value, area(right()).value]).toEqual(["brouillon c2", "brouillon c1"])
   })
@@ -154,11 +154,11 @@ describe("two chats on the Conversation screen", () => {
   it("moves the left one when the side picks what is on the left, and the address follows the left", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(left(), "brouillon c1")
     await type(right(), "brouillon c2")
     await pickRight("Fil c1")
-    expect(location.hash).toBe("#conversation/coordinator/c2")
+    expect(location.hash).toBe("#conversation/bosco/c2")
     await waitFor(() => expect([text(left()).includes("marker-c2"), text(right()).includes("marker-c1")]).toEqual([true, true]))
     expect([area(left()).value, area(right()).value]).toEqual(["brouillon c2", "brouillon c1"])
   })
@@ -166,35 +166,35 @@ describe("two chats on the Conversation screen", () => {
   it("starts a new one beside when no other conversation was used, keeping what was typed with its conversation", async () => {
     host()
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: false }))
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(left(), "brouillon")
     fireEvent.click(screen.getByRole("button", { name: /Chat à côté/ }))
     await settle()
     expect(shown()).toHaveLength(2)
     expect(area(left()).value).toBe("brouillon")
     expect(text(right())).toContain("Nouvelle conversation")
-    expect(location.hash).toBe("#conversation/coordinator/c1")
+    expect(location.hash).toBe("#conversation/bosco/c1")
   })
 
   it("keeps both drafts through another screen and back", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(left(), "brouillon c1")
     await type(right(), "brouillon c2")
     await go("taches")
     expect(shown()).toHaveLength(1)
     expect([text(right()).includes("marker-c2"), area(right()).value]).toEqual([true, "brouillon c2"])
     // The nav leads back to the page's own conversation, the one beside staying beside.
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
-    await go("conversation/coordinator/c1")
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
+    await go("conversation/bosco/c1")
     expect([area(left()).value, area(right()).value]).toEqual(["brouillon c1", "brouillon c2"])
   })
 
   it("keeps what was typed beside while the window is too narrow for a chat beside", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(right(), "brouillon c2")
     await resize(390)
     expect(shown()).toHaveLength(1)
@@ -208,7 +208,7 @@ describe("two chats on the Conversation screen", () => {
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "right", dock: true }))
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     fireEvent.keyDown(within(right()).getByRole("separator", { name: "Largeur du chat" }), { key: "ArrowLeft" })
     expect(JSON.parse(localStorage.getItem("bosco.layout")!).dockW).toBe(524)
     vi.restoreAllMocks()
@@ -217,7 +217,7 @@ describe("two chats on the Conversation screen", () => {
   it("keeps both chats in the Tab order, which a grid item out of it would not", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(shown().map((p) => p.getAttribute("tabindex"))).toEqual([null, null])
   })
 
@@ -226,14 +226,14 @@ describe("two chats on the Conversation screen", () => {
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "left", dock: true }))
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(shown()).toHaveLength(1)
     await waitFor(() => expect(text(shown()[0])).toContain("marker-c1"))
     fireEvent.click(within(shown()[0]).getByRole("button", { name: "Chat à côté" }))
     await settle()
     expect(shown()).toHaveLength(1)
     await waitFor(() => expect(text(shown()[0])).toContain("marker-c2"))
-    expect(location.hash).toBe("#conversation/coordinator/c1")
+    expect(location.hash).toBe("#conversation/bosco/c1")
     fireEvent.click(within(shown()[0]).getByRole("button", { name: "Conversation de la page" }))
     await settle()
     expect(text(shown()[0])).toContain("marker-c1")
@@ -243,23 +243,23 @@ describe("two chats on the Conversation screen", () => {
     width = 1024
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(shown()).toHaveLength(2)
     cleanup()
     width = 390
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     expect(panes()).toHaveLength(1)
   })
 
   it("gives the place back when the side chat is closed, and remembers it", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     fireEvent.click(within(right()).getByRole("button", { name: "Masquer le chat" }))
     await settle()
     expect(panes()).toHaveLength(1)
     expect(JSON.parse(localStorage.getItem("bosco.layout")!).dock).toBe(false)
-    expect(location.hash).toBe("#conversation/coordinator/c1")
+    expect(location.hash).toBe("#conversation/bosco/c1")
     fireEvent.click(screen.getByRole("button", { name: /Chat à côté/ }))
     await settle()
     await waitFor(() => expect(text(right())).toContain("marker-c2"))
@@ -269,7 +269,7 @@ describe("two chats on the Conversation screen", () => {
     beside("c2")
     asking = new Set(["c2"])
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     const allow = () => [...root(right()).querySelectorAll("button")].find((b) => b.textContent === "Autoriser une fois")
     await waitFor(() => expect(root(right()).querySelector(".perm .actions button")).toBeTruthy())
     expect(root(right()).activeElement).toBeNull()
@@ -280,40 +280,40 @@ describe("two chats on the Conversation screen", () => {
     beside("c2")
     asking = new Set(["c1"])
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await waitFor(() => expect(root(left()).activeElement?.closest(".perm")).toBeTruthy())
   })
 
   it("moves the side chat off a conversation deleted from the left", async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     fireEvent.click(within(left()).getAllByRole("button", { name: "Supprimer la conversation Fil c2" })[0])
     const confirm = await waitFor(() => within(root(left()).querySelector<HTMLElement>(".wn-chat")!).getByRole("button", { name: "Supprimer la conversation" }))
     await act(async () => { confirm.click() })
     await settle()
     expect(text(right())).not.toContain("marker-c2")
     expect(text(right())).toContain("Nouvelle conversation")
-    expect(location.hash).toBe("#conversation/coordinator/c1")
+    expect(location.hash).toBe("#conversation/bosco/c1")
   })
 
   it("stops the turn of the chat whose button was pressed, and no other", async () => {
     beside("c2")
     running = new Set(["c1", "c2"])
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     const stop = () => [...root(right()).querySelectorAll("button")].find((b) => /Stop|Arrêter/.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))!
     await waitFor(() => expect(stop()).toBeTruthy())
     await act(async () => { stop().click() })
     await settle()
-    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/v1/personas/coordinator/conversations/c2/stop"])
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/v1/personas/bosco/conversations/c2/stop"])
   })
 
   it("counts what waits in each chat once in the badge", async () => {
     beside("c2")
     asking = new Set(["c1", "c2"])
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     const badge = () => within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).textContent
     await waitFor(() => expect(badge()).toContain("2 pour vous"))
   })
@@ -324,7 +324,7 @@ describe("a conversation's draft", () => {
   const two = async () => {
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(left(), "one")
     await type(right(), "two")
   }
@@ -333,7 +333,7 @@ describe("a conversation's draft", () => {
   it("is shown and sent with its own conversation on a narrowed window", async () => {
     await two()
     await resize(390)
-    await go("conversation/coordinator/c2")
+    await go("conversation/bosco/c2")
     expect(area(shown()[0]).value).toBe("two")
     await act(async () => { fireEvent.keyDown(area(shown()[0]), { key: "Enter" }) })
     await settle()
@@ -347,7 +347,7 @@ describe("a conversation's draft", () => {
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "left", dock: true }))
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(shown()[0], "one")
     fireEvent.click(within(shown()[0]).getByRole("button", { name: "Chat à côté" }))
     await settle()
@@ -380,12 +380,12 @@ describe("a conversation's draft", () => {
   it("does not follow him to another conversation with one chat only, and waits for him", async () => {
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: false }))
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(left(), "one")
-    await go("conversation/coordinator/c2")
+    await go("conversation/bosco/c2")
     expect(area(left()).value).toBe("")
     await go("taches")
-    await go("conversation/coordinator/c1")
+    await go("conversation/bosco/c1")
     expect(area(left()).value).toBe("one")
   })
 
@@ -393,14 +393,14 @@ describe("a conversation's draft", () => {
     // One chat only: leaving the page takes its composer away.
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: false }))
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type(left(), "one")
     let release = () => {}
     held = new Promise((done) => { release = done })
     await act(async () => { fireEvent.keyDown(area(left()), { key: "Enter" }) })
     await settle()
     await go("taches")
-    await go("conversation/coordinator/c1")
+    await go("conversation/bosco/c1")
     await act(async () => { fireEvent.keyDown(area(left()), { key: "Enter" }) })
     await act(async () => { release() })
     await settle()
@@ -412,7 +412,7 @@ describe("a conversation's draft", () => {
 describe("two new conversations at once", () => {
   const both = async () => {
     host()
-    await open("conversation/coordinator")
+    await open("conversation/bosco")
   }
   const posted = () => calls.filter((c) => c.method === "POST" && c.path.endsWith("/messages")).map((c) => [c.path.split("/")[6], JSON.parse(c.body!).content[0].text])
   const enter = (pane: HTMLElement) => fireEvent.keyDown(area(pane), { key: "Enter" })
@@ -427,11 +427,11 @@ describe("two new conversations at once", () => {
     await both()
     await type(left(), "one")
     await type(right(), "two")
-    await go("conversation/coordinator/c1")
+    await go("conversation/bosco/c1")
     await pickRight("Fil c2")
     await pickRight("^Nouvelle conversation", "button")
     expect(area(right()).value).toBe("two")
-    await go("conversation/coordinator")
+    await go("conversation/bosco")
     expect([area(left()).value, area(right()).value]).toEqual(["one", "two"])
   })
 
@@ -459,10 +459,10 @@ describe("two new conversations at once", () => {
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "left", dock: true }))
     beside("c2")
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     fireEvent.click(left().querySelector("[data-action=chat-other]")!)
     await settle()
-    await go("conversation/coordinator/c2")
+    await go("conversation/bosco/c2")
     expect(text(shown()[0])).toContain("marker-c2")
   })
 })

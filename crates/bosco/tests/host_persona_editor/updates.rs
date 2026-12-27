@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use super::*;
 
 const UPDATES: &str = "/api/v1/persona-updates";
-const COORDINATOR_UPDATE: &str = "/api/v1/personas/coordinator/update";
-const SHIPPED: &str = include_str!("../../assets/personas/coordinator.md");
+const BOSCO_UPDATE: &str = "/api/v1/personas/bosco/update";
+const SHIPPED: &str = include_str!("../../assets/personas/bosco.md");
 /// The tools a former Bosco did not ship yet.
 const SINCE: [&str; 4] = [
     "workflow_start",
@@ -34,7 +34,7 @@ fn record_of_former(host: &Host, answered: Option<&str>) {
         .filter_map(|line| Some(line.trim().strip_suffix(": true")?.to_owned()))
         .collect();
     let held = format!("sha256:{}", hex::encode(Sha256::digest("Ancien rôle.")));
-    let record = json!({"coordinator": {
+    let record = json!({"bosco": {
         "tools": tools, "held": held, "role": answered, "sure": true,
     }});
     std::fs::write(
@@ -51,13 +51,8 @@ async fn upgraded() -> Host {
     host
 }
 
-async fn host(coordinator: &str) -> Host {
-    Host::with_definitions(
-        MockServer::start().await,
-        None,
-        &[("coordinator.md", coordinator)],
-    )
-    .await
+async fn host(bosco: &str) -> Host {
+    Host::with_definitions(MockServer::start().await, None, &[("bosco.md", bosco)]).await
 }
 
 async fn update_of(host: &Host, persona: &str) -> Option<Value> {
@@ -84,7 +79,7 @@ fn tools(update: &Value) -> Vec<String> {
 }
 
 fn file(host: &Host) -> String {
-    std::fs::read_to_string(host.dirs.personas_dir.join("coordinator.md")).unwrap()
+    std::fs::read_to_string(host.dirs.personas_dir.join("bosco.md")).unwrap()
 }
 
 // Given a new home
@@ -93,14 +88,14 @@ fn file(host: &Host) -> String {
 #[tokio::test]
 async fn a_right_the_owner_removed_is_never_proposed() {
     let host = Host::with_definitions(MockServer::start().await, None, &[]).await;
-    assert_eq!(update_of(&host, "coordinator").await, None);
+    assert_eq!(update_of(&host, "bosco").await, None);
     std::fs::write(
-        host.dirs.personas_dir.join("coordinator.md"),
+        host.dirs.personas_dir.join("bosco.md"),
         without(SHIPPED, &["workflow_start"]),
     )
     .unwrap();
     let host = host.restart().await;
-    assert_eq!(update_of(&host, "coordinator").await, None);
+    assert_eq!(update_of(&host, "bosco").await, None);
 }
 
 // Given the untouched definition of a former version
@@ -109,7 +104,7 @@ async fn a_right_the_owner_removed_is_never_proposed() {
 #[tokio::test]
 async fn an_untouched_former_definition_is_proposed_the_new_rights_and_role() {
     let host = upgraded().await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     let offered = tools(&update);
     for tool in SINCE {
         assert!(offered.contains(&tool.to_owned()), "{offered:?}");
@@ -133,7 +128,7 @@ async fn an_untouched_former_definition_is_proposed_the_new_rights_and_role() {
 async fn a_declined_role_leaves_the_former_one_untouched() {
     let host = upgraded().await;
     record_of_former(&host, Some("sha256:00"));
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     assert_eq!(update["role"]["edited"], false);
 }
 
@@ -145,31 +140,31 @@ async fn a_declined_role_leaves_the_former_one_untouched() {
 async fn giving_the_rights_takes_effect_and_is_not_asked_twice() {
     let mine = "---\ndescription: \"Mien\"\ntools:\n  \"read\": true\n---\nMon rôle.\n";
     let host = host(mine).await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     assert_eq!(update["maybe_removed"], true);
     assert_eq!(update["role"]["edited"], true);
     let offered = tools(&update);
     let response = host
         .owner(
             "POST",
-            COORDINATOR_UPDATE,
+            BOSCO_UPDATE,
             &json!({"revision": update["revision"], "take": true, "tools": offered}),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let granted = host.personas.roster().granted(&Persona::Coordinator);
+    let granted = host.personas.roster().granted(&Persona::Bosco);
     assert!(granted.contains("workflow_start"));
     assert!(file(&host).ends_with("Mon rôle.\n"));
-    let left = update_of(&host, "coordinator").await.expect("the role");
+    let left = update_of(&host, "bosco").await.expect("the role");
     assert_eq!(tools(&left), Vec::<String>::new());
 
     std::fs::write(
-        host.dirs.personas_dir.join("coordinator.md"),
+        host.dirs.personas_dir.join("bosco.md"),
         without(&file(&host), &["\"workflow_start\""]),
     )
     .unwrap();
     let host = host.restart().await;
-    let left = update_of(&host, "coordinator").await.expect("the role");
+    let left = update_of(&host, "bosco").await.expect("the role");
     assert_eq!(tools(&left), Vec::<String>::new());
 }
 
@@ -179,18 +174,18 @@ async fn giving_the_rights_takes_effect_and_is_not_asked_twice() {
 #[tokio::test]
 async fn a_declined_update_is_not_proposed_again() {
     let host = upgraded().await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     let response = host
         .owner(
             "POST",
-            COORDINATOR_UPDATE,
+            BOSCO_UPDATE,
             &json!({"revision": update["revision"], "take": false, "tools": tools(&update), "role": update["role"]["digest"]}),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(file(&host), former());
     let host = host.restart().await;
-    assert_eq!(update_of(&host, "coordinator").await, None);
+    assert_eq!(update_of(&host, "bosco").await, None);
 }
 
 // Given a proposed update and a file changed by hand since it was read
@@ -199,7 +194,7 @@ async fn a_declined_update_is_not_proposed_again() {
 #[tokio::test]
 async fn a_stale_or_foreign_answer_changes_nothing() {
     let host = upgraded().await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     let offered = tools(&update);
     let answer = |take: bool, tools: &[String], role: &Value| json!({"revision": update["revision"], "take": take, "tools": tools, "role": role});
     for (body, status) in [
@@ -209,24 +204,20 @@ async fn a_stale_or_foreign_answer_changes_nothing() {
         ),
         (answer(true, &[], &json!("sha256:00")), StatusCode::CONFLICT),
     ] {
-        let response = host.owner("POST", COORDINATOR_UPDATE, &body).await;
+        let response = host.owner("POST", BOSCO_UPDATE, &body).await;
         assert_eq!(response.status(), status);
     }
     let changed = former().replace("\n  read: true", "");
-    std::fs::write(host.dirs.personas_dir.join("coordinator.md"), &changed).unwrap();
+    std::fs::write(host.dirs.personas_dir.join("bosco.md"), &changed).unwrap();
     for take in [true, false] {
         let response = host
-            .owner(
-                "POST",
-                COORDINATOR_UPDATE,
-                &answer(take, &offered, &Value::Null),
-            )
+            .owner("POST", BOSCO_UPDATE, &answer(take, &offered, &Value::Null))
             .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
     assert_eq!(file(&host), changed);
     assert_eq!(
-        tools(&update_of(&host, "coordinator").await.expect("still")),
+        tools(&update_of(&host, "bosco").await.expect("still")),
         offered
     );
 }
@@ -237,29 +228,29 @@ async fn a_stale_or_foreign_answer_changes_nothing() {
 #[tokio::test]
 async fn taking_the_role_gives_no_right() {
     let host = upgraded().await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
-    let before = host.definition_of("coordinator").await;
+    let update = update_of(&host, "bosco").await.expect("an update");
+    let before = host.definition_of("bosco").await;
     let response = host
         .owner(
             "POST",
-            COORDINATOR_UPDATE,
+            BOSCO_UPDATE,
             &json!({"revision": update["revision"], "take": true, "role": update["role"]["digest"]}),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let after = host.definition_of("coordinator").await;
+    let after = host.definition_of("bosco").await;
     assert_eq!(after["role"], update["role"]["proposed"]);
     assert!(file(&host).ends_with(&format!("---\n{}\n", after["role"].as_str().unwrap())));
     for kept in ["description", "model", "access", "tools", "auto_tasks"] {
         assert_eq!(after[kept], before[kept], "{kept}");
     }
-    let left = update_of(&host, "coordinator").await.expect("the rights");
+    let left = update_of(&host, "bosco").await.expect("the rights");
     assert_eq!(left["role"], Value::Null);
     assert_eq!(tools(&left), tools(&update));
 }
 
 // Given the persona guide's example of a persona that needs the owner's context
-// When the Coordinator drafts it as written
+// When Bosco drafts it as written
 // Then the draft is accepted and grants the memory tool
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_guide_example_with_memory_is_drafted_as_written() {
@@ -269,19 +260,15 @@ async fn the_guide_example_with_memory_is_drafted_as_written() {
     let mcp = fixture(&["memory_search"]).await;
     let declaration = json!({"memory": support::declaration(&mcp)["searxng"]});
     let host = Host::with_provider(support::scripted_model().await, Some(declaration)).await;
-    let mut coordinator = edit_of(&host.definition_of("coordinator").await);
-    set_group(&mut coordinator, "introspection", true, &[]);
-    host.save("coordinator", &coordinator).await;
-    let id = host.create("coordinator").await;
+    let mut bosco = edit_of(&host.definition_of("bosco").await);
+    set_group(&mut bosco, "introspection", true, &[]);
+    host.save("bosco", &bosco).await;
+    let id = host.create("bosco").await;
     let answer = tool_json(
-        host.turn_all(
-            "coordinator",
-            &id,
-            &format!("call persona_propose {example}"),
-        )
-        .await
-        .last()
-        .unwrap(),
+        host.turn_all("bosco", &id, &format!("call persona_propose {example}"))
+            .await
+            .last()
+            .unwrap(),
     );
     let lines = answer["proposed"]["lines"].as_array().unwrap();
     let granted = json!({"label": "MCP memory", "value": "memory_search"});
@@ -294,13 +281,13 @@ async fn the_guide_example_with_memory_is_drafted_as_written() {
 #[tokio::test]
 async fn todays_role_without_a_record_proposes_nothing() {
     let host = host(&without(SHIPPED, &["workflow_start"])).await;
-    assert_eq!(update_of(&host, "coordinator").await, None);
+    assert_eq!(update_of(&host, "bosco").await, None);
 }
 
 const MINE: &str = "---\ndescription: \"Mien\"\ntools:\n  \"read\": true\n---\nMon rôle.\n";
 
 async fn answer(host: &Host, body: Value) -> StatusCode {
-    host.owner("POST", COORDINATOR_UPDATE, &body).await.status()
+    host.owner("POST", BOSCO_UPDATE, &body).await.status()
 }
 
 // Given the same offer read in two tabs
@@ -309,7 +296,7 @@ async fn answer(host: &Host, body: Value) -> StatusCode {
 #[tokio::test]
 async fn an_offer_declined_elsewhere_cannot_be_accepted() {
     let host = upgraded().await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     let rights = json!({"revision": update["revision"], "take": false, "tools": tools(&update)});
     let role =
         json!({"revision": update["revision"], "take": false, "role": update["role"]["digest"]});
@@ -328,7 +315,7 @@ async fn an_offer_declined_elsewhere_cannot_be_accepted() {
 #[tokio::test]
 async fn an_edited_role_is_never_replaced() {
     let host = host(MINE).await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     let take =
         json!({"revision": update["revision"], "take": true, "role": update["role"]["digest"]});
     assert_eq!(answer(&host, take).await, StatusCode::UNPROCESSABLE_ENTITY);
@@ -343,7 +330,7 @@ async fn an_edited_role_is_never_replaced() {
 async fn rights_are_not_given_when_the_answer_cannot_be_recorded() {
     use std::os::unix::fs::PermissionsExt;
     let host = upgraded().await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     let mode = |mode| {
         std::fs::set_permissions(&host.dirs.config_dir, std::fs::Permissions::from_mode(mode))
             .unwrap()
@@ -361,11 +348,11 @@ async fn rights_are_not_given_when_the_answer_cannot_be_recorded() {
         !host
             .personas
             .roster()
-            .granted(&Persona::Coordinator)
+            .granted(&Persona::Bosco)
             .contains("workflow_start")
     );
     assert_eq!(
-        tools(&update_of(&host, "coordinator").await.expect("still")),
+        tools(&update_of(&host, "bosco").await.expect("still")),
         tools(&update)
     );
 }
@@ -380,7 +367,7 @@ async fn a_tool_written_false_is_a_refusal() {
         "\n  skill: true\n  workflow_start: false",
     );
     let host = host(&mine).await;
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     assert!(!tools(&update).contains(&"workflow_start".to_owned()));
     let take = json!({"revision": update["revision"], "take": true, "tools": ["workflow_start"]});
     assert_eq!(answer(&host, take).await, StatusCode::CONFLICT);
@@ -395,7 +382,7 @@ async fn a_damaged_record_is_kept_aside_and_offers_again() {
     let host = upgraded().await;
     let record = host.dirs.config_dir.join("persona-defaults.json");
     std::fs::write(&record, "{broken").unwrap();
-    let update = update_of(&host, "coordinator").await.expect("an update");
+    let update = update_of(&host, "bosco").await.expect("an update");
     assert_eq!(update["maybe_removed"], true);
     assert_eq!(
         std::fs::read_to_string(host.dirs.config_dir.join("persona-defaults.json.damaged"))
@@ -405,6 +392,6 @@ async fn a_damaged_record_is_kept_aside_and_offers_again() {
     let decline = json!({"revision": update["revision"], "take": false, "tools": tools(&update)});
     assert_eq!(answer(&host, decline).await, StatusCode::OK);
     let host = host.restart().await;
-    let left = update_of(&host, "coordinator").await.expect("the role");
+    let left = update_of(&host, "bosco").await.expect("the role");
     assert_eq!(tools(&left), Vec::<String>::new());
 }

@@ -149,7 +149,7 @@ struct Watch {
 }
 
 impl Watch {
-    /// The Coordinator may search and hand notes; Budget, the watching persona, may search.
+    /// Bosco may search and hand notes; Budget, the watching persona, may search.
     async fn new() -> Self {
         let mcp = support::mcp_server_changing(
             &[support::SEARCH, support::SIBLING, support::READS],
@@ -172,7 +172,7 @@ impl Watch {
             std::fs::write(&path, text).unwrap();
         };
         grant(
-            "coordinator.md",
+            "bosco.md",
             "  workflow_propose: true",
             "  workflow_run_note: true\n  workflow_propose: true",
         );
@@ -200,7 +200,7 @@ impl Watch {
             talk.bosco = home.serve();
             let (status, made) = talk
                 .bosco
-                .post("/api/v1/personas/coordinator/conversations", "{}")
+                .post("/api/v1/personas/bosco/conversations", "{}")
                 .await;
             assert_eq!(status, 200, "{made}");
             talk.id = made["session_id"].as_str().unwrap().to_owned();
@@ -740,7 +740,7 @@ async fn an_answer_cut_twice_is_the_output_limit() {
 }
 
 // Given a scheduled workflow, long before its hour
-// When the owner asks the Coordinator to start it, then presses the button
+// When the owner asks Bosco to start it, then presses the button
 // Then one run starts, marked as started by hand, and the press answers with it
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scheduled_workflow_is_started_by_hand_once() {

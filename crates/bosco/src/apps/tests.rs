@@ -81,11 +81,11 @@ impl Home {
         let dirs = BoscoDirs::under(dir.path()).unwrap();
         dirs.create().unwrap();
         let engine = Engine::open_with_clock(dirs.engine_db(), clock).unwrap();
-        engine.set_personas(["coordinator"]);
+        engine.set_personas(["bosco"]);
         let worker = crate::n1::test_worker().worker();
         let apps = Arc::new(Apps::new(&dirs, engine.clone(), worker));
         engine.set_apps(Arc::new(Port(Arc::downgrade(&apps))));
-        let folder = dir.path().join("personas/coordinator");
+        let folder = dir.path().join("personas/bosco");
         fs::create_dir_all(&folder).unwrap();
         apps.folder.set(folder).unwrap();
         Self {
@@ -153,7 +153,7 @@ impl Home {
         drafts::write(&at, files).unwrap();
     }
 
-    /// The owner attaches `text` as `name` to a conversation of the Coordinator.
+    /// The owner attaches `text` as `name` to a conversation of Bosco.
     pub(super) fn attach(&self, name: &str, text: &str) -> String {
         let folder = self.apps.folder.get().unwrap();
         let path = format!("pieces-jointes/2026-12-23/{name}");
@@ -652,7 +652,7 @@ async fn a_removal_asks_about_the_data() {
 // Given a home where no app was ever approved, and a draft
 // When its tool is tried for real, then its page
 // Then what the tool wrote is kept in the trials' data and shown: the first app of a home is
-//   tried before any folder of approved ones exists (its Coordinator was stopped there, 2026-12-23)
+//   tried before any folder of approved ones exists (its Bosco was stopped there, 2026-12-23)
 #[tokio::test]
 async fn the_first_draft_of_a_home_can_be_tried() {
     let home = Home::new();

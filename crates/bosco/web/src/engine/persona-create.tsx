@@ -23,8 +23,8 @@ const BLANK: Fields = { id: "", name: "", description: "", role: "", model: "", 
 const noRights = (view: DefinitionView): Rights => ({ tools: view.tools.map((g) => ({ group: g.id, whole: false, granted: [] })), mcp: [] })
 
 /**
- * `view`'s rights for a new persona. `ordinary` is the definition of a persona that is not the Coordinator: a tool or a
- * whole group it may not be granted is the Coordinator's alone, and is left out rather than refused by the host.
+ * `view`'s rights for a new persona. `ordinary` is the definition of a persona that is not Bosco: a tool or a
+ * whole group it may not be granted is Bosco's alone, and is left out rather than refused by the host.
  */
 function rightsOf(view: DefinitionView, ordinary: DefinitionView): Rights {
   return {
@@ -52,7 +52,7 @@ function refusalOf(e: unknown): { field: string; text: string } {
 
 /**
  * Creates a persona from an empty template or from a copy of another one's definition, through the definition route
- * the Coordinator's drafts are saved with. Everything else (rights, automatic tasks) is edited once it is served.
+ * Bosco's drafts are saved with. Everything else (rights, automatic tasks) is edited once it is served.
  */
 export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[]; onCreated: () => void; onUnauthorized: () => void }) {
   const at = useId()
@@ -82,7 +82,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
       if (!source) { if (live) setRights(noRights(reference)); return }
       const view = source === any ? reference : await getDefinition(source, onUnauthorized)
       if (!live) return
-      // Without another persona to compare with, which of the Coordinator's rights may be shared is unknown: none is.
+      // Without another persona to compare with, which of Bosco's rights may be shared is unknown: none is.
       setRights(ordinary ? rightsOf(view, reference) : noRights(view))
       setFields((f) => ({ ...f, description: view.description, role: view.role, model: view.model.configured ?? "", access: view.access, root: "" }))
     }

@@ -501,7 +501,7 @@ async fn a_public_address_closes_the_webhook_whatever_way_an_event_comes() {
         }
         std::fs::create_dir_all(home.join("data")).unwrap();
         let engine = bosco_engine::Engine::open(home.join("data/engine.db")).unwrap();
-        engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+        engine.set_personas(["bosco", "budget", "ops", "shopper"]);
         webhook_support::provision_and_approve(&engine, "relance", webhook_support::SOURCE_TOKEN)
             .await;
         engine.close();

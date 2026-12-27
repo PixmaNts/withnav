@@ -21,7 +21,7 @@ import {
 } from "./shared"
 
 /**
- * The first run: one connection, one chat model and the Coordinator, so the owner can talk before configuring anything
+ * The first run: one connection, one chat model and Bosco, so the owner can talk before configuring anything
  * else. The steps only call what Administration already calls (catalogue save, key, connection test, model listing,
  * assignments save), in that order, and every one of them is saved as soon as it is done: leaving halfway keeps
  * it, and the flow reopens on the first step that is still missing. The decision layer is never a step.
@@ -118,7 +118,7 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
               <ModelStep key={providerId} state={state} providerId={providerId} onState={setState} onSignedOut={onSignedOut} onBack={() => setStep(1)} onNext={() => setStep(3)} />
             )}
             {step === 2 && !providerId && <Callout tone="warn" title="Aucun fournisseur connecté"><p className="m-0">Revenez à l’étape précédente pour en connecter un.</p><Button size="sm" variant="outline" className="mt-2" onClick={() => setStep(1)}>Retour</Button></Callout>}
-            {step === 3 && <CoordinatorStep state={state} onBack={() => setStep(2)} onDone={onDone} />}
+            {step === 3 && <BoscoStep state={state} onBack={() => setStep(2)} onDone={onDone} />}
           </>
         )}
       </main>
@@ -418,14 +418,14 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
         onState(current)
       }
       const alias = aliasFor(providerId, announced.id)
-      // The default role always takes the choice; the Coordinator only when it has no working model of its own.
+      // The default role always takes the choice; Bosco only when it has no working model of its own.
       // Every other role, the layers and the workflow decision model are written back as they are.
       const agents: AdminAssignment[] = current.agents.filter((agent) => agent.role !== current.default_agent).map((agent) => ({ ...agent }))
-      const coordinator = agents.find((agent) => agent.role === DEFAULT_PERSONA)
-      if (!coordinator && current.default_agent !== DEFAULT_PERSONA) agents.push({ role: DEFAULT_PERSONA, model: alias })
-      else if (coordinator && modelProblem(current.models, coordinator.model) !== null) {
-        coordinator.model = alias
-        coordinator.variant = undefined
+      const bosco = agents.find((agent) => agent.role === DEFAULT_PERSONA)
+      if (!bosco && current.default_agent !== DEFAULT_PERSONA) agents.push({ role: DEFAULT_PERSONA, model: alias })
+      else if (bosco && modelProblem(current.models, bosco.model) !== null) {
+        bosco.model = alias
+        bosco.variant = undefined
       }
       agents.push({ role: current.default_agent, model: alias })
       const next = await writeAssignments(current.revision, assignmentsOf(agents, current.layers, current.default_agent, current.workflow_decision ?? ""))
@@ -518,7 +518,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
   )
 }
 
-function CoordinatorStep({ state, onBack, onDone }: { state: AdminState; onBack: () => void; onDone: () => void }) {
+function BoscoStep({ state, onBack, onDone }: { state: AdminState; onBack: () => void; onDone: () => void }) {
   const role = state.agents.find((agent) => agent.role === state.default_agent)
   const model = state.models.find((entry) => entry.alias === role?.model)
   const connection = state.providers.find((entry) => entry.id === model?.provider)

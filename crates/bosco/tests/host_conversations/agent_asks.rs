@@ -343,7 +343,7 @@ async fn a_question_goes_with_its_run() {
             // As `bosco serve` stops, then starts again.
             _ => {
                 host.personas.stop_agent_works().await;
-                host.restart(&[Persona::Coordinator, Persona::Budget]).await
+                host.restart(&[Persona::Bosco, Persona::Budget]).await
             }
         };
         let task = ended(&host, &id).await;

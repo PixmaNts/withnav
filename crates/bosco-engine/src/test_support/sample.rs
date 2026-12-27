@@ -229,7 +229,7 @@ async fn seed_tasks(store: &Store, now: SystemTime) -> Result<usize, EngineError
         let request = CreateTask {
             task,
             creator,
-            coordinator: "coordinator".into(),
+            bosco: "bosco".into(),
             incident: None,
             result_request: false,
             after: vec![],

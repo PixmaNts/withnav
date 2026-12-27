@@ -383,7 +383,7 @@ impl Updater {
             .await
             .map(|releases| newest_offer(&releases, &self.config.current, &self.config.target));
         if let Err(error) = &result {
-            tracing::warn!(%error, "checking for a Bosco release failed");
+            tracing::warn!(%error, "checking for Bosco release failed");
         }
         let checked = Checked {
             at: Instant::now(),

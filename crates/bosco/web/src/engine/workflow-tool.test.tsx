@@ -17,7 +17,7 @@ const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Pro
 // here with a second call nested in the condition's then branch and the first repeated in else.
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" }, value: { type: "string" } } } }
 const definition = {
-  lang: 1, kind: "workflow", id: "fixture-note", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  lang: 1, kind: "workflow", id: "fixture-note", persona: "bosco", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 60 },
   outputs: { matched: { type: "boolean" }, reference: { type: "string" } },
   steps: [
@@ -55,7 +55,7 @@ describe("a change proposal asking for MCP calls", () => {
     const proposal = proposalWith(RIGHTS)
     const read = mcpCalls(readDefinitions(proposal).proposed)!
     expect([read.persona, read.calls.map((call) => `${call.step}:${call.server}/${call.name}`)])
-      .toEqual(["coordinator", ["lookup:fixture/lookup", "notify:fixture/notify", "again:fixture/lookup"]])
+      .toEqual(["bosco", ["lookup:fixture/lookup", "notify:fixture/notify", "again:fixture/lookup"]])
     expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
@@ -271,7 +271,7 @@ describe("the workflow inspector of a tool step", () => {
     } } } } }
     const body = { ...definition, steps: [shaped, { id: "reference", output: { reference: "event.payload.reference" } }] }
     const detail: WorkflowDetail = {
-      ...workflow, persona: "coordinator", graph: {
+      ...workflow, persona: "bosco", graph: {
         nodes: [{ id: "lookup", kind: "tool", label: "outil fixture/lookup" }, { id: "reference", kind: "output", label: "reference = event.payload.reference" }],
         edges: [{ from: "lookup", to: "reference" }],
       },
@@ -280,7 +280,7 @@ describe("the workflow inspector of a tool step", () => {
       const path = String(input)
       if (path.startsWith("/api/v1/workflows?")) return jsonReply({ items: [detail], watermark: 0 })
       if (path === "/api/v1/workflows/fixture-note") return jsonReply(detail)
-      if (path === "/api/v1/workflows/fixture-note/definition") return jsonReply({ definition: body, persona: "coordinator", version: 1 })
+      if (path === "/api/v1/workflows/fixture-note/definition") return jsonReply({ definition: body, persona: "bosco", version: 1 })
       if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [], watermark: 0 })
       if (path === "/api/v1/sources/webhook") return jsonReply({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
       return new Response(null, { status: 404 })

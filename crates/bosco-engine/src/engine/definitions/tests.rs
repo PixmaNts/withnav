@@ -31,7 +31,7 @@ fn home() -> Home {
     let clock = ControlledClock::new(morning());
     let engine =
         Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     let rt = runtime();
     rt.block_on(engine.store.execute_batch_for_test(
         "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('event_kind','demo.reading',1,'kind','{}');".into(),
@@ -143,7 +143,7 @@ impl Home {
 
     /// The personas offered a workflow to execute, among those these tests allow.
     fn callers(&self) -> Vec<&'static str> {
-        ["coordinator", "budget"]
+        ["bosco", "budget"]
             .into_iter()
             .filter(|persona| !self.engine.callable_workflows(persona).unwrap().is_empty())
             .collect()
@@ -249,7 +249,7 @@ fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
     assert_eq!(workflow.item.active_version, Some(1));
 
     let mut modified = definition("matin", "dates.hour(now) < 11");
-    modified["persona"] = json!("coordinator");
+    modified["persona"] = json!("bosco");
     modified["mode"] = json!("queued");
     let (proposal2, version, reused) = home.proposed(bytes(&modified));
     assert_eq!((version, reused), (2, false));
@@ -281,7 +281,7 @@ fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
             workflow.item.mode.as_str(),
             workflow.item.state.as_str()
         ),
-        (Some(2), Some("coordinator"), "queued", "enabled")
+        (Some(2), Some("bosco"), "queued", "enabled")
     );
     assert_eq!(workflow.item.subscriptions.len(), 1);
     assert_eq!(
@@ -695,7 +695,7 @@ fn a_rollback_proposes_the_old_content_as_the_next_version_and_activates_only_wh
     let home = home();
     approve_all(&home, &["dates.hour(now) < 12"]);
     let mut second = definition("matin", "dates.hour(now) < 11");
-    second["persona"] = json!("coordinator");
+    second["persona"] = json!("bosco");
     second["mode"] = json!("queued");
     second["subscribe"] = json!([]);
     let (proposal, ..) = home.proposed(bytes(&second));
@@ -1393,21 +1393,21 @@ fn rolled_back_named(home: &Home, id: &str, version: u64) -> (Made, u64, bool) {
     )
 }
 
-// Given a callable workflow allowed to coordinator and budget, pinned only for coordinator
+// Given a callable workflow allowed to bosco and budget, pinned only for bosco
 // When it is proposed and accepted
 // Then the proposal asks for both execute rights, activation stores one unrevoked execute grant per
 //   allowed persona at version 1 and no subscription, and the two personas read different
-//   visibility: coordinator pinned, budget searchable only, the same contract and outputs
+//   visibility: bosco pinned, budget searchable only, the same contract and outputs
 #[test]
 fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibility() {
     let home = home();
-    let definition = callable_definition("classeur", &["coordinator", "budget"], &["coordinator"]);
+    let definition = callable_definition("classeur", &["bosco", "budget"], &["bosco"]);
     let (proposal, version, _) = home.proposed(bytes(&definition));
     assert_eq!(version, 1);
     let change = &proposal.change;
     assert_eq!(
         change.rights_delta,
-        json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
+        json!({"added": ["execute:bosco", "execute:budget"], "removed": []})
     );
     assert_eq!(
         change.definition,
@@ -1437,19 +1437,16 @@ fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibili
     );
     assert_eq!(workflow.item.persona.as_deref(), Some("budget"));
 
-    let coordinator = home.engine.callable_workflows("coordinator").unwrap();
+    let bosco = home.engine.callable_workflows("bosco").unwrap();
     let budget = home.engine.callable_workflows("budget").unwrap();
-    assert_eq!(coordinator.len(), 1);
+    assert_eq!(bosco.len(), 1);
     assert_eq!(budget.len(), 1);
-    assert!(coordinator[0].pinned);
+    assert!(bosco[0].pinned);
     assert!(!budget[0].pinned);
-    assert_eq!(
-        (coordinator[0].id.as_str(), coordinator[0].version),
-        ("classeur", 1)
-    );
+    assert_eq!((bosco[0].id.as_str(), bosco[0].version), ("classeur", 1));
     assert_eq!(budget[0].outputs[0].name, "morning");
     assert_eq!(budget[0].outputs[0].kind, "boolean");
-    assert_eq!(budget[0].description, coordinator[0].description);
+    assert_eq!(budget[0].description, bosco[0].description);
     assert_eq!(
         budget[0].description,
         "Classe un document et renvoie sa décision."
@@ -1458,18 +1455,18 @@ fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibili
     assert!(home.engine.callable_workflows("ops").unwrap().is_empty());
 }
 
-// Given a workflow linked to budget whose callable allowlist names only coordinator
+// Given a workflow linked to budget whose callable allowlist names only bosco
 // When it is approved
 // Then budget holds no execute right and sees nothing in its catalogue: the linked persona is not
 //   an execute right by itself
 #[test]
 fn a_linked_persona_is_not_an_execute_right() {
     let home = home();
-    let mut definition = callable_definition("classeur", &["coordinator"], &["coordinator"]);
+    let mut definition = callable_definition("classeur", &["bosco"], &["bosco"]);
     definition["persona"] = json!("budget");
     let (proposal, ..) = home.proposed(bytes(&definition));
     home.accept(&proposal).unwrap();
-    assert_eq!(home.callers(), ["coordinator"]);
+    assert_eq!(home.callers(), ["bosco"]);
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
@@ -1492,12 +1489,12 @@ fn a_callable_proposal_rejects_unknown_duplicate_and_inconsistent_personas() {
             "/callable/allow/0",
         ),
         (
-            callable_definition("classeur", &["coordinator", "coordinator"], &[]),
+            callable_definition("classeur", &["bosco", "bosco"], &[]),
             "duplicate_callable_persona",
             "/callable/allow/1",
         ),
         (
-            callable_definition("classeur", &["coordinator"], &["budget"]),
+            callable_definition("classeur", &["bosco"], &["budget"]),
             "callable_pin_not_allowed",
             "/callable/pin/0",
         ),
@@ -1518,17 +1515,13 @@ fn a_callable_proposal_rejects_unknown_duplicate_and_inconsistent_personas() {
     }
     assert_eq!(home.rows(), [0, 0, 0, 0]);
     // A proposal whose allowed persona the host stops serving can no longer be accepted.
-    let (proposal, ..) = home.proposed(bytes(&callable_definition(
-        "classeur",
-        &["coordinator"],
-        &[],
-    )));
+    let (proposal, ..) = home.proposed(bytes(&callable_definition("classeur", &["bosco"], &[])));
     home.engine.set_personas(["budget"]);
     assert_eq!(why(home.accept(&proposal)), ["unknown_callable_persona"]);
     assert_eq!(home.rows(), [1, 1, 0, 0]);
 }
 
-// Given an active callable workflow with coordinator and budget allowed
+// Given an active callable workflow with bosco and budget allowed
 // When a pin-only version is proposed, then a version removing the contract, then a rollback
 // Then a pin change has an empty rights delta and no visibility removed; removing the contract
 //   asks to remove both execute rights; the rollback asks to restore them and restores visibility
@@ -1537,12 +1530,12 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
     let home = home();
     let (proposal1, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
-        &["coordinator", "budget"],
-        &["coordinator"],
+        &["bosco", "budget"],
+        &["bosco"],
     )));
     home.accept(&proposal1).unwrap();
 
-    let pin_only = callable_definition("classeur", &["coordinator", "budget"], &["budget"]);
+    let pin_only = callable_definition("classeur", &["bosco", "budget"], &["budget"]);
     let (proposal2, version, _) = home.proposed(bytes(&pin_only));
     assert_eq!(version, 2);
     let change = &proposal2.change;
@@ -1551,8 +1544,8 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
     let budget = home.engine.callable_workflows("budget").unwrap();
     assert_eq!(budget.len(), 1);
     assert!(budget[0].pinned, "budget became the pinned persona");
-    assert!(!home.engine.callable_workflows("coordinator").unwrap()[0].pinned);
-    assert_eq!(home.callers(), ["coordinator", "budget"]);
+    assert!(!home.engine.callable_workflows("bosco").unwrap()[0].pinned);
+    assert_eq!(home.callers(), ["bosco", "budget"]);
 
     let mut removed = definition("classeur", "dates.hour(now) < 12");
     removed["subscribe"] = json!([]);
@@ -1560,7 +1553,7 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
     assert_eq!(version, 3);
     assert_eq!(
         proposal3.change.rights_delta,
-        json!({"added": [], "removed": ["execute:budget", "execute:coordinator"]})
+        json!({"added": [], "removed": ["execute:bosco", "execute:budget"]})
     );
     home.accept(&proposal3).unwrap();
     assert!(home.callers().is_empty());
@@ -1575,10 +1568,10 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
     assert_eq!(version, 4);
     assert_eq!(
         proposal4.change.rights_delta,
-        json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
+        json!({"added": ["execute:bosco", "execute:budget"], "removed": []})
     );
     home.accept(&proposal4).unwrap();
-    assert_eq!(home.callers(), ["coordinator", "budget"]);
+    assert_eq!(home.callers(), ["bosco", "budget"]);
     assert!(home.engine.callable_workflows("budget").unwrap()[0].pinned);
 }
 
@@ -1586,14 +1579,14 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
 // When the owner revokes budget's execute grant, a new version activates, and the original
 //   version is proposed again
 // Then budget stays absent from the catalogue even while pinned, and a rollback accepted with the
-//   revoked grant shown restores it; coordinator remains effective
+//   revoked grant shown restores it; bosco remains effective
 #[test]
 fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
     let home = home();
     let (proposal1, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
-        &["coordinator", "budget"],
-        &["coordinator", "budget"],
+        &["bosco", "budget"],
+        &["bosco", "budget"],
     )));
     home.accept(&proposal1).unwrap();
     home.rt.block_on(
@@ -1604,13 +1597,13 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
                 .into(),
         ),
     );
-    assert_eq!(home.callers(), ["coordinator"]);
-    assert!(home.engine.callable_workflows("coordinator").unwrap()[0].pinned);
+    assert_eq!(home.callers(), ["bosco"]);
+    assert!(home.engine.callable_workflows("bosco").unwrap()[0].pinned);
 
     let (proposal2, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
-        &["coordinator"],
-        &["coordinator"],
+        &["bosco"],
+        &["bosco"],
     )));
     home.accept(&proposal2).unwrap();
     let (proposal3, version, _) = rolled_back_named(&home, "classeur", 1);
@@ -1620,7 +1613,7 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
         json!({"added": ["execute:budget"], "removed": []})
     );
     home.accept_restoring(&proposal3).unwrap();
-    assert_eq!(home.callers(), ["coordinator", "budget"]);
+    assert_eq!(home.callers(), ["bosco", "budget"]);
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
@@ -1632,18 +1625,18 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
     );
 }
 
-// Given a callable workflow allowed and pinned for coordinator and budget
+// Given a callable workflow allowed and pinned for bosco and budget
 // When the owner revokes budget's execute grant, then a new version is approved that still lists
 //   budget in its allowlist
 // Then accepting without the withdrawn right shown does not give it back: budget stays absent
-//   from the catalogue and coordinator remains effective
+//   from the catalogue and bosco remains effective
 #[test]
 fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
     let home = home();
     let (proposal1, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
-        &["coordinator", "budget"],
-        &["coordinator", "budget"],
+        &["bosco", "budget"],
+        &["bosco", "budget"],
     )));
     home.accept(&proposal1).unwrap();
     home.rt.block_on(
@@ -1656,14 +1649,14 @@ fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
     );
     let (proposal2, version, _) = home.proposed(bytes(&callable_definition(
         "classeur",
-        &["coordinator", "budget"],
-        &["coordinator"],
+        &["bosco", "budget"],
+        &["bosco"],
     )));
     assert_eq!(version, 2);
     home.accept(&proposal2).unwrap();
     assert_eq!(
         home.callers(),
-        ["coordinator"],
+        ["bosco"],
         "a new version listing a revoked persona must not restore its right unseen"
     );
 }
@@ -1674,15 +1667,11 @@ fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
 #[test]
 fn a_callable_proposal_is_blocked_when_its_base_moves() {
     let home = home();
-    let (proposal1, ..) = home.proposed(bytes(&callable_definition(
-        "classeur",
-        &["coordinator"],
-        &[],
-    )));
+    let (proposal1, ..) = home.proposed(bytes(&callable_definition("classeur", &["bosco"], &[])));
     home.accept(&proposal1).unwrap();
     let (pending, version, _) = home.proposed(bytes(&callable_definition(
         "classeur",
-        &["coordinator", "budget"],
+        &["bosco", "budget"],
         &[],
     )));
     assert_eq!(version, 2);
@@ -1701,7 +1690,7 @@ fn a_callable_proposal_is_blocked_when_its_base_moves() {
                AND revoked_at IS NULL"
         ),
         1,
-        "only version 1's coordinator grant exists"
+        "only version 1's bosco grant exists"
     );
 }
 
@@ -1721,12 +1710,7 @@ fn an_event_only_definition_keeps_its_hash_rights_and_behavior() {
     home.accept(&proposal).unwrap();
     let workflow = home.engine.workflow("matin").unwrap().unwrap();
     assert_eq!(workflow.item.subscriptions.len(), 1);
-    assert!(
-        home.engine
-            .callable_workflows("coordinator")
-            .unwrap()
-            .is_empty()
-    );
+    assert!(home.engine.callable_workflows("bosco").unwrap().is_empty());
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right

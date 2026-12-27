@@ -132,7 +132,7 @@ pub struct Apps {
     pages: page::Pages,
     /// Files dropped on a page, until a call reads them.
     given: Mutex<Vec<(String, given::Given)>>,
-    /// The Coordinator's folder, where the owner's attachments are.
+    /// Bosco's folder, where the owner's attachments are.
     folder: OnceLock<PathBuf>,
     /// The one bounded request to a persona's model a trigger makes.
     agents: OnceLock<Arc<dyn PersonaAgents>>,
@@ -206,7 +206,7 @@ impl Apps {
     pub(crate) fn attach(&self, host: &Arc<HostCore>) {
         let _ = self.host.set(Arc::downgrade(host));
         self.set_agents(crate::persona_agents::HostAgents::new(host));
-        if let Some(folder) = host.own_folder(&crate::personas::Persona::Coordinator) {
+        if let Some(folder) = host.own_folder(&crate::personas::Persona::Bosco) {
             let _ = self.folder.set(folder.path);
         }
     }

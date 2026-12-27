@@ -179,7 +179,7 @@ mod tests {
 
     fn open_engine(path: &Path) -> Engine {
         let engine = Engine::open(path).unwrap();
-        engine.set_personas(["coordinator", "budget"]);
+        engine.set_personas(["bosco", "budget"]);
         let worker = crate::n1::test_worker();
         if let Err(reason) = worker.available() {
             panic!("the N1 worker is unavailable for the source run tests: {reason}");

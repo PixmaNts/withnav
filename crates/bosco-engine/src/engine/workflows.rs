@@ -1302,19 +1302,19 @@ mod tests {
             "callable": {
                 "description": "Classe un document",
                 "input": {"type": "object", "properties": {}},
-                "allow": ["coordinator", "budget"],
-                "pin": ["coordinator"]
+                "allow": ["bosco", "budget"],
+                "pin": ["bosco"]
             },
             "steps": [{"id": "s", "output": {"done": "True"}}]
         });
         let drawn = graph(&definition, &[]);
         assert_eq!(
             drawn.nodes[0].label,
-            "Appelable par coordinator, budget (épinglé pour coordinator)"
+            "Appelable par bosco, budget (épinglé pour bosco)"
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Appelable par coordinator, budget (épinglé pour coordinator) : note done : vrai."
+            "Appelable par bosco, budget (épinglé pour bosco) : note done : vrai."
         );
         // Without callable, an empty subscription keeps its existing wording.
         let plain = json!({"steps": [{"id": "s", "output": {"done": "True"}}]});

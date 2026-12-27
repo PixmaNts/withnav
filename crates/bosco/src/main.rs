@@ -145,7 +145,7 @@ enum AppCommand {
         /// The folder holding `app.toml` and `main.py`.
         folder: PathBuf,
     },
-    /// Check it, then propose it to you in the Bosco service of this home. Nothing is in service
+    /// Check it, then propose it to you in Bosco service of this home. Nothing is in service
     /// before you accept the proposal.
     Propose {
         folder: PathBuf,

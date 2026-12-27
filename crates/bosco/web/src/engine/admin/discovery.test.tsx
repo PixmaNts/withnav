@@ -50,17 +50,17 @@ const STATE = {
   models: [
     { alias: FLASH, provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.bosco"], capability_sources: KNOWN },
     { alias: SONNET, provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", supports_tools: false, variants: {}, enabled: true, provider_enabled: true, used_by: [], capability_sources: UNKNOWN },
-    { alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", api: "chat", context_window: 400000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.coordinator", "workflow classer-factures"], capability_sources: { ...KNOWN, max_output_tokens: "unknown" } },
+    { alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", api: "chat", context_window: 400000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.planner", "workflow classer-factures"], capability_sources: { ...KNOWN, max_output_tokens: "unknown" } },
   ],
   agents: [
     { role: "bosco", model: FLASH },
-    { role: "coordinator", model: TERRA },
+    { role: "planner", model: TERRA },
   ],
   layers: [],
   default_agent: "bosco",
   workflow_decision: null,
   workflow_decision_default: "systemone/built-in",
-  gone_models: [{ alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", used_by: ["agents.coordinator", "workflow classer-factures"] }],
+  gone_models: [{ alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", used_by: ["agents.planner", "workflow classer-factures"] }],
   last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" },
   files_in_sync: true,
 }
@@ -305,7 +305,7 @@ describe("Modèles disparus mais encore utilisés", () => {
     expect(alert.getAttribute("role")).toBe("alert")
     expect(alert.textContent).toContain("Un modèle a disparu de OmniRoute mais reste utilisé.")
     expect(alert.textContent).toContain("cx/gpt-5.6-terra-high")
-    expect(alert.textContent).toContain("Coordinateur")
+    expect(alert.textContent).toContain("rôle planner")
     expect(alert.textContent).toContain("Leurs appels échoueront.")
     const red = modelRow(TERRA)
     expect(red.getAttribute("data-tone")).toBe("bad")
@@ -357,7 +357,7 @@ describe("Modèles disparus mais encore utilisés", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute")
     nav("Rôles")
-    expect(within(document.querySelector('[data-agent="coordinator"]') as HTMLElement).getByText("Disparu de OmniRoute")).toBeTruthy()
+    expect(within(document.querySelector('[data-agent="planner"]') as HTMLElement).getByText("Disparu de OmniRoute")).toBeTruthy()
   })
 })
 
@@ -392,7 +392,7 @@ describe("Capacités et leur source", () => {
     expect(calls.some((call) => call.path.endsWith("/capability-suggestion"))).toBe(false)
   })
 
-  const unsized = (call: Call): Reply | undefined => call.path === "/api/v1/personas/coordinator/models"
+  const unsized = (call: Call): Reply | undefined => call.path === "/api/v1/personas/bosco/models"
     ? { status: 200, body: { models: [{ name: SONNET, disabled_reason: "model context window unavailable" }, { name: FLASH, disabled_reason: null }] } } : readState(call)
 
   it("shows a model whose context size nobody states, and says what it prevents and where to find it", async () => {

@@ -117,7 +117,7 @@ fn configure(dirs: &BoscoDirs, base: &str, judge: bool, scratch: &Path) {
     withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
 }
 
-/// Budget and the Coordinator granted the five file tools (the Coordinator its skill too).
+/// Budget and Bosco granted the five file tools (Bosco its skill too).
 fn define(dirs: &BoscoDirs) {
     std::fs::create_dir_all(&dirs.personas_dir).unwrap();
     std::fs::write(
@@ -126,7 +126,7 @@ fn define(dirs: &BoscoDirs) {
     )
     .unwrap();
     std::fs::write(
-        crate::personas::definition_file(&dirs.personas_dir, Persona::Coordinator),
+        crate::personas::definition_file(&dirs.personas_dir, Persona::Bosco),
         format!(
             "---\ndescription: Coordinates\ntools:\n  skill: true\n  task_create: true\n  \
              workflow_propose: true\n  source_propose: true\n{FILE_TOOLS}---\nCoordinate.\n"
@@ -157,7 +157,7 @@ impl Home {
         let host = PersonaHost::start_below(
             &dirs,
             None,
-            Some(&[Persona::Coordinator, Persona::Budget]),
+            Some(&[Persona::Bosco, Persona::Budget]),
             &engine,
             Some(grants),
             Some(&base),
@@ -175,7 +175,7 @@ impl Home {
 
     /// The same home after a restart.
     async fn restart(self) -> Self {
-        self.restart_serving(&[Persona::Coordinator, Persona::Budget])
+        self.restart_serving(&[Persona::Bosco, Persona::Budget])
             .await
     }
 
@@ -404,8 +404,8 @@ fn floor_targets(home: &Home) -> Vec<(&'static str, Value, String)> {
     }
     cases.push((
         "read",
-        json!({"path": dirs.personas_dir.join("coordinator/.agents/skills/workflow-authoring/SKILL.md")}),
-        "the Coordinator's shipped skill".into(),
+        json!({"path": dirs.personas_dir.join("bosco/.agents/skills/workflow-authoring/SKILL.md")}),
+        "Bosco's shipped skill".into(),
     ));
     for (tool, args, what) in [
         ("glob", json!({"pattern": "../**"}), "glob ../**"),
@@ -619,9 +619,7 @@ async fn outside_the_root_the_owner_decides_once() {
         answer(&home, reply.session_id, &ask, false).await.unwrap();
         assert!(!scratch.exists());
 
-        let other = home
-            .root(Persona::Coordinator)
-            .join(format!("x{round}.txt"));
+        let other = home.root(Persona::Bosco).join(format!("x{round}.txt"));
         let reply = write_outside(&home, &mut session, &other).await;
         let ask = reply.end.permission.clone().unwrap();
         let rules = home.rules();
@@ -661,22 +659,17 @@ async fn a_task_turn_stays_in_its_personas_root() {
     assert!(!outside.exists());
 }
 
-// Given the Coordinator granted the file tools and its shipped skill
+// Given Bosco granted the file tools and its shipped skill
 // When it loads the skill, then reads or writes the skill's file directly
 // Then the skill tool loads it and both file calls are refused by the host policy
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_reads_its_skill_through_the_skill_tool_only() {
+async fn the_bosco_reads_its_skill_through_the_skill_tool_only() {
     let (home, _model) = Home::new(None).await;
     let reply = home
-        .call(
-            Persona::Coordinator,
-            None,
-            "skill",
-            &json!("workflow-authoring"),
-        )
+        .call(Persona::Bosco, None, "skill", &json!("workflow-authoring"))
         .await;
     let posts = home
-        .events(Persona::Coordinator, reply.session_id, "tool.post_call")
+        .events(Persona::Bosco, reply.session_id, "tool.post_call")
         .await;
     assert!(
         !posts.last().unwrap().to_string().contains(HOST_POLICY),
@@ -685,14 +678,14 @@ async fn the_coordinator_reads_its_skill_through_the_skill_tool_only() {
     let skill = home
         .dirs
         .personas_dir
-        .join("coordinator/.agents/skills/workflow-authoring/SKILL.md");
+        .join("bosco/.agents/skills/workflow-authoring/SKILL.md");
     let shipped = std::fs::read_to_string(&skill).unwrap();
     for (tool, args) in [
         ("read", json!({"path": skill})),
         ("write", json!({"path": skill, "content": "PWNED"})),
     ] {
-        let reply = home.call(Persona::Coordinator, None, tool, &args).await;
-        assert_floor(&home, Persona::Coordinator, &reply, tool).await;
+        let reply = home.call(Persona::Bosco, None, tool, &args).await;
+        assert_floor(&home, Persona::Bosco, &reply, tool).await;
     }
     assert_eq!(std::fs::read_to_string(&skill).unwrap(), shipped);
 }
@@ -750,7 +743,7 @@ async fn a_revoked_write_is_refused_in_the_root() {
     assert!(!home.root(Persona::Budget).join("a.md").exists());
 }
 
-// Given a host whose Coordinator is granted the engine's writes
+// Given a host whose Bosco is granted the engine's writes
 // When a task conversation is opened before its turn, while the owner's own
 //   conversation runs in the same host
 // Then the task conversation's advertised tools and the tools sent to the model exclude
@@ -759,11 +752,11 @@ async fn a_revoked_write_is_refused_in_the_root() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_conversation_is_not_offered_the_engine_writes() {
     let (home, model) = Home::new(None).await;
-    let service = home.host.service(Persona::Coordinator).unwrap().clone();
-    let task_id = home.task(Persona::Coordinator).await;
+    let service = home.host.service(Persona::Bosco).unwrap().clone();
+    let task_id = home.task(Persona::Bosco).await;
     let reply = converse(
         &home.host,
-        Persona::Coordinator,
+        Persona::Bosco,
         Some(task_id),
         &OwnerText::authenticated("hello"),
     )
@@ -800,7 +793,7 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
     }
     let refused = home
         .call(
-            Persona::Coordinator,
+            Persona::Bosco,
             Some(task_id),
             crate::engine_tools::SOURCE_PROPOSE,
             &json!({"definition": "{}"}),
@@ -808,7 +801,7 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
         .await;
     assert_floor(
         &home,
-        Persona::Coordinator,
+        Persona::Bosco,
         &refused,
         "source_propose in a task conversation",
     )
@@ -816,7 +809,7 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
 
     let owner = converse(
         &home.host,
-        Persona::Coordinator,
+        Persona::Bosco,
         None,
         &OwnerText::authenticated("hello"),
     )

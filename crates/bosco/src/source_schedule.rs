@@ -189,7 +189,7 @@ mod tests {
 
     fn engine_at(path: &std::path::Path, clock: Arc<TestClock>) -> Engine {
         let engine = Engine::open_with_clock(path, clock).unwrap();
-        engine.set_personas(["coordinator", "budget"]);
+        engine.set_personas(["bosco", "budget"]);
         let worker = crate::n1::test_worker();
         if let Err(reason) = worker.available() {
             panic!("the N1 worker is unavailable for the source schedule tests: {reason}");

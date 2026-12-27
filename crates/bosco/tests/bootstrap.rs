@@ -242,7 +242,7 @@ async fn bodies(server: &MockServer) -> Vec<Value> {
         .collect()
 }
 
-// Given a Bosco whose scripted model first calls bash, then answers
+// Given Bosco whose scripted model first calls bash, then answers
 // When the owner asks a question
 // Then the request carries Bosco's contract and no tool, the bash call is refused and
 //      runs nothing, the answer comes back, and the conversation is in Bosco's database
@@ -405,7 +405,7 @@ fn bosco_json_moves_the_reported_folders_without_starting_personas() {
     assert_eq!(report["personas_dir"], json!(moved.join("defs")));
     assert_eq!(report["persona_roots"], json!(moved.join("work")));
     assert!(report.get("personas").is_none(), "{report}");
-    assert!(!moved.join("defs/coordinator.md").exists());
+    assert!(!moved.join("defs/bosco.md").exists());
     assert!(!moved.join("work").exists());
     assert!(!home.join("config/personas").exists());
     assert!(!home.join("personas").exists());

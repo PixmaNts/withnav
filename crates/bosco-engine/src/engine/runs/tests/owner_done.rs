@@ -738,7 +738,7 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
         .store
         .execute_batch_for_test(
             "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence)
-             VALUES ('incident-1','t','d','incident','workflow_failure','todo','persona','coordinator','workflow_failure','[]','[]')"
+             VALUES ('incident-1','t','d','incident','workflow_failure','todo','persona','bosco','workflow_failure','[]','[]')"
                 .into(),
         )
         .await;

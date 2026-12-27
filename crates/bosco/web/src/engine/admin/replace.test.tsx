@@ -55,23 +55,23 @@ const STATE = {
   models: [
     model(FLASH, { used_by: ["agents.bosco"] }),
     model(SONNET, { variants: { high: { effort: "high" }, low: { effort: "low" } } }),
-    model(TERRA, { used_by: ["agents.coordinator", "workflow classer-factures"] }),
+    model(TERRA, { used_by: ["agents.planner", "workflow classer-factures"] }),
     model(FIM, { api: "fim" }),
     model(OFF, { enabled: false }),
     model(ABROAD, { provider_enabled: false }),
   ],
-  agents: [{ role: "bosco", model: FLASH }, { role: "coordinator", model: TERRA }],
+  agents: [{ role: "bosco", model: FLASH }, { role: "planner", model: TERRA }],
   layers: [],
   default_agent: "bosco",
   workflow_decision: null,
   workflow_decision_default: "systemone/built-in",
-  gone_models: [{ alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", used_by: ["agents.coordinator", "workflow classer-factures"] }],
+  gone_models: [{ alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", used_by: ["agents.planner", "workflow classer-factures"] }],
   last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" },
   files_in_sync: true,
 }
 
 const PREVIEW = {
-  alias: TERRA, roles: ["agents.coordinator"], personas: ["comptable"], workflows: ["classer-factures"], conversations: 3,
+  alias: TERRA, roles: ["agents.planner"], personas: ["comptable"], workflows: ["classer-factures"], conversations: 3,
   not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }],
 }
 const APPLIED = {
@@ -81,7 +81,7 @@ const APPLIED = {
 const UNDONE = { revision: 9 }
 
 const SOURCE_PATH = `/api/v1/admin/models/${encodeURIComponent(TERRA)}`
-const AFTER = { ...STATE, revision: 8, agents: [{ role: "bosco", model: FLASH }, { role: "coordinator", model: SONNET }], gone_models: [] }
+const AFTER = { ...STATE, revision: 8, agents: [{ role: "bosco", model: FLASH }, { role: "planner", model: SONNET }], gone_models: [] }
 
 type Overrides = { preview?: Reply; replace?: Reply; undo?: Reply; state?: unknown }
 const route = (over: Overrides = {}) => {
@@ -188,7 +188,7 @@ describe("Remplacer par…", () => {
     expect(request.body).toEqual({ to: SONNET, variant: null })
     expect(request.headers["x-bosco-request"]).toBe("1")
     const changes = inside().getByRole("list", { name: "Ce qui change" })
-    expect(within(changes).getByText(/Coordinateur/)).toBeTruthy()
+    expect(within(changes).getByText(/rôle planner/)).toBeTruthy()
     expect(within(changes).getByText(/comptable/)).toBeTruthy()
     const workflow = within(changes).getByText(/classer-factures/).closest("li") as HTMLElement
     expect(workflow.textContent).toContain("une proposition sera créée")
@@ -271,7 +271,7 @@ describe("Remplacer par…", () => {
   })
 
   it("explains a 409 replacement_changed: something moved since, nothing was restored", async () => {
-    await applied({ undo: { status: 409, problem: true, body: { code: "replacement_changed", errors: [{ code: "assignment_changed", path: "/agents/coordinator/model", message: "the assignment changed after replacement" }] } } })
+    await applied({ undo: { status: 409, problem: true, body: { code: "replacement_changed", errors: [{ code: "assignment_changed", path: "/agents/bosco/model", message: "the assignment changed after replacement" }] } } })
     fireEvent.click(within(toast()).getByRole("button", { name: "Annuler" }))
     const alert = await screen.findByText(/modifié depuis le remplacement/)
     expect(alert.textContent).toContain("Rien n’a été restauré")
@@ -288,7 +288,7 @@ describe("Remplacer par…", () => {
   })
 
   it("explains a refused undo (422): the previous model left the catalogue, and the undo stays available", async () => {
-    await applied({ undo: { status: 422, problem: true, body: { code: "invalid", errors: [{ code: "unknown_model", path: "/agents/coordinator/model", message: "x" }] } } })
+    await applied({ undo: { status: 422, problem: true, body: { code: "invalid", errors: [{ code: "unknown_model", path: "/agents/bosco/model", message: "x" }] } } })
     fireEvent.click(within(toast()).getByRole("button", { name: "Annuler" }))
     await screen.findByText(/ancien modèle n’est plus au catalogue/)
     expect(within(document.querySelector("[data-section=replacement-result]") as HTMLElement).getByRole("button", { name: "Annuler le remplacement" })).toBeTruthy()

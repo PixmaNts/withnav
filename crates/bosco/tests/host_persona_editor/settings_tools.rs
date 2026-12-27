@@ -1,4 +1,4 @@
-//! The Coordinator's `settings_read` and `settings_propose`, through a running host.
+//! Bosco's `settings_read` and `settings_propose`, through a running host.
 
 use super::*;
 
@@ -12,20 +12,20 @@ fn settings_files(host: &Host) -> Vec<Option<String>> {
 
 async fn call(host: &Host, id: &str, tool: &str, args: Value) -> (Vec<Value>, String) {
     let requests = host
-        .turn_all("coordinator", id, &format!("call {tool} {args}"))
+        .turn_all("bosco", id, &format!("call {tool} {args}"))
         .await;
     let result = tool_result(requests.last().unwrap());
     (requests, result)
 }
 
-async fn coordinator() -> (Host, String) {
+async fn bosco() -> (Host, String) {
     let host = Host::with_provider(support::scripted_model().await, None).await;
     std::fs::write(
         host.dirs.config_dir.join("telegram.json"),
         json!({"owner_user_id": 7, "chat_id": 7, "web_url": "https://private.example"}).to_string(),
     )
     .unwrap();
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     (host, id)
 }
 
@@ -61,12 +61,12 @@ fn setting<'a>(read: &'a Value, document: &str, key: &str) -> &'a Value {
 }
 
 // Given an owner's home with Telegram set up, its web address among its settings
-// When the Coordinator reads the settings
+// When Bosco reads the settings
 // Then the six documents come with each value, the page's name, its bounds, when a change
 //   applies and the revision the page reads; neither a secret nor any other setting is told
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
-    let (host, id) = coordinator().await;
+async fn the_bosco_reads_the_six_settings_documents_and_nothing_else() {
+    let (host, id) = bosco().await;
     let (requests, result) = call(&host, &id, "settings_read", json!({})).await;
     assert!(support::offered(&requests[0]).contains(&"settings_propose".to_owned()));
     let read = tool_json(requests.last().unwrap());
@@ -111,13 +111,13 @@ async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
     }
 }
 
-// Given the Coordinator
+// Given Bosco
 // When it proposes several changes, some wrong and some of settings these tools leave out
 // Then every problem is answered at once, naming where the owner finds a left-out setting,
 //   and no file is written
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_proposal_names_every_problem_and_writes_nothing() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let before = settings_files(&host);
     let (_, result) = call(
         &host,
@@ -157,13 +157,13 @@ async fn a_wrong_proposal_names_every_problem_and_writes_nothing() {
 }
 
 // Given settings as they are
-// When the Coordinator proposes a change of the automatic tasks and another of the conversations,
+// When Bosco proposes a change of the automatic tasks and another of the conversations,
 //   and the owner accepts the first after another save, then a new one
 // Then each proposal holds only what changes, before and after in words, and writes nothing; the
 //   outdated one cannot be accepted and says why; the new one is saved as the page saves it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proposed_setting_is_saved_only_when_accepted_on_the_settings_it_read() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let before = settings_files(&host);
     let change = json!({"document": "settings", "changes": {"total": 8, "per_hour": 6}});
     let (requests, _) = call(&host, &id, "settings_propose", change.clone()).await;
@@ -233,7 +233,7 @@ async fn a_proposed_setting_is_saved_only_when_accepted_on_the_settings_it_read(
 // Then each is saved where its page reads it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_accepted_setting_is_saved_where_its_page_reads_it() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     for (document, changes, path, field, value) in [
         (
             "timezone",
@@ -268,12 +268,12 @@ async fn an_accepted_setting_is_saved_where_its_page_reads_it() {
 }
 
 // Given four automatic backups and keeping seven
-// When the Coordinator proposes keeping two, then stopping them
+// When Bosco proposes keeping two, then stopping them
 // Then the sheet says which are kept from the next backup on, then that none is made anymore
 //   and what turning them on again keeps
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proposal_says_what_accepting_would_lose() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let nights = HostState::new(
         host.engine.clone(),
         host.dirs.browser_db(),
@@ -341,11 +341,11 @@ async fn a_proposal_says_what_accepting_would_lose() {
 }
 
 // Given no finished run
-// When the Coordinator proposes a shorter retention
+// When Bosco proposes a shorter retention
 // Then the proposal gives the rule
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shorter_retention_is_said_as_a_rule() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let change = json!({"document": "retention", "changes": {"days": 7}});
     let rule = "Le détail des exécutions terminées depuis plus de 7 jours sera effacé définitivement, dès maintenant.";
     let (requests, _) = call(&host, &id, "settings_propose", change.clone()).await;
@@ -356,12 +356,12 @@ async fn a_shorter_retention_is_said_as_a_rule() {
 const FIRST: &str = "Ces réglages ont un problème à corriger d’abord : ouvrez ";
 
 // Given a configuration whose review is a word the harness refuses, so it reads as off
-// When the Coordinator reads the settings, then proposes another value of that document
+// When Bosco reads the settings, then proposes another value of that document
 // Then the draft is refused with the page to correct it in, the other documents are read,
 //   and nothing is written
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_document_with_a_problem_of_its_own_is_not_proposed() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     let path = host.dirs.config_dir.join("config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     config["permissions"] = json!({"review": "sometimes"});
@@ -387,12 +387,12 @@ async fn a_document_with_a_problem_of_its_own_is_not_proposed() {
 
 // Given a settings file edited by hand into something that cannot be read, holding a word of
 //   the owner's
-// When the Coordinator reads and proposes
+// When Bosco reads and proposes
 // Then each document it spoils is told by one fixed sentence: neither the word nor where the
 //   home is reaches the model
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_broken_file_is_told_without_its_content_or_path() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     std::fs::write(
         host.dirs.config_dir.join("bosco.json"),
         r#"{"timezone": "Nulle/Part", "backups": {"at": "HIDDEN-WORD"}, "auto_tasks": {"total": "HIDDEN-WORD"}}"#,
@@ -426,14 +426,14 @@ async fn a_broken_file_is_told_without_its_content_or_path() {
     }
 }
 
-// Given the tools as the model is offered them, and the installed Coordinator
+// Given the tools as the model is offered them, and the installed Bosco
 // When a turn starts, and Budget's rights are read
 // Then the description and the role each say outside text never leads to a draft, and no
 //   other persona may be granted the group
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_text_never_leads_to_a_proposal_and_only_the_coordinator_may_hold_it() {
-    let (host, id) = coordinator().await;
-    let requests = host.turn_all("coordinator", &id, "Bonjour").await;
+async fn outside_text_never_leads_to_a_proposal_and_only_the_bosco_may_hold_it() {
+    let (host, id) = bosco().await;
+    let requests = host.turn_all("bosco", &id, "Bonjour").await;
     let draft = requests[0]["tools"]
         .as_array()
         .unwrap()
@@ -470,12 +470,12 @@ async fn outside_text_never_leads_to_a_proposal_and_only_the_coordinator_may_hol
     );
 }
 
-// Given the Coordinator as installed, and no permission rule of the owner's
+// Given Bosco as installed, and no permission rule of the owner's
 // When it reads the settings and proposes a change
 // Then neither call asks him anything: the sheet's press is his only question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn neither_settings_tool_asks_a_question_before_the_proposal() {
-    let (host, id) = coordinator().await;
+    let (host, id) = bosco().await;
     for text in [
         "call settings_read {}".to_owned(),
         format!(
@@ -483,7 +483,7 @@ async fn neither_settings_tool_asks_a_question_before_the_proposal() {
             json!({"document": "backups", "changes": {"keep": 2}})
         ),
     ] {
-        let service = host.personas.service(Persona::Coordinator).unwrap().clone();
+        let service = host.personas.service(Persona::Bosco).unwrap().clone();
         let cursor = service
             .session_summary(id.parse().unwrap())
             .await
@@ -492,12 +492,12 @@ async fn neither_settings_tool_asks_a_question_before_the_proposal() {
         let sent = host
             .owner(
                 "POST",
-                &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
+                &format!("/api/v1/personas/bosco/conversations/{id}/messages"),
                 &json!({"content": [{"type": "text", "text": text}]}),
             )
             .await;
         assert_eq!(sent.status(), StatusCode::OK);
-        let events = host.until_turn_end("coordinator", &id, cursor).await;
+        let events = host.until_turn_end("bosco", &id, cursor).await;
         assert!(
             events.iter().all(|e| e["kind"] != "permission.requested"),
             "{text}: {events:?}"

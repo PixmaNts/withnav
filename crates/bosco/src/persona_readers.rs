@@ -25,7 +25,7 @@ la demande et vos derniers messages.";
 const GOAL: &str = "La vérification de l’objectif, à la fin d’un tour d’une conversation qui en \
 a un : ce qui a été fait et les derniers mots de la réponse.";
 const WATCH: &str = "La surveillance d’un long travail, de temps en temps : le but et les derniers appels d’outils.";
-const COORDINATOR: &str = "Ce que le Coordinateur lit de lui quand vous le lui demandez : ses \
+const BOSCO: &str = "Ce que le Coordinateur lit de lui quand vous le lui demandez : ses \
 tâches, leurs résultats, et la réponse d’un travail délégué.";
 const STILL_READ: &str = "Le Coordinateur, avec son propre modèle, peut encore lire les tâches \
 que ce persona écrit et ses réponses à une délégation.";
@@ -38,8 +38,8 @@ pub struct Readers {
     /// What does not run because the persona keeps to its own model.
     pub not_run: Vec<String>,
     pub note: &'static str,
-    /// What the Coordinator may still read of a persona restricted to its model.
-    pub coordinator_note: Option<&'static str>,
+    /// What Bosco may still read of a persona restricted to its model.
+    pub bosco_note: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -199,23 +199,23 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
             );
         }
     }
-    if !persona.is_coordinator()
-        && live.definition(&Persona::Coordinator).is_some_and(|d| {
+    if !persona.is_bosco()
+        && live.definition(&Persona::Bosco).is_some_and(|d| {
             d.tools
                 .iter()
                 .any(|t| t == "tasks_read" || t == "persona_delegate")
         })
     {
-        let coordinator = model_of(&Persona::Coordinator);
-        if coordinator != own {
-            read(&coordinator, COORDINATOR.to_owned());
+        let bosco = model_of(&Persona::Bosco);
+        if bosco != own {
+            read(&bosco, BOSCO.to_owned());
         }
     }
     Readers {
         lines,
         not_run,
         note: CHANGED,
-        coordinator_note: (only && !persona.is_coordinator()).then_some(STILL_READ),
+        bosco_note: (only && !persona.is_bosco()).then_some(STILL_READ),
     }
 }
 

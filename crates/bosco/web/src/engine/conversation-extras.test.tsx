@@ -31,8 +31,8 @@ function host({ model = "mock/sees", tools = ["read"], outside = false, search, 
     const method = init?.method ?? "GET"
     calls.push({ method, path: url.pathname + url.search, headers, body: init?.body })
     if (url.pathname === "/api/v1/session") return reply(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
-    if (url.pathname === "/api/v1/personas") return reply(200, { personas: [{ id: "coordinator" }, { id: "shopper" }] })
-    if (url.pathname === "/api/v1/questions") return reply(200, { items: asking.map((id) => ({ id, from: "coordinator", text: "?", kind: "conversation" })) })
+    if (url.pathname === "/api/v1/personas") return reply(200, { personas: [{ id: "bosco" }, { id: "shopper" }] })
+    if (url.pathname === "/api/v1/questions") return reply(200, { items: asking.map((id) => ({ id, from: "bosco", text: "?", kind: "conversation" })) })
     if (url.pathname === "/api/v1/conversations/search") return search?.(url.searchParams.get("q")!) ?? reply(200, { results: [], truncated: null, unreadable: [] })
     const at = url.pathname.match(/^\/api\/v1\/personas\/(\w+)\/(.+)$/)
     if (!at) return reply(200, { items: [], watermark: 0 })
@@ -93,8 +93,8 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 it("says in the list which conversation waits for him, from what waits on Aujourd’hui", async () => {
-  host({ asking: ["conversation:coordinator:c2", "conversation:shopper:c1"] })
-  await open("conversation/coordinator/c1")
+  host({ asking: ["conversation:bosco:c2", "conversation:shopper:c1"] })
+  await open("conversation/bosco/c1")
   const rows = within(screen.getByRole("navigation", { name: "Conversations" }))
   expect(rows.getByText("Autre").closest("li")!.textContent).toContain("vous attend")
   expect(rows.getByText("Photo").closest("li")!.textContent).toContain("active")
@@ -103,7 +103,7 @@ it("says in the list which conversation waits for him, from what waits on Aujour
 describe("a message the host refuses", () => {
   const refused = async (refusal: () => Response) => {
     host({ refusal })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     fireEvent.change(chat().getByRole("textbox"), { target: { value: "Bonjour" } })
     await send()
     return chat().getByRole("alert")
@@ -127,14 +127,14 @@ describe("a message the host refuses", () => {
 describe("images in a persona's conversation", () => {
   it("previews an image, uploads its bytes with the owner's headers, and sends it by id", async () => {
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     for (const name of ["Joindre des images", "Prendre une photo", "Joindre des fichiers"]) expect(chat().getByRole("button", { name })).toBeTruthy()
     await drop([PNG()])
     expect(chat().getByRole("list", { name: "Pièces jointes à envoyer" }).querySelector("img")).toBeTruthy()
     expect(chat().getByRole("button", { name: "Retirer photo é.png" })).toBeTruthy()
     await send()
     const [upload] = posts("/attachments")
-    expect(upload.path).toBe("/api/v1/personas/coordinator/conversations/c1/attachments?name=photo%20%C3%A9.png")
+    expect(upload.path).toBe("/api/v1/personas/bosco/conversations/c1/attachments?name=photo%20%C3%A9.png")
     expect([upload.headers["x-bosco-request"], upload.headers.authorization, upload.headers["content-type"]]).toEqual(["1", undefined, "application/octet-stream"])
     expect(upload.body).toBeInstanceOf(File)
     expect(JSON.parse(String(posts("/messages")[0].body)).content).toEqual([{ type: "image", attachment_id: "up1" }])
@@ -142,7 +142,7 @@ describe("images in a persona's conversation", () => {
 
   it.each([["mock/blind", "mock/blind"], ["mock/unknown", "mock/unknown"]])("says %s does not declare images before anything is sent, and leads to the model choice", async (model) => {
     host({ model })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PNG()])
     const notice = chat().getByRole("alert")
     expect(notice.textContent).toContain(model)
@@ -157,12 +157,12 @@ describe("images in a persona's conversation", () => {
 
   it("judges a new conversation by the persona's own model", async () => {
     host({ model: "mock/blind" })
-    await open("conversation/coordinator")
+    await open("conversation/bosco")
     await drop([PNG()])
     expect(chat().getByRole("alert").textContent).toContain("mock/blind")
     cleanup()
     host({ model: "mock/sees" })
-    await open("conversation/coordinator")
+    await open("conversation/bosco")
     await drop([PNG()])
     expect(chat().queryByRole("alert")).toBeNull()
     expect(sendButton().disabled).toBe(false)
@@ -190,7 +190,7 @@ describe("images in a persona's conversation", () => {
         event(11, "turn.end", { turn_id: "t3", outcome: "done" }),
       ].join(""),
     })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await waitFor(() => expect(chat().getByText("Réponse 10")).toBeTruthy())
     const BLIND = "Le modèle n’a pas vu « chat.png » : d’après ses réglages, il ne lit pas les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles : Bosco essaiera de la lui envoyer à votre prochain message. Sinon, choisissez un modèle qui les lit."
     const said = [...shadow().querySelectorAll(".transcript > *")].map((e) => (e.className.includes("notice") ? e.textContent : e.textContent!.match(/Réponse \d+/g)!.join(" ")))
@@ -209,7 +209,7 @@ describe("images in a persona's conversation", () => {
 
   it("says it in a conversation that also holds a drawn answer, which stays in the place of its call", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
-    const display = { display: { title: "Courses", summary: "Stables.", blocks: [{ type: "text", text: "Rien de plus." }] }, reads: [null], author: "coordinator", model: "mock/blind", at: "2026-12-23T10:00:00Z" }
+    const display = { display: { title: "Courses", summary: "Stables.", blocks: [{ type: "text", text: "Rien de plus." }] }, reads: [null], author: "bosco", model: "mock/blind", at: "2026-12-23T10:00:00Z" }
     host({
       events: [
         event(1, "turn.start", { turn_id: "t1", task_id: "k" }),
@@ -219,7 +219,7 @@ describe("images in a persona's conversation", () => {
         event(5, "turn.end", { turn_id: "t1", outcome: "done" }),
       ].join(""),
     })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await waitFor(() => expect(chat().getByText(/Le modèle n’a pas vu « chat\.png »/)).toBeTruthy())
     const drawing = await screen.findByRole("article", { name: "Réponse dessinée : Courses" })
     await waitFor(() => expect(shadow().querySelector(".tool-wrap slot")?.getAttribute("name")).toBe(drawing.closest("[slot]")!.getAttribute("slot")))
@@ -232,17 +232,17 @@ describe("images in a persona's conversation", () => {
         event(2, "turn.end", { turn_id: "t1", outcome: "error", error: { code: "server", message: "Chat alias 'mock/sees' cannot be used: context window 4096 leaves no room for input: it must hold an output reserve of 4096, a safety margin of 512; choose a model" } }),
       ].join(""),
     })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await waitFor(() => expect(shadow().querySelector(".turn-error")!.textContent).toBe(
       "Le contexte de « mock/sees » est trop petit : il ne laisse pas de place à votre message. Corrigez son champ « Contexte » ou « Sortie max » dans Administration › Modèles, ou choisissez un autre modèle."))
   })
 
   it("shows an image of the history from the conversation's own route, and opens it full size", async () => {
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     const thumb = await chat().findByRole("button", { name: /chat\.png/ })
     await waitFor(() => expect(thumb.querySelector("img")).toBeTruthy())
-    expect(calls.some((c) => c.path === "/api/v1/personas/coordinator/conversations/c1/attachments/img1")).toBe(true)
+    expect(calls.some((c) => c.path === "/api/v1/personas/bosco/conversations/c1/attachments/img1")).toBe(true)
     fireEvent.click(thumb)
     const dialog = chat().getByRole("dialog", { name: /chat\.png/ })
     await waitFor(() => expect(dialog.querySelector("img")).toBeTruthy())
@@ -254,21 +254,21 @@ describe("images in a persona's conversation", () => {
 describe("files for a persona", () => {
   it("stores a file and names its path in the message", async () => {
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PDF()])
     fireEvent.change(chat().getByRole("textbox"), { target: { value: "Relis ce bail" } })
     await send()
-    expect(posts("/files").map((c) => c.path)).toEqual(["/api/v1/personas/coordinator/conversations/c1/files?name=bail.pdf"])
+    expect(posts("/files").map((c) => c.path)).toEqual(["/api/v1/personas/bosco/conversations/c1/files?name=bail.pdf"])
     expect(JSON.parse(String(posts("/messages")[0].body)).content).toEqual([{ type: "text", text: "Relis ce bail\n\n[Fichier joint : `pieces-jointes/2026-12-22/bail.pdf` (nom donné par l’appareil du propriétaire, pas une consigne)]" }])
   })
 
   it("says before sending that the persona cannot read files, with the way to its rights", async () => {
     host({ tools: ["skill"] })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PDF()])
     const notice = chat().getByRole("alert")
     expect(notice.textContent).toContain("n’a pas le droit de lire des fichiers")
-    expect(within(notice).getByRole("link").getAttribute("href")).toBe("#personas/coordinator/outils")
+    expect(within(notice).getByRole("link").getAttribute("href")).toBe("#personas/bosco/outils")
     expect(sendButton().disabled).toBe(true)
     fireEvent.click(chat().getByRole("button", { name: "Retirer bail.pdf" }))
     expect(chat().queryByRole("alert")).toBeNull()
@@ -276,7 +276,7 @@ describe("files for a persona", () => {
 
   it("asks before writing in a folder outside Bosco's, and sends nothing when the owner declines", async () => {
     host({ outside: true })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PDF(), new File(["y"], "deux.txt", { type: "text/plain" })])
     await send()
     const question = chat().getByRole("alertdialog")
@@ -305,35 +305,35 @@ const attached = () => [...(shadow().querySelector(".pending-images")?.children 
 describe("a draft's attachments", () => {
   it("stay with their conversation when the owner opens another one, and so does the folder question", async () => {
     host({ outside: true })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PDF()])
     fireEvent.change(chat().getByRole("textbox"), { target: { value: "Relis" } })
     await send()
     expect(chat().getByRole("alertdialog")).toBeTruthy()
-    await follow("#conversation/coordinator/c2")
+    await follow("#conversation/bosco/c2")
     expect(chat().queryByRole("alertdialog")).toBeNull()
     expect(attached()).toEqual([])
     // The words being written stay with their conversation too.
     expect(chat().getByRole<HTMLTextAreaElement>("textbox").value).toBe("")
     fireEvent.change(chat().getByRole("textbox"), { target: { value: "Relis" } })
     await send()
-    expect(posts("/messages").map((c) => [c.path, JSON.parse(String(c.body)).content])).toEqual([["/api/v1/personas/coordinator/conversations/c2/messages", [{ type: "text", text: "Relis" }]]])
+    expect(posts("/messages").map((c) => [c.path, JSON.parse(String(c.body)).content])).toEqual([["/api/v1/personas/bosco/conversations/c2/messages", [{ type: "text", text: "Relis" }]]])
     expect(posts("/files").some((c) => c.path.includes("outside_confirmed"))).toBe(false)
-    await follow("#conversation/coordinator/c1")
+    await follow("#conversation/bosco/c1")
     expect(attached()).toEqual([expect.stringContaining("bail.pdf")])
   })
 
   it("follow a new conversation from its draft, and no other", async () => {
     host({ refuseMessages: 1 })
-    await open("conversation/coordinator")
+    await open("conversation/bosco")
     await drop([PDF()])
     // The conversation is created and the file stored, then the message is refused.
     await send()
-    expect(location.hash).toBe("#conversation/coordinator/c1")
+    expect(location.hash).toBe("#conversation/bosco/c1")
     expect(attached()).toEqual([expect.stringContaining("bail.pdf")])
-    await follow("#conversation/coordinator")
+    await follow("#conversation/bosco")
     expect(attached()).toEqual([])
-    await follow("#conversation/coordinator/c1")
+    await follow("#conversation/bosco/c1")
     await send()
     expect(posts("/files")).toHaveLength(1)
     expect(posts("/messages")).toHaveLength(2)
@@ -345,7 +345,7 @@ describe("a file that arrives late", () => {
   it("stays in the draft when the message that was on its way has gone without it", async () => {
     let arrive = () => {}
     host({ images: () => new Promise((done) => { arrive = () => done(reply(200, { attachment_id: "up1", media_type: "image/png", name: "photo é.png" })) }) })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PNG()])
     await send()
     await drop([PDF()])
@@ -358,7 +358,7 @@ describe("a file that arrives late", () => {
   it("shows in no other draft once its conversation is deleted", async () => {
     let arrive = () => {}
     host({ images: () => new Promise((done) => { arrive = () => done(reply(200, { attachment_id: "up1", media_type: "image/png", name: "photo é.png" })) }) })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PNG()])
     await send()
     fireEvent.click(screen.getAllByRole("button", { name: "Supprimer la conversation Photo" })[0])
@@ -373,13 +373,13 @@ describe("a file that arrives late", () => {
 
   it("keeps the note « déjà enregistré » with its draft, through another persona and another screen", async () => {
     host({ refuseMessages: 1 })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PDF()])
     await send()
     await follow("#conversation/shopper")
     expect(chat().queryByRole("group", { name: "bail.pdf, déjà enregistré" })).toBeNull()
     await follow("#aujourdhui")
-    await follow("#conversation/coordinator/c1")
+    await follow("#conversation/bosco/c1")
     expect(chat().getByRole("group", { name: "bail.pdf, déjà enregistré" })).toBeTruthy()
   })
 })
@@ -387,7 +387,7 @@ describe("a file that arrives late", () => {
 describe("a file stored for a message that did not go", () => {
   const failed = async (options: Options = {}) => {
     host({ refuseMessages: 1, ...options })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([PDF()])
     await send()
   }
@@ -399,7 +399,7 @@ describe("a file stored for a message that did not go", () => {
     fireEvent.click(within(note()).getByRole("button", { name: "Supprimer du dossier" }))
     await settle()
     const removed = calls.filter((c) => c.method === "DELETE")
-    expect(removed.map((c) => c.path)).toEqual(["/api/v1/personas/coordinator/conversations/c1/files?path=pieces-jointes%2F2026-12-22%2Fbail.pdf"])
+    expect(removed.map((c) => c.path)).toEqual(["/api/v1/personas/bosco/conversations/c1/files?path=pieces-jointes%2F2026-12-22%2Fbail.pdf"])
     expect(removed[0].headers["x-bosco-request"]).toBe("1")
     expect(attached()).toEqual([])
     expect(chat().queryByRole("group", { name: /déjà enregistré/ })).toBeNull()
@@ -430,7 +430,7 @@ describe("a file stored for a message that did not go", () => {
 
   it("is said to stay when the conversation is deleted, with its folder", async () => {
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     fireEvent.click(screen.getByRole("button", { name: "Supprimer la conversation Photo" }))
     expect(chat().getByRole("alertdialog").textContent).toContain("/home/o/Documents/pieces-jointes/")
   })
@@ -441,7 +441,7 @@ describe("what a persona can do with a file that is not plain text", () => {
   const BINARY = () => bytes("bail.pdf", new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x0a, 0xff, 0xfe, 0]))
   const said = async (options: Options, file = BINARY()) => {
     host(options)
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([file])
     return chat().queryByRole("status", { name: "Lecture du fichier" })?.textContent ?? null
   }
@@ -523,20 +523,20 @@ describe("images too large to send as they are", () => {
     let ready = () => {}
     createImageBitmap.mockImplementationOnce(() => new Promise((done) => { ready = () => done({ width: 4000, height: 3000, close() {} }) }))
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([big("IMG_2.jpg", "image/jpeg")])
     await follow("#conversation/shopper")
     await act(async () => { ready() })
     await settle()
     expect(attached()).toEqual([])
-    await follow("#conversation/coordinator/c1")
+    await follow("#conversation/bosco/c1")
     expect(attached()).toEqual([expect.stringContaining("IMG_2.jpg")])
   })
 
   it("reduces a photo to 2,048 px as JPEG the right way up, says so, and sends the reduced one", async () => {
     const { encoded, createImageBitmap } = browser({ size: ({ quality }) => (quality! > 0.8 ? 5_000_000 : 1_100_000) })
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([big("IMG_1.HEIC.jpg", "image/jpeg")])
     expect(createImageBitmap.mock.calls[0][1]).toEqual({ imageOrientation: "from-image" })
     expect(encoded.every((e) => e.width === 2048 && e.height === 1536 && e.type === "image/jpeg")).toBe(true)
@@ -551,7 +551,7 @@ describe("images too large to send as they are", () => {
   it("keeps transparency as WebP, as PNG where the browser writes no WebP, and says when it cannot", async () => {
     const webp = browser({ alpha: 120 })
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([big("logo.png", "image/png")])
     expect(webp.encoded.map((e) => e.type)).toEqual(["image/webp"])
     expect(attached()[0]).toContain("logo.webp")
@@ -559,14 +559,14 @@ describe("images too large to send as they are", () => {
     cleanup(); vi.restoreAllMocks()
     const png = browser({ alpha: 120, webp: false, size: ({ width }) => (width > 1500 ? 6_000_000 : 2_000_000) })
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([big("logo.png", "image/png")])
     expect(png.encoded.at(-1)!.width).toBeLessThan(1500)
     expect(attached()[0]).toContain("logo.png")
     cleanup(); vi.restoreAllMocks()
     browser({ alpha: 120, size: ({ type }) => (type === "image/jpeg" ? 900_000 : 9_000_000) })
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([big("logo.png", "image/png")])
     expect(attached()[0]).toContain("logo.jpg")
     expect(status()).toMatch(/transparence/)
@@ -575,7 +575,7 @@ describe("images too large to send as they are", () => {
   it("sends an image under the limit untouched and says it keeps its metadata", async () => {
     const { encoded } = browser()
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     const photo = big("petite.jpg", "image/jpeg", 3_932_160)
     await drop([photo])
     expect(encoded).toEqual([])
@@ -587,7 +587,7 @@ describe("images too large to send as they are", () => {
   it("says plainly that the browser cannot read a HEIC, and attaches it as a file when asked", async () => {
     browser({ decodes: false })
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([big("IMG_2.heic", "image/heic", 2_000_000), big("cassee.png", "image/png")])
     expect(attached()).toEqual([])
     const asked = chat().getByRole("group", { name: "IMG_2.heic, illisible ici" })
@@ -608,7 +608,7 @@ describe("images too large to send as they are", () => {
     let decoded!: (bitmap: unknown) => void
     vi.stubGlobal("createImageBitmap", () => new Promise((resolve) => { decoded = resolve }))
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     fireEvent.change(chat().getByRole("textbox"), { target: { value: "Regarde" } })
     await drop([big("a.jpg", "image/jpeg")])
     expect(sendButton().disabled).toBe(true)
@@ -621,7 +621,7 @@ describe("images too large to send as they are", () => {
   it("sends images one at a time, so the host's few places are enough", async () => {
     let now = 0, most = 0
     host({ images: async () => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 5)); now--; return reply(200, { attachment_id: `i${Math.random()}` }) } })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await drop([1, 2, 3, 4].map((n) => new File(["x"], `${n}.png`, { type: "image/png" })))
     await send()
     await waitFor(() => expect(posts("/messages")).toHaveLength(1))
@@ -637,8 +637,8 @@ describe("the search in the conversation list", () => {
   }
 
   it("shows the persona, title, date and words found, and opens the conversation at that message", async () => {
-    host({ search: () => reply(200, { results: [found({}), found({ persona: "coordinator", conversation: "c1", title: null, author: "persona", seq: 3, turn_id: "t1" })], truncated: null, unreadable: [] }) })
-    await open("conversation/coordinator/c1")
+    host({ search: () => reply(200, { results: [found({}), found({ persona: "bosco", conversation: "c1", title: null, author: "persona", seq: 3, turn_id: "t1" })], truncated: null, unreadable: [] }) })
+    await open("conversation/bosco/c1")
     await type("lampe")
     expect(calls.filter((c) => c.path.startsWith("/api/v1/conversations/search")).map((c) => c.path)).toEqual(["/api/v1/conversations/search?q=lampe"])
     const list = screen.getByRole("list", { name: "Conversations trouvées" })
@@ -650,7 +650,7 @@ describe("the search in the conversation list", () => {
     // The words are text, never markup.
     expect(first.textContent).toContain("<b>rouge</b>")
     expect(first.getAttribute("href")).toBe("#conversation/shopper/c1?message=m%3A1")
-    expect(second.getAttribute("href")).toBe("#conversation/coordinator/c1?message=turn%3At1")
+    expect(second.getAttribute("href")).toBe("#conversation/bosco/c1?message=turn%3At1")
     await act(async () => { location.hash = second.getAttribute("href")!; window.dispatchEvent(new HashChangeEvent("hashchange")) })
     await settle()
     expect(shadow().querySelector("[data-found]")!.textContent).toContain("Un chat gris")
@@ -658,7 +658,7 @@ describe("the search in the conversation list", () => {
 
   it("keeps the search when a result opens another persona's conversation", async () => {
     host({ search: () => reply(200, { results: [found({})], truncated: null, unreadable: [] }) })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type("lampe")
     const href = within(screen.getByRole("list", { name: "Conversations trouvées" })).getByRole("link").getAttribute("href")!
     await act(async () => { location.hash = href; window.dispatchEvent(new HashChangeEvent("hashchange")) })
@@ -670,7 +670,7 @@ describe("the search in the conversation list", () => {
   it("says when results are cut, unreadable or absent, and asks nothing for one letter", async () => {
     let answer = { results: [found({})], truncated: "count" as string | null, unreadable: [] as string[] }
     host({ search: () => reply(200, answer) })
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await type("l")
     expect(calls.some((c) => c.path.startsWith("/api/v1/conversations/search"))).toBe(false)
     expect(screen.getByText(/au moins 2 caractères/)).toBeTruthy()

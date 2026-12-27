@@ -11,7 +11,7 @@ fn command(text: &str) -> Value {
            "rawInput": {"command": text}}})
 }
 
-/// A host whose Coordinator may entrust a work to an agent that asks `questions`, its
+/// A host whose Bosco may entrust a work to an agent that asks `questions`, its
 /// delegation allowed on his phone: the work runs and the questions wait.
 async fn working(questions: Value) -> (FakeBot, Host, bosco::telegram::TelegramChannel) {
     working_within(questions, None).await
@@ -52,9 +52,9 @@ async fn work(
     if held {
         std::fs::write(host._root.path().join("hold"), "").unwrap();
     }
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     edit["agents"] = json!(["helper"]);
-    host.save("coordinator", &edit).await;
+    host.save("bosco", &edit).await;
     let host = host.restart().await;
     if let Some(limit) = limit {
         host.personas.set_agent_ask_limit(limit);

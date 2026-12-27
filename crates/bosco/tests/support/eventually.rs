@@ -1,4 +1,4 @@
-//! Bounded waits for the Bosco host tests: a missing event fails with the
+//! Bounded waits for Bosco host tests: a missing event fails with the
 //! condition and the limit instead of blocking the whole test binary.
 
 #![allow(dead_code)]

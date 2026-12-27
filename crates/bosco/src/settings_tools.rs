@@ -1,4 +1,4 @@
-//! The Coordinator's settings tools, the `settings` group of Personas: `settings_read` tells the
+//! Bosco's settings tools, the `settings` group of Personas: `settings_read` tells the
 //! present values of six documents of the Administration page, `settings_propose` proposes changes
 //! of one of them ([`crate::proposals::setting`]). Neither writes: the owner accepts or refuses.
 //! Only the values listed in [`DOCUMENTS`] ever leave: no secret, no address, no channel, no
@@ -28,7 +28,7 @@ pub const SETTINGS_PROPOSE: &str = "settings_propose";
 /// The `settings` group's tools.
 pub const TOOLS: [&str; 2] = [SETTINGS_READ, SETTINGS_PROPOSE];
 
-/// Installs both tools in a Coordinator session; its grants decide which it is offered.
+/// Installs both tools in Bosco session; its grants decide which it is offered.
 pub(crate) fn install(host: &HostCell, session: &StartedSession, actor: &mut AgentActor) {
     for name in TOOLS {
         actor.registry.register(Box::new(SettingsTool {

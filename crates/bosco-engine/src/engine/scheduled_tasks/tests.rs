@@ -14,7 +14,7 @@ fn morning() -> SystemTime {
 
 fn open(path: &std::path::Path, clock: &ControlledClock) -> Result<Engine, EngineError> {
     let engine = Engine::open_with_clock(path, Arc::new(clock.clone()))?;
-    engine.set_personas(["coordinator", "shopper", "ops"]);
+    engine.set_personas(["bosco", "shopper", "ops"]);
     Ok(engine)
 }
 

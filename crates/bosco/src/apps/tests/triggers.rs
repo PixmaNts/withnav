@@ -73,7 +73,7 @@ const GOOD: &str = r#"{"picked": ["alpha"]}"#;
 
 impl PersonaAgents for Model {
     fn serves(&self, persona: &str) -> bool {
-        persona == "coordinator" || persona == "budget"
+        persona == "bosco" || persona == "budget"
     }
     fn model(&self, _: &str) -> Option<ModelNow> {
         Some(ModelNow {
@@ -302,7 +302,7 @@ async fn a_run_collects_asks_once_and_publishes_and_an_empty_one_asks_nobody() {
     let request = rdv.model.asked.lock().unwrap()[0].clone();
     assert!(request.goal.contains("Pick the lines that matter."));
     assert!(request.goal.contains("picked"), "{}", request.goal);
-    assert_eq!(request.persona, "coordinator");
+    assert_eq!(request.persona, "bosco");
     assert!(request.max_output_tokens <= 4_000 && request.max_answer_bytes <= 16 << 10);
     assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
     assert_eq!(
@@ -711,7 +711,7 @@ async fn the_requests_to_the_model_are_bounded_by_day() {
 }
 
 // Given a draft with a trigger
-// When the Coordinator runs it once in a trial and proposes it
+// When Bosco runs it once in a trial and proposes it
 // Then the model was asked once on the trial's data, the owner's data holds nothing of it, and the
 //   proposal says what came of it, what it will do by itself and who reads it
 #[tokio::test]

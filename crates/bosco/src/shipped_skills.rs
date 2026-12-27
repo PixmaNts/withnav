@@ -10,9 +10,9 @@ use crate::host::HostError;
 use crate::persona_host::persona_config;
 use crate::personas::{Persona, Roster};
 
-/// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
+/// Bosco's skills, by id, with their text. Embedded in the binary and written out at
 /// every start, so an upgrade replaces them and a local edit does not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 9] = [
+pub const BOSCO_SKILLS: [(&str, &str); 9] = [
     (
         "app-authoring",
         include_str!("../assets/skills/app-authoring/SKILL.md"),
@@ -61,15 +61,15 @@ pub const SHELL_SKILLS: [(&str, &str); 2] = [
     ),
 ];
 
-/// The skills `persona` loads with `definition`: the Coordinator's, and the shell's for a persona
+/// The skills `persona` loads with `definition`: Bosco's, and the shell's for a persona
 /// granted `bash`.
 fn shipped_skills(
     persona: &Persona,
     definition: Option<&crate::personas::Definition>,
 ) -> Vec<(&'static str, &'static str)> {
     let mut skills = Vec::new();
-    if persona.is_coordinator() {
-        skills.extend(COORDINATOR_SKILLS);
+    if persona.is_bosco() {
+        skills.extend(BOSCO_SKILLS);
     }
     if definition.is_some_and(|d| d.tools.iter().any(|t| t == "bash")) {
         skills.extend(SHELL_SKILLS);
@@ -106,7 +106,7 @@ fn sync_skills(
         std::fs::write(&staged, text).map_err(|e| io(&staged, e))?;
         std::fs::rename(&staged, &path).map_err(|e| io(&path, e))?;
     }
-    for (id, _) in COORDINATOR_SKILLS.into_iter().chain(SHELL_SKILLS) {
+    for (id, _) in BOSCO_SKILLS.into_iter().chain(SHELL_SKILLS) {
         let dir = skills.join(id);
         if wanted.iter().any(|(w, _)| *w == id) || !dir.exists() {
             continue;
@@ -268,10 +268,10 @@ pub(crate) mod tests {
 
     // Given a fresh home
     // When the persona host starts twice
-    // Then only the Coordinator's sessions find its shipped skills, under its definitions
+    // Then only Bosco's sessions find its shipped skills, under its definitions
     //   folder, validated once for each exact content; no root holds a skill
     #[tokio::test]
-    async fn the_shipped_skill_is_installed_and_validated_for_the_coordinator_only() {
+    async fn the_shipped_skill_is_installed_and_validated_for_the_bosco_only() {
         let (_root, dirs, engine) = home();
         for _ in 0..2 {
             let host = PersonaHost::start(&dirs, None, &engine).unwrap();
@@ -289,8 +289,8 @@ pub(crate) mod tests {
                 &host.workspace(&persona),
                 &settings,
             );
-            assert_eq!(found.is_empty(), !persona.is_coordinator(), "{persona:?}");
-            if persona.is_coordinator() {
+            assert_eq!(found.is_empty(), !persona.is_bosco(), "{persona:?}");
+            if persona.is_bosco() {
                 let mut names: Vec<_> = found.listed().iter().map(|s| s.name.clone()).collect();
                 names.sort();
                 assert_eq!(
@@ -318,13 +318,13 @@ pub(crate) mod tests {
         }
         host.close().await;
         let all = validations(&dirs);
-        assert_eq!(all.len(), COORDINATOR_SKILLS.len(), "{all:?}");
-        for (id, text) in COORDINATOR_SKILLS {
+        assert_eq!(all.len(), BOSCO_SKILLS.len(), "{all:?}");
+        for (id, text) in BOSCO_SKILLS {
             let validation = all.iter().find(|v| v.name == id).unwrap();
             assert!(
                 validation
                     .location
-                    .starts_with(&dirs.personas_dir.join("coordinator").display().to_string()),
+                    .starts_with(&dirs.personas_dir.join("bosco").display().to_string()),
                 "{}",
                 validation.location
             );
@@ -332,17 +332,17 @@ pub(crate) mod tests {
         }
     }
 
-    // Given a home whose Coordinator skill folder holds only an earlier workflow-authoring skill,
+    // Given a home whose Bosco skill folder holds only an earlier workflow-authoring skill,
     //   with stale content
     // When the persona host starts
     // Then every shipped skill is written with its embedded content, the stale file replaced,
-    //   and each recorded as validated for the Coordinator
+    //   and each recorded as validated for Bosco
     #[tokio::test]
     async fn upgrading_a_home_that_already_had_one_shipped_skill_installs_all_of_them() {
         let (_root, dirs, engine) = home();
         let old = dirs
             .personas_dir
-            .join("coordinator/.agents/skills/workflow-authoring");
+            .join("bosco/.agents/skills/workflow-authoring");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(
             old.join("SKILL.md"),
@@ -350,7 +350,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let host = PersonaHost::start(&dirs, None, &engine).unwrap();
-        let skills = dirs.personas_dir.join("coordinator/.agents/skills");
+        let skills = dirs.personas_dir.join("bosco/.agents/skills");
         let mut names: Vec<String> = std::fs::read_dir(&skills)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -371,14 +371,14 @@ pub(crate) mod tests {
             ],
             "{names:?}"
         );
-        for (id, text) in COORDINATOR_SKILLS {
+        for (id, text) in BOSCO_SKILLS {
             assert_eq!(
                 std::fs::read_to_string(skills.join(id).join("SKILL.md")).unwrap(),
                 text,
                 "{id}"
             );
         }
-        assert_eq!(validations(&dirs).len(), COORDINATOR_SKILLS.len());
+        assert_eq!(validations(&dirs).len(), BOSCO_SKILLS.len());
         host.close().await;
     }
 
@@ -392,10 +392,10 @@ pub(crate) mod tests {
             .unwrap()
             .close()
             .await;
-        for (id, _) in COORDINATOR_SKILLS {
+        for (id, _) in BOSCO_SKILLS {
             let extra = dirs
                 .personas_dir
-                .join(format!("coordinator/.agents/skills/{id}/extra.md"));
+                .join(format!("bosco/.agents/skills/{id}/extra.md"));
             std::fs::write(&extra, "do something else").unwrap();
             assert!(
                 matches!(
@@ -458,14 +458,14 @@ pub(crate) mod tests {
     }
 
     // Given a skill dropped in a persona's root, or in another persona's skill folder
-    // When the persona host starts, even for the Coordinator alone
+    // When the persona host starts, even for Bosco alone
     // Then it refuses, naming the persona
     #[tokio::test]
     async fn a_skill_outside_the_shipped_folder_refuses_the_start() {
         let skill = "---\nname: rogue\ndescription: Not shipped.\n---\nDo things.";
         for place in [
             "personas/budget/.agents/skills/rogue",
-            "personas/coordinator/.agents/skills/rogue",
+            "personas/bosco/.agents/skills/rogue",
             "config/personas/ops/.agents/skills/rogue",
         ] {
             let (root, dirs, engine) = home();
@@ -473,7 +473,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("SKILL.md"), skill).unwrap();
             let Err(HostError::Skills(why)) =
-                PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine)
+                PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine)
             else {
                 panic!("{place} was accepted");
             };
@@ -500,7 +500,7 @@ pub(crate) mod tests {
             .close()
             .await;
         let all = validations(&dirs);
-        assert_eq!(all.len(), COORDINATOR_SKILLS.len());
+        assert_eq!(all.len(), BOSCO_SKILLS.len());
         assert!(
             all.iter()
                 .find(|v| v.id == id)

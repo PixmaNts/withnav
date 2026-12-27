@@ -424,14 +424,14 @@ describe("Fournisseurs", () => {
 
   describe("removing a connection", () => {
     it("is refused while a role, persona or workflow names one of its models, and says which", async () => {
-      serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, models: STATE.models.map((model, at) => ({ ...model, used_by: at === 0 ? ["agents.bosco", "persona coordinator", "workflow classer-factures"] : [] })) } } : undefined))
+      serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, models: STATE.models.map((model, at) => ({ ...model, used_by: at === 0 ? ["agents.bosco", "persona bosco", "workflow classer-factures"] : [] })) } } : undefined))
       render(<Admin onSignedOut={signedOut} />)
       await screen.findByText("OmniRoute du homelab")
       editProvider()
       fireEvent.click(screen.getByRole("button", { name: /Retirer ce fournisseur/ }))
       const blocked = within(document.querySelector("[data-section=provider-in-use]") as HTMLElement)
       expect(blocked.getByText(/ne peut pas être retiré/)).toBeTruthy()
-      expect(blocked.getByText(/rôle Bosco \(défaut\), .*coordinator, .*classer-factures/)).toBeTruthy()
+      expect(blocked.getByText(/rôle Bosco \(défaut\), .*bosco, .*classer-factures/)).toBeTruthy()
       expect(screen.queryByRole("button", { name: /Confirmer le retrait/ })).toBeNull()
       // Nothing was drafted: no save bar.
       expect(screen.queryByRole("button", { name: SAVE_CATALOGUE })).toBeNull()
@@ -594,7 +594,7 @@ describe("Modèles", () => {
 
   it("opens a detail with the alias, the API kind, the variant, the capabilities and who uses the model, with links", async () => {
     serve((call) => (call.path === "/api/v1/admin"
-      ? { status: 200, body: { ...STATE, models: [{ ...STATE.models[0], used_by: ["agents.bosco", "persona coordinator", "workflow classer-factures"] }, STATE.models[1]] } }
+      ? { status: 200, body: { ...STATE, models: [{ ...STATE.models[0], used_by: ["agents.bosco", "persona bosco", "workflow classer-factures"] }, STATE.models[1]] } }
       : undefined))
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
@@ -607,7 +607,7 @@ describe("Modèles", () => {
     expect((detail.getByLabelText("Sortie max") as HTMLInputElement).value).toBe("128000")
     expect(detail.getByRole("radio", { name: "Chat" }).getAttribute("aria-checked") ?? detail.getByRole("radio", { name: "Chat" }).getAttribute("data-checked")).not.toBeNull()
     const users = within(document.querySelector("[data-section=model-used-by]") as HTMLElement)
-    expect(users.getByRole("link", { name: "coordinator" }).getAttribute("href")).toBe("#personas/coordinator")
+    expect(users.getByRole("link", { name: "bosco" }).getAttribute("href")).toBe("#personas/bosco")
     expect(users.getByRole("link", { name: "classer-factures" }).getAttribute("href")).toBe("#workflows/classer-factures")
     fireEvent.click(users.getByRole("button", { name: "rôle Bosco (défaut)" }))
     expect(screen.getByRole("heading", { level: 1, name: "Rôles" })).toBeTruthy()
@@ -729,11 +729,11 @@ describe("Rôles", () => {
   it("saves the roles with the revision read and says the next conversations use them", async () => {
     await open()
     expect(screen.queryByRole("button", { name: "Enregistrer les rôles" })).toBeNull()
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     saveRoles()
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
     expect(assignmentWrites()[0].body).toMatchObject({ revision: 7 })
-    expect(documentOf().default_agent).toBe("coordinator")
+    expect(documentOf().default_agent).toBe("planner")
     expect(documentOf().layers.instinct.model).toBe(JEV_ALIAS)
     await waitFor(() => expect(toast().textContent).toMatch(/Rôles enregistrés/))
   })
@@ -752,8 +752,9 @@ describe("Rôles", () => {
   })
 
   it("adds an agent role with a model and an optional variant, and removes one", async () => {
-    await open({ ...STATE, agents: [...STATE.agents, { role: "coordinator", model: "omniroute/combo/deepseek-v4-flash" }] })
-    fireEvent.click(screen.getByRole("button", { name: "Retirer le rôle Coordinateur" }))
+    await open({ ...STATE, agents: [...STATE.agents, { role: "planner", model: "omniroute/combo/deepseek-v4-flash" }] })
+    const extra = within(document.querySelector('[data-agent="planner"]') as HTMLElement)
+    fireEvent.click(extra.getByRole("button", { name: /Retirer le rôle/ }))
     fireEvent.change(screen.getByLabelText("Nom du nouveau rôle"), { target: { value: "researcher" } })
     fireEvent.change(screen.getByLabelText("Variante du nouveau rôle (facultatif)"), { target: { value: "high" } })
     fireEvent.click(screen.getByRole("button", { name: /Ajouter le rôle/ }))
@@ -780,7 +781,7 @@ describe("Rôles", () => {
     expect([...field.options].map((option) => option.value)).toEqual(["", JEV_ALIAS])
     expect(field.options[0].textContent).toBe("Par défaut (systemone/built-in, indisponible)")
     expect(screen.getByText(/versions approuvées gardent le leur/)).toBeTruthy()
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     saveRoles()
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
     expect("workflow_decision" in documentOf()).toBe(false)
@@ -796,7 +797,7 @@ describe("Rôles", () => {
     await open({ ...STATE, workflow_decision: JEV_ALIAS, workflow_decision_default: "systemone/built-in" })
     const field = screen.getByLabelText("Modèle de décision des workflows") as HTMLSelectElement
     expect(field.value).toBe(JEV_ALIAS)
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     saveRoles()
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
     expect(documentOf().workflow_decision).toBe(JEV_ALIAS)
@@ -812,7 +813,7 @@ describe("Rôles", () => {
 
   it("keeps an unsaved role edit until it is saved or given up", async () => {
     await open()
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     fireEvent.click(screen.getByRole("button", { name: "Annuler les modifications des rôles" }))
     expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("bosco")
     expect(assignmentWrites()).toHaveLength(0)
@@ -828,7 +829,7 @@ describe("independent drafts", () => {
     await screen.findByText("OmniRoute du homelab")
     rename()
     nav("Rôles")
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer les rôles" }))
     await waitFor(() => expect(toast().textContent).toMatch(/Rôles enregistrés/))
     nav("Fournisseurs")
@@ -841,13 +842,13 @@ describe("independent drafts", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Rôles")
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     nav("Fournisseurs")
     rename()
     saveCatalogue()
     await waitFor(() => expect(toast().textContent).toMatch(/Enregistré :/))
     nav("Rôles")
-    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("coordinator")
+    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("planner")
   })
 
   it("keeps an unsaved role edit when a catalogue save loses its revision and the page is reloaded", async () => {
@@ -857,7 +858,7 @@ describe("independent drafts", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Rôles")
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     nav("Fournisseurs")
     rename()
     saveCatalogue()
@@ -870,7 +871,7 @@ describe("independent drafts", () => {
     await waitFor(() => expect(document.querySelector("[data-section=admin-conflict]")).toBeNull())
     expect(providerField("label").value).toBe("OmniRoute du homelab")
     nav("Rôles")
-    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("coordinator")
+    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("planner")
   })
 
   it("keeps both drafts when a key is stored", async () => {
@@ -879,14 +880,14 @@ describe("independent drafts", () => {
     await screen.findByText("OmniRoute du homelab")
     rename()
     nav("Rôles")
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     nav("Fournisseurs")
     fireEvent.change(providerField("key"), { target: { value: "sk-new" } })
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer la clé/ }))
     await waitFor(() => expect(toast().textContent).toMatch(/Clé remplacée/))
     expect(providerField("label").value).toBe("Autre nom")
     nav("Rôles")
-    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("coordinator")
+    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("planner")
   })
 })
 

@@ -1946,8 +1946,8 @@ fn a_callable_contract_validates_with_typed_input_allow_and_pin() {
             },
             "required": ["reference"]
         },
-        "allow": ["coordinator", "budget"],
-        "pin": ["coordinator"]
+        "allow": ["bosco", "budget"],
+        "pin": ["bosco"]
     });
     assert_eq!(
         validate(&callable_document(callable.clone()), &context()),
@@ -1972,7 +1972,7 @@ fn a_callable_rejects_duplicates_inconsistent_declarations_and_bad_inputs() {
     for (field, value, code, path) in [
         (
             "allow",
-            serde_json::json!(["coordinator", "coordinator"]),
+            serde_json::json!(["bosco", "bosco"]),
             "duplicate_callable_persona",
             "/callable/allow/1",
         ),
@@ -1986,7 +1986,7 @@ fn a_callable_rejects_duplicates_inconsistent_declarations_and_bad_inputs() {
         let mut callable = serde_json::json!({
             "description": "Classe un document.",
             "input": {"type": "object", "properties": {"reference": {"type": "string"}}},
-            "allow": ["coordinator", "budget"]
+            "allow": ["bosco", "budget"]
         });
         callable[field] = value;
         let errors = validate(&callable_document(callable), &context());
@@ -2077,7 +2077,7 @@ fn callable_workflow_types_event_payload_from_its_input_schema() {
             "properties": {"reference": {"type": "string"}, "count": {"type": "integer"}},
             "required": ["reference", "count"]
         },
-        "allow": ["coordinator"]
+        "allow": ["bosco"]
     });
     assert_eq!(
         validate(&serde_json::to_vec(&doc).unwrap(), &context()),

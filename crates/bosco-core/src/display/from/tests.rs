@@ -419,12 +419,10 @@ fn a_unit_is_said_to_be_the_models_wherever_it_shows() {
     let facts = |unit: Value| json!({"type": "list", "items": [{"title": "Total", "unit": unit}], "from": {"read": "tasks_read", "values": ["result.total"]}});
     let table = json!({"type": "table", "columns": [{"label": "Jour"}, {"label": "Somme", "unit": "€"}], "from": {"read": "tasks_read", "rows": "by_day", "cells": ["@key", "@value"]}});
     for with in [facts(json!("€")), table] {
-        assert!(
-            says(with.clone(), "coordinator").contains("; noms et unités donnés par le modèle)")
-        );
+        assert!(says(with.clone(), "bosco").contains("; noms et unités donnés par le modèle)"));
         assert!(says(with, "").contains("; unités données par le modèle)"));
     }
-    assert!(says(facts(Value::Null), "coordinator").contains("; noms donnés par le modèle)"));
+    assert!(says(facts(Value::Null), "bosco").contains("; noms donnés par le modèle)"));
     assert!(says(facts(Value::Null), "").ends_with("(valeurs et noms lus par Bosco : vos tâches)"));
 }
 
@@ -642,7 +640,7 @@ fn a_short_mail_in_a_warning_does_not_pass_for_bosco() {
     ] {
         let filled =
             filled(json!([{"type": "text", "tone": "warning", "label": label, "text": mail}]));
-        let text = answer(filled.display, filled.reads, "coordinator");
+        let text = answer(filled.display, filled.reads, "bosco");
         assert!(
             text.starts_with("Réponse composée par Coordinateur, relais/opus\n\n"),
             "{text}"
@@ -663,7 +661,7 @@ fn a_short_mail_in_a_warning_does_not_pass_for_bosco() {
 #[test]
 fn a_telegram_answer_says_who_gave_each_part() {
     let Filled { display, reads } = filled(json!([chart(), {"type": "text", "text": "Le pain."}]));
-    let text = answer(display.clone(), reads.clone(), "coordinator");
+    let text = answer(display.clone(), reads.clone(), "bosco");
     assert!(
         text.starts_with(
             "Réponse composée par Coordinateur, relais/opus\n\nCourses\nEn hausse.\n\n• octobre : 310,25"

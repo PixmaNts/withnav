@@ -403,7 +403,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         0o644,
     );
     write_file(
-        &source.join("personas/coordinator/notes.md"),
+        &source.join("personas/bosco/notes.md"),
         b"persona note\n",
         0o600,
     );
@@ -415,7 +415,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
     );
     make_db(&source.join("data/browser.db"), "rows", "browser-row", 0);
     make_db(
-        &source.join("data/personas/coordinator.db"),
+        &source.join("data/personas/bosco.db"),
         "rows",
         "persona-row",
         0,
@@ -466,7 +466,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         ["browser-row"]
     );
     assert_eq!(
-        read_rows(&home.join("data/personas/coordinator.db"), "rows"),
+        read_rows(&home.join("data/personas/bosco.db"), "rows"),
         ["persona-row"]
     );
     let engine = rusqlite::Connection::open_with_flags(
@@ -491,7 +491,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
             home.join("data/workspace"),
             home.join("data/workspace/notes"),
             home.join("personas"),
-            home.join("personas/coordinator"),
+            home.join("personas/bosco"),
         ] {
             assert_eq!(mode(&directory), 0o700, "{}", directory.display());
         }
@@ -501,7 +501,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
             home.join("data/credentials/secrets.json"),
             home.join("data/engine.db"),
             home.join("data/browser.db"),
-            home.join("data/personas/coordinator.db"),
+            home.join("data/personas/bosco.db"),
         ] {
             assert_eq!(mode(&secret), 0o600, "{}", secret.display());
         }
@@ -814,7 +814,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     let t0 = instant("2026-12-09T09:00:00Z");
     let clock = Arc::new(HandClock::new(t0));
     let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
 
     // An approved cron workflow that already ran at 09:05.
     approve(&engine, cron_definition()).await;

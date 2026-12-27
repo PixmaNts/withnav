@@ -105,13 +105,13 @@ impl Shelf {
             .unwrap();
     }
 
-    /// Bosco again, with a new conversation of the Coordinator.
+    /// Bosco again, with a new conversation of Bosco.
     async fn start(&mut self) {
         self.talk.bosco = self.home.serve();
         let (status, made) = self
             .talk
             .bosco
-            .post("/api/v1/personas/coordinator/conversations", "{}")
+            .post("/api/v1/personas/bosco/conversations", "{}")
             .await;
         assert_eq!(status, 200, "{made}");
         self.talk.id = made["session_id"].as_str().unwrap().to_owned();
@@ -383,10 +383,10 @@ async fn a_step_that_does_not_fit_is_refused_with_what_to_do() {
     );
 }
 
-/// [`talking`] with the Coordinator also allowed to hand a note to a workflow.
+/// [`talking`] with Bosco also allowed to hand a note to a workflow.
 async fn talking_to_notes(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
     let (home, mut talk) = talking(mcp, granted).await;
-    let file = home.path().join("config/personas/coordinator.md");
+    let file = home.path().join("config/personas/bosco.md");
     let text = std::fs::read_to_string(&file).unwrap();
     let text = text.replacen(
         "  workflow_propose: true",
@@ -404,7 +404,7 @@ async fn talking_to_notes(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home
     talk.bosco = home.serve();
     let (status, made) = talk
         .bosco
-        .post("/api/v1/personas/coordinator/conversations", "{}")
+        .post("/api/v1/personas/bosco/conversations", "{}")
         .await;
     assert_eq!(status, 200, "{made}");
     talk.id = made["session_id"].as_str().unwrap().to_owned();

@@ -177,7 +177,7 @@ fn propose(
             target: Some(id.to_owned()),
             state: "open".to_owned(),
             summary,
-            persona: Some("coordinator".to_owned()),
+            persona: Some("bosco".to_owned()),
             conversation: proposed.conversation.clone(),
             content: serde_json::to_string(&offer)
                 .map_err(|_| abort("a proposal is plain JSON"))?,

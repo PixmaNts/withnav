@@ -65,14 +65,14 @@ fn wait_rows(engine: &Engine, id: &str) -> i64 {
 }
 
 // Given an empty engine
-// When the coordinator creates a task for the owner due on a local date
-// Then one todo task exists with an engine id, the coordinator as creator, the owner as
+// When the bosco creates a task for the owner due on a local date
+// Then one todo task exists with an engine id, the bosco as creator, the owner as
 //   assignee, and a due instant at the end of that day in Paris
 #[test]
 fn a_persona_creates_a_task_for_the_owner() {
     let (_dir, engine) = engine();
     let created = runtime()
-        .block_on(engine.create_task("coordinator", edf(), morning()))
+        .block_on(engine.create_task("bosco", edf(), morning()))
         .unwrap();
     let item = &created.item;
     assert!(item.id.starts_with("task-"), "{}", item.id);
@@ -82,7 +82,7 @@ fn a_persona_creates_a_task_for_the_owner() {
     assert_eq!((item.kind.as_str(), item.state.as_str()), ("task", "todo"));
     assert_eq!(
         (item.creator.kind.as_str(), item.creator.id.as_deref()),
-        ("persona", Some("coordinator"))
+        ("persona", Some("bosco"))
     );
     assert_eq!(
         (item.assignee.kind.as_str(), item.assignee.id.as_deref()),
@@ -98,17 +98,17 @@ fn a_persona_creates_a_task_for_the_owner() {
 }
 
 // Given an empty engine
-// When the coordinator creates a task asking for its result to be sent on Telegram, then
+// When the bosco creates a task asking for its result to be sent on Telegram, then
 //   another without the request
 // Then only the first carries the stored mark, its view exposes it, and the second keeps no
 //   mark and no field
 #[test]
-fn the_coordinator_requests_the_result_on_telegram_when_creating_a_task() {
+fn the_bosco_requests_the_result_on_telegram_when_creating_a_task() {
     let (_dir, engine) = engine();
     let rt = runtime();
     let marked = rt
         .block_on(engine.create_task(
-            "coordinator",
+            "bosco",
             NewTask {
                 result_request: true,
                 ..edf()
@@ -130,7 +130,7 @@ fn the_coordinator_requests_the_result_on_telegram_when_creating_a_task() {
         Some("1:1")
     );
     let plain = rt
-        .block_on(engine.create_task("coordinator", edf(), morning()))
+        .block_on(engine.create_task("bosco", edf(), morning()))
         .unwrap();
     let detail = serde_json::to_value(&plain).unwrap();
     assert!(detail.get("result_request").is_none(), "{detail}");
@@ -155,7 +155,7 @@ fn due_instants_assignees_and_ids() {
         ..edf()
     };
     let exact = rt
-        .block_on(engine.create_task("coordinator", exact, morning()))
+        .block_on(engine.create_task("bosco", exact, morning()))
         .unwrap();
     assert_eq!(exact.item.due_at.as_deref(), Some("2026-12-12T08:00:00Z"));
     let none = NewTask {
@@ -164,7 +164,7 @@ fn due_instants_assignees_and_ids() {
         ..edf()
     };
     let none = rt
-        .block_on(engine.create_task("coordinator", none, morning()))
+        .block_on(engine.create_task("bosco", none, morning()))
         .unwrap();
     assert_eq!(none.item.due_at, None);
     assert_eq!(
@@ -175,7 +175,7 @@ fn due_instants_assignees_and_ids() {
         ("persona", Some("shopper"))
     );
     let again = rt
-        .block_on(engine.create_task("coordinator", edf(), morning()))
+        .block_on(engine.create_task("bosco", edf(), morning()))
         .unwrap();
     assert_ne!(exact.item.id, none.item.id);
     assert_ne!(exact.item.id, again.item.id);
@@ -190,7 +190,7 @@ fn due_instants_assignees_and_ids() {
 fn invalid_fields_are_refused_without_a_row() {
     let (_dir, engine) = engine();
     let rt = runtime();
-    rt.block_on(engine.create_task("coordinator", edf(), morning()))
+    rt.block_on(engine.create_task("bosco", edf(), morning()))
         .unwrap();
     let cases: Vec<(&str, NewTask)> = vec![
         (
@@ -280,7 +280,7 @@ fn invalid_fields_are_refused_without_a_row() {
     ];
     for (path, task) in cases {
         let Err(EngineError::Invalid(errors)) =
-            rt.block_on(engine.create_task("coordinator", task, morning()))
+            rt.block_on(engine.create_task("bosco", task, morning()))
         else {
             panic!("{path} was accepted");
         };
@@ -326,16 +326,16 @@ fn a_due_date_is_read_in_the_owners_zone() {
         ..edf()
     };
     let task = rt
-        .block_on(engine.create_task("coordinator", due("2026-12-09"), morning()))
+        .block_on(engine.create_task("bosco", due("2026-12-09"), morning()))
         .unwrap();
     assert_eq!(task.item.due_at.as_deref(), Some("2026-12-09T10:59:00Z"));
     assert!(
-        rt.block_on(engine.create_task("coordinator", due("2026-12-08"), morning()))
+        rt.block_on(engine.create_task("bosco", due("2026-12-08"), morning()))
             .is_err()
     );
 }
 
-// Given a task the coordinator created for the owner
+// Given a task the bosco created for the owner
 // When the owner finishes it with a stale revision, then with the current one, then again,
 //   and finishes a task that does not exist
 // Then only the current revision closes it, once, as done with the next revision; the stale
@@ -345,7 +345,7 @@ fn the_owner_finishes_a_task_at_its_revision() {
     let (_dir, engine) = engine();
     let rt = runtime();
     let created = rt
-        .block_on(engine.create_task("coordinator", edf(), morning()))
+        .block_on(engine.create_task("bosco", edf(), morning()))
         .unwrap();
     let id = created.item.id.clone();
     assert_eq!(
@@ -383,7 +383,7 @@ fn a_due_date_in_the_past_is_refused_today_is_not() {
         ..edf()
     };
     assert!(
-        rt.block_on(engine.create_task("coordinator", today, morning()))
+        rt.block_on(engine.create_task("bosco", today, morning()))
             .is_ok()
     );
     let past = NewTask {
@@ -391,7 +391,7 @@ fn a_due_date_in_the_past_is_refused_today_is_not() {
         ..edf()
     };
     let Err(EngineError::Invalid(errors)) =
-        rt.block_on(engine.create_task("coordinator", past, morning()))
+        rt.block_on(engine.create_task("bosco", past, morning()))
     else {
         panic!("a past date was accepted");
     };
@@ -404,7 +404,7 @@ fn a_due_date_in_the_past_is_refused_today_is_not() {
         ..edf()
     };
     assert!(
-        rt.block_on(engine.create_task("coordinator", today, late))
+        rt.block_on(engine.create_task("bosco", today, late))
             .is_ok()
     );
     assert_eq!(count(&engine), 2);
@@ -429,7 +429,7 @@ fn the_owner_refuses_to_finish_an_automated_wait_or_a_closed_or_running_task() {
         "blocked",
     ] {
         let created = rt
-            .block_on(engine.create_task("coordinator", edf(), morning()))
+            .block_on(engine.create_task("bosco", edf(), morning()))
             .unwrap();
         let id = created.item.id;
         let waiting = if state == "waiting" { "'{}'" } else { "NULL" };
@@ -657,7 +657,7 @@ fn a_workflow_wait_refuses_other_edits_and_a_stale_revision() {
 #[test]
 fn the_owner_creates_tasks_for_itself_or_a_persona() {
     let (_dir, engine) = engine();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
     let rt = runtime();
     let mine = rt
         .block_on(engine.create_owner_task(edf(), morning()))
@@ -703,7 +703,7 @@ fn the_owner_creates_tasks_for_itself_or_a_persona() {
 #[test]
 fn the_owner_edits_and_moves_an_ordinary_task() {
     let (_dir, engine) = engine();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     let rt = runtime();
     let task = rt
         .block_on(engine.create_owner_task(edf(), morning()))
@@ -1004,7 +1004,7 @@ fn a_transitive_cycle_and_a_missing_predecessor_are_refused_on_edit() {
 #[test]
 fn a_failed_persona_task_is_relaunched_not_reopened_while_the_owners_reopens() {
     let (_dir, engine) = engine();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     let rt = runtime();
     let create = |assignee: &str| {
         let task = NewTask {
@@ -1041,10 +1041,10 @@ fn a_failed_persona_task_is_relaunched_not_reopened_while_the_owners_reopens() {
 
     assert!(matches!(edit(&theirs, 1, reopen()), Edit::Refused(_)));
     assert_eq!(seen(&theirs), ("failure".into(), 1));
-    let given = edit(&theirs, 1, give("persona:coordinator"));
+    let given = edit(&theirs, 1, give("persona:bosco"));
     assert!(matches!(given, Edit::Edited(_)), "{given:?}");
     assert_eq!(seen(&theirs), ("failure".into(), 2));
-    let personas = ["coordinator".to_owned(), "budget".to_owned()];
+    let personas = ["bosco".to_owned(), "budget".to_owned()];
     let started = rt
         .block_on(engine.claim_auto_task(&personas, 1, 4, 6, "auto", Duration::from_secs(60)))
         .unwrap();

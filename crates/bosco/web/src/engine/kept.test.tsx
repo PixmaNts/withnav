@@ -20,13 +20,13 @@ const ANSWER = {
   display: { title: "Courses", summary: "En hausse.", blocks: [
     { type: "chart", kind: "bar", unit: "€", x: ["octobre", "novembre"], series: [{ name: "Courses", y: [412.3, 398] }] },
     { type: "text", label: "Conseil", text: "Achetez moins." }] },
-  reads: ["mcp__budget__totals", null], author: "coordinator", model: "relais/combo/claude-opus", at: "2026-12-23T10:00:00Z",
+  reads: ["mcp__budget__totals", null], author: "bosco", model: "relais/combo/claude-opus", at: "2026-12-23T10:00:00Z",
 }
 // Read again without a model: nobody composed it, and its names are the data's.
 const VALUES = { ...ANSWER, author: "", model: "", display: { blocks: [ANSWER.display.blocks[0]] }, reads: ["mcp__budget__totals"] }
 const kept = (more: object = {}) => ({
   id: "display-1", name: "Mes courses", place: "today", mode: "as_is", answer: ANSWER, read_at: "2026-12-23T10:00:00Z", created_at: "2026-12-23T10:00:00Z",
-  source: { persona: "coordinator", conversation: "c1", call: "d" }, refreshing: false, ...more,
+  source: { persona: "bosco", conversation: "c1", call: "d" }, refreshing: false, ...more,
 })
 const TOTALS = { tool: "mcp__budget__totals", arguments: "from : 2026-10-01", dated: true }
 const OFFER = {
@@ -75,7 +75,7 @@ function Thread({ view }: { view: SessionView }) {
   const shown = useMemo(() => placed(view), [view])
   return (
     <div ref={host} data-testid="host">
-      <Drawings view={view} host={host} persona="coordinator" conversation="c1" />
+      <Drawings view={view} host={host} persona="bosco" conversation="c1" />
       {root && createPortal(<ChatLabelsContext.Provider value={NAV_LABELS}><Transcript view={shown} onAnswer={async () => {}} /></ChatLabelsContext.Provider>, root)}
     </div>
   )
@@ -150,7 +150,7 @@ describe("« Garde ça »", () => {
     fireEvent.click(way(/Telle quelle/))
     fireEvent.click(dialog.getByRole("button", { name: "Garder" }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-    expect(sent.find((s) => s.key === "POST /api/v1/displays")!.body).toEqual({ source: { persona: "coordinator", conversation: "c1", call: "d" }, name: "Mes courses", place: "today", mode: "as_is" })
+    expect(sent.find((s) => s.key === "POST /api/v1/displays")!.body).toEqual({ source: { persona: "bosco", conversation: "c1", call: "d" }, name: "Mes courses", place: "today", mode: "as_is" })
     expect(read(await screen.findByRole("link", { name: /Aujourd’hui/ }))).toContain("Aujourd’hui")
   })
 
@@ -235,7 +235,7 @@ describe("a kept answer", () => {
   })
 
   it("keeps the last answer when a refresh fails, and says why", async () => {
-    const card = await show({ mode: "asked", failure: { at: "2026-12-24T08:00:00Z", reason: "Le modèle n’a pas répondu." }, scheduled_task: { id: "m", persona: "coordinator", goal: "q", state: "active", every_minutes: 1440, next_due_at: "2026-12-25T06:30:00Z", created_at: "" } })
+    const card = await show({ mode: "asked", failure: { at: "2026-12-24T08:00:00Z", reason: "Le modèle n’a pas répondu." }, scheduled_task: { id: "m", persona: "bosco", goal: "q", state: "active", every_minutes: 1440, next_due_at: "2026-12-25T06:30:00Z", created_at: "" } })
     expect(read(within(card).getByRole("status"))).toContain("Le modèle n’a pas répondu.")
     expect(read(card)).toContain("412,30 €")
     expect(read(card)).toContain("redemandée : tous les jours")

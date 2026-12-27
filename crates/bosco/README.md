@@ -21,10 +21,10 @@ copy the configuration whole, so the key is beside it and never in it.
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; Bosco's own, never WithNav's. |
 | `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
-| `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
-| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` and `remote-machine` with `bash`), rewritten at each start. |
+| `config/personas/<persona>.md` | One definition per conversational persona (`bosco`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
+| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (Bosco's five; `python` and `remote-machine` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.bosco/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
-| `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas; see Telegram). |
+| `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with Bosco, forum topics with their personas; see Telegram). |
 | `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and what it sent; never the bot token. |
 | `config/acp-agents.json` | Optional: the outside ACP agents the owner declares (command, folder, variables by reference), written from Administration › Agents extérieurs. |
 | `config/acp-failed-tries.json` | The latest failed tries of those agents, redacted, for their questions. Only a record: it may be removed. |
@@ -179,7 +179,7 @@ giving it `BOSCO_TOKEN`; the page removes the code from the address bar. The pag
 Aujourd'hui, Travail, Workflows, Conversation, Personas and Administration. Travail says who created
 each task and can mark an open one done (Terminer). Workflows shows each workflow's sentence and graph
 from its active version, and opens its own run history (path, outputs, effects). The Conversation tab talks to one persona at a time, the
-Coordinator by default: the persona picker beside New conversation switches to another
+Bosco by default: the persona picker beside New conversation switches to another
 persona's own list (list, new, resume, send, stream, model and skill choice, images and files; see `API.md`), and
 Tools shows what that persona is granted. Only a persona's own root conversations exist under
 it: another persona's, one in another workspace, and the child conversations of delegated
@@ -279,9 +279,9 @@ See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
 ## Persona tools
 
 Each persona's tools are granted by its definition (see Personas). The built-in definitions:
-every one of them holds the file tools (`read`, `grep`, `glob`, `write`, `edit`). The Coordinator may
+every one of them holds the file tools (`read`, `grep`, `glob`, `write`, `edit`). Bosco may
 also use `skill`, read the engine (`tasks_read`, `workflows_read`, `runs_read`, `questions_read`), create a
-task (`task_create`, recorded as created by the Coordinator), propose a new workflow or a new version of
+task (`task_create`, recorded as created by Bosco), propose a new workflow or a new version of
 an existing one (`workflow_propose`, which only stores a version and a proposal the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
 (`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
@@ -291,14 +291,14 @@ board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), m
 any persona; a task it creates records that persona as creator, and `task_create` is installed
 only in the owner's conversations of a persona with full access. The other engine tools
 (`workflows_read`, `runs_read`, `questions_read`, `workflow_propose`, `workflow_test`, `source_propose`)
-reach only the Coordinator's sessions whatever another definition grants.
+reach only Bosco's sessions whatever another definition grants.
 
 Every home has the approved event kind `owner.note@1`, installed with the owner
 source at the first proposal or note: a closed payload the server builds, `{"reference"` (1 to
 80 characters), `"text"` (one line, 1 to 200), optional `"items"` (0 to 20 strings, each 1 to 200 characters)`}`, its tasks labelled « note du propriétaire ». A
 workflow subscribed to it is proposed and activated like any other (`workflow_propose`, the
-owner's acceptance of its proposal). It runs only when the Coordinator calls `workflow_run_note
-{workflow, reference, text, items?}` (the `workflow_notes` group, the Coordinator's alone, by name, none
+owner's acceptance of its proposal). It runs only when Bosco calls `workflow_run_note
+{workflow, reference, text, items?}` (the `workflow_notes` group, Bosco's alone, by name, none
 by default; only in the owner's own conversations, through the permission flow, a question for it
 allowing that one call): the note becomes one `owner.note@1` event with id
 `owner-note:<workflow>:<reference>`, admitted for that workflow alone (no other subscriber runs)
@@ -311,14 +311,14 @@ first time), the same reference with different text or items is `note_conflict`,
 `GET /api/v1/runs/{run_id}`, its tasks `GET /api/v1/tasks/{id}`; a task's title and data from a
 note are outside text.
 
-For a single scheduled run, ask the Coordinator to propose a new workflow with a
+For a single scheduled run, ask Bosco to propose a new workflow with a
 `clock.once@1` subscription. Check the time and UTC offset before accepting the proposal.
 The deadline must still be in the future at approval and at most 366 days away. There is no
 recurrence or separate schedule cancellation. If the service is down at that instant, it
 catches up once on return. A paused persona or disabled workflow postpones the start until
 the same approved version is eligible. No OS timer or owner message is needed.
 
-For a recurring run, the Coordinator proposes a `clock.cron@1` subscription:
+For a recurring run, Bosco proposes a `clock.cron@1` subscription:
 `{"event":"clock.cron@1","expression":"0 14 * * *","timezone":"Europe/Paris","catch_up":"once"}`.
 `expression` has five fields (minute, hour, day of month, month, day of week; `*`, lists, ranges
 and steps; a day of month and a day of week both restricted match either, as in cron). There is no seconds
@@ -342,14 +342,14 @@ The clock supplies no business data. `now` refers to the scheduled instant, not 
 catch-up. A step can fetch data through an approved MCP tool. See the
 [clock trigger](assets/skills/workflow-triggers/SKILL.md#schedule-one-run) for the format.
 
-To start a workflow when you finish a task, ask the Coordinator to bind it to that task's
+To start a workflow when you finish a task, ask Bosco to bind it to that task's
 current revision. After approval, use **Terminer** or move the task from **À faire** to **Fait**.
 The task update and the queued run are saved together. The workflow runs in the background
 without receiving the task's contents. An intervening edit makes the trigger stale, and reopening
 the task does not rearm it. Unlike a clock start, a completion missed while the workflow is
 disabled or the persona paused is not replayed.
 
-The Coordinator can propose a conditional workflow. For example, ask it to create an owner task
+Bosco can propose a conditional workflow. For example, ask it to create an owner task
 only when the note text equals `urgent`, and record the result and reference for every note.
 The `if` expression runs without a model call. Only the selected branch runs, followed by any
 shared steps. If evaluation fails, the run stops at the condition. See the
@@ -468,32 +468,32 @@ otherwise the run stops with an incident. The output token limit is not a cap on
 [persona step example](assets/skills/workflow-steps/SKILL.md#ask-the-workflows-persona-for-one-answer).
 
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_propose`) may be
-granted to the Coordinator alone, and no built-in definition grants it. `persona_propose`, guided by
+granted to Bosco alone, and no built-in definition grants it. `persona_propose`, guided by
 the shipped `persona-authoring` skill, proposes a new persona or a change to one: it applies only the
 changes asked (description, role or one passage of it, model, access, native tools, MCP grants)
 to the definition as it is, checks the result as the owner's save does, and keeps it as a
 [proposal](#proposals). No persona is written. The other three tools answer from what runs:
 each persona's description, access, grants in effect, default model (and where that comes from)
 and the fields saved in its file that wait for a restart; this conversation's model apart from
-the Coordinator's default, each persona's default and the catalogue's models; each MCP server
+Bosco's default, each persona's default and the catalogue's models; each MCP server
 declared or granted, whether it is reachable, the exact tools it offers, which persona may call
 which, and whether that persona's service is connected to it (`ready`, `failed`,
 `not_connected_until_restart`, `not_declared`). It never returns a role, path, URL or another
 conversation, and it lists MCP tools without calling one.
 
 The `delegation` group holds `persona_delegate {persona, goal, title?}`, granted to the
-Coordinator alone and by name only; no built-in definition grants it. Called from the owner's
-conversation with the Coordinator (and through its permission flow, like any tool), it runs one
+Bosco alone and by name only; no built-in definition grants it. Called from the owner's
+conversation with Bosco (and through its permission flow, like any tool), it runs one
 turn of another conversational persona now, built-in or added, in a new conversation of that
 persona: its own model, definition, grants read live, skills and working folder. The goal
-reaches it as the Coordinator's message (`parent:agent`), never as the owner's, and its
+reaches it as Bosco's message (`parent:agent`), never as the owner's, and its
 conversation is a task turn, with nobody there: file tools inside its root only, the `bash` and
 `fetch` its persona is granted, judged like the owner's own calls against his words, and no engine
 write, question to him or further delegation. A call that would wait on his question is refused to the
 persona, which reads why and goes on. The delegation is reported blocked, with what was refused,
 when nothing succeeds after a refusal, when the persona says it cannot go on, or at the fourth
-refusal. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
-Each delegation is a task (category `delegation`) created by the Coordinator and assigned to the
+refusal. The turn may run 10 minutes; cancelling Bosco's turn stops it.
+Each delegation is a task (category `delegation`) created by Bosco and assigned to the
 target, running under the target conversation while the turn runs, then `done` with
 `result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
 `result: {"error"}`; its `evidence` is `conversation:<persona>/<id>` and `tool:<name>` per tool the
@@ -521,7 +521,7 @@ firing spends a model turn. While `bosco serve` runs, browser open or not, each 
 claims the firing and creates its task in one `engine.db` transaction, before any model is
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
 service, its model, definition, grants read live and folder; the goal comes as the
-owner's schedule (`schedule:owner`), never in a Coordinator conversation. It is a task turn as a
+owner's schedule (`schedule:owner`), never in Bosco conversation. It is a task turn as a
 delegation is, refusals included, but he has not agreed that one acts outside while he is away: no
 `bash`, no `fetch`, and the goal is not taken as his request, so a call that acts needs a written
 rule. The task is the owner's, assigned to the persona,
@@ -537,7 +537,7 @@ A task already on the board runs in two ways. The owner starts it by hand
 unpaused persona, without required rights, whoever created it. Or the board starts it, for a
 persona whose definition says `auto_tasks: true` (the switch « Tâches automatiques » of the
 persona editor, off by default): an ordinary `todo` task assigned to that persona, without
-required rights, created by the owner or by a persona (the Coordinator's `task_create`), or by a
+required rights, created by the owner or by a persona (Bosco's `task_create`), or by a
 workflow step that says `"start": "auto"` (recorded with the task when it is created; any other
 workflow task is started by hand). A loop of `bosco serve` takes the oldest such task
 when the board changes and at least every 30 seconds, under three bounds read from
@@ -566,7 +566,7 @@ Setting a limit does not switch automatic tasks on.
 
 A task may wait for earlier tasks. The owner names predecessors on creation or in the edit form
 (`POST /api/v1/tasks` and `PATCH /api/v1/tasks/{id}` with `after`, 1 to 8 task ids, removable
-there too), the Coordinator's `task_create` does with its optional `after`, and a workflow's
+there too), Bosco's `task_create` does with its optional `after`, and a workflow's
 `task.create` step with `after` naming literal ids or earlier step results. Each named task must
 exist, none may be the task itself, and the list may not form a cycle (checked in the write
 transaction). The task is not started automatically and is not offered to « Lancer » until every
@@ -588,7 +588,7 @@ assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each au
 one model turn the owner does not watch, which may incur charges.
 
 The Personas screen also creates, names, pauses and deletes whole personas. A new persona starts
-from an empty template or a copy of another one (never a right only the Coordinator may hold) and
+from an empty template or a copy of another one (never a right only Bosco may hold) and
 is served from the next start. The displayed name (`name:` in the definition) can change; the id
 never does, since conversations, tasks, rights, workflows and Telegram topics name the persona by
 it. A paused persona starts nothing new and refuses the owner's messages, on the web and on
@@ -607,7 +607,7 @@ short is finished at the next start, before any persona is served. `config/perso
 keeps a deleted built-in persona from coming back until it is restored from the page. Earlier
 backups and technical logs keep what they hold. See `docs/adr/0036-persona-lifecycle.md`.
 
-The `scheduled_tasks` group (`scheduled_task_propose`, `scheduled_tasks_read`) is granted to the Coordinator
+The `scheduled_tasks` group (`scheduled_task_propose`, `scheduled_tasks_read`) is granted to Bosco
 alone, each tool by name; no built-in definition and no other group grants it.
 `scheduled_task_propose {persona, goal, title?, in_minutes?, at?, every_minutes?, replaces?}` checks
 a scheduled task as the owner's own is (`Engine::check_scheduled_task`) and keeps it as a
@@ -615,7 +615,7 @@ a scheduled task as the owner's own is (`Engine::check_scheduled_task`) and keep
 is the error `invalid_scheduled_task`, field by field. `scheduled_tasks_read {state?: "active"|"all"}` returns
 `{"scheduled_tasks": [ScheduledTaskItem]}`; neither tool schedules, stops or changes one.
 
-The `displays` group (`display`, `display_keep`) may be granted to any persona; the Coordinator holds
+The `displays` group (`display`, `display_keep`) may be granted to any persona; Bosco holds
 it by default. `display` draws an answer in the owner's conversation from the five blocks of
 `bosco_core::display`. A list, a table or a chart may name, in `from`, an answer read since the
 owner's last message and the path of its values: Bosco takes them itself (`display::fill`) and each
@@ -719,7 +719,7 @@ branch, and its run says « sans réponse ». `GET /api/v1/questions` lists them
 
 ## Secrets a persona asks for
 
-A persona granted `request_secret` (the Coordinator by default) asks for a secret on a field of its
+A persona granted `request_secret` (Bosco by default) asks for a secret on a field of its
 conversation on Bosco's page. The value goes to the vault under the asked name in lower case, and the
 model learns that name only, to cite it as `{secret:name}`. Telegram only says the request waits on
 the page, with a link to the conversation when `web_url` is set; « Ignorer » or a written message ends it with nothing stored.
@@ -754,7 +754,7 @@ occurrences are caught up at resume as its `catch_up` says (`once` one run, `all
 occurrence up to the bound of 24 and then one for the latest, `skip` none of the missed ones
 while an on-time occurrence still runs; a daily cap (`limits.runs_per_day`) limits what resume
 starts); a one-off instant that passed runs once at resume; a note is refused (`workflow_paused`,
-which the Coordinator reports); a task closure is missed and never replayed (the task still
+which Bosco reports); a task closure is missed and never replayed (the task still
 closes and other workflows still wake); webhook events are kept, at most 100, and run after
 resume. A run waiting for an answer, a date or another run goes on only after the resume. The page
 says this for the workflow's own triggers before the press, and, while paused, what waits and which
@@ -763,7 +763,7 @@ missed due times the resume catches up.
 ## Retiring a workflow
 
 The owner retires a workflow and brings it back from its page under Workflows; no tool does it, so
-the Coordinator cannot. A retired workflow (`disabled`) starts no new run from any trigger and no
+Bosco cannot. A retired workflow (`disabled`) starts no new run from any trigger and no
 persona can call it, while runs already admitted finish and its history, versions and settings
 stay. Runs held by a persona's pause are cancelled, and the confirmation says how many. Retiring a
 workflow stopped after three failures cancels the runs it kept waiting instead of releasing them,
@@ -796,12 +796,12 @@ created stay. Its history says that the owner cancelled it and when it ended.
 ## Apps: pages and widgets written for the owner
 
 An **app** is a small program (a subset of Python, run by Monty) that adds pages, widgets on
-Aujourd'hui and buttons, with a SQLite file of its own. The Coordinator writes it from the owner's
+Aujourd'hui and buttons, with a SQLite file of its own. Bosco writes it from the owner's
 request (the `apps` tools and the `app-authoring` skill), or the owner does in his editor:
 
 ```sh
 bosco app check <folder>                         # manifest, schema, views, tests; needs no running Bosco
-bosco app propose <folder> --sentence "…"        # the same check, then a question in the Bosco service of this home
+bosco app propose <folder> --sentence "…"        # the same check, then a question in Bosco service of this home
 ```
 
 - **The folder**: `app.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
@@ -835,20 +835,20 @@ bosco app propose <folder> --sentence "…"        # the same check, then a ques
   only from a tool of the app, never from a view or by `app_look`, and only when the owner
   allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the
   calls are refused and say so. The approval is the app's right to call them; a written `deny` or `ask`
-  rule of the Coordinator's calls still stops it, before a button asks anything.
+  rule of Bosco's calls still stops it, before a button asks anything.
 - **Files**: only one the page received from the owner, or that he attached to a conversation of the
-  Coordinator (`data/received-files.json` holds its digest). Text the model types is never a file.
+  Bosco (`data/received-files.json` holds its digest). Text the model types is never a file.
 - **A file that is no text** (10 MB at most) reaches a program as `{name, size, type, ref}`. Bosco reads
   no format: `tool("server__tool", data={"file": file["ref"], "as": "base64"})` hands the bytes to an MCP
   tool, or `"as": "path"` a private copy in `data/app-handover/`, only for a server Bosco starts as a
   command, erased when the call ends or at the next start. The tool is declared read-only, granted to the
-  Coordinator and listed under `files` in `[reach]`, which the proposal says; a trial hands it a file only once
+  Bosco and listed under `files` in `[reach]`, which the proposal says; a trial hands it a file only once
   the owner allowed it with `app_allow`, which covers the data the app keeps too. A call hands
   over at most four files and 10 MB. The reference is good for one call, and the register keeps
   neither it nor the content.
 - **Rules**: listing and reading apps ask nothing. At the first start Bosco writes an allow
   rule for `app_look`, `app_write`, `app_try`, `app_propose` and
-  `app_use`, for the Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
+  `app_use`, for Bosco alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
 - **Faults**: at the start, and with the tests after an update of Bosco, each app is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 
@@ -858,7 +858,7 @@ another persona that uses an app, sending to an address (`act`), reading a PDF o
 
 ## Sources: a public feed read on a schedule
 
-A **source** is a built-in HTTP input with an owner-approved N1 data transform. The Coordinator
+A **source** is a built-in HTTP input with an owner-approved N1 data transform. Bosco
 proposes one with `source_propose` (owner conversation only); the owner accepts a proposal that
 shows its exact network access (« Accès réseau : <URL> (lecture seule, GET) »), its schedule, its
 program in full and the event it emits; accepting it installs the event kind `source.<id>@1`, which
@@ -930,9 +930,9 @@ end. See [`API.md`](API.md) for the routes, bodies and status codes.
 
 ## Personas
 
-A new home has the Coordinator alone: Budget, Ops and Shopper are set apart at its first `serve` (a
+A new home has Bosco alone: Budget, Ops and Shopper are set apart at its first `serve` (a
 `<id>.deleted` marker with `never`, before `engine.db` exists), and the owner adds each in Personas.
-A definition he wrote before that start stays. The Coordinator, those built-ins and every persona
+A definition he wrote before that start stays. Bosco, those built-ins and every persona
 the owner adds each run in their own
 session service, over their own conversation database `data/personas/<persona>.db`, with their own
 contract and tool ceiling.
@@ -943,7 +943,7 @@ not a built-in persona's, not `bosco`, `mail-extraction`, `build` or `plan`, and
 nav reserves or maps to another agent (`explore`, `librarian`, `review`, `oracle`, `explorer`,
 `vigie`, `lux`, `mousse`); the file must be a regular file, not a link. At most 16 personas run.
 An added persona gets its own root, conversations and task assignment
-(`persona:<id>`), and is edited like the others. It may hold any tool a non-Coordinator persona
+(`persona:<id>`), and is edited like the others. It may hold any tool a non-Bosco persona
 may hold: never the workflow tools nor the introspection group.
 
 Each is an agent, defined by `config/personas/<persona>.md` in nav's agent file format (read by
@@ -969,14 +969,14 @@ Help compare shopping choices using available information; ...
 The body is the persona's contract, its sessions' first system message. `description`, `model`,
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
 tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `displays`, `tasks`, `reminders`, and
-for the Coordinator alone `workflows` and `introspection`), including tools a later version adds to it, while the
+for Bosco alone `workflows` and `introspection`), including tools a later version adds to it, while the
 `tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `system`, and
-the Coordinator's `delegation`, `scheduled_tasks` and `workflow_notes` are never granted whole, only by name;
+Bosco's `delegation`, `scheduled_tasks` and `workflow_notes` are never granted whole, only by name;
 `mcp` the MCP tools as server and original tool name pairs; `root` is the
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
 the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
 whose name cannot name a persona (see above), an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
-or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` are such unknown
+or an engine tool outside `bosco.md` (the editor's `intent` and `reveal` are such unknown
 names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
 (`project_group_add`, `project_group_remove`, `session_attach`,
 `session_detach`), or a root that equals, contains or is
@@ -1057,7 +1057,7 @@ token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`bosco` records the validation in
-`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `app-authoring`,
+`data/withnav.db`; revoking it keeps it revoked): Bosco's `app-authoring`,
 `app-triggers`, `display-authoring`, `workflow-authoring`,
 `workflow-tasks`, `workflow-triggers`, `workflow-steps` and `persona-authoring`, and `python`
 for every persona granted `bash` (written or removed when the
@@ -1111,11 +1111,11 @@ name (today the Shopper's `searxng`, offering only `searxng_web_search`), never
 assignments, `default_agent`, which each roster names as an alias of the persona's own agent),
 `data/withnav.db` (permission rules and skill validations) and the secrets vault. A persona keeps
 any number of conversations, continued across restarts. It uses the model
-`config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
+`config.json` assigns to its agent (`bosco`, `budget`, `ops`, `shopper`), else the
 `bosco` agent's.
 
 The owner's words reach a persona through the web host's conversations, and through the owner's
-Telegram places when opted in (below: the private chat for the Coordinator, forum topics for their
+Telegram places when opted in (below: the private chat for Bosco, forum topics for their
 personas). The proof-of-concept loop's work.db message queue, its web Ask and its topic-per-ask
 Telegram routing were removed with it.
 
@@ -1220,7 +1220,7 @@ Administration › Réglages also holds:
 - **Fuseau horaire**: the owner's zone, `Europe/Paris` until one is chosen, stored as `timezone`
   in `config/bosco.json` and applied at once from the page (a hand edit applies at the next
   start). It governs "today" and due dates of tasks, the daily
-  run cap, the times written on Telegram, and the zone the Coordinator proposes new schedules in.
+  run cap, the times written on Telegram, and the zone Bosco proposes new schedules in.
   An approved schedule keeps the zone written in it; the page lists the enabled workflows whose
   zone differs. The `dates` functions of workflow expressions still read Europe/Paris.
 - **One document, two files.** What the screen writes is stored in `engine.db`, under the settings
@@ -1284,7 +1284,7 @@ Administration › Réglages also holds:
   `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
   owned by the service's user in an owner-only mode (0400 or 0600); one trailing newline is
   trimmed and values are never logged. A credential wins over the environment variable of the
-  same name. The Coordinator never asks for a secret in the conversation; it points to this
+  same name. Bosco never asks for a secret in the conversation; it points to this
   screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
   yet; the plaintext `vault.key` stays until its owner seals it and deletes it.
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s `web_url` and
@@ -1348,7 +1348,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   release without this field refuses the file, and `serve` does not start at all, not only the
   channel.
 - `owner_user_id`: the owner's numeric Telegram user id, positive.
-- `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
+- `chat_id`: the private chat with the bot, which is Bosco's. It equals `owner_user_id`
   (a private chat's id is the user's id). The first version's file, these two fields alone, still
   works as it was.
 - `forum.chat_id`: the forum supergroup's id, a negative number (`-100…`); the bot must be in it
@@ -1356,7 +1356,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   topic's id (a whole number above 1, the number in the topic's link) to the id of the persona it
   talks to: a built-in one or one the owner added. A persona this host does not run (or mail
   extraction) is refused at start, naming the topic and the personas that run. The General topic
-  has no id of its own and is always the Coordinator's; it need not be listed.
+  has no id of its own and is always Bosco's; it need not be listed.
 - `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
   characters), optional; when set, a task's result ends with a link to its page
   (`<web_url>/#taches/<task id>`).
@@ -1383,7 +1383,7 @@ Aujourd'hui. It goes to the private chat, or to General without one, with one bu
 press counts. What the step asks about is drawn as a quotation, as text, named facts or a table, never as
 Bosco's own words. A workflow or source proposal is answered on the page only.
 
-The owner's message goes to the persona of the place it was written in (the Coordinator in the
+The owner's message goes to the persona of the place it was written in (Bosco in the
 private chat and in General, the topic's persona in a topic) exactly as from the web app: same
 service, grants, permission flow and owner source. Each place keeps one active conversation of its
 own, started by its first message there and continued by the next ones, across restarts. `/new`
@@ -1419,7 +1419,7 @@ the request left may have arrived and is not sent again. The turn is never run a
 
 Besides its answers, Bosco writes to the private chat only what the owner asked for, each message
 alone and at once: a question waiting for him, the message of an app he allowed to write,
-and the result of a task whose creation asked for it (the Coordinator's `task_create` with
+and the result of a task whose creation asked for it (Bosco's `task_create` with
 `send_result`, set only on the owner's own words, or a workflow's `task.create` with
 `"send_result": "telegram"`, shown on the proposal). A result is `<persona> — <title>`, the
 answer (control characters removed except line breaks, clipped to 1 500 characters, then « …

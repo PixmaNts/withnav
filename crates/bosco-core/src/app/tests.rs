@@ -469,7 +469,7 @@ const DIGEST: &str = "[triggers.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbef
 
 // Given a trigger written each way it can be
 // When it is read
-// Then its hour is a cron line and French words, and its model is the Coordinator unless it says
+// Then its hour is a cron line and French words, and its model is Bosco unless it says
 #[test]
 fn a_trigger_says_when_it_runs_in_cron_and_in_french() {
     for (written, cron, words) in [
@@ -493,7 +493,7 @@ fn a_trigger_says_when_it_runs_in_cron_and_in_french() {
             (trigger.when.cron(), trigger.when.words()),
             (cron.to_owned(), words.to_owned())
         );
-        assert_eq!(trigger.model.as_ref().unwrap().persona, "coordinator");
+        assert_eq!(trigger.model.as_ref().unwrap().persona, "bosco");
     }
     for wrong in [
         "every = \"5h\"",

@@ -105,9 +105,9 @@ pub(super) fn follow_triggers(
     for trigger in declared {
         let cron = trigger.when.cron();
         let next = next_occurrence(&cron, &zone, now).ok_or(rusqlite::Error::InvalidQuery)?;
-        // The task of a firing is the Coordinator's, who wrote the app: the persona named for
+        // The task of a firing is Bosco's, who wrote the app: the persona named for
         // the model step may not exist here, and a task for nobody would stop every scheduled task's claim.
-        let persona = "coordinator";
+        let persona = "bosco";
         let goal = format!("Déclencheur « {} » de l’app « {id} »", trigger.title);
         match had.iter().find(|(_, name, ..)| *name == trigger.name) {
             None => {
@@ -426,7 +426,7 @@ impl Store {
                             revision: 0,
                         },
                         creator: Creator::Owner,
-                        coordinator: "coordinator".into(),
+                        bosco: "bosco".into(),
                         incident: None,
                         result_request: false,
                         after: vec![],

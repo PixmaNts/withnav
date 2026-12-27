@@ -12,21 +12,21 @@ use bosco_core::kanban::{
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
-/// Insert a coordinator incident within its owning domain transaction.
+/// Insert a bosco incident within its owning domain transaction.
 pub(super) fn insert_incident(
     tx: &Transaction<'_>,
     id: &str,
     creator: &str,
-    coordinator: &str,
+    bosco: &str,
     title: &str,
     description: &str,
     evidence: &str,
 ) -> rusqlite::Result<()> {
-    if coordinator.is_empty() || !matches!(creator, "effect_recovery" | "workflow_failure") {
+    if bosco.is_empty() || !matches!(creator, "effect_recovery" | "workflow_failure") {
         return Err(rusqlite::Error::InvalidQuery);
     }
     let evidence = serde_json::json!([evidence]).to_string();
-    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence) VALUES (?1,?2,?3,'incident',?4,'todo','persona',?5,?4,'[]',?6)", params![id,title,description,creator,coordinator,evidence])?;
+    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence) VALUES (?1,?2,?3,'incident',?4,'todo','persona',?5,?4,'[]',?6)", params![id,title,description,creator,bosco,evidence])?;
     Ok(())
 }
 

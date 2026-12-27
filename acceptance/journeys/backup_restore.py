@@ -47,7 +47,7 @@ def run(report, world):
         sentence = f"Lance {name} : {text}."
         arguments = {"workflow": name, "reference": text, "text": text}
         model.replies[sentence] = Call("workflow_run_note", arguments)
-        return bosco.say("coordinator", sentence)[1]
+        return bosco.say("bosco", sentence)[1]
 
     def titles(bosco):
         return {t["title"] for t in bosco.items("tasks?limit=200")}
@@ -57,7 +57,7 @@ def run(report, world):
 
     source.add_personas("budget")
     source.grant("budget", mcp=("mail", "send"))
-    source.grant("coordinator", tool_group=("workflow_notes", "workflow_run_note"))
+    source.grant("bosco", tool_group=("workflow_notes", "workflow_run_note"))
     source.stop()
     source.start()
     source.wait_for_tool("budget", "mail")

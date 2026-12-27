@@ -63,7 +63,7 @@ impl Kept {
     }
 }
 
-/// Gives a home that was never used the Coordinator alone: the other built-in personas are set
+/// Gives a home that was never used Bosco alone: the other built-in personas are set
 /// aside as deleted ones are, so that the same button brings each of them. A home is used once it
 /// has an engine, so this is called before the engine is opened; stopped halfway, the next start
 /// finishes. A definition the owner wrote, and a persona he already talked to, stay.
@@ -77,7 +77,7 @@ pub(crate) fn begin_new_home(dirs: &BoscoDirs) -> Result<(), String> {
         // Bosco's own text may be there already: installing the service reads the definitions.
         let boscos = std::fs::read(&definition).is_ok_and(|found| found == text.as_bytes());
         let his = is_there(&definition) && !boscos;
-        if persona.is_coordinator()
+        if persona.is_bosco()
             || his
             || is_there(&history(dirs, id))
             || is_there(&deletion_marker(&dirs.personas_dir, id))
@@ -163,7 +163,7 @@ pub(crate) struct Deleted {
 /// A refused deletion. Nothing changed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DeleteError {
-    #[error("the Coordinator cannot be deleted: Bosco does not work without it")]
+    #[error("Bosco cannot be deleted: Bosco does not work without it")]
     Protected,
     #[error("type the persona's id to confirm")]
     Unconfirmed,
@@ -463,12 +463,12 @@ fn conversations(path: &Path) -> Result<(Vec<String>, u64), String> {
 /// What deleting `persona` would do now; reads only.
 ///
 /// # Errors
-/// [`DeleteError::Protected`] for the Coordinator, or a store that cannot be read.
+/// [`DeleteError::Protected`] for Bosco, or a store that cannot be read.
 pub(crate) async fn view(
     core: &Arc<HostCore>,
     persona: &Persona,
 ) -> Result<DeletionView, DeleteError> {
-    if persona.is_coordinator() {
+    if persona.is_bosco() {
         return Err(DeleteError::Protected);
     }
     let mut blockers = Vec::new();
@@ -546,7 +546,7 @@ pub(crate) async fn delete(
     folder: Option<&Path>,
 ) -> Result<Deleted, DeleteError> {
     let id = persona.id();
-    if persona.is_coordinator() {
+    if persona.is_bosco() {
         return Err(DeleteError::Protected);
     }
     if confirm != id {

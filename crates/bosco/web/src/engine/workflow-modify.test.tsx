@@ -8,7 +8,7 @@ import type { Offered } from "./definition"
 
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" } } } }
 const baseDefinition = {
-  lang: 1, kind: "workflow", id: "fixture-note", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  lang: 1, kind: "workflow", id: "fixture-note", persona: "bosco", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 60 },
   outputs: { matched: { type: "boolean" } },
   steps: [lookup, { id: "yes", output: { matched: "True" } }],

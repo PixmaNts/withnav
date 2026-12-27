@@ -14,7 +14,7 @@ fn morning() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_806_800)
 }
 
-/// The workflow the Coordinator proposes for « une tâche pour chaque facture ».
+/// The workflow Bosco proposes for « une tâche pour chaque facture ».
 fn invoice_workflow(title: &str) -> Value {
     json!({
         "lang": 1, "kind": "workflow", "id": "tache-par-facture", "persona": "budget",
@@ -44,7 +44,7 @@ struct Home {
 
 fn open(path: &Path, clock: &ControlledClock) -> Engine {
     let engine = Engine::open_with_clock(path, Arc::new(clock.clone())).unwrap();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
     engine
 }
 
@@ -543,7 +543,7 @@ async fn an_owner_note_runs_the_named_workflow_once() {
         reopened = Engine::open_with_clock(&path, Arc::new(clock.clone()));
     }
     let engine = reopened.unwrap();
-    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine.set_personas(["bosco", "budget", "ops", "shopper"]);
     clock.advance(Duration::from_secs(3600));
     assert_eq!(
         engine

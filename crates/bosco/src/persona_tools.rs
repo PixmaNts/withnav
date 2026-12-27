@@ -540,10 +540,10 @@ pub(crate) async fn may_read_own(
 }
 
 /// Whether the owner's rules let an app in service call the tool `wire`: the version he approved
-/// is its consent, and the rules are those of the Coordinator's calls.
+/// is its consent, and the rules are those of Bosco's calls.
 pub(crate) async fn app_may_call(core: &HostCore, wire: &str, args: &Value) -> bool {
     let call = (wire, args, None);
-    ruled(core, &Persona::Coordinator, "app", call, Consent::Listed)
+    ruled(core, &Persona::Bosco, "app", call, Consent::Listed)
         .await
         .is_ok()
 }

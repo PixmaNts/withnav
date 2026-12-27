@@ -31,7 +31,7 @@ fn backed_up(root: &Path) -> (String, String) {
     let source = root.join("source");
     drop(serve(&source, &[]));
     for file in 0..FILES {
-        let folder = source.join("personas/coordinator/many");
+        let folder = source.join("personas/bosco/many");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(format!("{file:04}.txt")), "x").unwrap();
     }
@@ -71,7 +71,7 @@ async fn a_home_whose_restore_was_killed_serves_without_the_backups_browsers() {
     let (cookie, link) = backed_up(root.path());
     let home = root.path().join("home");
     let mut child = restore(root.path(), &home).spawn().unwrap();
-    let many = home.join("personas/coordinator/many");
+    let many = home.join("personas/bosco/many");
     let started = Instant::now();
     let copied = || std::fs::read_dir(&many).map_or(0, Iterator::count);
     while copied() == 0 {

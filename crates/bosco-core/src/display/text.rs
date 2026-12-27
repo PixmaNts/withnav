@@ -24,7 +24,7 @@ pub fn answer_text(answer: &Answer, zone: &dyn Zone, max: usize) -> String {
     let head = match answer.author.as_str() {
         "" => String::new(),
         author => {
-            let author = if author == "coordinator" {
+            let author = if author == "bosco" {
                 "Coordinateur"
             } else {
                 author

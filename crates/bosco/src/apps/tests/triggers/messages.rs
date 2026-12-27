@@ -266,10 +266,10 @@ async fn silencing_one_app_survives_a_new_version_and_its_runs_go_on() {
 }
 
 // Given a home without Telegram, then one set up to tell him things
-// When the Coordinator asks where a message reaches him
+// When Bosco asks where a message reaches him
 // Then he learns that and nothing of the settings
 #[tokio::test]
-async fn the_coordinator_learns_only_whether_telegram_reaches_him() {
+async fn the_bosco_learns_only_whether_telegram_reaches_him() {
     let rdv = Rdv::writing().await;
     let config = &rdv.home.dirs.config_dir;
     let _key = crate::vault::install_test_key(config);
@@ -284,7 +284,7 @@ async fn the_coordinator_learns_only_whether_telegram_reaches_him() {
 }
 
 // Given a draft whose trigger writes
-// When the Coordinator tries it
+// When Bosco tries it
 // Then he reads the message, that nothing was sent, and that it would reach the page alone
 #[tokio::test]
 async fn a_trial_tells_the_message_and_where_it_would_arrive() {

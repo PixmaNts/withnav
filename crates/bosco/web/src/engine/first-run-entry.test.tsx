@@ -14,8 +14,8 @@ const engineRoutes: Options["other"] = (call) => {
   if (p === "/api/v1/reminders") return json(200, { reminders: [] })
   if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
   if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })
-  if (p === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }] })
-  if (p === "/api/v1/personas/coordinator/conversations") return json(200, { sessions: [] })
+  if (p === "/api/v1/personas") return json(200, { personas: [{ id: "bosco" }] })
+  if (p === "/api/v1/personas/bosco/conversations") return json(200, { sessions: [] })
   return undefined
 }
 
@@ -90,7 +90,7 @@ describe("the first-run entry", () => {
     expect(link.getAttribute("href")).toBe("#administration")
   })
 
-  it("comes back to the flow from Administration until the owner opens the Coordinator, then shows the shell on its conversation", async () => {
+  it("comes back to the flow from Administration until the owner opens Bosco, then shows the shell on its conversation", async () => {
     const host = await open("administration")
     expect(flow()).toBeNull()
     // The owner finishes the setup in Administration, then goes back to Today: the flow shows its last step.
@@ -102,6 +102,6 @@ describe("the first-run entry", () => {
     await settle()
     expect(flow()).toBeNull()
     expect(shell()).toBeTruthy()
-    expect(location.hash).toBe("#conversation/coordinator")
+    expect(location.hash).toBe("#conversation/bosco")
   })
 })

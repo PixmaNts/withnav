@@ -42,7 +42,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
     let input = CreateTask {
         task: task.clone(),
         creator: Creator::Owner,
-        coordinator: "coord".into(),
+        bosco: "coord".into(),
         incident: None,
         result_request: false,
         after: vec![],
@@ -67,7 +67,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
             .create_task(CreateTask {
                 task: forged,
                 creator: Creator::Owner,
-                coordinator: "coord".into(),
+                bosco: "coord".into(),
                 incident: None,
                 result_request: false,
                 after: vec![],
@@ -83,7 +83,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
             .create_task(CreateTask {
                 task: denied,
                 creator: Creator::Owner,
-                coordinator: "coord".into(),
+                bosco: "coord".into(),
                 incident: None,
                 result_request: false,
                 after: vec![],
@@ -114,7 +114,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
             TaskKind::Incident,
         ),
         creator: Creator::Watchdog,
-        coordinator: "coord".into(),
+        bosco: "coord".into(),
         incident: Some(incident.clone()),
         result_request: false,
         after: vec![],
@@ -589,7 +589,7 @@ async fn create_waiting_task_populates_index_in_same_transaction() {
             .create_task(CreateTask {
                 task,
                 creator,
-                coordinator: "coord".into(),
+                bosco: "coord".into(),
                 incident: None,
                 result_request: false,
                 after: vec![],
@@ -602,7 +602,7 @@ async fn create_waiting_task_populates_index_in_same_transaction() {
 }
 
 fn delegated_input(id: &str) -> CreateTask {
-    let creator = Creator::Persona("coordinator".into());
+    let creator = Creator::Persona("bosco".into());
     CreateTask {
         task: Task {
             id: id.into(),
@@ -630,7 +630,7 @@ fn delegated_input(id: &str) -> CreateTask {
             revision: 0,
         },
         creator,
-        coordinator: "coordinator".into(),
+        bosco: "bosco".into(),
         incident: None,
         result_request: false,
         after: vec![],

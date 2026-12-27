@@ -34,7 +34,7 @@ use crate::profile;
 /// `<personas_dir>/<id>.md` ([`Persona::custom`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Persona {
-    Coordinator,
+    Bosco,
     Budget,
     Ops,
     Shopper,
@@ -50,7 +50,7 @@ pub struct CustomId(Arc<str>);
 
 /// The built-in personas the owner talks to, in roster order; added personas follow them.
 pub const CONVERSATIONAL: [Persona; 4] = [
-    Persona::Coordinator,
+    Persona::Bosco,
     Persona::Budget,
     Persona::Ops,
     Persona::Shopper,
@@ -76,7 +76,7 @@ impl Persona {
     /// The persona's agent and domain id, and the name of its definition file.
     pub fn id(&self) -> &str {
         match self {
-            Self::Coordinator => "coordinator",
+            Self::Bosco => "bosco",
             Self::Budget => "budget",
             Self::Ops => "ops",
             Self::Shopper => "shopper",
@@ -115,9 +115,9 @@ impl Persona {
         Ok(Self::Custom(CustomId(Arc::from(id))))
     }
 
-    /// Whether this is the Coordinator, the one persona with the engine's structural tools.
-    pub fn is_coordinator(&self) -> bool {
-        *self == Self::Coordinator
+    /// Whether this is Bosco, the one persona with the engine’s structural tools.
+    pub fn is_bosco(&self) -> bool {
+        *self == Self::Bosco
     }
 }
 
@@ -129,10 +129,7 @@ impl std::fmt::Display for Persona {
 
 /// The built-in definitions, written to the definitions folder when a file is absent.
 pub const BUILTIN: [(Persona, &str); 4] = [
-    (
-        Persona::Coordinator,
-        include_str!("../assets/personas/coordinator.md"),
-    ),
+    (Persona::Bosco, include_str!("../assets/personas/bosco.md")),
     (
         Persona::Budget,
         include_str!("../assets/personas/budget.md"),
@@ -174,8 +171,8 @@ pub struct ToolGroup {
     /// Whether the group may be granted whole. Never for a group holding a tool no persona may
     /// hold ([`EXCLUDED_TOOLS`]): a whole grant would take in whatever joins it later.
     pub whole: bool,
-    /// Whether only the Coordinator may hold its tools (the engine's).
-    pub coordinator_only: bool,
+    /// Whether only Bosco may hold its tools (the engine's).
+    pub bosco_only: bool,
 }
 
 /// The group holding every native tool no other group names.
@@ -187,7 +184,7 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         id: "files",
         members: &FILE_TOOLS,
         whole: true,
-        coordinator_only: false,
+        bosco_only: false,
     },
     ToolGroup {
         id: "agentic",
@@ -200,7 +197,7 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
             "decide_subagent",
         ],
         whole: true,
-        coordinator_only: false,
+        bosco_only: false,
     },
     // Direct network access: `fetch` alone, granted by name. Web search is an MCP server's
     // tool, granted in `mcp`.
@@ -208,7 +205,7 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         id: "web",
         members: &["fetch"],
         whole: false,
-        coordinator_only: false,
+        bosco_only: false,
     },
     // A general shell (Python runs through it), granted by name only: no whole group grant
     // ever takes it in.
@@ -216,7 +213,7 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         id: "shell",
         members: &["bash"],
         whole: false,
-        coordinator_only: false,
+        bosco_only: false,
     },
     // Answers drawn in the conversation, and the box in which the owner keeps one: nothing is
     // changed outside it.
@@ -224,49 +221,49 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         id: "displays",
         members: &crate::displays::tool::TOOLS,
         whole: true,
-        coordinator_only: false,
+        bosco_only: false,
     },
     // The engine's task board: any persona may be granted it, none is by default.
     ToolGroup {
         id: "tasks",
         members: &["tasks_read", "task_create"],
         whole: true,
-        coordinator_only: false,
+        bosco_only: false,
     },
     // Passive reminders: a firing for the owner when due, nothing run.
     ToolGroup {
         id: "reminders",
         members: &["reminders_read", "reminder_create", "reminder_cancel"],
         whole: true,
-        coordinator_only: false,
+        bosco_only: false,
     },
     // What the host itself is made of: personas, models, MCP servers. Read-only.
     ToolGroup {
         id: "introspection",
         members: &crate::introspection::TOOLS,
         whole: true,
-        coordinator_only: true,
+        bosco_only: true,
     },
     // Bosco's settings, read and drafted; only the owner's press saves.
     ToolGroup {
         id: "settings",
         members: &crate::settings_tools::TOOLS,
         whole: true,
-        coordinator_only: true,
+        bosco_only: true,
     },
     // The proposals that connect an MCP server or declare an outside agent; only the owner saves one.
     ToolGroup {
         id: "connections",
         members: &crate::connections::TOOLS,
         whole: true,
-        coordinator_only: true,
+        bosco_only: true,
     },
-    // Another persona's turn, run now for the Coordinator: granted by name only.
+    // Another persona's turn, run now for Bosco: granted by name only.
     ToolGroup {
         id: "delegation",
         members: &crate::delegation::TOOLS,
         whole: false,
-        coordinator_only: true,
+        bosco_only: true,
     },
     // Drafts of the owner's scheduled scheduled tasks and their list; nothing schedules: granted by
     // name only.
@@ -274,21 +271,21 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         id: "scheduled_tasks",
         members: &crate::scheduled_task_tools::TOOLS,
         whole: false,
-        coordinator_only: true,
+        bosco_only: true,
     },
     // Writes, tries and proposes apps; only the owner's question puts one in service.
     ToolGroup {
         id: "apps",
         members: &crate::apps::TOOLS,
         whole: true,
-        coordinator_only: true,
+        bosco_only: true,
     },
     // Runs one approved workflow on one note of the owner's: granted by name only.
     ToolGroup {
         id: "workflow_notes",
         members: &crate::note_runs::TOOLS,
         whole: false,
-        coordinator_only: true,
+        bosco_only: true,
     },
     ToolGroup {
         id: "workflows",
@@ -302,13 +299,13 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
             "source_propose",
         ],
         whole: true,
-        coordinator_only: true,
+        bosco_only: true,
     },
     ToolGroup {
         id: OTHER_GROUP,
         members: &[],
         whole: false,
-        coordinator_only: false,
+        bosco_only: false,
     },
 ];
 
@@ -341,49 +338,47 @@ impl ToolGroup {
 }
 
 /// Why `persona` may not hold the tool `name`, if it may not: a name neither the harness nor
-/// the engine offers, an engine tool outside the Coordinator, or a tool no persona holds.
+/// the engine offers, an engine tool outside Bosco, or a tool no persona holds.
 pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     let engine = crate::engine_tools::READS
         .into_iter()
         .chain(crate::engine_tools::WRITES)
         .any(|tool| tool == name);
     if crate::introspection::TOOLS.contains(&name) {
-        return (!persona.is_coordinator())
-            .then(|| format!("{name} reads the host, granted to the Coordinator only"));
+        return (!persona.is_bosco())
+            .then(|| format!("{name} reads the host, granted to Bosco only"));
     }
     if crate::settings_tools::TOOLS.contains(&name) {
-        return (!persona.is_coordinator())
-            .then(|| format!("{name} prepares Bosco's settings, granted to the Coordinator only"));
+        return (!persona.is_bosco())
+            .then(|| format!("{name} prepares Bosco's settings, granted to Bosco only"));
     }
     if crate::connections::TOOLS.contains(&name) {
-        return (!persona.is_coordinator())
-            .then(|| format!("{name} prepares connections, granted to the Coordinator only"));
+        return (!persona.is_bosco())
+            .then(|| format!("{name} prepares connections, granted to Bosco only"));
     }
     if crate::displays::tool::TOOLS.contains(&name) {
         return None;
     }
     if crate::note_runs::TOOLS.contains(&name) {
-        return (!persona.is_coordinator()).then(|| {
-            format!("{name} runs the owner's workflows, granted to the Coordinator only")
-        });
+        return (!persona.is_bosco())
+            .then(|| format!("{name} runs the owner's workflows, granted to Bosco only"));
     }
     if crate::apps::TOOLS.contains(&name) {
-        return (!persona.is_coordinator())
-            .then(|| format!("{name} makes apps, granted to the Coordinator only"));
+        return (!persona.is_bosco()).then(|| format!("{name} makes apps, granted to Bosco only"));
     }
     if crate::scheduled_task_tools::TOOLS.contains(&name) {
-        return (!persona.is_coordinator()).then(|| {
-            format!("{name} prepares the owner's scheduled tasks, granted to the Coordinator only")
+        return (!persona.is_bosco()).then(|| {
+            format!("{name} prepares the owner's scheduled tasks, granted to Bosco only")
         });
     }
     if crate::delegation::TOOLS.contains(&name) {
-        return (!persona.is_coordinator())
-            .then(|| format!("{name} delegates to a persona, granted to the Coordinator only"));
+        return (!persona.is_bosco())
+            .then(|| format!("{name} delegates to a persona, granted to Bosco only"));
     }
     if engine {
         let board = crate::engine_tools::shared(name);
-        return (!persona.is_coordinator() && !board)
-            .then(|| format!("{name} is an engine tool, granted to the Coordinator only"));
+        return (!persona.is_bosco() && !board)
+            .then(|| format!("{name} is an engine tool, granted to Bosco only"));
     }
     if !withnav_harness::session::native_tool_names()
         .iter()
@@ -496,7 +491,7 @@ pub struct Definition {
     pub mcp_servers: Vec<String>,
     pub root: Option<PathBuf>,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
-    /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
+    /// Bosco created, and a workflow's task whose step asked for an automatic start, one
     /// unattended turn each; off unless the header says `auto_tasks: true`.
     pub auto_tasks: bool,
     /// Whether only the persona's own model may read what it reads; off unless the header says
@@ -670,7 +665,7 @@ impl Roster {
             .persona(id)
             .and_then(|persona| self.definition(persona)?.name.clone());
         given.unwrap_or_else(|| match id {
-            "coordinator" => "Coordinateur".to_owned(),
+            "bosco" => "Coordinateur".to_owned(),
             id => {
                 let mut letters = id.chars();
                 letters.next().map_or_else(String::new, |first| {
@@ -929,9 +924,9 @@ pub(crate) fn own_personas(personas_dir: &Path) -> std::io::Result<usize> {
     Ok(ids.len())
 }
 
-/// Whether the owner deleted `persona`. Never the Coordinator, whatever files are there.
+/// Whether the owner deleted `persona`. Never Bosco, whatever files are there.
 fn is_deleted(personas_dir: &Path, persona: &Persona) -> bool {
-    !persona.is_coordinator()
+    !persona.is_bosco()
         && std::fs::symlink_metadata(deletion_marker(personas_dir, persona.id())).is_ok()
 }
 
@@ -971,7 +966,7 @@ pub(crate) fn parse_definition(
 
 /// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
 /// The harness parses the agent file; the persona's rules are checked on top: a tool name must
-/// be one the harness's sessions can be offered, or an engine tool in the Coordinator's file
+/// be one the harness's sessions can be offered, or an engine tool in Bosco's file
 /// (anything else is a typo), and the granted names must not be excluded.
 fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, DefinitionError> {
     let refused = |field: &str, reason: String| DefinitionError::new(file, Some(field), reason);
@@ -1039,10 +1034,10 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         .transpose()
         .map_err(|e| refused("agents", e.to_string()))?
         .unwrap_or_default();
-    if !agents.is_empty() && !persona.is_coordinator() {
+    if !agents.is_empty() && !persona.is_bosco() {
         return Err(refused(
             "agents",
-            "entrusting work to an outside agent is granted to the Coordinator only for now".into(),
+            "entrusting work to an outside agent is granted to Bosco only for now".into(),
         ));
     }
     if agents
@@ -1103,9 +1098,9 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
             Some(group) if !group.whole => Some(format!(
                 "{id} cannot be granted whole; grant its tools by name in \"tools\""
             )),
-            Some(group) if group.coordinator_only && !persona.is_coordinator() => Some(format!(
-                "{id} holds engine tools, granted to the Coordinator only"
-            )),
+            Some(group) if group.bosco_only && !persona.is_bosco() => {
+                Some(format!("{id} holds engine tools, granted to Bosco only"))
+            }
             Some(_) if groups[..at].contains(id) => Some(format!("{id} is named twice")),
             Some(group) => group
                 .tools()
@@ -1241,7 +1236,7 @@ mod tests {
             assert!(agents.get(persona.id()).is_some());
             assert_eq!(host.contract.as_ref(), definition.contract);
             let files = ["read", "grep", "glob", "write", "edit"];
-            let expected: Vec<&str> = if persona.is_coordinator() {
+            let expected: Vec<&str> = if persona.is_bosco() {
                 [
                     "skill",
                     "ask",
@@ -1469,7 +1464,7 @@ mod tests {
 
     // Given agent files with an unknown header key, a subagent or written `all` mode, an oversized
     //   file, an empty body, a tool name
-    //   the harness does not know, an engine tool outside the Coordinator, an excluded
+    //   the harness does not know, an engine tool outside Bosco, an excluded
     //   tool, an MCP tool among native ones, an invalid or repeated MCP pair, a relative root,
     //   a malformed header, a definition file of no persona and a leftover `<id>.json`
     // When the roster loads
@@ -1484,9 +1479,9 @@ mod tests {
             ("---\ndescription: Plans\n---\n \n".to_owned(), "body"),
             (ops("tools:\n  bsh: true"), "unknown tool"),
             (ops("tools:\n  Read: false"), "unknown tool"),
-            (ops("tools:\n  workflows_read: true"), "Coordinator only"),
-            (ops("tools:\n  workflow_propose: true"), "Coordinator only"),
-            (ops("tools:\n  source_propose: true"), "Coordinator only"),
+            (ops("tools:\n  workflows_read: true"), "Bosco only"),
+            (ops("tools:\n  workflow_propose: true"), "Bosco only"),
+            (ops("tools:\n  source_propose: true"), "Bosco only"),
             (ops("tools:\n  session_attach: true"), "never granted"),
             (ops("tools:\n  session_attach: true"), "never granted"),
             (
@@ -1506,7 +1501,7 @@ mod tests {
             ),
             (ops("groups:\n  - web"), "groups"),
             (ops("groups:\n  - system"), "groups"),
-            (ops("groups:\n  - workflows"), "Coordinator only"),
+            (ops("groups:\n  - workflows"), "Bosco only"),
             (ops("groups:\n  - nope"), "unknown group"),
             (ops("groups:\n  - files\n  - files"), "named twice"),
             (ops("groups:\n  - files\ntools:\n  write: false"), "groups"),
@@ -1546,7 +1541,7 @@ mod tests {
     }
 
     // Given an owner-authored definition beside the built-ins, and definitions whose names are
-    //   reserved, invalid or not regular files, that grant a Coordinator-only tool, or too many
+    //   reserved, invalid or not regular files, that grant Bosco-only tool, or too many
     // When the roster loads
     // Then the added persona is read with exactly its grants, after the built-ins; every other
     //   case refuses the start naming the file
@@ -1557,21 +1552,18 @@ mod tests {
         std::fs::write(dir.path().join("bibliothecaire.md"), librarian).unwrap();
         let roster = Roster::load(dir.path()).unwrap();
         let ids: Vec<&str> = roster.personas().map(Persona::id).collect();
-        assert_eq!(
-            ids,
-            ["coordinator", "budget", "ops", "shopper", "bibliothecaire"]
-        );
+        assert_eq!(ids, ["bosco", "budget", "ops", "shopper", "bibliothecaire"]);
         let persona = roster.persona("bibliothecaire").unwrap().clone();
         assert_eq!(persona, Persona::custom("bibliothecaire").unwrap());
-        assert!(!persona.is_coordinator());
+        assert!(!persona.is_bosco());
         assert_eq!(
             roster.granted(&persona),
             BTreeSet::from(["read".to_owned()])
         );
         assert_eq!(Persona::conversational("bibliothecaire"), None);
 
+        // `bosco.md` is the built-in's own file, written at each start: not an added persona.
         for (name, text, why) in [
-            ("bosco.md", librarian.to_owned(), "reserved"),
             ("build.md", librarian.to_owned(), "reserved"),
             ("explore.md", librarian.to_owned(), "reserved"),
             ("librarian.md", librarian.to_owned(), "vigie"),
@@ -1581,18 +1573,14 @@ mod tests {
             (
                 "scribe.md",
                 ops("tools:\n  workflows_read: true"),
-                "Coordinator only",
+                "Bosco only",
             ),
             (
                 "scribe.md",
                 ops("tools:\n  personas_list: true"),
-                "Coordinator only",
+                "Bosco only",
             ),
-            (
-                "scribe.md",
-                ops("groups: [introspection]"),
-                "Coordinator only",
-            ),
+            ("scribe.md", ops("groups: [introspection]"), "Bosco only"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join(name), &text).unwrap();
@@ -1623,7 +1611,7 @@ mod tests {
     }
 
     // Given agent files using nav's header: a model, read-only access, a tool set to false,
-    //   and the Coordinator's engine tools
+    //   and Bosco's engine tools
     // When the roster loads
     // Then they mean what they mean for a nav agent, and only `true` tools are granted
     #[test]
@@ -1654,7 +1642,7 @@ mod tests {
         );
     }
 
-    // Given a definition granting the files and agentic groups whole, and the Coordinator's
+    // Given a definition granting the files and agentic groups whole, and Bosco's
     //   granting the engine's groups whole
     // When the roster loads
     // Then each grants every member this persona may hold, as the tool ceiling, and the groups
@@ -1668,7 +1656,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            definition_file(dir.path(), Persona::Coordinator),
+            definition_file(dir.path(), Persona::Bosco),
             "---\ndescription: Coordinates\ngroups: [tasks, workflows]\n---\nCoordinate.\n",
         )
         .unwrap();
@@ -1696,10 +1684,7 @@ mod tests {
             .filter(|tool| !crate::engine_tools::REMINDERS.contains(tool))
             .collect();
         engine.sort_unstable();
-        assert_eq!(
-            roster.definition(Persona::Coordinator).unwrap().tools,
-            engine
-        );
+        assert_eq!(roster.definition(Persona::Bosco).unwrap().tools, engine);
         let native = withnav_harness::session::native_tool_names();
         for group in &TOOL_GROUPS {
             for tool in group.tools() {

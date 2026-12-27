@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { PersonaOffers } from "./persona-offers"
 
 const offer = (edited: boolean) => ({
-  persona: "coordinator", revision: "sha256:r", maybe_removed: false,
+  persona: "bosco", revision: "sha256:r", maybe_removed: false,
   rights: [{ tool: "workflow_start", words: "lancer un workflow à la demande" }, { tool: "settings_draft", words: "préparer un changement de réglage" }],
   role: { edited, current: "Old one. Same.", proposed: "New one. Same.", digest: "sha256:d" },
 })
@@ -60,7 +60,7 @@ it("« Choisir » opens the persona at its rights and saves nothing", async () =
   render(<PersonaOffers onUnauthorized={() => {}} />)
   await screen.findByText(QUESTION)
   fireEvent.click(screen.getByText("Choisir"))
-  expect(location.hash).toBe("#personas/coordinator/outils")
+  expect(location.hash).toBe("#personas/bosco/outils")
   expect(posted).toEqual([])
 })
 

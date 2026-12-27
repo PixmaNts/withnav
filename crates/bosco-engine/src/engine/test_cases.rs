@@ -32,7 +32,7 @@ pub enum TestCasesOutcome {
     /// The proposal can no longer be accepted as it is.
     Blocked(Vec<Diagnostic>),
     /// Another test run holds the engine's single slot: a run builds a private store per case,
-    /// and the owner's page and the Coordinator would otherwise stack them.
+    /// and the owner's page and Bosco would otherwise stack them.
     Busy,
     /// A re-run was asked for a proposal no case has run on since the host started.
     NoKeptCases,

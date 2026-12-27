@@ -219,7 +219,7 @@ async fn a_replacement_rewrites_every_persona_or_none() {
     );
 }
 
-// Given Budget on a model but no running service for it (the host opened the Coordinator alone),
+// Given Budget on a model but no running service for it (the host opened Bosco alone),
 //   while the model's usage names Budget
 // When the owner replaces the model
 // Then Budget's definition is rewritten with the others, so no persona is reported as changed
@@ -227,7 +227,7 @@ async fn a_replacement_rewrites_every_persona_or_none() {
 #[tokio::test]
 async fn a_persona_without_a_running_service_is_replaced_like_the_others() {
     let host = administered(&[("budget.md", BUDGET_AUTO)]).await;
-    let host = host.restart_only(&[Persona::Coordinator]).await;
+    let host = host.restart_only(&[Persona::Bosco]).await;
     assert!(host.personas.service(Persona::Budget).is_none());
     host.engine
         .set_admin_environment(host.personas.admin_environment());
@@ -573,14 +573,14 @@ impl Host {
     }
 
     async fn grant_introspection(&self) {
-        let mut coordinator = edit_of(&self.definition_of("coordinator").await);
-        set_group(&mut coordinator, "introspection", true, &[]);
-        self.save("coordinator", &coordinator).await;
+        let mut bosco = edit_of(&self.definition_of("bosco").await);
+        set_group(&mut bosco, "introspection", true, &[]);
+        self.save("bosco", &bosco).await;
     }
 
     /// The id of the proposal the scripted model's call leaves.
     async fn propose(&self, conversation: &str, call: &str) -> String {
-        let requests = self.turn_all("coordinator", conversation, call).await;
+        let requests = self.turn_all("bosco", conversation, call).await;
         let result = tool_json(requests.last().unwrap());
         result["proposal"].as_str().expect("a proposal").to_owned()
     }
@@ -997,7 +997,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
         workflows["tools"][0]["reason"]
             .as_str()
             .unwrap()
-            .contains("Coordinator only")
+            .contains("Bosco only")
     );
     let system = group("system");
     assert!(
@@ -1029,12 +1029,12 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
 // When the owner saves a new role, model and native tools for Budget, without a restart
 // Then the file holds them, Budget's next conversation's request carries the new contract,
 //   model and tools, the earlier conversation keeps what it started with and its history, the
-//   Coordinator is untouched, and after a restart the edit is still the definition
+//   Bosco is untouched, and after a restart the edit is still the definition
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_saved_edit_reaches_new_and_open_conversations_without_a_restart() {
     let host = Host::new().await;
     let earlier = host.create("budget").await;
-    let coordinator = host.create("coordinator").await;
+    let bosco = host.create("bosco").await;
     let first = host.turn("budget", &earlier, "Bonjour").await;
     let (old_system, old_tools, old_model) = request_parts(&first);
     assert!(
@@ -1093,9 +1093,9 @@ async fn a_saved_edit_reaches_new_and_open_conversations_without_a_restart() {
     assert!(history.contains("Bonjour"), "{history}");
 
     // Another persona's service is not touched.
-    let coordinator_request = host.turn("coordinator", &coordinator, "Salut").await;
+    let bosco_request = host.turn("bosco", &bosco, "Salut").await;
     assert!(
-        request_parts(&coordinator_request)
+        request_parts(&bosco_request)
             .1
             .contains(&"task_create".to_owned())
     );
@@ -1400,7 +1400,7 @@ async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
     assert_eq!(calls, [LATER]);
 
     // No other persona is offered any of it.
-    for persona in ["budget", "ops", "coordinator"] {
+    for persona in ["budget", "ops", "bosco"] {
         let (offered, calls) = host.mcp_turn(persona, &wire(support::SEARCH), &mcp).await;
         assert!(offered.is_empty(), "{persona}: {offered:?}");
         assert!(calls.is_empty(), "{persona}: {calls:?}");
@@ -1529,8 +1529,7 @@ async fn a_persona_granted_the_task_board_creates_and_reads_real_tasks() {
     assert_eq!(task["assignee"], json!({"kind": "owner"}));
     assert_eq!(task["state"], "todo");
 
-    let forged =
-        r#"call task_create {"title": "Forgé", "category": "achats", "creator": "coordinator"}"#;
+    let forged = r#"call task_create {"title": "Forgé", "category": "achats", "creator": "bosco"}"#;
     let requests = host.turn_all("shopper", &granted, forged).await;
     assert!(
         tool_result(requests.last().unwrap()).contains("unknown field"),
@@ -1691,15 +1690,15 @@ fn tool_json(request: &Value) -> Value {
 
 // Given the search server declared and Shopper granted its search tool, Budget then granted the
 //   same tool (connected only after a restart), and a scripted model
-// When the owner grants the Coordinator the introspection group, switches this conversation to
+// When the owner grants Bosco the introspection group, switches this conversation to
 //   another model, and asks it who can search the web, with which tool and which model
-// Then before the grant no introspection tool is offered; after it the Coordinator reads each
+// Then before the grant no introspection tool is offered; after it Bosco reads each
 //   persona's grants and default model, this conversation's model apart from its default, and
 //   the search server's exact tools with who may call them, Shopper connected and Budget waiting
 //   for a restart; nothing is called on the server, no definition changes, no role text is
 //   returned, and no other persona is offered the tools
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_introspects_who_can_search_with_what() {
+async fn the_bosco_introspects_who_can_search_with_what() {
     let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
@@ -1721,11 +1720,11 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
     };
     let shopper = host.definition_of("shopper").await;
     assert_eq!(group(&shopper)["whole_allowed"], false);
-    let mut untick = edit_of(&host.definition_of("coordinator").await);
+    let mut untick = edit_of(&host.definition_of("bosco").await);
     set_group(&mut untick, "introspection", false, &[]);
-    host.save("coordinator", &untick).await;
-    let coordinator = host.definition_of("coordinator").await;
-    let introspection = group(&coordinator);
+    host.save("bosco", &untick).await;
+    let bosco = host.definition_of("bosco").await;
+    let introspection = group(&bosco);
     assert_eq!(introspection["whole_allowed"], true);
     assert!(
         introspection["tools"]
@@ -1735,17 +1734,17 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
             .all(|t| t["granted"] == false && t["available"] == true),
         "{introspection}"
     );
-    let before = host.create("coordinator").await;
-    let requests = host.turn_all("coordinator", &before, ask).await;
+    let before = host.create("bosco").await;
+    let requests = host.turn_all("bosco", &before, ask).await;
     assert!(
         !support::offered(&requests[0])
             .iter()
             .any(|n| n == "personas_list")
     );
 
-    let mut edit = edit_of(&coordinator);
+    let mut edit = edit_of(&bosco);
     set_group(&mut edit, "introspection", true, &[]);
-    host.save("coordinator", &edit).await;
+    host.save("bosco", &edit).await;
     let budget = host.definition().await;
     host.save(
         "budget",
@@ -1756,24 +1755,24 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
     )
     .await;
     let revisions: Vec<Value> = futures_util::future::join_all(
-        ["coordinator", "budget", "ops", "shopper"].map(|p| host.definition_of(p)),
+        ["bosco", "budget", "ops", "shopper"].map(|p| host.definition_of(p)),
     )
     .await
     .iter()
     .map(|v| v["revision"].clone())
     .collect();
 
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let switched = host
         .owner(
             "POST",
-            &format!("/api/v1/personas/coordinator/conversations/{id}/model"),
+            &format!("/api/v1/personas/bosco/conversations/{id}/model"),
             &json!({"model": "mock/other-model"}),
         )
         .await;
     assert_eq!(switched.status(), StatusCode::OK);
 
-    let requests = host.turn_all("coordinator", &id, ask).await;
+    let requests = host.turn_all("bosco", &id, ask).await;
     let offered = support::offered(&requests[0]);
     for tool in ["personas_list", "models_list", "mcp_servers"] {
         assert!(offered.iter().any(|n| n == tool), "{offered:?}");
@@ -1809,7 +1808,7 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
     );
 
     let models = tool_json(
-        host.turn_all("coordinator", &id, "call models_list {}")
+        host.turn_all("bosco", &id, "call models_list {}")
             .await
             .last()
             .unwrap(),
@@ -1818,14 +1817,14 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
         models["this_conversation"]["model"], "mock/other-model",
         "{models}"
     );
-    let coordinator_default = models["persona_defaults"]
+    let bosco_default = models["persona_defaults"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| p["persona"] == "coordinator")
+        .find(|p| p["persona"] == "bosco")
         .unwrap()["model"]
         .clone();
-    assert_eq!(coordinator_default, "mock/mock-model");
+    assert_eq!(bosco_default, "mock/mock-model");
     let names: Vec<&str> = models["available"]
         .as_array()
         .unwrap()
@@ -1836,7 +1835,7 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
     assert!(!models.to_string().contains("http"), "{models}");
 
     let servers = tool_json(
-        host.turn_all("coordinator", &id, "call mcp_servers {}")
+        host.turn_all("bosco", &id, "call mcp_servers {}")
             .await
             .last()
             .unwrap(),
@@ -1885,7 +1884,7 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
         "discovery called a tool"
     );
     let after: Vec<Value> = futures_util::future::join_all(
-        ["coordinator", "budget", "ops", "shopper"].map(|p| host.definition_of(p)),
+        ["bosco", "budget", "ops", "shopper"].map(|p| host.definition_of(p)),
     )
     .await
     .iter()
@@ -1906,11 +1905,9 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
 }
 
 impl Host {
-    /// The Coordinator's `mcp_servers` answer about `searxng`, read in conversation `id`.
+    /// Bosco's `mcp_servers` answer about `searxng`, read in conversation `id`.
     async fn searxng(&self, id: &str) -> Value {
-        let requests = self
-            .turn_all("coordinator", id, "call mcp_servers {}")
-            .await;
+        let requests = self.turn_all("bosco", id, "call mcp_servers {}").await;
         let servers = tool_json(requests.last().unwrap());
         servers["servers"]
             .as_array()
@@ -1947,7 +1944,7 @@ fn grant_of(server: &Value, persona: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-// Given the search server with two tools, the Coordinator granted introspection, Shopper granted
+// Given the search server with two tools, Bosco granted introspection, Shopper granted
 //   search alone
 // When Budget is granted search and Shopper the whole server (both waiting for a restart), the
 //   host restarts, and Budget's grant is then removed
@@ -1960,9 +1957,9 @@ async fn who_can_call_follows_the_running_services() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
     host.ready().await;
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     set_group(&mut edit, "introspection", true, &[]);
-    host.save("coordinator", &edit).await;
+    host.save("bosco", &edit).await;
     let budget = host.definition().await;
     host.save(
         "budget",
@@ -1982,7 +1979,7 @@ async fn who_can_call_follows_the_running_services() {
     )
     .await;
 
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let server = host.searxng(&id).await;
     assert_eq!(
         usable_by(&server, support::SEARCH),
@@ -2033,7 +2030,7 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
         .expect("the switch's note")
         .to_owned();
     assert!(
-        note.contains("owner or the Coordinator")
+        note.contains("owner or Bosco")
             && note.contains("unattended model turn")
             && note.contains("charges")
             && note.contains("workflow")
@@ -2281,10 +2278,10 @@ fn granted_names(view: &Value) -> Vec<String> {
 // Given an owner-authored bibliothecaire.md (`librarian` itself is a name WithNav maps to its
 //   vigie agent, refused by the creation seam below) beside the four built-in definitions
 // When the host starts, the owner reads and edits it, talks to it, gives it a task,
-//   the Coordinator lists the personas, and the host restarts
+//   Bosco lists the personas, and the host restarts
 // Then the librarian is served with its own isolated service: listed, editable, offered exactly
-//   its grants (no Coordinator tool), with its own conversations and tasks, read by the
-//   Coordinator's introspection; Budget is untouched; everything survives the restart
+//   its grants (no Bosco tool), with its own conversations and tasks, read by the
+//   Bosco's introspection; Budget is untouched; everything survives the restart
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
     let model = support::scripted_model().await;
@@ -2292,7 +2289,7 @@ async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
     let listed = json_body(host.read("/api/v1/personas").await).await;
     assert_eq!(
         listed,
-        json!({"personas": [{"id": "coordinator"}, {"id": "budget"}, {"id": "ops"}, {"id": "shopper"}, {"id": "bibliothecaire"}]})
+        json!({"personas": [{"id": "bosco"}, {"id": "budget"}, {"id": "ops"}, {"id": "shopper"}, {"id": "bibliothecaire"}]})
     );
     let view = host.definition_of("bibliothecaire").await;
     assert_eq!(view["description"], "Keeps the household's reading notes");
@@ -2377,12 +2374,12 @@ async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
     let (system, _, _) = request_parts(&host.turn_all("bibliothecaire", &id2, "Bonjour").await[0]);
     assert!(system.contains("LIBRARIAN-EDITED"), "{system}");
 
-    let mut coordinator = edit_of(&host.definition_of("coordinator").await);
-    set_group(&mut coordinator, "introspection", true, &[]);
-    host.save("coordinator", &coordinator).await;
-    let c = host.create("coordinator").await;
+    let mut bosco = edit_of(&host.definition_of("bosco").await);
+    set_group(&mut bosco, "introspection", true, &[]);
+    host.save("bosco", &bosco).await;
+    let c = host.create("bosco").await;
     let personas = tool_json(
-        host.turn_all("coordinator", &c, "call personas_list {}")
+        host.turn_all("bosco", &c, "call personas_list {}")
             .await
             .last()
             .unwrap(),
@@ -2424,11 +2421,11 @@ fn dirs_have_history(dirs: &BoscoDirs, id: &str) -> bool {
     dirs.data_dir.join(format!("personas/{id}.db")).is_file()
 }
 
-// Given the Coordinator granted introspection
+// Given Bosco granted introspection
 // When it proposes a new persona and a change to one, and Bosco restarts
 // Then both wait, nothing is written; the owner alone accepts, each once, on the version shown
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
+async fn the_bosco_proposes_personas_and_only_the_owner_accepts_them() {
     let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
@@ -2440,9 +2437,9 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
     let budget_bytes = std::fs::read(&budget_file).unwrap();
     let tasks_before = host.board().await.len();
 
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let skill = host
-        .turn_all("coordinator", &id, "call skill persona-authoring")
+        .turn_all("bosco", &id, "call skill persona-authoring")
         .await;
     let loaded = tool_result(skill.last().unwrap());
     assert!(
@@ -2452,7 +2449,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
 
     let reserved = host
         .turn_all(
-            "coordinator",
+            "bosco",
             &id,
             r#"call persona_propose {"persona": "librarian", "create": true, "description": "x", "role": "y"}"#,
         )
@@ -2574,7 +2571,7 @@ async fn a_correction_takes_the_place_of_the_proposal_it_corrects() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     host.grant_introspection().await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let first = host
         .propose(&id, r#"call persona_propose {"persona": "bibliothecaire", "create": true, "description": "Keeps reading notes", "role": "File the notes."}"#)
         .await;
@@ -2606,7 +2603,7 @@ async fn a_proposal_is_replaced_outdated_or_refused_without_a_write() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     host.grant_introspection().await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let call = |description: &str| {
         format!(
             r#"call persona_propose {{"persona": "budget", "description": "{description}", "only_model": false}}"#
@@ -2645,7 +2642,7 @@ async fn a_proposal_is_replaced_outdated_or_refused_without_a_write() {
     host.personas.close().await;
 }
 
-// Given the Coordinator granted introspection
+// Given Bosco granted introspection
 // When it proposes a new persona with an unknown model, then with a valid chat model, and the
 //   owner accepts the proposal and the host restarts
 // Then the unknown model is refused naming the model, nothing is written and the conversation
@@ -2656,13 +2653,13 @@ async fn a_proposed_persona_keeps_an_explicit_model() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     host.grant_introspection().await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let call = |model: &str| {
         format!(
             r#"call persona_propose {{"access": "full", "add_tools": ["read", "grep"], "create": true, "description": "Classe les notes de lecture", "model": "{model}", "persona": "bibliothecaire", "role": "Tu classes les notes de lecture et cites tes sources."}}"#
         )
     };
-    let refused = host.turn_all("coordinator", &id, &call("mock/nope")).await;
+    let refused = host.turn_all("bosco", &id, &call("mock/nope")).await;
     let refused = tool_result(refused.last().unwrap());
     assert!(refused.contains("model:"), "{refused}");
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
@@ -3018,14 +3015,14 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
 const SHOPPER_OTHER: &str = "---\ndescription: Compares shopping choices\nmodel: mock/other-model\nmcp:\n  - server: searxng\n    tool: searxng_web_search\ntools:\n  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n  bash: true\n  task_create: true\n---\nHelp compare shopping choices using available information. SHOPPER-CONTRACT\n";
 
 impl Host {
-    /// Grants the Coordinator `persona_delegate` from Personas.
+    /// Grants Bosco `persona_delegate` from Personas.
     async fn grant_delegation(&self) {
-        let mut edit = edit_of(&self.definition_of("coordinator").await);
+        let mut edit = edit_of(&self.definition_of("bosco").await);
         set_group(&mut edit, "delegation", false, &["persona_delegate"]);
-        self.save("coordinator", &edit).await;
+        self.save("bosco", &edit).await;
     }
 
-    /// The Coordinator's call delegating `goal` to `persona`, as its scripted model reads it.
+    /// Bosco's call delegating `goal` to `persona`, as its scripted model reads it.
     fn delegating(persona: &str, goal: &str) -> String {
         format!(
             "call persona_delegate {}",
@@ -3056,18 +3053,18 @@ fn of_model<'a>(requests: &'a [Value], model: &str) -> Vec<&'a Value> {
 
 // Given the search server, Shopper on the second model, its
 //   search, bash and task_create granted, an owner-authored bibliothecaire, a task the owner had
-//   assigned to Shopper, the Coordinator granted persona_delegate, and an Instinct layer that
+//   assigned to Shopper, Bosco granted persona_delegate, and an Instinct layer that
 //   finds every call requested and read-only
-// When the owner asks the Coordinator to delegate a web comparison to Shopper, then a shell
+// When the owner asks Bosco to delegate a web comparison to Shopper, then a shell
 //   command and a task creation to Shopper, then a summary to bibliothecaire
 // Then Shopper's turn runs in its own new conversation, in its own folder, on its own model,
 //   role, with its own tools (no delegation of its own), calls the granted search,
-//   and its answer comes back as the Coordinator's tool result with the task's id; the task is
-//   the Coordinator's, assigned to Shopper, done, with the conversation and the search as its
+//   and its answer comes back as Bosco's tool result with the task's id; the task is
+//   Bosco's, assigned to Shopper, done, with the conversation and the search as its
 //   evidence; the shell runs and the task creation is refused in the delegated turn; the owner's
 //   earlier task is untouched; bibliothecaire is delegated to the same way
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
+async fn the_bosco_delegates_a_web_comparison_to_shopper() {
     let mcp = support::mcp_server().await;
     let judge = support::Judge {
         requested: 1.0,
@@ -3103,10 +3100,10 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     let root = host.dirs.persona_roots.join("shopper");
     let before = host.conversation_count("shopper").await;
 
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let goal = format!("call {} chaises de bureau", support::SEARCH_WIRE);
     let requests = host
-        .turn_all("coordinator", &id, &Host::delegating("shopper", &goal))
+        .turn_all("bosco", &id, &Host::delegating("shopper", &goal))
         .await;
     assert!(
         support::offered(of_model(&requests, "mock-model")[0])
@@ -3152,10 +3149,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     );
     let task = host.task_detail(result["task_id"].as_str().unwrap()).await;
     assert_eq!(task["state"], "done", "{task}");
-    assert_eq!(
-        task["creator"],
-        json!({"kind": "persona", "id": "coordinator"})
-    );
+    assert_eq!(task["creator"], json!({"kind": "persona", "id": "bosco"}));
     assert_eq!(
         task["assignee"],
         json!({"kind": "persona", "id": "shopper"})
@@ -3173,7 +3167,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     // Granted to Shopper, the shell runs in a delegated turn too, judged by the flow.
     let marker = root.join("delegated.txt");
     host.turn_all(
-        "coordinator",
+        "bosco",
         &id,
         &Host::delegating("shopper", &format!("call bash touch {}", marker.display())),
     )
@@ -3181,7 +3175,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     assert!(marker.exists());
     let creation = r#"call task_create {"title": "x", "description": "", "category": "c", "assignee": "owner"}"#;
     let requests = host
-        .turn_all("coordinator", &id, &Host::delegating("shopper", creation))
+        .turn_all("bosco", &id, &Host::delegating("shopper", creation))
         .await;
     let refused = tool_result(of_model(&requests, "other-model").last().unwrap());
     assert!(
@@ -3196,7 +3190,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     assert!(
         all.items
             .iter()
-            .all(|t| t.creator.kind != "persona" || t.creator.id.as_deref() == Some("coordinator"))
+            .all(|t| t.creator.kind != "persona" || t.creator.id.as_deref() == Some("bosco"))
     );
     assert_eq!(
         host.engine.task(&earlier.item.id).unwrap().unwrap(),
@@ -3205,7 +3199,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
 
     let requests = host
         .turn_all(
-            "coordinator",
+            "bosco",
             &id,
             &Host::delegating("bibliothecaire", "Résume mes notes"),
         )
@@ -3221,7 +3215,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     host.personas.close().await;
 }
 
-/// A model that, for the Coordinator, calls persona_delegate with the JSON argument the owner's
+/// A model that, for Bosco, calls persona_delegate with the JSON argument the owner's
 /// message carries, and ends the delegated persona's turn with no text at all.
 async fn model_with_an_empty_delegated_answer() -> MockServer {
     let server = MockServer::start().await;
@@ -3265,22 +3259,18 @@ async fn model_with_an_empty_delegated_answer() -> MockServer {
 /// A persona with no extra tool, so its turn is only the model's answer.
 const PLAIN_SHOPPER: &str = "---\ndescription: Compares shopping choices\ntools:\n  read: true\n---\nHelp compare shopping choices. PLAIN-SHOPPER-CONTRACT\n";
 
-// Given the Coordinator granted persona_delegate and a persona whose turn ends without any text
-// When the Coordinator delegates a goal to that persona
-// Then the task is failed with the empty-answer reason and the Coordinator receives
+// Given Bosco granted persona_delegate and a persona whose turn ends without any text
+// When Bosco delegates a goal to that persona
+// Then the task is failed with the empty-answer reason and Bosco receives
 //   delegation_failed, not done with an empty answer
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_delegated_turn_that_ends_without_text_fails_its_task() {
     let model = model_with_an_empty_delegated_answer().await;
     let host = Host::build(model, None, &[("shopper.md", PLAIN_SHOPPER)], false).await;
     host.grant_delegation().await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let requests = host
-        .turn_all(
-            "coordinator",
-            &id,
-            &Host::delegating("shopper", "empty-answer"),
-        )
+        .turn_all("bosco", &id, &Host::delegating("shopper", "empty-answer"))
         .await;
     let text = tool_result(requests.last().unwrap());
     assert!(text.contains("delegation_failed"), "{text}");
@@ -3300,7 +3290,7 @@ async fn a_delegated_turn_that_ends_without_text_fails_its_task() {
     host.personas.close().await;
 }
 
-// Given the Coordinator, and no Instinct layer, so every call asks the owner
+// Given Bosco, and no Instinct layer, so every call asks the owner
 // When it calls persona_delegate before the grant; then granted, the owner rejects its question;
 //   names a missing persona; itself; Budget for a goal whose granted search needs the owner's
 //   approval
@@ -3313,9 +3303,9 @@ async fn a_delegation_fails_cleanly() {
     let mcp = support::mcp_server().await;
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let call = Host::delegating("shopper", "Compare");
-    let requests = host.turn_all("coordinator", &id, &call).await;
+    let requests = host.turn_all("bosco", &id, &call).await;
     assert!(!support::offered(&requests[0]).contains(&"persona_delegate".to_owned()));
     let unoffered = tool_result(requests.last().unwrap());
     assert!(
@@ -3333,14 +3323,9 @@ async fn a_delegation_fails_cleanly() {
     assert_eq!(delegation["tools"][0]["available"], false, "{delegation}");
 
     host.grant_delegation().await;
-    // The grant reaches the Coordinator's next conversations.
-    let id = host.create("coordinator").await;
-    let found = host
-        .personas
-        .roster()
-        .persona("coordinator")
-        .cloned()
-        .unwrap();
+    // The grant reaches Bosco's next conversations.
+    let id = host.create("bosco").await;
+    let found = host.personas.roster().persona("bosco").cloned().unwrap();
     let service = host.personas.service(&found).unwrap();
     let cursor = service
         .session_summary(id.parse().unwrap())
@@ -3350,28 +3335,24 @@ async fn a_delegation_fails_cleanly() {
     let sent = host
         .owner(
             "POST",
-            &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
+            &format!("/api/v1/personas/bosco/conversations/{id}/messages"),
             &json!({"content": [{"type": "text", "text": call}]}),
         )
         .await;
     assert_eq!(sent.status(), StatusCode::OK);
-    let events = host.until_turn_end("coordinator", &id, cursor).await;
+    let events = host.until_turn_end("bosco", &id, cursor).await;
     assert!(
         events.iter().any(|e| e["kind"] == "permission.requested"),
         "without an Instinct layer the flow asks the owner"
     );
-    host.answer_questions("coordinator", &id, events, "reject")
-        .await;
+    host.answer_questions("bosco", &id, events, "reject").await;
     assert_eq!(host.conversation_count("shopper").await, 0);
     let none = bosco_api::web::TaskQuery::default();
     assert!(host.engine.tasks(&none).unwrap().items.is_empty());
 
-    for (target, code) in [
-        ("nobody", "unknown_persona"),
-        ("coordinator", "self_delegation"),
-    ] {
+    for (target, code) in [("nobody", "unknown_persona"), ("bosco", "self_delegation")] {
         let requests = host
-            .turn_all("coordinator", &id, &Host::delegating(target, "Compare"))
+            .turn_all("bosco", &id, &Host::delegating(target, "Compare"))
             .await;
         let result = tool_result(requests.last().unwrap());
         assert!(result.contains(code), "{result}");
@@ -3380,7 +3361,7 @@ async fn a_delegation_fails_cleanly() {
 
     let goal = format!("call {} lampes", support::SEARCH_WIRE);
     let requests = host
-        .turn_all("coordinator", &id, &Host::delegating("shopper", &goal))
+        .turn_all("bosco", &id, &Host::delegating("shopper", &goal))
         .await;
     let result = tool_result(requests.last().unwrap());
     assert!(
@@ -3623,7 +3604,7 @@ impl Host {
 // When the owner schedules Shopper, in 30 minutes, to write a unique line in its folder; then
 //   Budget every 15 minutes; stops Budget's; and the host restarts
 // Then nothing runs early; at the deadline Shopper's own turn writes the line in its own folder,
-//   from the owner's schedule, never a Coordinator conversation; the task is the owner's,
+//   from the owner's schedule, never Bosco conversation; the task is the owner's,
 //   assigned to Shopper, done, with the scheduled task, conversation and tool as evidence; the reminder
 //   leaves its firing and nothing else; Budget fires once per interval, and never after the
 //   stop; after the restart nothing fires again and the earlier tasks are unchanged
@@ -3724,7 +3705,7 @@ async fn the_owner_schedules_scheduled_tasks_that_run_without_a_browser() {
         std::fs::read_to_string(root.join("scheduled_task.txt")).unwrap(),
         LINE
     );
-    assert_eq!(host.conversation_count("coordinator").await, 0);
+    assert_eq!(host.conversation_count("bosco").await, 0);
     // The scheduled task left no firing; the reminder, fired as its own worker fires it, leaves one.
     let firings = json_body(host.read("/api/v1/reminder-firings").await).await;
     assert_eq!(firings["firings"], json!([]));
@@ -3917,7 +3898,7 @@ fn in_minutes(host: &Host, minutes: i64) -> String {
         .unwrap()
 }
 
-/// The Coordinator's tool names of the `scheduled tasks` group a request offered.
+/// Bosco's tool names of the `scheduled tasks` group a request offered.
 fn scheduled_task_tools(request: &Value) -> Vec<String> {
     support::offered(request)
         .into_iter()
@@ -3925,7 +3906,7 @@ fn scheduled_task_tools(request: &Value) -> Vec<String> {
         .collect()
 }
 
-// Given the Coordinator as installed and a scripted model; no scheduled task worker runs
+// Given Bosco as installed and a scripted model; no scheduled task worker runs
 // When the owner leaves it scheduled_task_propose alone, then grants scheduled_tasks_read too; asks for
 //   scheduled tasks, right and wrong; Bosco restarts; he accepts one from two devices, corrects
 //   another before accepting it, and one whose instant passed
@@ -3952,27 +3933,27 @@ async fn a_proposed_scheduled_task_is_scheduled_once_as_the_owner_accepts_it() {
             .all(|t| t["available"] == false),
         "{group}"
     );
-    let id = host.create("coordinator").await;
-    let requests = host.turn_all("coordinator", &id, "Bonjour").await;
+    let id = host.create("bosco").await;
+    let requests = host.turn_all("bosco", &id, "Bonjour").await;
     assert_eq!(
         scheduled_task_tools(&requests[0]),
         ["scheduled_task_propose"]
     );
 
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     set_group(
         &mut edit,
         "scheduled_tasks",
         false,
         &["scheduled_task_propose"],
     );
-    host.save("coordinator", &edit).await;
-    let id = host.create("coordinator").await;
+    host.save("bosco", &edit).await;
+    let id = host.create("bosco").await;
     let call = |args: Value| format!("call scheduled_task_propose {args}");
     let goal = "Vérifie ma liste de courses";
     let requests = host
         .turn_all(
-            "coordinator",
+            "bosco",
             &id,
             &call(json!({"persona": "shopper", "goal": goal, "in_minutes": 240})),
         )
@@ -3997,7 +3978,7 @@ async fn a_proposed_scheduled_task_is_scheduled_once_as_the_owner_accepts_it() {
         ),
         (json!({"persona": "shopper", "goal": "x"}), "in_minutes"),
     ] {
-        let requests = host.turn_all("coordinator", &id, &call(args)).await;
+        let requests = host.turn_all("bosco", &id, &call(args)).await;
         let refused = tool_json(requests.last().unwrap());
         assert_eq!(
             refused["error"]["code"], "invalid_scheduled_task",
@@ -4008,7 +3989,7 @@ async fn a_proposed_scheduled_task_is_scheduled_once_as_the_owner_accepts_it() {
     }
     let requests = host
         .turn_all(
-            "coordinator",
+            "bosco",
             &id,
             &call(json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "run": true})),
         )
@@ -4090,17 +4071,17 @@ async fn a_proposed_scheduled_task_is_scheduled_once_as_the_owner_accepts_it() {
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     assert!(host.proposals().await.is_empty());
 
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     set_group(
         &mut edit,
         "scheduled_tasks",
         false,
         &["scheduled_task_propose", "scheduled_tasks_read"],
     );
-    host.save("coordinator", &edit).await;
-    let id = host.create("coordinator").await;
+    host.save("bosco", &edit).await;
+    let id = host.create("bosco").await;
     let requests = host
-        .turn_all("coordinator", &id, r#"call scheduled_tasks_read {}"#)
+        .turn_all("bosco", &id, r#"call scheduled_tasks_read {}"#)
         .await;
     assert_eq!(
         scheduled_task_tools(&requests[0]),
@@ -4783,7 +4764,7 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
             .unwrap_err();
         assert!(error.contains(unknown), "{error}");
         assert!(
-            error.contains("topic 5") && error.contains("coordinator"),
+            error.contains("topic 5") && error.contains("bosco"),
             "{error}"
         );
         assert!(!error.contains(BOT_TOKEN), "{error}");
@@ -4849,9 +4830,9 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
 }
 
 // Given a paired owner on Telegram
-// When the Coordinator draws its answer
+// When Bosco draws its answer
 // Then he reads who composed it, the drawing as text and who gave its figures, then, in a
-//   message of its own, what the Coordinator says
+//   message of its own, what Bosco says
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_drawn_answer_is_read_as_text_on_telegram() {
     let bot = FakeBot::start().await;
@@ -4881,16 +4862,16 @@ async fn a_drawn_answer_is_read_as_text_on_telegram() {
 //   waited before the first start (more than one page), and a scripted model
 // When the channel polls: the backlog; a first fresh message; then messages from another user,
 //   a group, a forwarded message, a bot, an old one sent again and the owner; the same updates
-//   again; after a host restart; /new; and a message the Coordinator answers with a call that
+//   again; after a host restart; /new; and a message Bosco answers with a call that
 //   waits on the owner's question, then "oui"
 // Then the first request asks for offset -1 and the whole backlog is skipped, the fresh message
-//   alone reaching the Coordinator; only the owner's message reaches it and only it is
+//   alone reaching Bosco; only the owner's message reaches it and only it is
 //   answered; nothing is handled twice, across the restart too, where the thread goes on; /new
 //   closes the thread, which the web app lists and continues, and the next message starts
 //   another; "oui" answers no question: it is delivered and the question set aside; the token is in no
 //   message, state file or model request
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_owner_talks_to_the_coordinator_from_telegram() {
+async fn the_owner_talks_to_the_bosco_from_telegram() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     std::fs::write(
@@ -4971,24 +4952,18 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
             .unwrap()
             .starts_with("Conversation closed")
     );
-    let listed = json_body(
-        host.read("/api/v1/personas/coordinator/conversations")
-            .await,
-    )
-    .await;
+    let listed = json_body(host.read("/api/v1/personas/bosco/conversations").await).await;
     assert!(listed.to_string().contains(&thread), "{listed}");
     // The web app resumes it, as any stopped conversation, and continues it.
     let resumed = host
         .owner(
             "POST",
-            "/api/v1/personas/coordinator/conversations",
+            "/api/v1/personas/bosco/conversations",
             &json!({"resume": thread}),
         )
         .await;
     assert_eq!(resumed.status(), StatusCode::OK);
-    let web = host
-        .turn_all("coordinator", &thread, "Suite dans le web")
-        .await;
+    let web = host.turn_all("bosco", &thread, "Suite dans le web").await;
     assert!(!web.is_empty());
     bot.queue(vec![owners(214, "Nouveau départ")]);
     host.channel(&bot).poll_once().await.unwrap();
@@ -5006,12 +4981,7 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     host.channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.sent().await.last().unwrap(), "done");
     assert_eq!(host.asked("oui").await, 1);
-    let found = host
-        .personas
-        .roster()
-        .persona("coordinator")
-        .cloned()
-        .unwrap();
+    let found = host.personas.roster().persona("bosco").cloned().unwrap();
     let summary = host
         .personas
         .service(&found)
@@ -5046,7 +5016,7 @@ fn done(chat: i64, topic: Option<i64>) -> (i64, Option<i64>, String) {
 //   message and another group write too; then in topic 3 again and as a reply in General;
 //   /new in topic 3; a new message there; and, after a restart, one in topic 5
 // Then each message reaches its place's persona and is answered in its topic; each place has a
-//   thread of its own (the private chat's and General's, both the Coordinator's, are two); the
+//   thread of its own (the private chat's and General's, both Bosco's, are two); the
 //   ignored ones reach no model and get no answer; topic 3's thread goes on; a reply in General
 //   is not taken for the topic of the message it answers; /new closes only its own thread,
 //   which the web app still lists, and the next message there starts another; nothing is
@@ -5097,22 +5067,22 @@ async fn each_forum_topic_talks_to_its_persona_in_a_thread_of_its_own() {
     let persona_of = |key: &str| threads[key].0.as_str();
     assert_eq!(persona_of("forum:topic:3"), "budget");
     assert_eq!(persona_of("forum:topic:7"), "shopper");
-    assert_eq!(persona_of("forum:general"), "coordinator");
-    assert_eq!(persona_of("private"), "coordinator");
+    assert_eq!(persona_of("forum:general"), "bosco");
+    assert_eq!(persona_of("private"), "bosco");
     let session = |key: &str| threads[key].1.clone();
     assert_ne!(session("forum:general"), session("private"));
-    let (budget, shopper, coordinator) = (
+    let (budget, shopper, bosco) = (
         host.conversations("budget").await,
         host.conversations("shopper").await,
-        host.conversations("coordinator").await,
+        host.conversations("bosco").await,
     );
     assert!(budget.contains(&session("forum:topic:3")), "{budget}");
     assert!(!budget.contains(&session("forum:topic:7")));
     assert!(shopper.contains(&session("forum:topic:7")), "{shopper}");
     for key in ["forum:general", "private"] {
-        assert!(coordinator.contains(&session(key)), "{key}: {coordinator}");
+        assert!(bosco.contains(&session(key)), "{key}: {bosco}");
     }
-    assert!(!coordinator.contains(&session("forum:topic:3")));
+    assert!(!bosco.contains(&session("forum:topic:3")));
 
     let mut in_general = forum_update(121, OWNER_ID, None, "Réponse dans General");
     in_general["message"]["message_thread_id"] = json!(5);
@@ -5564,13 +5534,13 @@ async fn an_old_task_that_ends_after_fifty_newer_ones_is_sent_once() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.already_looking();
-    let old = host.todo_for("coordinator", "Oldest").await;
+    let old = host.todo_for("bosco", "Oldest").await;
     for _ in 0..3 {
         host.ended_board_tasks(17).await;
         host.notifying_channel(&bot).poll_once().await.unwrap();
     }
     assert_eq!(bot.sent().await.len(), 51);
-    assert_eq!(host.run_next_board_task("coordinator").await, old);
+    assert_eq!(host.run_next_board_task("bosco").await, old);
     for _ in 0..2 {
         host.notifying_channel(&bot).poll_once().await.unwrap();
     }
@@ -5647,7 +5617,7 @@ async fn the_task_read_tells_a_stopped_attempt_from_an_unknown_outcome() {
     let interrupted = |session: &'static str, tool: &'static str, read_only: bool| async move {
         let started = engine
             .start_delegated_task(
-                "coordinator",
+                "bosco",
                 bosco_engine::NewTask {
                     title: session.into(),
                     description: "Check the external order".into(),
@@ -6237,10 +6207,10 @@ fn note_workflow(id: &str) -> Value {
 }
 
 impl Host {
-    /// The Coordinator's call of `tool` with `args` in conversation `id`: its tool result.
-    async fn coordinator_call(&self, id: &str, tool: &str, args: &Value) -> Value {
+    /// Bosco's call of `tool` with `args` in conversation `id`: its tool result.
+    async fn bosco_call(&self, id: &str, tool: &str, args: &Value) -> Value {
         let requests = self
-            .turn_all("coordinator", id, &format!("call {tool} {args}"))
+            .turn_all("bosco", id, &format!("call {tool} {args}"))
             .await;
         tool_json(requests.last().unwrap())
     }
@@ -6269,10 +6239,10 @@ impl Host {
     }
 }
 
-// Given a fresh home that is not a demo home, the Coordinator granted workflow_run_note by name,
+// Given a fresh home that is not a demo home, Bosco granted workflow_run_note by name,
 //   a scripted model and a permission flow that finds the calls requested and harmless
-// When the Coordinator sends a note before any workflow exists; proposes two note workflows and
-//   sends a note before the owner's approval; the owner approves both questions; the Coordinator
+// When Bosco sends a note before any workflow exists; proposes two note workflows and
+//   sends a note before the owner's approval; the owner approves both questions; Bosco
 //   sends a note to the first, the same note again, the same reference with another text; and,
 //   after a restart, the first note again
 // Then nothing runs before the approval; the approved note runs the first workflow alone, once:
@@ -6280,7 +6250,7 @@ impl Host {
 //   their ids in the result; the retry returns the same run and task, the other text is a
 //   conflict, and the restart replays nothing; Shopper may not hold the tool
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
+async fn the_bosco_runs_an_approved_workflow_on_an_owners_note() {
     let judge = support::Judge {
         requested: 1.0,
         read_only: 1.0,
@@ -6295,18 +6265,18 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
         .unwrap()
         .clone();
     assert_eq!(group["tools"][0]["available"], false, "{group}");
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     set_group(&mut edit, "workflow_notes", false, &["workflow_run_note"]);
-    host.save("coordinator", &edit).await;
-    let id = host.create("coordinator").await;
+    host.save("bosco", &edit).await;
+    let id = host.create("bosco").await;
     let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
 
-    let early = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    let early = host.bosco_call(&id, "workflow_run_note", &note).await;
     assert_eq!(early["error"]["code"], "workflow_unavailable", "{early}");
     let mut proposals = Vec::new();
     for workflow in ["notes-a", "notes-b"] {
         let proposed = host
-            .coordinator_call(
+            .bosco_call(
                 &id,
                 "workflow_propose",
                 &json!({"definition": note_workflow(workflow).to_string()}),
@@ -6319,7 +6289,7 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
                 .to_owned(),
         );
     }
-    let pending = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    let pending = host.bosco_call(&id, "workflow_run_note", &note).await;
     assert_eq!(
         pending["error"]["code"], "workflow_unavailable",
         "{pending}"
@@ -6334,7 +6304,7 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
     for proposal in &proposals {
         host.approve(proposal).await;
     }
-    let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    let started = host.bosco_call(&id, "workflow_run_note", &note).await;
     assert_eq!(started["outcome"], "started", "{started}");
     assert_eq!(started["run_state"], "succeeded");
     assert_eq!(started["source"], "owner.note@1");
@@ -6356,7 +6326,7 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
     assert_eq!(workflows, ["notes-a"], "only the named workflow runs");
     assert_eq!(host.engine_counts(), (1, 1));
 
-    let again = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    let again = host.bosco_call(&id, "workflow_run_note", &note).await;
     assert_eq!(
         (
             again["outcome"].as_str(),
@@ -6366,15 +6336,13 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
         (Some("duplicate"), &started["run_id"], &started["task_ids"])
     );
     let other = json!({"workflow": "notes-a", "reference": "R-1", "text": "Autre texte"});
-    let conflict = host
-        .coordinator_call(&id, "workflow_run_note", &other)
-        .await;
+    let conflict = host.bosco_call(&id, "workflow_run_note", &other).await;
     assert_eq!(conflict["error"]["code"], "note_conflict", "{conflict}");
     assert_eq!(host.engine_counts(), (1, 1));
 
     let host = host.restart().await;
-    let id = host.create("coordinator").await;
-    let replayed = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    let id = host.create("bosco").await;
+    let replayed = host.bosco_call(&id, "workflow_run_note", &note).await;
     assert_eq!(replayed["outcome"], "duplicate", "{replayed}");
     assert_eq!(replayed["task_ids"], started["task_ids"]);
     assert_eq!(host.engine_counts(), (1, 1), "a restart replays nothing");
@@ -6383,22 +6351,22 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
 
 // Given a fresh judged home with workflow_run_note granted and an approved note workflow paused,
 //   then resumed
-// When the Coordinator calls workflow_run_note for that workflow
+// When Bosco calls workflow_run_note for that workflow
 // Then while paused the tool answers workflow_paused with the pause message and nothing runs;
 //   after resume the same call starts the run
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_is_told_when_the_workflow_is_paused() {
+async fn the_bosco_is_told_when_the_workflow_is_paused() {
     let judge = support::Judge {
         requested: 1.0,
         read_only: 1.0,
     };
     let host = Host::judged(support::scripted_model_judging(Some(judge)).await).await;
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     set_group(&mut edit, "workflow_notes", false, &["workflow_run_note"]);
-    host.save("coordinator", &edit).await;
-    let id = host.create("coordinator").await;
+    host.save("bosco", &edit).await;
+    let id = host.create("bosco").await;
     let proposed = host
-        .coordinator_call(
+        .bosco_call(
             &id,
             "workflow_propose",
             &json!({"definition": note_workflow("notes-a").to_string()}),
@@ -6408,7 +6376,7 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
     host.approve(&proposal).await;
     host.engine.pause_workflow("notes-a").await.unwrap();
     let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
-    let refused = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    let refused = host.bosco_call(&id, "workflow_run_note", &note).await;
     assert_eq!(refused["error"]["code"], "workflow_paused", "{refused}");
     let message = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -6417,7 +6385,7 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
     );
     assert_eq!(host.engine_counts(), (0, 0));
     host.engine.resume_workflow("notes-a").await.unwrap();
-    let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    let started = host.bosco_call(&id, "workflow_run_note", &note).await;
     assert_eq!(started["outcome"], "started", "{started}");
     assert_eq!(host.engine_counts(), (1, 1));
     host.personas.close().await;
@@ -6425,25 +6393,25 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
 
 // Given a judged home with workflow_run_note granted and an approved note workflow capped at one
 //   run per day
-// When the Coordinator sends a first note, a second note the same day, then the second note on
+// When Bosco sends a first note, a second note the same day, then the second note on
 //   the next Paris day
 // Then the second note is refused with runs_per_day_reached and a plain message naming the cap;
 //   the next day the same note starts
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_is_told_when_the_daily_cap_is_reached() {
+async fn the_bosco_is_told_when_the_daily_cap_is_reached() {
     let judge = support::Judge {
         requested: 1.0,
         read_only: 1.0,
     };
     let host = Host::judged(support::scripted_model_judging(Some(judge)).await).await;
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     set_group(&mut edit, "workflow_notes", false, &["workflow_run_note"]);
-    host.save("coordinator", &edit).await;
-    let id = host.create("coordinator").await;
+    host.save("bosco", &edit).await;
+    let id = host.create("bosco").await;
     let mut capped = note_workflow("capped");
     capped["limits"]["runs_per_day"] = json!(1);
     let proposed = host
-        .coordinator_call(
+        .bosco_call(
             &id,
             "workflow_propose",
             &json!({"definition": capped.to_string()}),
@@ -6452,14 +6420,10 @@ async fn the_coordinator_is_told_when_the_daily_cap_is_reached() {
     let proposal = proposed["result"]["proposal"].as_str().unwrap().to_owned();
     host.approve(&proposal).await;
     let first = json!({"workflow": "capped", "reference": "R-1", "text": "Rappeler le plombier"});
-    let started = host
-        .coordinator_call(&id, "workflow_run_note", &first)
-        .await;
+    let started = host.bosco_call(&id, "workflow_run_note", &first).await;
     assert_eq!(started["outcome"], "started", "{started}");
     let second = json!({"workflow": "capped", "reference": "R-2", "text": "Rappeler le plombier"});
-    let refused = host
-        .coordinator_call(&id, "workflow_run_note", &second)
-        .await;
+    let refused = host.bosco_call(&id, "workflow_run_note", &second).await;
     assert_eq!(
         refused["error"]["code"], "runs_per_day_reached",
         "{refused}"
@@ -6471,9 +6435,7 @@ async fn the_coordinator_is_told_when_the_daily_cap_is_reached() {
     );
     assert_eq!(host.engine_counts(), (1, 1));
     host.clock.advance(Duration::from_secs(24 * 3600));
-    let next_day = host
-        .coordinator_call(&id, "workflow_run_note", &second)
-        .await;
+    let next_day = host.bosco_call(&id, "workflow_run_note", &second).await;
     assert_eq!(next_day["outcome"], "started", "{next_day}");
     host.personas.close().await;
 }
@@ -7052,8 +7014,8 @@ async fn a_paused_or_deleted_persona_gets_nothing_from_telegram() {
     host.personas.close().await;
 }
 
-// Given the Coordinator granted persona_delegate, and Shopper paused by the owner
-// When the owner asks the Coordinator to delegate to Shopper
+// Given Bosco granted persona_delegate, and Shopper paused by the owner
+// When the owner asks Bosco to delegate to Shopper
 // Then the call is refused as persona_paused, with no conversation opened and no task created
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_delegation_to_a_paused_persona_is_refused() {
@@ -7063,10 +7025,10 @@ async fn a_delegation_to_a_paused_persona_is_refused() {
         .owner("POST", "/api/v1/personas/shopper/pause", &json!({}))
         .await;
     assert_eq!(paused.status(), StatusCode::OK);
-    let id = host.create("coordinator").await;
+    let id = host.create("bosco").await;
     let requests = host
         .turn_all(
-            "coordinator",
+            "bosco",
             &id,
             &Host::delegating("shopper", "Compare the chairs"),
         )

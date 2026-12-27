@@ -56,7 +56,7 @@ function host(override?: (c: Call, l: ReturnType<typeof lists>) => Reply | undef
     if (cancel) { const t = l.reminders.find((x) => x.id === cancel[1])!; t.state = "cancelled"; delete t.next_due_at; return reply({ status: 200, body: t }) }
     const ack = p.match(/^\/api\/v1\/reminder-firings\/([^/]+)\/ack$/)
     if (ack) { const n = l.firings.find((x) => x.id === ack[1])!; n.acknowledged_at = soon(0); return reply({ status: 200, body: n }) }
-    if (p === "/api/v1/personas") return reply({ status: 200, body: { personas: [{ id: "coordinator" }, { id: "budget" }, { id: "shopper" }] } })
+    if (p === "/api/v1/personas") return reply({ status: 200, body: { personas: [{ id: "bosco" }, { id: "budget" }, { id: "shopper" }] } })
     const conv = p.match(/^\/api\/v1\/personas\/(\w+)\/(.*)$/)
     if (conv) {
       const rest = conv[2]

@@ -670,7 +670,7 @@ mod tests {
     fn a_refusal_says_why_in_the_owners_conversation_too() {
         let dir = tempfile::tempdir().unwrap();
         let (files, tasks) = served(Confinement::new(dir.path(), &[]).unwrap());
-        let gate = GrantGate::persona(Persona::Coordinator, Arc::new(Files), Some(files));
+        let gate = GrantGate::persona(Persona::Bosco, Arc::new(Files), Some(files));
         let denied = Refusal {
             asks: false,
             by: RefusedBy::Rule("bash rm *".into()),
@@ -691,7 +691,7 @@ mod tests {
     fn ran(command: &str, result: Option<ToolResult>, answer: &str) -> DelegationEnd {
         let dir = tempfile::tempdir().unwrap();
         let (files, tasks) = served(Confinement::new(dir.path(), &[]).unwrap());
-        let gate = GrantGate::persona(Persona::Coordinator, Arc::new(Outside), Some(files));
+        let gate = GrantGate::persona(Persona::Bosco, Arc::new(Outside), Some(files));
         let task = tasks.open("task", Opening::default());
         let verdict = gate.check(&GateQuery {
             session: "task",
@@ -790,12 +790,12 @@ mod tests {
     #[test]
     fn a_revocation_or_an_unreadable_source_refuses_the_next_check() {
         let grants = Arc::new(Revocable::default());
-        let gate = GrantGate::persona(Persona::Coordinator, grants.clone(), None);
+        let gate = GrantGate::persona(Persona::Bosco, grants.clone(), None);
         assert_eq!(check(&gate, "task_create"), GateVerdict::Run);
         grants.revoked.lock().unwrap().insert("task_create".into());
         assert_eq!(
             check(&gate, "task_create"),
-            GateVerdict::Refuse("not granted to coordinator".into())
+            GateVerdict::Refuse("not granted to bosco".into())
         );
         assert_eq!(check(&gate, "tasks_read"), GateVerdict::Run);
         *grants.unreadable.lock().unwrap() = true;
@@ -881,7 +881,7 @@ mod tests {
         engine.set_personas(["budget"]);
         let started = engine
             .start_delegated_task(
-                "coordinator",
+                "bosco",
                 bosco_engine::NewTask {
                     title: "Sample".into(),
                     description: "Read sample".into(),
@@ -1291,14 +1291,14 @@ mod tests {
 
     // Given an owner's host where a session is a task turn, as a delegated or automatic one is
     //   from before its first prompt
-    // When the Coordinator's grant check is asked about the engine's writes and a read
+    // When Bosco's grant check is asked about the engine's writes and a read
     // Then the writes are refused before dispatch and the read runs
     #[test]
     fn an_unattended_session_in_the_owners_host_is_refused_the_engine_writes() {
         let p = place();
         let (files, tasks) = confined(&p);
         let gate = GrantGate::persona(
-            Persona::Coordinator,
+            Persona::Bosco,
             Arc::new(crate::personas::Roster::builtin()),
             Some(files),
         );
@@ -1374,13 +1374,13 @@ mod tests {
     // Given an owner's host where a session is a task turn (delegated, of the board or
     //   scheduled)
     // When the gate is asked about the settings tools there, then in his own conversation
-    // Then a Coordinator holding them is refused unattended and allowed with him
+    // Then Bosco holding them is refused unattended and allowed with him
     #[test]
     fn the_settings_tools_run_only_in_the_owners_own_conversation() {
         let p = place();
         let (files, tasks) = confined(&p);
         let gate = GrantGate::persona(
-            Persona::Coordinator,
+            Persona::Bosco,
             Arc::new(crate::personas::Roster::builtin()),
             Some(files),
         );

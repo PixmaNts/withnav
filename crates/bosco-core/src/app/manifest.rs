@@ -643,13 +643,13 @@ impl Faults {
             ));
         }
         let persona = match table.get("persona") {
-            None => "coordinator",
+            None => "bosco",
             Some(value) => value
                 .as_str()
                 .filter(|id| super::valid_id(id))
                 .unwrap_or_else(|| {
                     self.say(format!("{at}: persona is the id of a persona"));
-                    "coordinator"
+                    "bosco"
                 }),
         };
         Some(ModelStep {

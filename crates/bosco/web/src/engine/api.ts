@@ -32,7 +32,7 @@ export type EngineTask = {
   parent_id?: string
   source_label?: string
   provenance: Provenance | string
-  /** Who started the running turn (`board`, `owner`, `scheduled task`, `coordinator`), present while it runs. */
+  /** Who started the running turn (`board`, `owner`, `scheduled task`, `bosco`), present while it runs. */
   started_by?: string
   /** The task's creation asked for its result to be sent on Telegram when it ends done; absent unless set. */
   result_request?: boolean
@@ -66,7 +66,7 @@ export type EngineInterruption = {
   attempt: number
   outcome: "stopped" | "outcome_unknown"
   uncertain_calls: { tool: string; call_id: string }[]
-  /** The Coordinator's incident task, for an unknown outcome. */
+  /** Bosco's incident task, for an unknown outcome. */
   incident_id?: string
 }
 

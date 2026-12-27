@@ -6,7 +6,7 @@ import type { RunQuestion } from "./api"
 import { ProposedDefinition } from "./proposed-definition"
 
 const baseDefinition = {
-  lang: 1, kind: "workflow", id: "notes", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  lang: 1, kind: "workflow", id: "notes", persona: "bosco", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 60 },
   outputs: { saved: { type: "string" } }, steps: [{ id: "out", output: { saved: "'v1'" } }],
 }

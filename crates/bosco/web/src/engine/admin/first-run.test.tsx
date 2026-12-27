@@ -73,7 +73,7 @@ describe("when the first-run flow is needed", () => {
 })
 
 describe("the first-run flow", () => {
-  it("walks preset and key, test, model choice and the Coordinator by calling the existing endpoints in order", async () => {
+  it("walks preset and key, test, model choice and Bosco by calling the existing endpoints in order", async () => {
     const { calls } = await testedOmniroute()
     expect(sent(calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test"])
     const [catalogue] = post(calls, "/catalogue")
@@ -109,7 +109,7 @@ describe("the first-run flow", () => {
     expect(saved.models).toEqual([{ provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", enabled: true, context_window: 200000, supports_tools: true, capability_sources: { context_window: "provider", supports_tools: "provider" } }])
     expect(post(calls, "/assignments")[0].body).toEqual({
       revision: 3,
-      assignments: { version: 1, default_agent: "bosco", agents: { bosco: { model: SONNET }, coordinator: { model: SONNET } }, layers: {} },
+      assignments: { version: 1, default_agent: "bosco", agents: { bosco: { model: SONNET } }, layers: {} },
     })
   })
 
@@ -130,7 +130,7 @@ describe("the first-run flow", () => {
       expect(button("Continuer").disabled).toBe(true)
       expect(screen.getByText("La taille est un nombre entier, par exemple 128 000.", { normalizer: (text) => text })).toBeTruthy()
     }
-    // What a server such as Ollama starts with can be under what the Coordinator needs to answer at all.
+    // What a server such as Ollama starts with can be under what Bosco needs to answer at all.
     fireEvent.change(field, { target: { value: "4096" } })
     expect(button("Continuer").disabled).toBe(true)
     expect(described()).toContain("Trop petit pour le Coordinateur")
@@ -195,13 +195,13 @@ describe("the first-run flow", () => {
     expect(home.agents[0]).toMatchObject({ model: "omniroute/combo/gpt-6.2-sol" })
   })
 
-  it("opens the Coordinator's conversation from the last step, and states that the decision layer is optional", async () => {
+  it("opens Bosco's conversation from the last step, and states that the decision layer is optional", async () => {
     await start({ home: working })
     await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
     expect(screen.getByText(/La couche Décision \(SystemOne\) est facultative/)).toBeTruthy()
     expect(button("Parler au Coordinateur").disabled).toBe(false)
     fireEvent.click(button("Parler au Coordinateur"))
-    expect(location.hash).toBe("#conversation/coordinator")
+    expect(location.hash).toBe("#conversation/bosco")
     expect(done).toHaveBeenCalledTimes(1)
   })
 
@@ -223,7 +223,7 @@ describe("the first-run flow", () => {
     expect(post(calls, "/assignments")[0].body).toMatchObject({
       assignments: {
         default_agent: "bosco", workflow_decision: "omniroute/judge",
-        agents: { bosco: { model: SONNET }, coordinator: { model: SONNET }, reviewer: { model: "omniroute/keep", variant: "high" } },
+        agents: { bosco: { model: SONNET }, reviewer: { model: "omniroute/keep", variant: "high" } },
         layers: { instinct: { model: "omniroute/judge" } },
       },
     })
@@ -432,7 +432,7 @@ describe("resuming the first-run flow", () => {
     expect(sent(calls)).toEqual(["GET /providers/omniroute/models", "POST /assignments"])
   })
 
-  it("opens on the Coordinator step when everything is already in place", async () => {
+  it("opens on Bosco step when everything is already in place", async () => {
     const { calls } = await start({ home: working })
     await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
     expect(sent(calls)).toEqual([])

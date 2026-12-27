@@ -239,7 +239,7 @@ async fn a_picture_comes_only_from_an_approved_site() {
     assert_eq!(new.hits(), 0);
 }
 
-// Given a file the owner attached, one the Coordinator wrote beside it, one it changed since, and
+// Given a file the owner attached, one Bosco wrote beside it, one it changed since, and
 //   a text it typed in the shape of a file
 // When each is given to a tool
 // Then only the first is a file: the words of a model never are

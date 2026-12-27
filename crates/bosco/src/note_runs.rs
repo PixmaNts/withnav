@@ -1,10 +1,10 @@
-//! `workflow_run_note`: the Coordinator hands one note the owner wrote to one approved, enabled
+//! `workflow_run_note`: Bosco hands one note the owner wrote to one approved, enabled
 //! workflow subscribed to `owner.note@1`, which runs it now
 //! ([`bosco_engine::Engine::run_owner_note`]). Granted by name only (the `workflow_notes`
-//! group of Personas, the Coordinator's alone, none by default), run only in the owner's own
+//! group of Personas, Bosco's alone, none by default), run only in the owner's own
 //! conversations ([`crate::grants`]) and through the usual permission flow, a question for it
 //! allowing that one call. It never activates a workflow, never reaches a workflow it does not
-//! name and never runs on a message by itself: the Coordinator calls it when the owner asks.
+//! name and never runs on a message by itself: Bosco calls it when the owner asks.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -21,7 +21,7 @@ pub const WORKFLOW_RUN_NOTE: &str = "workflow_run_note";
 /// The `workflow_notes` group's tools.
 pub const TOOLS: [&str; 1] = [WORKFLOW_RUN_NOTE];
 
-/// Installs the tool in a Coordinator session; its grants decide whether it is offered.
+/// Installs the tool in Bosco session; its grants decide whether it is offered.
 pub(crate) fn install(engine: &Engine, actor: &mut AgentActor) {
     actor.registry.register(Box::new(RunNote {
         engine: engine.clone(),
@@ -99,7 +99,7 @@ impl Tool for RunNote {
             let workflow = workflow.trim();
             match self
                 .engine
-                .refused_reader(crate::personas::Persona::Coordinator.id(), workflow)
+                .refused_reader(crate::personas::Persona::Bosco.id(), workflow)
             {
                 Ok(None) => {}
                 Ok(Some(words)) => {

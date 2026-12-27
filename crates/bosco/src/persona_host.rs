@@ -983,7 +983,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::personas::CONVERSATIONAL;
-    use crate::shipped_skills::COORDINATOR_SKILLS;
+    use crate::shipped_skills::BOSCO_SKILLS;
     use crate::shipped_skills::tests::validations;
 
     #[test]
@@ -997,10 +997,21 @@ pub(crate) mod tests {
             assert_eq!(host.tools, crate::workflow_tools::widen(own.tools.clone()));
             let agents = host.agents.as_ref().unwrap();
             let names: Vec<_> = agents.all().map(|a| a.id.to_string()).collect();
-            assert_eq!(names.len(), 2, "{names:?}");
+            // The alias is the persona's own agent for Bosco itself: one name, not two.
+            let names_expected = if persona.id() == crate::profile::AGENT {
+                1
+            } else {
+                2
+            };
+            assert_eq!(names.len(), names_expected, "{names:?}");
             let alias = agents.get(crate::profile::AGENT).unwrap();
             assert_eq!(alias.prompt, agents.get(persona.id()).unwrap().prompt);
-            for other in CONVERSATIONAL.into_iter().filter(|p| *p != persona) {
+            // `bosco` is also the default agent's alias: it holds this persona's own prompt, never
+            // another persona's agent.
+            for other in CONVERSATIONAL
+                .into_iter()
+                .filter(|p| *p != persona && p.id() != crate::profile::AGENT)
+            {
                 assert!(agents.get(other.id()).is_none());
             }
         }
@@ -1015,39 +1026,39 @@ pub(crate) mod tests {
     }
 
     // Given a fresh home
-    // When only the Coordinator is started
+    // When only Bosco is started
     // Then it alone has a service and a conversation database, in its own workspace with its
     //   validated skill, and closing the host drains it
     #[tokio::test]
-    async fn starting_the_coordinator_alone_opens_nothing_of_the_other_personas() {
+    async fn starting_the_bosco_alone_opens_nothing_of_the_other_personas() {
         let (_root, dirs, engine) = home();
-        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine).unwrap();
         for persona in CONVERSATIONAL {
             assert_eq!(
                 host.service(&persona).is_some(),
-                persona.is_coordinator(),
+                persona.is_bosco(),
                 "{persona:?}"
             );
             assert_eq!(
                 dirs.data_dir
                     .join(format!("personas/{}.db", persona.id()))
                     .exists(),
-                persona.is_coordinator(),
+                persona.is_bosco(),
                 "{persona:?}"
             );
         }
         assert_eq!(
-            host.workspace(Persona::Coordinator),
-            dirs.persona_roots.join("coordinator")
+            host.workspace(Persona::Bosco),
+            dirs.persona_roots.join("bosco")
         );
-        assert_eq!(validations(&dirs).len(), COORDINATOR_SKILLS.len());
-        let service = host.service(Persona::Coordinator).unwrap().clone();
+        assert_eq!(validations(&dirs).len(), BOSCO_SKILLS.len());
+        let service = host.service(Persona::Bosco).unwrap().clone();
         let id = service
             .create_session_as(
-                &host.workspace(Persona::Coordinator),
+                &host.workspace(Persona::Bosco),
                 None,
                 false,
-                Some(Persona::Coordinator.id()),
+                Some(Persona::Bosco.id()),
             )
             .await;
         host.close().await;
@@ -1056,45 +1067,33 @@ pub(crate) mod tests {
         }
     }
 
-    // Given a home serving only the Coordinator
-    // When the owner turns automatic tasks on for the Coordinator, then off, and turns them on
+    // Given a home serving only Bosco
+    // When the owner turns automatic tasks on for Bosco, then off, and turns them on
     //   for the unserved Budget
     // Then the accessor lists only the served persona while its live definition has them on,
     //   never Budget, and lists nothing after it is turned off, with no restart
     #[tokio::test]
     async fn automatic_task_personas_are_the_served_ones_switched_on() {
         let (_root, dirs, engine) = home();
-        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine).unwrap();
         assert!(host.core.auto_task_personas().is_empty());
         let editor = host.editor();
 
-        let mut coordinator = editor.view(&Persona::Coordinator).await.unwrap().as_edit();
-        coordinator.auto_tasks = Some(true);
-        let saved = editor
-            .save(&Persona::Coordinator, coordinator)
-            .await
-            .unwrap();
+        let mut bosco = editor.view(&Persona::Bosco).await.unwrap().as_edit();
+        bosco.auto_tasks = Some(true);
+        let saved = editor.save(&Persona::Bosco, bosco).await.unwrap();
         assert!(saved.auto_tasks);
-        assert_eq!(
-            host.core.auto_task_personas(),
-            vec!["coordinator".to_owned()]
-        );
+        assert_eq!(host.core.auto_task_personas(), vec!["bosco".to_owned()]);
 
         let mut budget = editor.view(&Persona::Budget).await.unwrap().as_edit();
         budget.auto_tasks = Some(true);
         let saved = editor.save(&Persona::Budget, budget).await.unwrap();
         assert!(saved.auto_tasks);
-        assert_eq!(
-            host.core.auto_task_personas(),
-            vec!["coordinator".to_owned()]
-        );
+        assert_eq!(host.core.auto_task_personas(), vec!["bosco".to_owned()]);
 
-        let mut coordinator = editor.view(&Persona::Coordinator).await.unwrap().as_edit();
-        coordinator.auto_tasks = Some(false);
-        let saved = editor
-            .save(&Persona::Coordinator, coordinator)
-            .await
-            .unwrap();
+        let mut bosco = editor.view(&Persona::Bosco).await.unwrap().as_edit();
+        bosco.auto_tasks = Some(false);
+        let saved = editor.save(&Persona::Bosco, bosco).await.unwrap();
         assert!(!saved.auto_tasks);
         assert!(host.core.auto_task_personas().is_empty());
         host.close().await;
@@ -1106,7 +1105,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_saved_limits_of_automatic_tasks_are_in_effect_at_once() {
         let (_root, dirs, engine) = home();
-        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine).unwrap();
         std::fs::write(
             dirs.config_dir.join(crate::dirs::SETTINGS_FILE),
             r#"{"auto_tasks":{"per_persona":3,"total":7,"per_hour":9}}"#,
@@ -1127,7 +1126,7 @@ pub(crate) mod tests {
     async fn an_edited_definition_applies_at_the_next_start() {
         let (_root, dirs, engine) = home();
         let host = PersonaHost::start(&dirs, None, &engine).unwrap();
-        let before = host.composition(Persona::Coordinator);
+        let before = host.composition(Persona::Bosco);
         host.close().await;
         std::fs::write(
             crate::personas::definition_file(&dirs.personas_dir, Persona::Budget),
@@ -1138,7 +1137,7 @@ pub(crate) mod tests {
         let budget = host.composition(Persona::Budget);
         assert_eq!(budget.contract.as_ref(), "Count twice.");
         assert!(budget.permits("ask"));
-        assert_eq!(host.composition(Persona::Coordinator).tools, before.tools);
+        assert_eq!(host.composition(Persona::Bosco).tools, before.tools);
         host.close().await;
     }
 
@@ -1173,7 +1172,7 @@ pub(crate) mod tests {
             };
             assert_eq!(error.file, ops, "{error}");
         }
-        assert!(!dirs.data_dir.join("personas/coordinator.db").exists());
+        assert!(!dirs.data_dir.join("personas/bosco.db").exists());
     }
 
     // Given a conversation id whose stored summary is missing, or cannot be read

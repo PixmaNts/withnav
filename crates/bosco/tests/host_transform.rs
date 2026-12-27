@@ -77,7 +77,7 @@ fn workflow() -> Value {
 
 fn open_home(path: &std::path::Path) -> Engine {
     let engine = Engine::open(path).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     engine.set_models(Arc::new(OneAnswer));
     engine
 }

@@ -1,4 +1,4 @@
-//! A task tracking one turn a persona runs for another: the Coordinator delegates a goal, the
+//! A task tracking one turn a persona runs for another: Bosco delegates a goal, the
 //! host runs the assigned persona's turn now and records how it ended. The task is created as
 //! any persona's task, started under the turn's session as its lock, and closed with the
 //! kanban's own transitions: the assigned persona finishes or blocks it, the system fails it,

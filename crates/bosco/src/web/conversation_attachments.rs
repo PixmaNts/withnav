@@ -279,7 +279,7 @@ pub(super) async fn attach_file(
         let stored = persona_files::store(&folder.path, day, &query.name, &bytes)?;
         // An app reads only what is known to come from the owner. Without this the file still
         // serves the conversation, and an app asks him for it again.
-        if persona == crate::personas::Persona::Coordinator
+        if persona == crate::personas::Persona::Bosco
             && let Err(error) =
                 crate::apps::received(&host.dirs, &folder.path, &stored.path, &bytes)
         {

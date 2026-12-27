@@ -8,7 +8,7 @@ import { listPersonas, type PersonaEntry } from "./conversation-client"
 type Named = PersonaEntry & { name?: string | null }
 
 /** How the page names each built-in persona the owner did not rename; another one is named by its id. */
-const NAMES: Record<string, string> = { coordinator: "Coordinateur", budget: "Budget", ops: "Ops", shopper: "Shopper" }
+const NAMES: Record<string, string> = { bosco: "Coordinateur", budget: "Budget", ops: "Ops", shopper: "Shopper" }
 const given = new Map<string, string>()
 let version = 0
 const readers = new Set<() => void>()

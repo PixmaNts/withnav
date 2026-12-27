@@ -12,7 +12,7 @@ import { EngineWorkflows } from "./workflows"
 const AT = "2026-12-12T21:30:39+01:00"
 const RUN = "clock:once:first-clock:1"
 const base = {
-  id: "first-clock", state: "enabled", mode: "parallel", persona: "coordinator", active_version: 1,
+  id: "first-clock", state: "enabled", mode: "parallel", persona: "bosco", active_version: 1,
   subscriptions: [{ kind: "clock.once", version: 1 }], sentence: `Une fois, à ${AT} : écrit hour = dates.hour(now).`, failure_streak: 0,
   definition_hash: "a".repeat(64), outputs: [{ name: "hour", type: "integer" }],
   graph: { nodes: [{ id: "event", kind: "trigger", label: `clock.once@1 : une fois, à ${AT}` }, { id: "wake", kind: "output", label: "hour = dates.hour(now)" }], edges: [{ from: "event", to: "wake" }] },
@@ -28,7 +28,7 @@ function host(input: RequestInfo | URL) {
   const clock = started ? { at: AT, state: "started", run_id: RUN, run_state: "succeeded" } : { at: AT, state: "scheduled" }
   if (path.startsWith("/api/v1/workflows?")) return json({ items: [{ ...base, clock }], watermark: 0 })
   if (path === "/api/v1/workflows/first-clock") return json({ ...base, clock })
-  if (path === "/api/v1/workflows/first-clock/definition") return json({ definition: { id: "first-clock", persona: "coordinator", inputs: [], steps: [{ id: "wake", output: { hour: "dates.hour(now)" } }] }, persona: "coordinator", version: 1 })
+  if (path === "/api/v1/workflows/first-clock/definition") return json({ definition: { id: "first-clock", persona: "bosco", inputs: [], steps: [{ id: "wake", output: { hour: "dates.hour(now)" } }] }, persona: "bosco", version: 1 })
   if (path.startsWith("/api/v1/runs?workflow=first-clock")) return json({ items: started ? [run] : [], watermark: 0 })
   return new Response(null, { status: 404 })
 }

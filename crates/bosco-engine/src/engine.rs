@@ -162,7 +162,7 @@ pub struct Engine {
     /// The latest test-case reports with their cases, newest last, kept in memory only: a
     /// restart forgets them.
     test_reports: Arc<Mutex<VecDeque<test_cases::KeptTest>>>,
-    /// The single slot of a test-case run, for the owner's page and the Coordinator alike.
+    /// The single slot of a test-case run, for the owner's page and Bosco alike.
     test_runs: Arc<tokio::sync::Semaphore>,
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,

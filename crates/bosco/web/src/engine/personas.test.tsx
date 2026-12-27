@@ -12,40 +12,40 @@ type Call = { method: string; path: string; headers: Record<string, string>; bod
 let calls: Call[] = []
 
 const tool = (name: string, granted: boolean, available = true, reason?: string) => ({ name, granted, available, ...(reason ? { reason } : {}) })
-const engineOnly = (name: string) => tool(name, false, false, `${name} is an engine tool, granted to the Coordinator only`)
+const engineOnly = (name: string) => tool(name, false, false, `${name} is an engine tool, granted to Bosco only`)
 function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}) {
-  const coordinator = persona === "coordinator"
+  const bosco = persona === "bosco"
   return {
     persona,
     file: `/home/o/.config/bosco/personas/${persona}.md`,
     revision: `sha256:${persona}-${rev}`,
-    description: coordinator ? "Your default contact" : "Shopping help",
-    role: coordinator ? "## Votre rôle\nVous répondez au propriétaire." : "Aidez à **comparer** les achats.",
+    description: bosco ? "Your default contact" : "Shopping help",
+    role: bosco ? "## Votre rôle\nVous répondez au propriétaire." : "Aidez à **comparer** les achats.",
     role_note: "The persona's contract…",
     model: { configured: null, assignment: null, default_agent: "mock/mock-model", host_override: null, effective: "mock/mock-model", source: "default_agent", options: `/api/v1/personas/${persona}/models` },
     access: "full",
     root: { configured: null, default: `/home/o/.bosco/${persona}`, running: `/home/o/.bosco/${persona}` },
     tools: [
       { id: "files", whole: false, whole_allowed: true, tools: ["read", "grep", "glob", "write", "edit"].map((n) => tool(n, true)) },
-      { id: "agentic", whole: false, whole_allowed: true, tools: [tool("ask", false), tool("skill", coordinator), tool("task", false)] },
+      { id: "agentic", whole: false, whole_allowed: true, tools: [tool("ask", false), tool("skill", bosco), tool("task", false)] },
       // fetch and bash: grantable by name, held by no persona by default, never by a whole group.
       { id: "web", whole: false, whole_allowed: false, tools: [tool("fetch", false)], note: "fetch reads any http(s) address…" },
       { id: "shell", whole: false, whole_allowed: false, tools: [tool("bash", false)], note: "bash runs any command…" },
-      // The task board may be granted to any persona, by command or whole; none holds it by default but the Coordinator.
-      { id: "tasks", whole: coordinator, whole_allowed: true, tools: [tool("tasks_read", coordinator), tool("task_create", coordinator)] },
+      // The task board may be granted to any persona, by command or whole; none holds it by default but Bosco.
+      { id: "tasks", whole: bosco, whole_allowed: true, tools: [tool("tasks_read", bosco), tool("task_create", bosco)] },
       // Reminders: grantable to any persona, held by none until the owner ticks them.
       { id: "reminders", whole: false, whole_allowed: true, tools: [tool("reminders_read", false), tool("reminder_create", false), tool("reminder_cancel", false)] },
-      // Introspection: the Coordinator's alone, granted to none by default.
-      { id: "introspection", whole: false, whole_allowed: coordinator, tools: ["personas_list", "models_list", "mcp_servers"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} reads the host, granted to the Coordinator only`)) },
-      // Delegation: the Coordinator's alone, by name, granted to none by default.
-      { id: "delegation", whole: false, whole_allowed: false, tools: [coordinator ? tool("persona_delegate", false) : tool("persona_delegate", false, false, "persona_delegate delegates to a persona, granted to the Coordinator only")] },
-      // Scheduled tasks: the Coordinator's alone, each tool by name, none granted by default.
-      { id: "scheduled_tasks", whole: false, whole_allowed: false, tools: ["scheduled_task_propose", "scheduled_tasks_read"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} prepares the owner's scheduled tasks, granted to the Coordinator only`)) },
-      { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
+      // Introspection: Bosco's alone, granted to none by default.
+      { id: "introspection", whole: false, whole_allowed: bosco, tools: ["personas_list", "models_list", "mcp_servers"].map((n) => bosco ? tool(n, false) : tool(n, false, false, `${n} reads the host, granted to Bosco only`)) },
+      // Delegation: Bosco's alone, by name, granted to none by default.
+      { id: "delegation", whole: false, whole_allowed: false, tools: [bosco ? tool("persona_delegate", false) : tool("persona_delegate", false, false, "persona_delegate delegates to a persona, granted to Bosco only")] },
+      // Scheduled tasks: Bosco's alone, each tool by name, none granted by default.
+      { id: "scheduled_tasks", whole: false, whole_allowed: false, tools: ["scheduled_task_propose", "scheduled_tasks_read"].map((n) => bosco ? tool(n, false) : tool(n, false, false, `${n} prepares the owner's scheduled tasks, granted to Bosco only`)) },
+      { id: "workflows", whole: false, whole_allowed: bosco, tools: bosco ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("request_secret", false, false, "request_secret is never granted to a persona")] },
     ],
     // As the host serves them: `offered` in the server's own order, granted or not; null while it cannot be reached.
-    mcp: coordinator
+    mcp: bosco
       ? { servers: [{ id: "searxng", declared: true, state: null, granted: [], whole: false, offered: ["searxng_news", "searxng_web_search", "web_url_read"] }] }
       : { servers: [
         // Granted by name, one name the server no longer offers.
@@ -69,7 +69,7 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
 type Reply = { status: number; body?: unknown }
 /** The host: one definition per persona, a revision bumped on each save, and optional overrides per request. */
 function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona: string, rev: number) => ReturnType<typeof viewOf> } = {}) {
-  const revs: Record<string, number> = { coordinator: 1, shopper: 1 }
+  const revs: Record<string, number> = { bosco: 1, shopper: 1 }
   const saved: Record<string, unknown> = {}
   calls = []
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -83,14 +83,14 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
     if (r) return json(r.status, r.body)
     if (c.path === "/api/v1/session") return json(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
     if (c.path.startsWith("/api/v1/tasks?")) return json(200, { items: [], watermark: 0 })
-    if (c.path === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "shopper" }] })
+    if (c.path === "/api/v1/personas") return json(200, { personas: [{ id: "bosco" }, { id: "shopper" }] })
     if (c.path === "/api/v1/auto-tasks") {
       const shopper = (saved.shopper ?? viewOf("shopper", revs.shopper)) as { auto_tasks?: boolean; auto_tasks_concurrent?: number | null; auto_tasks_per_hour?: number | null }
       return json(200, {
         per_persona: 2, total: 4, per_hour: 6, total_running: 1,
         personas: [
           { persona: "shopper", served: true, on: shopper.auto_tasks === true, paused: false, running: 1, started_this_hour: 2, concurrent: shopper.auto_tasks_concurrent ?? 2, per_hour: shopper.auto_tasks_per_hour ?? 6 },
-          { persona: "coordinator", served: false, on: false, paused: true, running: 0, started_this_hour: 0, concurrent: 2, per_hour: 6 },
+          { persona: "bosco", served: false, on: false, paused: true, running: 0, started_this_hour: 0, concurrent: 2, per_hour: 6 },
         ],
       })
     }
@@ -161,8 +161,8 @@ describe("Personas", () => {
     expect(box(group("Shell"), "bash").getAttribute("aria-checked")).toBe("false")
     expect(within(group("Web")).getByText(/recherche web est un outil de serveur MCP/)).toBeTruthy()
     expect(screen.queryByText(/aucun persona ne le reçoit/)).toBeNull()
-    // The engine's groups belong to the Coordinator.
-    // The task board is Shopper's to be granted, nothing granted yet; the workflow tools stay the Coordinator's.
+    // The engine's groups belong to Bosco.
+    // The task board is Shopper's to be granted, nothing granted yet; the workflow tools stay Bosco's.
     expect(within(group("Tâches")).getByText("Aucun")).toBeTruthy()
     expect(box(group("Tâches"), "tasks_read").getAttribute("aria-checked")).toBe("false")
     expect(within(group("Tâches")).getByText(/ne lui est offert que dans vos conversations, et seulement avec l’accès Complet/)).toBeTruthy()
@@ -208,7 +208,7 @@ describe("Personas", () => {
     expect(lastEdit().auto_tasks).toBe(true)
     await waitFor(() => expect(reads()).toBeGreaterThan(before))
     expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 6")
-    await goTo("personas/coordinator")
+    await goTo("personas/bosco")
     await waitFor(() => expect(status()?.textContent).toBe("En cours : 0 sur 2 · lancées cette heure : 0 sur 6 · en pause · non servi par cette instance"))
   })
 
@@ -323,7 +323,7 @@ describe("Personas", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Aperçu" }))
     expect((await screen.findByText("trois")).tagName).toBe("STRONG")
     // Another persona and back: the edit is still there, and the roster marks it.
-    await goTo("personas/coordinator")
+    await goTo("personas/bosco")
     expect(await screen.findByRole("heading", { level: 1, name: "Coordinateur" })).toBeTruthy()
     expect(within(screen.getByRole("navigation", { name: "Personas" })).getByText(", modifications non enregistrées")).toBeTruthy()
     await goTo("personas/shopper")
@@ -362,7 +362,7 @@ describe("Personas", () => {
 
   it("turns a whole group into a selection when one tool is unticked, and never widens a selection by itself", async () => {
     host()
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const tasks = await screen.findByRole("group", { name: "Tâches" })
     expect(within(tasks).getByText("Groupe entier")).toBeTruthy()
     fireEvent.click(box(tasks, "task_create"))
@@ -480,9 +480,9 @@ describe("Personas", () => {
     expect(lastEdit().tools.find((g: { group: string }) => g.group === "reminders")).toEqual({ group: "reminders", whole: false, granted: ["reminders_read", "reminder_create"] })
   })
 
-  it("lets the Coordinator be granted Introspection, saving nothing itself, and keeps it from every other persona", async () => {
+  it("lets Bosco be granted Introspection, saving nothing itself, and keeps it from every other persona", async () => {
     host()
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const intro = await screen.findByRole("group", { name: "Introspection" })
     expect(within(intro).getByText("Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona")).toBeTruthy()
     expect(within(intro).getByText(/^N’enregistre rien : .*ce que le service peut vraiment appeler.*propose de créer ou de modifier un persona .*vous seul acceptez/)).toBeTruthy()
@@ -539,19 +539,19 @@ describe("Personas", () => {
 
   it("says a granted bash is inactive under read-only access, and loads python with skill", async () => {
     host()
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const shell = await screen.findByRole("group", { name: "Shell" })
     fireEvent.click(box(shell, "bash"))
-    // The Coordinator has skill: nothing to warn about.
+    // Bosco has skill: nothing to warn about.
     expect(shell.querySelector('[data-status]')).toBeNull()
     fireEvent.change(screen.getByLabelText("Accès"), { target: { value: "read-only" } })
     expect(shell.querySelector('[data-status="inactive"]')?.textContent).toBe("Inactif : en lecture seule, bash est retiré au persona.")
     expect(screen.getByText(/Lecture seule retire au persona les outils de Bosco qui écrivent \(fichiers, tâches…\) et bash/)).toBeTruthy()
   })
 
-  it("grants the Coordinator persona_delegate by name only, apart from the task tool, and keeps it from the others", async () => {
+  it("grants Bosco persona_delegate by name only, apart from the task tool, and keeps it from the others", async () => {
     host()
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const deleg = await screen.findByRole("group", { name: "Délégation" })
     expect(within(deleg).getByText("Confier un but au tour d’un autre persona")).toBeTruthy()
     expect(deleg.querySelector('[data-section="delegation-group-note"]')?.textContent).toMatch(/nouvelle conversation à lui.*sans vous.*jugé par vos règles puis par le modèle « Décision ».*Ce n’est pas l’outil task \(un sous-agent\), ni une simple attribution de tâche, qui ne démarre rien\./)
@@ -571,9 +571,9 @@ describe("Personas", () => {
     expect(within(other).getAllByText(/délègue à un persona, réservé au Coordinateur/).length).toBeGreaterThan(0)
   })
 
-  it("grants the Coordinator scheduled_task_propose and scheduled_tasks_read one by one, never as a whole group, and keeps them from the others", async () => {
+  it("grants Bosco scheduled_task_propose and scheduled_tasks_read one by one, never as a whole group, and keeps them from the others", async () => {
     host()
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const scheduled_tasks = await screen.findByRole("group", { name: "Tâches programmées" })
     expect(within(scheduled_tasks).getByText("Préparer vos tâches programmées et les lire, sans rien programmer")).toBeTruthy()
     expect(scheduled_tasks.querySelector('[data-section="scheduled-tasks-group-note"]')?.textContent).toMatch(/Chaque outil s’accorde à part\..*rien n’est programmé tant que vous n’avez pas accepté la proposition\..*sans pouvoir les arrêter ni les changer\./)
@@ -596,7 +596,7 @@ describe("Personas", () => {
 
   it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {
     host()
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const workflows = await screen.findByRole("group", { name: "Workflows" })
     expect(within(workflows).getByText("Sélection · 1 sur 2")).toBeTruthy()
     fireEvent.click(box(workflows, "workflow_propose"))
@@ -735,7 +735,7 @@ describe("Personas opened at a persona's rights", () => {
     await open("personas/shopper")
     await waitFor(() => expect(rights()).toBeTruthy())
     expect(document.activeElement).not.toBe(rights())
-    await act(async () => { location.hash = "personas/coordinator/outils"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    await act(async () => { location.hash = "personas/bosco/outils"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
     await settle()
     await waitFor(() => expect(document.activeElement).toBe(rights()))
     expect(within(screen.getByRole("navigation", { name: "Personas" })).getByRole("link", { name: /Coordinateur/ }).getAttribute("aria-current")).toBe("page")
@@ -858,25 +858,25 @@ describe("declining after « Choisir »", () => {
     await open("personas/shopper")
     await press(await screen.findByText("Choisir"))
     await press(box(group("Web"), "fetch"))
-    await goTo("personas/coordinator")
+    await goTo("personas/bosco")
     await goTo("personas/shopper")
     expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
   })
 })
 
-describe("the outside agents of the Coordinator", () => {
+describe("the outside agents of Bosco", () => {
   it("says where he ticks that « N’utiliser que ce modèle » keeps everything here", async () => {
     host({ view: (p, rev) => viewOf(p, rev, { only_model: true, agents: ["helper"], declared_agents: [{ id: "helper", name: "Helper", enabled: true }] }) })
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const card = await screen.findByRole("group", { name: "Agents extérieurs" })
     expect(card.textContent).toContain("« N’utiliser que ce modèle » est coché : rien ne sera confié")
   })
 
-  const view = (persona: string, rev: number) => viewOf(persona, rev, persona === "coordinator" ? { agents: [], declared_agents: [{ id: "helper", name: "Helper", enabled: true }, { id: "old", name: "Ancien", enabled: false }] } : {})
+  const view = (persona: string, rev: number) => viewOf(persona, rev, persona === "bosco" ? { agents: [], declared_agents: [{ id: "helper", name: "Helper", enabled: true }, { id: "old", name: "Ancien", enabled: false }] } : {})
 
   it("ticks one in the sheet and saves it with the definition; another persona has none", async () => {
     host({ view })
-    await open("personas/coordinator")
+    await open("personas/bosco")
     const card = await screen.findByRole("group", { name: "Agents extérieurs" })
     expect(card.textContent).toContain("désactivé")
     fireEvent.click(box(card, "Agent Helper"))

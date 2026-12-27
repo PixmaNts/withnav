@@ -1,4 +1,4 @@
-//! What the Coordinator does with apps: see what there is, look at a real answer, write,
+//! What Bosco does with apps: see what there is, look at a real answer, write,
 //! try, propose, and use the ones in service. Only the owner's answer puts a version in service.
 
 use std::collections::BTreeMap;
@@ -35,7 +35,7 @@ pub(crate) const PROPOSE: &str = "app_propose";
 pub(crate) const USE: &str = "app_use";
 pub(crate) const ALLOW: &str = "app_allow";
 
-/// The Coordinator's, in the owner's conversations only.
+/// Bosco's, in the owner's conversations only.
 pub(crate) const TOOLS: [&str; 8] = [SOURCES, LOOK, READ, WRITE, TRY, PROPOSE, USE, ALLOW];
 /// The one that needs the owner's answer each time: it lets the trials of a draft reach further,
 /// with his data. The others only read, or write a draft nobody runs.
@@ -53,18 +53,12 @@ pub(crate) fn allow_work(data_dir: &std::path::Path) -> Result<(), store::Error>
         include_revoked: true,
         scope: None,
     })?;
-    let coordinator = RuleScope::Agent(Persona::Coordinator.id().to_owned());
+    let bosco = RuleScope::Agent(Persona::Bosco.id().to_owned());
     for tool in [LOOK, WRITE, TRY, PROPOSE, USE] {
         if known.iter().any(|rule| rule.action == tool) {
             continue;
         }
-        store.add(
-            tool,
-            "*",
-            Effect::Allow,
-            coordinator.clone(),
-            RuleOrigin::Manual,
-        )?;
+        store.add(tool, "*", Effect::Allow, bosco.clone(), RuleOrigin::Manual)?;
     }
     Ok(())
 }
@@ -230,7 +224,7 @@ impl Tool for AppTool {
     }
 }
 
-/// One `app_try`, as the Coordinator sends it.
+/// One `app_try`, as Bosco sends it.
 #[cfg(test)]
 pub(super) async fn attempted(apps: &Arc<Apps>, args: Value) -> Said {
     let tool = AppTool {
@@ -814,7 +808,7 @@ mod tests {
 
     // Given a draft whose view brings its own page
     // When it is tried
-    // Then the Coordinator reads the native display and the exact data the page receives, and a
+    // Then Bosco reads the native display and the exact data the page receives, and a
     //   file named from outside is told as a fault of the draft
     #[tokio::test(flavor = "multi_thread")]
     async fn a_trial_shows_the_display_and_the_data_of_the_page() {
@@ -918,11 +912,11 @@ mod tests {
     }
 
     // Given data set aside, and the app installed again
-    // When the Coordinator looks at what there is, then asks for the proposal of one of them
+    // When Bosco looks at what there is, then asks for the proposal of one of them
     // Then he reads it with its rows, the proposal waits for the owner, nothing changed, and no tool of
     //   his erases
     #[tokio::test]
-    async fn the_coordinator_lists_what_is_set_aside_and_prepares_the_proposal() {
+    async fn the_bosco_lists_what_is_set_aside_and_prepares_the_proposal() {
         let home = Home::new();
         home.approve(garden()).await;
         home.add("Basilic").await;
@@ -945,7 +939,7 @@ mod tests {
     }
 
     // Given an owner in Tokyo and an app whose page and button show an instant
-    // When the Coordinator writes it, tries it, puts it on a proposal, then uses it
+    // When Bosco writes it, tries it, puts it on a proposal, then uses it
     // Then each tells the hour of his zone
     #[tokio::test]
     async fn an_instant_is_told_in_the_owners_zone_wherever_it_is_read() {

@@ -8,7 +8,7 @@
 //! ([`bosco_engine::Engine::claim_due_scheduled_task`]): no firing overlaps the previous one's
 //! task, missed ones are coalesced, and a firing a stopped host left running is failed at the
 //! next start, never run again. The goal reaches the persona as the owner's schedule
-//! (`schedule:owner`, never the owner's own words nor the Coordinator's): the owner wrote it
+//! (`schedule:owner`, never the owner's own words nor Bosco's): the owner wrote it
 //! when scheduling. The task is the owner's, assigned to the persona, category `scheduled task`, with
 //! `scheduled task:<id>` and the conversation in its evidence. No worker of its own: the loop runs in
 //! `bosco serve`, on the engine's clock. A scheduled task that asks a kept display again

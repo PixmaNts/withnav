@@ -108,7 +108,7 @@ async function mainScreens(page, errors) {
 async function keptAnswer(page, errors) {
   await page.goto(link)
   await page.locator("[data-section=shell]").waitFor()
-  await page.goto(`${url}/#conversation/coordinator/${input.conversation}`)
+  await page.goto(`${url}/#conversation/bosco/${input.conversation}`)
   const answer = page.getByRole("article", { name: "Réponse dessinée : Mes tâches" })
   await answer.waitFor()
   for (const width of WIDTHS) {
@@ -632,7 +632,7 @@ async function pictures(page) {
     }
     if (names.includes("question")) {
       // Wide to open the question from the conversation's side column, then as narrow as a phone.
-      const talk = await open(`conversation/coordinator/${conversation}`, 1280)
+      const talk = await open(`conversation/bosco/${conversation}`, 1280)
       await talk.locator("button[data-action=question-open]").first().click()
       await talk.locator("article[data-question-id]").waitFor()
       for (const [size, width] of [["wide", 560], ["narrow", 390]]) {

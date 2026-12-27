@@ -696,10 +696,10 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
         .list(&RuleFilter::default())
         .unwrap()
         .into_iter()
-        // Bosco's own rules, for its tools, are of every persona or of the Coordinator.
+        // Bosco's own rules, for its tools, are of every persona or of Bosco.
         .filter(|rule| {
             !matches!(&rule.scope, RuleScope::Global)
-                && !matches!(&rule.scope, RuleScope::Agent(agent) if agent == "coordinator")
+                && !matches!(&rule.scope, RuleScope::Agent(agent) if agent == "bosco")
         })
         .filter(|rule| rule.action != "display*")
         .map(|rule| format!("{:?}", rule.scope))
@@ -723,7 +723,7 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     host.personas.close().await;
 }
 
-// Given the Coordinator, and personas each held by one thing: a turn, a scheduled task, a Telegram
+// Given Bosco, and personas each held by one thing: a turn, a scheduled task, a Telegram
 //   topic, an unreadable Telegram file
 // When the owner would delete each
 // Then each is refused naming its cause, no marker is written and the persona is still served
@@ -732,10 +732,10 @@ async fn a_persona_in_use_is_not_deleted() {
     let host = Host::with(slow_model().await, &[("notes.md", NOTES)]).await;
     for (method, body) in [
         ("GET", Value::Null),
-        ("POST", json!({"confirm": "coordinator", "folder": null})),
+        ("POST", json!({"confirm": "bosco", "folder": null})),
     ] {
         let refused = host
-            .owner(method, "/api/v1/personas/coordinator/deletion", body)
+            .owner(method, "/api/v1/personas/bosco/deletion", body)
             .await;
         assert_eq!(
             (refused.0, refused.1["code"].as_str()),
@@ -831,7 +831,7 @@ async fn a_deleted_built_in_persona_comes_back_only_when_restored() {
         host.change("shopper").await.unwrap(),
         json!({"persona": "shopper", "builtin": true, "state": "deleted"})
     );
-    for id in ["budget", "coordinator", "notes", "..%2Fnotes"] {
+    for id in ["budget", "bosco", "notes", "..%2Fnotes"] {
         let (status, _) = host
             .post(&format!("/api/v1/personas/{id}/restore"), Value::Null)
             .await;

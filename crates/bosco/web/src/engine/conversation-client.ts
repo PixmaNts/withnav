@@ -232,7 +232,7 @@ export type NotInService = { persona: string; server: string | null; why: string
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
 export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "agents" | "root" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour" | "only_model"
 /** Who reads what a persona reads, computed by the host with today's settings. */
-export type Readers = { lines: { model: string; provider: string | null; jobs: string[] }[]; not_run: string[]; note: string; coordinator_note?: string | null }
+export type Readers = { lines: { model: string; provider: string | null; jobs: string[] }[]; not_run: string[]; note: string; bosco_note?: string | null }
 /**
  * `GET /api/v1/personas/{persona}/definition` (crates/bosco/src/persona_editor.rs): the definition file as it holds
  * it now, its revision (an edit must name it), the model layers and the grants. `applied` only answers a save.
@@ -261,7 +261,7 @@ export type DefinitionView = {
   decision_model?: boolean
   /** Whether only the persona's model may read what it reads; absent from an older host. */
   only_model?: boolean
-  /** The outside agents granted, and every declared one (the Coordinator's only); absent from an older host. */
+  /** The outside agents granted, and every declared one (Bosco's only); absent from an older host. */
   agents?: string[]
   declared_agents?: { id: string; name: string; enabled: boolean }[]
   readers?: Readers

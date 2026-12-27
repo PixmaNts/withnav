@@ -11,7 +11,7 @@ import type { Offered } from "./definition"
 // A workflow woken on a schedule: one subscription with the five fields, a zone and a catch-up policy.
 const schedule = { event: "clock.cron@1", expression: "0 14 * * *", timezone: "Europe/Paris", catch_up: "all" }
 const definition = {
-  lang: 1, kind: "workflow", id: "daily", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  lang: 1, kind: "workflow", id: "daily", persona: "bosco", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [schedule], limits: { allowance_s: 60 },
   outputs: { done: { type: "boolean" } }, steps: [{ id: "mark", output: { done: "True" } }],
 }

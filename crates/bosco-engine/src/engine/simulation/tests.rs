@@ -50,7 +50,7 @@ fn home() -> Home {
     let clock = ControlledClock::new(morning());
     let engine =
         Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     let rt = runtime();
     rt.block_on(
         engine.store.execute_batch_for_test(

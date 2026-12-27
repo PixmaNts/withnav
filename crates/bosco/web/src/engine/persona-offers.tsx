@@ -43,8 +43,8 @@ export async function declinedElsewhere(persona: string, onUnauthorized: () => v
 }
 export const forgetChosen = (persona: string) => { if (chosen.delete(persona)) touched() }
 
-const toThe = (persona: string) => (persona === "coordinator" ? "au Coordinateur" : `à ${nameOf(persona)}`)
-const ofThe = (persona: string) => (persona === "coordinator" ? "du Coordinateur" : `de ${nameOf(persona)}`)
+const toThe = (persona: string) => (persona === "bosco" ? "au Coordinateur" : `à ${nameOf(persona)}`)
+const ofThe = (persona: string) => (persona === "bosco" ? "du Coordinateur" : `de ${nameOf(persona)}`)
 
 export function PersonaOffers({ persona, onUnauthorized }: { persona?: string; onUnauthorized: () => void }) {
   const [updates, setUpdates] = useState<PersonaUpdate[]>([])

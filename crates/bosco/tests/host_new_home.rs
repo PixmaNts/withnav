@@ -1,4 +1,4 @@
-//! What a home that was never used starts with, through the real program: the Coordinator alone,
+//! What a home that was never used starts with, through the real program: Bosco alone,
 //! the three other built-in personas offered, and nothing of that changed by a restart, a start cut
 //! short, a backup or a restore. A home already used keeps what it had.
 
@@ -110,15 +110,15 @@ fn offered() -> Vec<(String, String)> {
         .to_vec()
 }
 
-const FOUR: [&str; 4] = ["coordinator", "budget", "ops", "shopper"];
+const FOUR: [&str; 4] = ["bosco", "budget", "ops", "shopper"];
 
 #[tokio::test]
-async fn a_new_home_has_the_coordinator_alone_and_offers_the_others() {
+async fn a_new_home_has_the_bosco_alone_and_offers_the_others() {
     let root = tempfile::tempdir().unwrap();
     let first = home(root.path(), "home");
     for _ in 0..2 {
         let server = Server::start(&first);
-        assert_eq!(server.personas().await, ["coordinator"]);
+        assert_eq!(server.personas().await, ["bosco"]);
         assert_eq!(server.changes().await, offered());
     }
     for id in &FOUR[1..] {
@@ -140,7 +140,7 @@ async fn a_new_home_has_the_coordinator_alone_and_offers_the_others() {
         String::from_utf8_lossy(&done.stderr)
     );
     let server = Server::start(&copy);
-    assert_eq!(server.personas().await, ["coordinator"]);
+    assert_eq!(server.personas().await, ["bosco"]);
     assert_eq!(server.changes().await, offered());
     drop(server);
 
@@ -148,7 +148,7 @@ async fn a_new_home_has_the_coordinator_alone_and_offers_the_others() {
     assert_eq!(server.add("budget").await, 200);
     drop(server);
     let server = Server::start(&first);
-    assert_eq!(server.personas().await, ["coordinator", "budget"]);
+    assert_eq!(server.personas().await, ["bosco", "budget"]);
     assert_eq!(server.changes().await, offered()[1..]);
 }
 
@@ -168,7 +168,7 @@ async fn a_first_start_cut_short_is_finished_and_a_persona_he_wrote_is_kept() {
     let ops = format!("{}\nMine.\n", include_str!("../assets/personas/ops.md"));
     std::fs::write(personas.join("ops.md"), &ops).unwrap();
     let server = Server::start(&home);
-    assert_eq!(server.personas().await, ["coordinator", "ops"]);
+    assert_eq!(server.personas().await, ["bosco", "ops"]);
     let mut apart = offered();
     apart.remove(1);
     assert_eq!(server.changes().await, apart);
@@ -208,7 +208,7 @@ async fn a_webhook_provisioned_first_leaves_the_home_new() {
         String::from_utf8_lossy(&done.stderr)
     );
     let server = Server::start(&home);
-    assert_eq!(server.personas().await, ["coordinator"]);
+    assert_eq!(server.personas().await, ["bosco"]);
     assert_eq!(server.changes().await, offered());
 }
 

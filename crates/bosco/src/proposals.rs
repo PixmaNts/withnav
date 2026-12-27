@@ -1,4 +1,4 @@
-//! What the Coordinator prepared for the owner: kept by the engine, shown and answered here. What
+//! What Bosco prepared for the owner: kept by the engine, shown and answered here. What
 //! he reads is fixed when it is prepared, his answer names the version he was shown, and the thing
 //! exists only once he accepts.
 
@@ -208,7 +208,7 @@ async fn keep(
         target: prepared.target,
         state: "open".to_owned(),
         summary: prepared.summary,
-        persona: Some(Persona::Coordinator.id().to_owned()),
+        persona: Some(Persona::Bosco.id().to_owned()),
         conversation: Some(conversation),
         content: serde_json::to_string(&prepared.content).map_err(unreadable)?,
     };
@@ -224,7 +224,7 @@ async fn keep(
     Ok(id)
 }
 
-/// Keeps what the Coordinator prepared in `conversation` and tells its model that it waits.
+/// Keeps what Bosco prepared in `conversation` and tells its model that it waits.
 pub(crate) async fn propose(
     host: &Arc<HostCore>,
     conversation: String,

@@ -59,17 +59,17 @@ then by the Decision model; without that model only his rules let one run. Bosco
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
 const AUTO_TASKS_NOTE: &str = "When on, the persona works by itself on the ordinary tasks \
-assigned to it that the owner or the Coordinator created, and on a workflow's task only when the \
+assigned to it that the owner or Bosco created, and on a workflow's task only when the \
 workflow's approved definition asked for an automatic start; each task runs one unattended model \
 turn, which may incur charges.";
 const WORKFLOW_NOTES_NOTE: &str = "workflow_run_note runs one approved, enabled workflow \
-subscribed to owner.note@1 on one note the owner asks the Coordinator to send it, in the owner's \
+subscribed to owner.note@1 on one note the owner asks Bosco to send it, in the owner's \
 conversations only; a question for it allows that one call. It never activates a workflow.";
 const SCHEDULED_TASKS_NOTE: &str = "scheduled_task_propose proposes a scheduled task (a persona, a \
 goal, once or repeated); it schedules nothing. scheduled_tasks_read lists those scheduled and their last \
 task. Only the owner's acceptance schedules one, and each firing then runs a model turn.";
 const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
-owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
+owner's conversations with Bosco: that persona's turn runs now, as itself (its model, \
 tools and folder), and its answer comes back. The owner is not in that conversation: it \
 gets no engine write and no question to the owner. Its shell and fetch run without him, each call \
 judged by his rules then by the Decision model; a call that would need his approval is refused \
@@ -134,7 +134,7 @@ pub struct DefinitionView {
     /// Fields a hand edit of the file holds that the running host does not apply yet.
     pub pending_restart: Vec<&'static str>,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
-    /// Coordinator created; off by default.
+    /// Bosco created; off by default.
     pub auto_tasks: bool,
     /// The persona's own concurrent automatic-task limit; `null` inherits the global default.
     pub auto_tasks_concurrent: Option<usize>,
@@ -1292,7 +1292,7 @@ impl PersonaEditor {
             mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
             agents: definition.agents.clone(),
-            declared_agents: if persona.is_coordinator() {
+            declared_agents: if persona.is_bosco() {
                 crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
                     .map(|(_, declared)| declared.agents)
                     .unwrap_or_default()
@@ -1400,8 +1400,7 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
     TOOL_GROUPS
         .iter()
         .map(|group| {
-            let whole_allowed =
-                group.whole && (!group.coordinator_only || persona.is_coordinator());
+            let whole_allowed = group.whole && (!group.bosco_only || persona.is_bosco());
             GroupView {
                 id: group.id,
                 whole: definition.groups.iter().any(|g| g == group.id),
@@ -1462,13 +1461,10 @@ fn edit_tools(
                     ),
                 ));
             }
-            if group.coordinator_only && !persona.is_coordinator() {
+            if group.bosco_only && !persona.is_bosco() {
                 return Err(EditError::invalid(
                     &field,
-                    format!(
-                        "{} holds engine tools, granted to the Coordinator only",
-                        group.id
-                    ),
+                    format!("{} holds engine tools, granted to Bosco only", group.id),
                 ));
             }
             tools.retain(|name, _| !members.contains(name));

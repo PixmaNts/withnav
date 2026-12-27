@@ -135,7 +135,7 @@ describe("declaring a decision model from Rôles", () => {
 
   it("writes nothing over unsaved edits, and says why on the page", async () => {
     await open(STATE)
-    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+    fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     openDeclare()
     pick("Modèle à déclarer", SPARE)
     expect((screen.getByRole("button", { name: "Déclarer et utiliser" }) as HTMLButtonElement).disabled).toBe(true)

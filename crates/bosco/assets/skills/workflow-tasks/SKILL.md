@@ -82,7 +82,7 @@ only says what happened.
 
 ```json
 {
-  "lang": 1, "kind": "workflow", "id": "ouvre-attente", "persona": "coordinator",
+  "lang": 1, "kind": "workflow", "id": "ouvre-attente", "persona": "bosco",
   "mode": "parallel", "sensitivity": "private", "inputs": [],
   "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
   "steps": [{"id": "wait", "task": {"create": {
@@ -95,7 +95,7 @@ only says what happened.
 
 ```json
 {
-  "lang": 1, "kind": "workflow", "id": "cloture-attente", "persona": "coordinator",
+  "lang": 1, "kind": "workflow", "id": "cloture-attente", "persona": "bosco",
   "mode": "parallel", "sensitivity": "private", "inputs": [],
   "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
   "outputs": {"resultat": {"type": "string"}},

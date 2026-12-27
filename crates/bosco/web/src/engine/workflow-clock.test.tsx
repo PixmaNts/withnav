@@ -11,7 +11,7 @@ import type { Offered } from "./definition"
 // A workflow woken once by the clock (sprint 24 contract): one subscription with an instant as written.
 const AT = "2026-12-15T08:00:00+01:00"
 const definition = {
-  lang: 1, kind: "workflow", id: "clock-out", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  lang: 1, kind: "workflow", id: "clock-out", persona: "bosco", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "clock.once@1", at: AT }], limits: { allowance_s: 60 },
   outputs: { done: { type: "boolean" } }, steps: [{ id: "mark", output: { done: "True" } }],
 }

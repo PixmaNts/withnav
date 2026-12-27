@@ -11,7 +11,7 @@ import { DEFINITION_SAVED, PROPOSAL_ANSWERED, Proposal } from "./proposal"
 configure({ defaultHidden: true })
 
 const VIEW = {
-  id: "proposal-1", kind: "persona", target: "budget", state: "open", summary: "Modifier le persona « budget »", persona: "coordinator", conversation: "c1",
+  id: "proposal-1", kind: "persona", target: "budget", state: "open", summary: "Modifier le persona « budget »", persona: "bosco", conversation: "c1",
   lines: [{ label: "Description", value: "Household budget" }], text: { title: "Nouveau rôle", markdown: "Tenez le budget." },
   warnings: [] as string[], choices: [{ id: "accept", label: "Enregistrer" }], link: "#personas/budget", edit: null as unknown, blocked: null as string | null, shown: "v1",
 }
@@ -39,7 +39,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); location.hash = "" })
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-11T08:00:00Z", payload })}\n\n`
-/** The rest of the host, for the whole app: one proposal waiting, made in the Coordinator's conversation. */
+/** The rest of the host, for the whole app: one proposal waiting, made in Bosco's conversation. */
 function answers(path: string): unknown {
   const open = view.state === "open" ? [view] : []
   return ({
@@ -49,10 +49,10 @@ function answers(path: string): unknown {
     "/api/v1/reminders": { reminders: [] },
     "/api/v1/reminder-firings": { notices: [] },
     "/api/v1/proposals": { proposals: open },
-    "/api/v1/personas": { personas: [{ id: "coordinator" }, { id: "budget" }] },
-    "/api/v1/personas/coordinator/conversations": { sessions: [{ id: "c1", title: "Personas", live: false }] },
-    "/api/v1/personas/coordinator/conversations/c1": { session_id: "c1", actor_state: "stopped", agent: "coordinator", model: "mock/a", current_seq: 4, read_only: false },
-    "/api/v1/personas/coordinator/conversations/c1/events": frame(0, "session.start", { agent: "coordinator", model: "mock/a" })
+    "/api/v1/personas": { personas: [{ id: "bosco" }, { id: "budget" }] },
+    "/api/v1/personas/bosco/conversations": { sessions: [{ id: "c1", title: "Personas", live: false }] },
+    "/api/v1/personas/bosco/conversations/c1": { session_id: "c1", actor_state: "stopped", agent: "bosco", model: "mock/a", current_seq: 4, read_only: false },
+    "/api/v1/personas/bosco/conversations/c1/events": frame(0, "session.start", { agent: "bosco", model: "mock/a" })
       + frame(1, "turn.start", { turn_id: "t" })
       + frame(2, "tool.pre_call", { turn_id: "t", tool_call_id: "p", name: "persona_propose", args: {} })
       + frame(3, "tool.post_call", { turn_id: "t", tool_call_id: "p", name: "persona_propose", status: "ok", output: "{}", metadata: { proposal: "proposal-1" } })
@@ -82,7 +82,7 @@ describe("a proposal", () => {
     const shown = within(await proposal())
     expect(shown.getByText("Household budget")).toBeTruthy()
     expect(shown.getByText("Tenez le budget.")).toBeTruthy()
-    expect(shown.getByRole("link", { name: /Sa conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
+    expect(shown.getByRole("link", { name: /Sa conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
     expect(posted).toEqual([])
     fireEvent.click(shown.getByRole("button", { name: "Enregistrer" }))
     await waitFor(() => expect(shown.getByRole("status").textContent).toBe("Acceptée."))
@@ -205,7 +205,7 @@ describe("a proposed outside agent", () => {
 describe("a proposed MCP server", () => {
   const tool = (name: string) => ({ name, description: `does ${name}`, read_only: name === "browse" })
   const SERVER = { ...VIEW, kind: "mcp_server", target: "camofox", summary: "Serveur MCP « camofox »", link: "#administration/mcp",
-    edit: { url: "https://camofox.example/mcp", headers: {} as Record<string, string>, token_header: "Authorization", persona: "coordinator", tools: ["browse"] } }
+    edit: { url: "https://camofox.example/mcp", headers: {} as Record<string, string>, token_header: "Authorization", persona: "bosco", tools: ["browse"] } }
   const HELD = { Authorization: "Bearer {secret:mcp_camofox}" }
   let sent: { path: string; body: unknown }[]
   let tested: unknown
@@ -244,7 +244,7 @@ describe("a proposed MCP server", () => {
       { path: "/api/v1/proposals/proposal-1/secret", body: { value: "typed-token" } },
       { path: "/api/v1/admin/mcp-test", body: { url: SERVER.edit.url, headers: HELD } },
     ])
-    expect(posted).toEqual([{ shown: "v2", choice: "accept", edited: { persona: "coordinator", tools: ["browse", "click"] } }])
+    expect(posted).toEqual([{ shown: "v2", choice: "accept", edited: { persona: "bosco", tools: ["browse", "click"] } }])
   })
 
   it("says why the server cannot be reached, and cannot be accepted untried", async () => {
@@ -274,7 +274,7 @@ describe("a secret a persona asks for", () => {
     const page = globalThis.fetch
     vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
       if (path === "/api/v1/admin/secrets") return new Response(JSON.stringify({ items: [{ name: "weather_key" }] }), { status: 200 })
-      if (path !== "/api/v1/personas/coordinator/conversations/c1/questions/s1") return page(path, init)
+      if (path !== "/api/v1/personas/bosco/conversations/c1/questions/s1") return page(path, init)
       sent.push(JSON.parse(String(init.body)))
       return new Response(JSON.stringify(status === 200 ? { accepted: true } : { code: "secret_not_saved" }), { status })
     })
@@ -326,7 +326,7 @@ function Thread({ view }: { view: SessionView }) {
   const shown = useMemo(() => placed(view), [view])
   return (
     <div ref={host} data-testid="host">
-      <Drawings view={view} host={host} persona="coordinator" conversation="c1" />
+      <Drawings view={view} host={host} persona="bosco" conversation="c1" />
       {root && createPortal(<ChatLabelsContext.Provider value={NAV_LABELS}><Transcript view={shown} onAnswer={async () => {}} /></ChatLabelsContext.Provider>, root)}
     </div>
   )
@@ -357,7 +357,7 @@ describe("a proposal waiting", () => {
   })
 
   it("loses its buttons in its conversation once corrected or answered elsewhere", async () => {
-    await app("conversation/coordinator/c1")
+    await app("conversation/bosco/c1")
     const shown = within(await proposal())
     expect(shown.getByRole("button", { name: "Enregistrer" })).toBeTruthy()
     view = { ...view, state: "replaced" }
@@ -368,7 +368,7 @@ describe("a proposal waiting", () => {
   })
 
   it("is counted in its conversation until it is answered there", async () => {
-    await app("conversation/coordinator/c1")
+    await app("conversation/bosco/c1")
     const context = () => screen.getByRole("complementary", { name: "Contexte de la conversation" })
     await waitFor(() => expect(context().querySelector('[data-proposal-waiting="proposal-1"]')).toBeTruthy())
     fireEvent.click(within(await proposal()).getByRole("button", { name: "Écarter" }))

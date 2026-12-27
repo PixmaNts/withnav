@@ -5,7 +5,7 @@ use super::course::loop_back;
 use super::ending::Stop;
 use super::reading::evaluate;
 use super::step::{Step, StepEnd};
-use super::{COORDINATOR, Driven, LEASE_MARGIN_MS, run_error};
+use super::{BOSCO, Driven, LEASE_MARGIN_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::actuator::EffectOutcome;
 use crate::ports::tools::{TextAnswer, ToolAnswer, ToolFailure, ToolRequest, declared_result};
@@ -336,7 +336,7 @@ async fn call_tool<'d>(
         }
         EffectOutcome::InDoubt => ToolSettlement::Unknown {
             reason: "MCP tool call outcome unknown; it is never sent again".into(),
-            coordinator: COORDINATOR.into(),
+            bosco: BOSCO.into(),
         },
     };
     let stopped = matches!(settlement, ToolSettlement::Unknown { .. });

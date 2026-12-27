@@ -469,7 +469,7 @@ async fn a_host_without_conversations_says_so_the_same_way_everywhere() {
         app: router(state),
         ..reading
     };
-    let offer = "/api/v1/displays/offer?persona=coordinator&conversation=c&call=c";
+    let offer = "/api/v1/displays/offer?persona=bosco&conversation=c&call=c";
     for path in ["/api/v1/personas", "/api/v1/auto-tasks", offer] {
         let answer = without.ask("GET", path, "", &[]).await;
         assert_eq!(answer.status, 503, "{path}: {}", answer.body);

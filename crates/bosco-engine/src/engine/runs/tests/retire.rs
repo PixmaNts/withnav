@@ -256,35 +256,35 @@ async fn a_retired_workflow_is_neither_offered_to_a_persona_nor_callable_nor_cal
     let (_dir, _clock, engine) = fresh();
     propose(
         &engine,
-        &callable_definition("child", &["budget", "coordinator"], &["coordinator"]),
+        &callable_definition("child", &["budget", "bosco"], &["bosco"]),
         true,
     )
     .await;
-    let mut parent = callable_definition("parent", &["coordinator"], &[]);
+    let mut parent = callable_definition("parent", &["bosco"], &[]);
     parent["outputs"] = json!({});
     parent["steps"] = json!([{"id": "invoke", "call": {"workflow": "child",
         "arguments": {"reference": "event.payload.reference"}}}]);
     propose(&engine, &parent, true).await;
     let before = reading(&engine, "child").sentences.join("\n");
     assert!(before.contains("parent"), "{before}");
-    assert!(before.contains("budget, coordinator"), "{before}");
+    assert!(before.contains("bosco, budget"), "{before}");
     retire(&engine, "child").await;
     assert!(
         engine
-            .callable_workflows("coordinator")
+            .callable_workflows("bosco")
             .unwrap()
             .iter()
             .all(|w| w.id != "child")
     );
     assert_eq!(
         engine
-            .call_workflow("coordinator", "r1", "child", json!({"reference": "R"}))
+            .call_workflow("bosco", "r1", "child", json!({"reference": "R"}))
             .await
             .unwrap(),
         WorkflowCall::Refused(crate::Refusal::WorkflowNotEnabled)
     );
     let WorkflowCall::Admitted { run_id } = engine
-        .call_workflow("coordinator", "r2", "parent", json!({"reference": "R"}))
+        .call_workflow("bosco", "r2", "parent", json!({"reference": "R"}))
         .await
         .unwrap()
     else {
@@ -304,7 +304,7 @@ fn depends_on_budget(engine: &Engine, workflow: &str) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runs_admitted_before_retiring_finish_and_count_as_a_dependency_until_then() {
     let (_dir, clock, engine) = fresh();
-    let mut queued = callable_definition("file", &["coordinator"], &[]);
+    let mut queued = callable_definition("file", &["bosco"], &[]);
     queued["steps"] = json!([
         {"id": "wait", "schedule": {"in_minutes": 1}},
         {"id": "reply", "output": {"echo": "event.payload.reference"}}]);
@@ -313,7 +313,7 @@ async fn runs_admitted_before_retiring_finish_and_count_as_a_dependency_until_th
         let engine = engine.clone();
         async move {
             let WorkflowCall::Admitted { run_id } = engine
-                .call_workflow("coordinator", request, "file", json!({"reference": "R"}))
+                .call_workflow("bosco", request, "file", json!({"reference": "R"}))
                 .await
                 .unwrap()
             else {
@@ -398,7 +398,7 @@ async fn a_stale_or_impossible_confirmation_changes_nothing() {
             .unwrap(),
         Outcome::Missing
     );
-    engine.set_personas(["coordinator"]);
+    engine.set_personas(["bosco"]);
     assert_eq!(
         reading(&engine, "tri").refusal.as_deref(),
         Some("persona_missing")
@@ -461,7 +461,7 @@ async fn a_third_failure_does_not_bring_a_retired_workflow_back_into_the_list() 
     )
     .await;
     // Its call is refused once the child is retired: every run fails.
-    let mut failing = callable_definition("casse", &["coordinator"], &[]);
+    let mut failing = callable_definition("casse", &["bosco"], &[]);
     failing["outputs"] = json!({});
     failing["steps"] = json!([{"id": "invoke", "call": {"workflow": "child",
         "arguments": {"reference": "event.payload.reference"}}}]);
@@ -469,7 +469,7 @@ async fn a_third_failure_does_not_bring_a_retired_workflow_back_into_the_list() 
     retire(&engine, "child").await;
     for request in ["r1", "r2", "r3"] {
         let admitted = engine
-            .call_workflow("coordinator", request, "casse", json!({"reference": "R"}))
+            .call_workflow("bosco", request, "casse", json!({"reference": "R"}))
             .await
             .unwrap();
         assert!(
@@ -508,7 +508,7 @@ async fn failing(engine: &Engine, runs: usize) {
         true,
     )
     .await;
-    let mut failing = callable_definition("casse", &["coordinator"], &[]);
+    let mut failing = callable_definition("casse", &["bosco"], &[]);
     failing["outputs"] = json!({});
     failing["steps"] = json!([{"id": "invoke", "call": {"workflow": "child",
         "arguments": {"reference": "event.payload.reference"}}}]);
@@ -517,7 +517,7 @@ async fn failing(engine: &Engine, runs: usize) {
     for i in 0..runs {
         let admitted = engine
             .call_workflow(
-                "coordinator",
+                "bosco",
                 &format!("r{i}"),
                 "casse",
                 json!({"reference": "R"}),
@@ -582,7 +582,7 @@ async fn bringing_back_is_refused_when_a_step_assigns_to_a_persona_that_is_gone(
         "assignee": "persona:shopper", "title": "'x'", "category": "notes", "data": {}}}}]);
     propose(&engine, &assigning, true).await;
     retire(&engine, "tri").await;
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     let now = reading(&engine, "tri");
     assert_eq!(now.refusal.as_deref(), Some("assignee_missing"));
     assert!(
@@ -708,11 +708,11 @@ async fn bringing_back_is_refused_while_a_workflow_it_calls_is_not_in_service() 
         engine.set_agents(Arc::new(Serving));
         propose(
             &engine,
-            &callable_definition("child", &["budget", "coordinator"], &["coordinator"]),
+            &callable_definition("child", &["budget", "bosco"], &["bosco"]),
             true,
         )
         .await;
-        let mut parent = callable_definition("parent", &["coordinator"], &[]);
+        let mut parent = callable_definition("parent", &["bosco"], &[]);
         parent["outputs"] = json!({});
         parent["steps"] = json!([step]);
         propose(&engine, &parent, true).await;
@@ -838,13 +838,13 @@ async fn a_retired_caller_with_unfinished_runs_is_still_named() {
         true,
     )
     .await;
-    let mut parent = callable_definition("parent", &["coordinator"], &[]);
+    let mut parent = callable_definition("parent", &["bosco"], &[]);
     parent["outputs"] = json!({});
     parent["steps"] = json!([{"id": "invoke", "call": {"workflow": "child",
         "arguments": {"reference": "event.payload.reference"}}}]);
     propose(&engine, &parent, true).await;
     engine
-        .call_workflow("coordinator", "r1", "parent", json!({"reference": "R"}))
+        .call_workflow("bosco", "r1", "parent", json!({"reference": "R"}))
         .await
         .unwrap();
     retire(&engine, "parent").await;

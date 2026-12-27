@@ -1,4 +1,4 @@
-//! `agent_delegate`: the Coordinator entrusts a work to a declared outside agent. The call
+//! `agent_delegate`: Bosco entrusts a work to a declared outside agent. The call
 //! writes a running task and returns at once; the work then runs on its own, whatever becomes of
 //! the conversation, and its task records how it ended.
 //!
@@ -40,7 +40,7 @@ const DEADLINE: Duration = Duration::from_secs(30 * 60);
 const LEASE: Duration = Duration::from_secs(5 * 60);
 const RENEWALS_PER_LEASE: u32 = 10;
 /// Bytes of the answer and of the tools as written in JSON: with the longest goal and title,
-/// the Coordinator's reading of the task stays within what `tasks_read` gives of one.
+/// Bosco's reading of the task stays within what `tasks_read` gives of one.
 const MAX_ANSWER: usize = 8 * 1024;
 const MAX_TOOL_BYTES: usize = 3 * 1024;
 const MAX_TOOLS: usize = 50;
@@ -111,7 +111,7 @@ impl AgentRuns {
     }
 }
 
-/// Installs `agent_delegate` in a Coordinator session; its grants decide whether it is offered.
+/// Installs `agent_delegate` in Bosco session; its grants decide whether it is offered.
 pub(crate) fn install(
     host: &HostCell,
     engine: &Engine,
@@ -125,10 +125,10 @@ pub(crate) fn install(
     }));
 }
 
-/// The declared agents the Coordinator's live definition names and the owner left enabled.
+/// The declared agents Bosco's live definition names and the owner left enabled.
 fn entrusted(host: &HostCore) -> Vec<Declared> {
     let roster = host.live.current();
-    let Some(definition) = roster.definition(&Persona::Coordinator) else {
+    let Some(definition) = roster.definition(&Persona::Bosco) else {
         return Vec::new();
     };
     Agents::read(&host.dirs.config_dir)
@@ -142,7 +142,7 @@ fn entrusted(host: &HostCore) -> Vec<Declared> {
 struct Delegate {
     host: HostCell,
     engine: Engine,
-    /// The Coordinator's conversation the tool was installed in.
+    /// Bosco's conversation the tool was installed in.
     session: SessionId,
 }
 
@@ -243,7 +243,7 @@ fn entrusted_agent<'a>(
     }
     let id = args.agent.trim();
     let roster = host.live.current();
-    let definition = roster.definition(&Persona::Coordinator);
+    let definition = roster.definition(&Persona::Bosco);
     if !definition.is_some_and(|d| d.agents.iter().any(|a| a == id)) {
         return Err((
             "not_granted",
@@ -316,7 +316,7 @@ async fn delegate(
     let attempt = ulid::Ulid::generate().to_string();
     let started = engine
         .start_agent_task(
-            Persona::Coordinator.id(),
+            Persona::Bosco.id(),
             task,
             &attempt,
             lease,

@@ -339,21 +339,21 @@ async fn changes_at_the_same_instant_leave_one_consistent_set_of_tools() {
     host.personas.close().await;
 }
 
-// Given the Coordinator granted introspection
+// Given Bosco granted introspection
 // When it calls `mcp_servers`, then again once the owner wrote a `deny` rule for it
 // Then it runs without a permission question, and the written rule still refuses it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_of_what_the_owner_sees_asks_nothing_and_a_deny_still_wins() {
     use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
     let host = Host::with_provider(support::scripted_model().await, None).await;
-    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    let mut edit = edit_of(&host.definition_of("bosco").await);
     set_group(&mut edit, "introspection", true, &[]);
-    host.save("coordinator", &edit).await;
-    let id = host.create("coordinator").await;
+    host.save("bosco", &edit).await;
+    let id = host.create("bosco").await;
     let call = |name: &str| format!("call {name} {{}}");
     for name in ["mcp_servers", "personas_list", "models_list"] {
-        let cursor = host.post_message("coordinator", &id, &call(name)).await;
-        let events = host.until_turn_end("coordinator", &id, cursor).await;
+        let cursor = host.post_message("bosco", &id, &call(name)).await;
+        let events = host.until_turn_end("bosco", &id, cursor).await;
         assert!(
             events.iter().all(|e| e["kind"] != "permission.requested"),
             "{name}: {events:?}"
@@ -369,10 +369,8 @@ async fn a_read_of_what_the_owner_sees_asks_nothing_and_a_deny_still_wins() {
             RuleOrigin::Manual,
         )
         .unwrap();
-    let cursor = host
-        .post_message("coordinator", &id, &call("mcp_servers"))
-        .await;
-    host.until_turn_end("coordinator", &id, cursor).await;
+    let cursor = host.post_message("bosco", &id, &call("mcp_servers")).await;
+    host.until_turn_end("bosco", &id, cursor).await;
     let last = host.last_request().await;
     let result = last["messages"]
         .as_array()

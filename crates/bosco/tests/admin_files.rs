@@ -70,7 +70,7 @@ fn home() -> (tempfile::TempDir, BoscoDirs, Engine) {
     )
     .unwrap();
     let engine = Engine::open(dirs.engine_db()).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     engine.set_admin_environment(std::sync::Arc::new(HostAdmin::new(
         dirs.config_dir.clone(),
         dirs.models_path(),

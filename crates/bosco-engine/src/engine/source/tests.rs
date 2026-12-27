@@ -45,7 +45,7 @@ impl Home {
         let path = dir.path().join("engine.db");
         let clock = ControlledClock::new(instant(start));
         let engine = Engine::open_with_clock(&path, Arc::new(clock.clone())).unwrap();
-        engine.set_personas(["coordinator", "budget"]);
+        engine.set_personas(["bosco", "budget"]);
         Self {
             _dir: dir,
             path,
@@ -63,7 +63,7 @@ impl Home {
         } = self;
         engine.close();
         let engine = Engine::open_with_clock(&path, Arc::new(clock.clone())).unwrap();
-        engine.set_personas(["coordinator", "budget"]);
+        engine.set_personas(["bosco", "budget"]);
         Self {
             _dir,
             path,

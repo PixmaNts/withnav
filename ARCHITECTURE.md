@@ -338,7 +338,7 @@ conversation keeps its snapshot, its epoch and its retired incarnations, a `cont
 `FetchContext` answer lands on the tab whose generation it carries (without marking it unread), and the
 status line shows the active tab's.
 
-**Permission request to answer.** Before each tool call of a Bosco message, `run_loop`
+**Permission request to answer.** Before each tool call of Bosco message, `run_loop`
 (`run_decided`) checks tool availability for the session and role and the call's arguments
 (`preflight`), asks the tool whether the call could only fail (`Tool::refusal`, so the Captain is
 not asked to approve it), then makes ONE decision through `agent/authorize.rs`, which calls
@@ -607,8 +607,8 @@ captures and logs; each conversational persona's conversations are in `<data>/pe
 whatever its root, and its sessions work in its root (a conversation is reached in its persona's
 root, so moving a root leaves earlier conversations unlisted); only the tool-less profile (`ask`,
 mail extraction) works in `<data>/workspace`. Each persona service's skill discovery has
-`<personas_dir>/<id>` as its home: the Coordinator's shipped skill is written to
-`<personas_dir>/coordinator/.agents/skills`, and the start is refused when any persona would see
+`<personas_dir>/<id>` as its home: Bosco's shipped skill is written to
+`<personas_dir>/bosco/.agents/skills`, and the start is refused when any persona would see
 another skill.
 `<config>/persona-mcp.json` declares how to reach the MCP servers the personas' definitions grant
 (plain entries over HTTP without credentials; entries wrapped in `"withnav"` through the
@@ -918,8 +918,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - The personas are the roster's (`Roster::personas`): the four built-in ones (`Persona` variants,
   their files written from `assets/personas` when absent) and every other `<id>.md` the owner
   added (`Persona::Custom`, id checked by `Persona::custom`). Anything iterating personas reads the
-  roster, never `CONVERSATIONAL` (the built-ins alone); the Coordinator's privileges are checked
-  with `Persona::is_coordinator`. An added persona is served as soon as its file is written.
+  roster, never `CONVERSATIONAL` (the built-ins alone); Bosco's privileges are checked
+  with `Persona::is_bosco`. An added persona is served as soon as its file is written.
 
 - What an update brings to a built-in persona (new tools, a new role) is
   `crates/bosco/src/persona_update.rs`; `<config>/persona-defaults.json` keeps the shipped tools
@@ -963,7 +963,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   in `engine/tasks.rs`; `Engine::propose_in`, `Engine::accept_definition` in
   `engine/definitions.rs`, over `store/definitions/`), whose caller names the authenticated actor; a model reaches one only
   through a tool of `crates/bosco/src/engine_tools.rs`, granted by exact name to its persona
-  (the task board's two tools to any persona, the others to the Coordinator alone; each persona
+  (the task board's two tools to any persona, the others to Bosco alone; each persona
   service's `EngineHooks` records that persona as the creator).
   A workflow or a source is installed only by the owner accepting its proposal, which the engine
   writes with the numbered version and which activates that version in the transaction that records
@@ -1038,7 +1038,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `drafts.rs` a draft's folder, `trial.rs` everything done to it before a proposal (writing, checking, its trial data, a try,
   what the owner accepted that the trials reach: nothing else but what the version in service has), `proposal.rs` what its proposal holds, `changes.rs` what an answer does to the data, read by
   comparing two files, `approval.rs` what follows an answer, `aside.rs` the data set aside and how an app installed again takes it back, `tools.rs` the
-  Coordinator's tools). Installing, updating, removing and going back are one
+  Bosco's tools). Installing, updating, removing and going back are one
   proposal of kind `app` (`proposals/app.rs`), answered with the others; what it shows is read again each
   time. An acceptance crosses the two through
   `ports/apps.rs`: the host prepares the next data file on a copy, the engine activates the version
@@ -1104,7 +1104,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `engine.db` (`app_message`) once the publication is kept. The page reads it with
   the reminders' notices; `telegram/outbound.rs` sends it at once, marked before it leaves; the claim
   checks again that it is unread, not silenced, of the version in service and not paused. `app_silenced` outlives versions.
-- A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
+- A new home starts with Bosco: `persona_lifecycle::begin_new_home`, called by `serve`
   before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
   that builds a host itself keeps the four.
 
@@ -1184,8 +1184,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Bosco's credentials. Shipped skills per persona (`crates/bosco/src/shipped_skills.rs`,
   `python` with `bash`) are synced at start and on each definition save.
 
-- The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
-  `crates/bosco/src/introspection.rs`: installed by the Coordinator service's `SessionTools`,
+- Bosco's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
+  `crates/bosco/src/introspection.rs`: installed by Bosco service's `SessionTools`,
   they read `HostCore` through a weak reference filled once the host is built, and reuse the
   editor's model precedence and MCP catalogue, the services' MCP status and
   `withnav_session_http::catalog::list_models`. A new question about the host is a field there,
@@ -1208,7 +1208,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   leaves them as they are. `grants.rs` only decides what may run.
 
 - `agent_delegate` (`crates/bosco/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
-  outside agent: no group grants it, the Coordinator's header `agents: [id]` does, read live
+  outside agent: no group grants it, Bosco's header `agents: [id]` does, read live
   (`persona_host::LiveRoster`). `Engine::start_agent_task` writes the task, its lock and its
   `task_agent` row in one transaction, one running work per agent; the run renews
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
@@ -1235,12 +1235,12 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   lock, in one transaction; `crates/bosco/src/scheduled_tasks.rs` runs the turn with the delegation's
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
   (`PersonaHost::run_scheduled_tasks`) is spawned by `web/serve.rs` after the interrupted delegations are
-  failed, waiting on the engine's clock (`Engine::wait_for_scheduled_tasks`). The Coordinator's
+  failed, waiting on the engine's clock (`Engine::wait_for_scheduled_tasks`). Bosco's
   `scheduled_task_propose` and `scheduled_tasks_read` (`crates/bosco/src/scheduled_task_tools.rs`, group
   `scheduled_tasks`) create none: the owner's route does, or his acceptance of a proposal
   (`Engine::accept_scheduled_task`, which settles it in the same transaction).
 
-- Settings from a conversation: the Coordinator's `settings_read` and `settings_propose`
+- Settings from a conversation: Bosco's `settings_read` and `settings_propose`
   (`crates/bosco/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
   read five documents (settings, time zone, conversations, retention, backups), listing every value
   that may leave, and check changes with the saves' own validation; the proposal
@@ -1250,7 +1250,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   written in one place, `crates/bosco/src/administration.rs`, with what takes it into effect;
   the routes and `proposals::answer` call it.
 
-- MCP servers from a conversation: the Coordinator's `mcp_propose` (`crates/bosco/src/connections.rs`,
+- MCP servers from a conversation: Bosco's `mcp_propose` (`crates/bosco/src/connections.rs`,
   group `connections`) refuses anything that reads as a token; that file also holds what a token may
   be and how its secret is named. `web/mcp.rs`'s `mcp-test` lists a server's tools; accepting does
   not try the server again. The proposal (`proposals/mcp_server.rs`) takes the token to the vault and

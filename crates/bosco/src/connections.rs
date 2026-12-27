@@ -1,4 +1,4 @@
-//! The `connections` group: the Coordinator's `acp_agent_propose` ([`crate::acp_agents`]) and
+//! The `connections` group: Bosco's `acp_agent_propose` ([`crate::acp_agents`]) and
 //! `mcp_propose` ([`crate::proposals::mcp_server`]). Also how Bosco reaches an HTTP MCP server
 //! with a stored token: the rules of a token, its header and its secret's name. A token is
 //! never an argument of a tool.
@@ -23,7 +23,7 @@ pub const MCP_PROPOSE: &str = "mcp_propose";
 /// The `connections` group's tools.
 pub const TOOLS: [&str; 2] = [MCP_PROPOSE, crate::acp_agents::PROPOSE_TOOL];
 
-/// Installs the tool in a Coordinator session; its grants decide whether it is offered.
+/// Installs the tool in Bosco session; its grants decide whether it is offered.
 pub(crate) fn install(host: &HostCell, session: &StartedSession, actor: &mut AgentActor) {
     actor.registry.register(Box::new(ProposeTool {
         host: host.clone(),
@@ -165,7 +165,7 @@ impl Tool for ProposeTool {
                     "token_header": {"type": "string", "description": "header needing a token the owner will type, usually Authorization"},
                     "headers": {"type": "object", "description": "other headers, each a reference to a stored secret: {secret:name}"},
                     "tools": {"type": "array", "items": {"type": "string"}, "description": "only the tools the owner asked for, by their exact names"},
-                    "persona": {"type": "string", "description": "who gets the tools; the coordinator when absent"},
+                    "persona": {"type": "string", "description": "who gets the tools; the bosco when absent"},
                     "replaces": {"type": "string", "description": "the id of the waiting proposal this one corrects"}
                 },
                 "required": ["id"],

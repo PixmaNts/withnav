@@ -12,13 +12,13 @@ let calls: Call[] = []
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-12T08:00:00Z", payload })}\n\n`
 const EVENTS = (marker: string) => [
-  frame(0, "session.start", { agent: "coordinator", model: "mock/mock-model" }),
+  frame(0, "session.start", { agent: "bosco", model: "mock/mock-model" }),
   frame(1, "message.received", { source: "user:http", content: `Bonjour ${marker}` }),
   frame(2, "turn.start", { turn_id: "t1" }),
   frame(3, "turn.end", { turn_id: "t1", outcome: "done" }),
 ].join("")
 const SESSIONS: Record<string, { id: string; title: string }[]> = {
-  coordinator: [{ id: "c1", title: "Bonjour" }, { id: "c2", title: "Hier" }],
+  bosco: [{ id: "c1", title: "Bonjour" }, { id: "c2", title: "Hier" }],
   budget: [{ id: "b1", title: "Factures" }],
 }
 
@@ -35,7 +35,7 @@ function host() {
     if (p === "/api/v1/reminders") return json(200, { reminders: [] })
     if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
     if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })
-    if (p === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "budget" }] })
+    if (p === "/api/v1/personas") return json(200, { personas: [{ id: "bosco" }, { id: "budget" }] })
     const m = p.match(/^\/api\/v1\/personas\/([^/]+)\/(.*)$/)
     if (!m) return json(404, { code: "not_found" })
     const [, persona, rest] = m
@@ -191,7 +191,7 @@ describe("the v4 shell", () => {
     await open("taches")
     expect(list()).toBeNull()
     // On the Conversation screen the list is the page's, shown; the chat beside has none of its own.
-    await go("conversation/coordinator/c1")
+    await go("conversation/bosco/c1")
     expect(list()).toBeTruthy()
     await go("taches")
     fireEvent.click(toggle())
@@ -200,7 +200,7 @@ describe("the v4 shell", () => {
 
   it("docks the conversation the owner was in beside another screen, never twice, and picks threads there in place", async () => {
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await waitFor(() => expect(chatText()).toContain("Bonjour marker-c1"))
     const original = hosts()[0]
     // On the Conversation screen the chat beside takes another conversation, here a new one.
@@ -217,21 +217,21 @@ describe("the v4 shell", () => {
     expect(hosts()).toHaveLength(1)
     expect(hosts()[0]).toBe(original)
     // The Conversation link leads back to the same thread.
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
     // A thread picked or a persona switched in the dock never moves the screen beside.
     const row = await waitFor(() => within(d).getAllByRole("link", { name: /Hier/ })[0])
     fireEvent.click(row)
     await settle()
     expect(location.hash).toBe("#taches")
     // The page keeps its own conversation, the one the Conversation link leads back to.
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
     await waitFor(() => expect(chatText(d)).toContain("Bonjour marker-c2"))
     const draft = hosts()[0].shadowRoot!.querySelector("textarea")!
     fireEvent.change(draft, { target: { value: "Un message en cours" } })
     // Full screen opens the Conversation screen on that thread and hides the dock.
     fireEvent.click(within(d).getByRole("button", { name: "Plein écran" }))
     await settle()
-    expect(location.hash).toBe("#conversation/coordinator/c2")
+    expect(location.hash).toBe("#conversation/bosco/c2")
     expect(dock()).toBeNull()
     expect(hosts()[0]).toBe(original)
     expect(draft.value).toBe("Un message en cours")
@@ -239,7 +239,7 @@ describe("the v4 shell", () => {
     history.back()
     await waitFor(() => expect(location.hash).toBe("#taches"))
     expect(dock()).toBeNull()
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator/c2")
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/bosco/c2")
     expect(writes()).toEqual([])
   })
 
@@ -256,24 +256,24 @@ describe("the v4 shell", () => {
     fireEvent.change(input, { target: { value: "Bonjour depuis le dock" } })
     await act(async () => { fireEvent.keyDown(input, { key: "Enter" }) })
     await waitFor(() => expect(writes().map((c) => c.path)).toEqual([
-      "/api/v1/personas/coordinator/conversations", "/api/v1/personas/coordinator/conversations/c3/messages",
+      "/api/v1/personas/bosco/conversations", "/api/v1/personas/bosco/conversations/c3/messages",
     ]))
     expect(location.hash).toBe("#taches")
     await settle()
-    expect(history.state["bosco.chat-beside"]).toEqual({ persona: "coordinator", id: "c3" })
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator")
+    expect(history.state["bosco.chat-beside"]).toEqual({ persona: "bosco", id: "c3" })
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/bosco")
   })
 
   it("keeps only the dock thread in history across navigation and reload, and honors explicit links", async () => {
     localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true }))
     host()
-    await open("conversation/coordinator/c1")
+    await open("conversation/bosco/c1")
     await go("taches")
     const row = await waitFor(() => within(dock()!).getAllByRole("link", { name: /Hier/ })[0])
     history.replaceState({ existing: true }, "")
     fireEvent.click(row)
     expect(location.hash).toBe("#taches")
-    expect(history.state).toEqual({ existing: true, "bosco.chat-thread": { persona: "coordinator", id: "c1" }, "bosco.chat-beside": { persona: "coordinator", id: "c2" } })
+    expect(history.state).toEqual({ existing: true, "bosco.chat-thread": { persona: "bosco", id: "c1" }, "bosco.chat-beside": { persona: "bosco", id: "c2" } })
 
     // A new screen creates a history entry; a fresh app mount on that same URL simulates reload.
     await go("aujourdhui")
@@ -309,9 +309,9 @@ describe("the v4 shell", () => {
 describe("a workflow's « Change it » link", () => {
   const textarea = () => document.querySelector("[data-chat-host]")!.shadowRoot!.querySelector("textarea")!
 
-  it("opens the Coordinator with the message prepared, naming the workflow, and sends nothing", async () => {
+  it("opens Bosco with the message prepared, naming the workflow, and sends nothing", async () => {
     host()
-    await open(`conversation/coordinator?workflow=${encodeURIComponent("factures/cantine")}`)
+    await open(`conversation/bosco?workflow=${encodeURIComponent("factures/cantine")}`)
     const prompt = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="workflow-prompt"]'); expect(el).toBeTruthy(); return el! })
     expect(prompt.textContent).toContain("factures/cantine")
     await waitFor(() => expect(textarea().value).toBe("Je voudrais modifier le workflow « factures/cantine » : "))
@@ -320,10 +320,10 @@ describe("a workflow's « Change it » link", () => {
 
   it("keeps what the owner already typed, and adds the reference only on request", async () => {
     host()
-    await open("conversation/coordinator")
+    await open("conversation/bosco")
     await waitFor(() => expect(textarea()).toBeTruthy())
     fireEvent.change(textarea(), { target: { value: "Mon brouillon" } })
-    await go("conversation/coordinator?workflow=matin")
+    await go("conversation/bosco?workflow=matin")
     const prompt = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="workflow-prompt"]'); expect(el?.textContent).toContain("Votre texte en cours est gardé tel quel."); return el! })
     expect(textarea().value).toBe("Mon brouillon")
     fireEvent.click(within(prompt).getByRole("button", { name: "Ajouter la référence" }))

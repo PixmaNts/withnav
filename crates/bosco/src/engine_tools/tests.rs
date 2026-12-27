@@ -14,14 +14,14 @@ fn session(workspace: &Path, editor: bool) -> StartedSession {
     }
 }
 
-// Given the Coordinator's hook over its workspace
+// Given Bosco's hook over its workspace
 // When a session starts in that workspace, in an editor, or in another folder
 // Then the reads are installed in each, and task_create only in the owner's conversation
 #[test]
 fn writes_reach_only_the_owners_conversations() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let owner = root.path().join("coordinator");
+    let owner = root.path().join("bosco");
     let other = root.path().join("elsewhere");
     std::fs::create_dir_all(&owner).unwrap();
     std::fs::create_dir_all(&other).unwrap();
@@ -29,20 +29,20 @@ fn writes_reach_only_the_owners_conversations() {
     let all: Vec<&str> = READS.into_iter().chain(WRITES).collect();
     assert_eq!(hooks.granted(&session(&owner, false)), all);
     // The same folder spelled through a `..` is the same place.
-    let spelled = other.join("..").join("coordinator");
+    let spelled = other.join("..").join("bosco");
     assert_eq!(hooks.granted(&session(&spelled, false)), all);
     assert_eq!(hooks.granted(&session(&owner, true)), READS);
     assert_eq!(hooks.granted(&session(&other, false)), READS);
 }
 
-// Given the Coordinator's definition with `access: read-only`
+// Given Bosco's definition with `access: read-only`
 // When the owner's conversation starts in its workspace
 // Then only the engine reads are installed: read-only access removes the engine's writes too
 #[test]
 fn read_only_access_installs_no_engine_write() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let owner = root.path().join("coordinator");
+    let owner = root.path().join("bosco");
     std::fs::create_dir_all(&owner).unwrap();
     let hooks = EngineHooks::new(engine, &owner, AgentAccess::ReadOnly);
     assert_eq!(hooks.granted(&session(&owner, false)), READS);
@@ -87,24 +87,24 @@ fn another_persona_gets_the_shared_engine_tools_alone() {
 }
 
 // Given the built-in personas
-// Then the Coordinator alone is granted the engine tools, by their exact names, and it cannot
+// Then Bosco alone is granted the engine tools, by their exact names, and it cannot
 //   start a child session that could carry them elsewhere
 #[test]
-fn only_the_coordinator_is_granted_the_engine_tools() {
+fn only_the_bosco_is_granted_the_engine_tools() {
     let roster = Arc::new(Roster::builtin());
     for persona in CONVERSATIONAL.into_iter().chain([Persona::Extraction]) {
         let host = roster.composition(&persona, roster.clone(), None);
         for name in READS.into_iter().chain(WRITES) {
             // No persona holds the reminders by default: the owner grants them in Personas.
-            let builtin = persona == Persona::Coordinator && !REMINDERS.contains(&name);
+            let builtin = persona == Persona::Bosco && !REMINDERS.contains(&name);
             assert_eq!(host.permits(name), builtin, "{persona:?} {name}");
         }
     }
     let ToolCeiling::Only(names) = &roster
-        .composition(Persona::Coordinator, roster.clone(), None)
+        .composition(Persona::Bosco, roster.clone(), None)
         .tools
     else {
-        panic!("the Coordinator has an exact ceiling");
+        panic!("Bosco has an exact ceiling");
     };
     assert!(!names.contains("task"));
 }
@@ -164,7 +164,7 @@ fn tool(kind: Kind, engine: &Engine) -> EngineTool {
     EngineTool {
         kind,
         engine: engine.clone(),
-        creator: Persona::Coordinator,
+        creator: Persona::Bosco,
         conversation: None,
     }
 }
@@ -201,7 +201,7 @@ async fn a_long_list_is_paged_whole_instead_of_cut() {
             result_request: false,
         };
         let detail = engine
-            .create_task("coordinator", task, SystemTime::now())
+            .create_task("bosco", task, SystemTime::now())
             .await
             .unwrap();
         created.insert(detail.item.id);
@@ -285,7 +285,7 @@ async fn accept(engine: &Engine, proposed: bosco_engine::Proposal) {
 }
 
 // Given an empty engine
-// When the Coordinator proposes a valid new workflow as a JSON string
+// When Bosco proposes a valid new workflow as a JSON string
 // Then the result names the proposal, the version and the sentence, shows the proposal under the
 //   call, and nothing is active: the workflow waits for the owner
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -328,7 +328,7 @@ async fn workflow_propose_returns_the_waiting_proposal() {
 }
 
 // Given a pending note workflow with an output
-// When the Coordinator runs test cases with workflow_test
+// When Bosco runs test cases with workflow_test
 // Then the answer gives the counts, one verdict per case with its steps path and, for the wrong
 //   expectation, expected against got; the note says canned results check wiring only; and an
 //   unknown proposal, no case or an unknown argument is refused as the model can read
@@ -396,7 +396,7 @@ async fn workflow_test_answers_a_bounded_report() {
 }
 
 // Given an empty engine
-// When the Coordinator proposes a valid source as a JSON string
+// When Bosco proposes a valid source as a JSON string
 // Then the result names the proposal with its net origin right and schedule sentence, and no
 //   source is installed before the owner accepts it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -456,7 +456,7 @@ async fn source_propose_returns_the_waiting_proposal_with_its_network_right() {
 }
 
 // Given an accepted workflow
-// When the Coordinator reads that workflow by id
+// When Bosco reads that workflow by id
 // Then the record includes its active definition, so a modification can be proposed with the same
 //   id and the full current content
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -488,7 +488,7 @@ async fn reading_one_workflow_returns_its_active_definition() {
 }
 
 // Given an empty engine
-// When the Coordinator proposes a definition as an object, with duplicate keys, with an
+// When Bosco proposes a definition as an object, with duplicate keys, with an
 //   unsupported step, asking for inputs, or larger than the bound
 // Then each is refused with its code (and step id when it has one) and nothing is stored
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -594,7 +594,7 @@ async fn proposals_read_gives_the_waiting_proposals_and_what_became_of_one() {
 }
 
 // Given a definition with hundreds of problems
-// When the Coordinator proposes it
+// When Bosco proposes it
 // Then the refusal lists the first problems and says how many more there are, within a bound
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_with_many_problems_is_bounded() {
@@ -659,11 +659,11 @@ async fn a_record_too_large_names_the_cursor_past_it() {
 }
 
 // Given a task a workflow titled from an invoice, written as an instruction, and a task the
-//   Coordinator wrote
+//   Bosco wrote
 // When the model reads the tasks as a list and the invoice task by its id
 // Then the invoice task's title and description come quoted as outside text in both reads, and
 //   its data, result, waiting_for, block_reason, wake_reason and evidence in its detail; the
-//   Coordinator's task reads as written
+//   Bosco's task reads as written
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tasks_read_quotes_outside_text() {
     let root = tempfile::tempdir().unwrap();
@@ -758,7 +758,7 @@ async fn runs_read_quotes_outputs_from_outside_events() {
 }
 
 // Given a real non-idempotent effect whose outcome becomes unknown and records an incident
-// When the Coordinator reads the run and then the incident by its id
+// When Bosco reads the run and then the incident by its id
 // Then the run exposes the exact stored link, the incident is readable directly, and a regular
 //   sent effect omits the field without claiming that unknown means no external action happened
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -885,7 +885,7 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
 }
 
 // Given a test run holding the engine's single slot, as the owner's page would
-// When the Coordinator asks for test cases
+// When Bosco asks for test cases
 // Then the tool refuses with the code the web route answers, preview_in_progress, and works once
 //   the slot is free
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

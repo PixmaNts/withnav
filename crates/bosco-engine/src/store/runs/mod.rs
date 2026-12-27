@@ -67,14 +67,14 @@ impl Store {
         outcome: FinishOutcome,
         expected_node: String,
         iteration: i64,
-        coordinator: String,
+        bosco: String,
         clock: Arc<dyn Clock>,
     ) -> Result<(), RunError> {
         self.finish_run_with_result(
             token,
             outcome,
             (expected_node, iteration),
-            coordinator,
+            bosco,
             clock,
             None,
         )
@@ -86,12 +86,12 @@ impl Store {
         token: ClaimToken,
         outcome: FinishOutcome,
         position: (String, i64),
-        coordinator: String,
+        bosco: String,
         clock: Arc<dyn Clock>,
         result: Option<(String, i64, i64, Option<String>)>,
     ) -> Result<(), RunError> {
         let (expected_node, iteration) = position;
-        if coordinator.is_empty() {
+        if bosco.is_empty() {
             return Err(RunError::InvalidTransition);
         }
         let generation = token.generation();
@@ -119,7 +119,7 @@ impl Store {
                 Some((serde_json::json!({"error":"effect_unknown"}).to_string(), 0, result.as_ref().map_or_else(|| tx.query_row("SELECT remaining_allowance_ms FROM run WHERE id=?1", [token.run_id()], |r| r.get(0)), |r| Ok(r.2))?, None))
             } else if outcome == FinishOutcome::Cancelled { None } else { result };
             if let FinishOutcome::AgentEffectUnknown(seq) = outcome {
-                super::effects::insert_unknown_incident(tx, token.run_id(), &crate::ids::agent_call(token.run_id(), &expected_node, seq), &coordinator, "an agent tool may have acted before its outcome was recorded")?;
+                super::effects::insert_unknown_incident(tx, token.run_id(), &crate::ids::agent_call(token.run_id(), &expected_node, seq), &bosco, "an agent tool may have acted before its outcome was recorded")?;
             }
             let mut failure_cause = outcome.cause().map(str::to_owned);
             if let Some((result, duration_ms, remaining_ms, detail)) = result {
@@ -138,7 +138,7 @@ impl Store {
             if outcome == FinishOutcome::Cancelled { super::cancel::withdraw_questions(tx, token.run_id())?; }
             if streak != Streak::Invalid { tx.execute("UPDATE workflow SET failure_streak=?1,state=CASE WHEN ?2 AND state<>'disabled' THEN 'invalid' ELSE state END WHERE id=?3", params![next,decision.invalidate_and_create_incident,workflow])?; }
             if decision.invalidate_and_create_incident && state == "disabled" { super::retire::end_invalidated(tx, &workflow, now)?; }
-            if decision.invalidate_and_create_incident { insert_incident(tx, &crate::ids::workflow_failure(&workflow, token.run_id()), "workflow_failure", &coordinator, "Workflow invalidated", "Three consecutive runs failed or timed out.", &format!("workflow={workflow} run={}",token.run_id()))?; }
+            if decision.invalidate_and_create_incident { insert_incident(tx, &crate::ids::workflow_failure(&workflow, token.run_id()), "workflow_failure", &bosco, "Workflow invalidated", "Three consecutive runs failed or timed out.", &format!("workflow={workflow} run={}",token.run_id()))?; }
             Ok(Ok(outcome))
         }).await.map_err(map_store_error)?;
         if matches!(

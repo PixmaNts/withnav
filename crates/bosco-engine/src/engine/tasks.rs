@@ -22,7 +22,7 @@ use crate::store::views::TaskFilter;
 use bosco_core::kanban::Actor;
 
 /// The persona that receives the engine's incidents; only checked for incident tasks.
-const COORDINATOR: &str = "coordinator";
+const BOSCO: &str = "bosco";
 /// What the owner reads when he tries to start again work given to an outside agent.
 pub const ASK_AGAIN: &str =
     "Bosco ne relance jamais un travail confié à un agent : redemandez-le dans la conversation.";
@@ -354,7 +354,7 @@ impl Engine {
         CreateTask {
             task: fields.record(creator, id),
             creator: creator.clone(),
-            coordinator: COORDINATOR.into(),
+            bosco: BOSCO.into(),
             incident: None,
             result_request: fields.result_request,
             after: fields.after.clone(),

@@ -289,7 +289,7 @@ impl Engine {
     }
 }
 
-/// A note run's state as the owner and the Coordinator see it.
+/// A note run's state as the owner and Bosco see it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoteRun {
     pub admission_id: i64,

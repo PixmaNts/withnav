@@ -75,7 +75,7 @@ impl Host {
         let path = dir.path().join("engine.db");
         sample::seed(&path, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&path).unwrap();
-        engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+        engine.set_personas(["bosco", "budget", "ops", "shopper"]);
         let state = HostState::new(
             engine.clone(),
             dir.path().join("browser.db"),
@@ -99,7 +99,7 @@ impl Host {
             let settings =
                 json!({"default_agent": "bosco", "agents": {"bosco": {"model": "mock/m"}}});
             std::fs::write(dirs.config_dir.join("config.json"), settings.to_string()).unwrap();
-            PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap()
+            PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine).unwrap()
         });
         if let Some(personas) = &personas {
             state = state.with_conversations(Conversations::from_host(personas));
@@ -1457,7 +1457,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/commands"),
         (
             "POST",
-            "/api/v1/personas/coordinator/conversations/01J00000000000000000000000/commands",
+            "/api/v1/personas/bosco/conversations/01J00000000000000000000000/commands",
         ),
         (
             "POST",
@@ -1468,7 +1468,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/conversations/01J00000000000000000000000/attachments",
         ),
         ("POST", "/api/v1/mcp/any/call"),
-        ("GET", "/api/coordinator/connect"),
+        ("GET", "/api/bosco/connect"),
         ("GET", "/v1/sessions"),
         ("PUT", "/api/v1/conversations/01J00000000000000000000000"),
         // The conversations live under their persona; the unscoped routes are gone.
@@ -1478,9 +1478,9 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/models"),
         (
             "POST",
-            "/api/v1/personas/coordinator/conversations/01J00000000000000000000000/bypass",
+            "/api/v1/personas/bosco/conversations/01J00000000000000000000000/bypass",
         ),
-        ("POST", "/api/v1/personas/coordinator/tools"),
+        ("POST", "/api/v1/personas/bosco/tools"),
     ] {
         let response = host.send(method, path, "", &[("cookie", &cookie)]).await;
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
@@ -1989,12 +1989,12 @@ async fn the_owner_reads_a_workflows_stored_definition() {
     .await;
 }
 
-// Given a callable workflow proposed with no event subscription, allowed to coordinator and budget
-//   and pinned for coordinator
+// Given a callable workflow proposed with no event subscription, allowed to bosco and budget
+//   and pinned for bosco
 // When the owner reads its proposal, approves it, then reads the definition and the workflow detail
 // Then the proposal carries both execute rights and the callable contract; the definition endpoint
 //   returns the callable contract at version 1; the detail sentence names the callable personas;
-//   coordinator reads it pinned, budget searchable, ops absent; no subscription or run exists
+//   bosco reads it pinned, budget searchable, ops absent; no subscription or run exists
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     let host = Host::proposing().await;
@@ -2011,8 +2011,8 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
         "callable": {
             "description": "Classe un document et renvoie sa décision.",
             "input": {"type": "object", "properties": {"reference": {"type": "string"}}, "required": ["reference"]},
-            "allow": ["coordinator", "budget"],
-            "pin": ["coordinator"]
+            "allow": ["bosco", "budget"],
+            "pin": ["bosco"]
         },
         "steps": [{"id": "yes", "output": {"matched": "True"}}]
     });
@@ -2032,7 +2032,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     let read = host.proposal(&with, &proposal).await;
     assert_eq!(
         read["definition"]["rights_delta"],
-        json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
+        json!({"added": ["execute:bosco", "execute:budget"], "removed": []})
     );
     let proposed: Value = serde_json::from_str(
         read["definition"]["definition"]
@@ -2046,7 +2046,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     assert!(detail["subscriptions"].as_array().unwrap().is_empty());
     assert_eq!(
         detail["sentence"],
-        "Appelable par coordinator, budget (épinglé pour coordinator) : note matched : vrai."
+        "Appelable par bosco, budget (épinglé pour bosco) : note matched : vrai."
     );
     let stored = json_body(
         host.get("/api/v1/workflows/classeur/definition", &with)
@@ -2056,9 +2056,9 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     assert_eq!(stored["version"], 1);
     assert_eq!(stored["persona"], "budget");
     assert_eq!(stored["definition"]["callable"], definition["callable"]);
-    let coordinator = host.engine.callable_workflows("coordinator").unwrap();
-    assert_eq!(coordinator.len(), 1);
-    assert!(coordinator[0].pinned);
+    let bosco = host.engine.callable_workflows("bosco").unwrap();
+    assert_eq!(bosco.len(), 1);
+    assert!(bosco[0].pinned);
     let budget = host.engine.callable_workflows("budget").unwrap();
     assert_eq!(budget.len(), 1);
     assert!(!budget[0].pinned);
@@ -2357,7 +2357,7 @@ async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable(
         let proposed = host.propose("matin", expression).await;
         approve(&host, &owner, &proposed).await;
     }
-    host.engine.set_personas(["coordinator"]);
+    host.engine.set_personas(["bosco"]);
     let answer = assert_problem(
         host.send(
             "POST",
@@ -3129,7 +3129,7 @@ async fn the_owner_creates_and_edits_a_task() {
     )
     .await;
     for forged in [
-        json!({"title": "x", "category": "c", "creator": "persona:coordinator"}),
+        json!({"title": "x", "category": "c", "creator": "persona:bosco"}),
         json!({"title": "x", "category": "c", "state": "running"}),
     ] {
         assert_problem(

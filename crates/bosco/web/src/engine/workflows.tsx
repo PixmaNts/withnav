@@ -208,7 +208,7 @@ const WORKFLOW_STATE: Record<string, string> = { enabled: "Actif", disabled: "Re
 const STATE_TONE = (s: string) => (s === "enabled" ? "ok" : s === "invalid" ? "bad" : "warn")
 const GROUPS: [string, string][] = [["invalid", "À vérifier"], ["enabled", "Actifs"]]
 const workflowHref = (id: string) => `#workflows/${encodeURIComponent(id)}`
-const coordinatorHref = (id: string) => `#conversation/coordinator?workflow=${encodeURIComponent(id)}`
+const boscoHref = (id: string) => `#conversation/bosco?workflow=${encodeURIComponent(id)}`
 
 /** What starts a workflow, from its subscriptions. */
 const triggerFr = (w: WorkflowItem) => w.clock ? `Une fois, à ${w.clock.at}`
@@ -235,7 +235,7 @@ function WorkflowList({ load, retry, proposals, selected, onNavigate }: {
   </li>
   return (
     <nav className="wf-roster" aria-label="Liste des workflows">
-      <a className="wf-new" href="#conversation/coordinator"><PlusIcon aria-hidden className="size-3.5" />Nouveau workflow</a>
+      <a className="wf-new" href="#conversation/bosco"><PlusIcon aria-hidden className="size-3.5" />Nouveau workflow</a>
       {load.status === "loading" && <p className="wf-cap">Lecture des workflows…</p>}
       {load.status === "error" && selected && <Failed error={load.error} retry={() => void retry()} />}
       {load.status === "ready" && [...GROUPS, ...[...new Set(listed.map((w) => w.state))]
@@ -542,7 +542,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh, on
 }
 
 function ChangeLink({ id }: { id: string }) {
-  return <a className="wf-change" data-action="workflow-change" href={coordinatorHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />Modifier avec le Coordinateur</a>
+  return <a className="wf-change" data-action="workflow-change" href={boscoHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />Modifier avec le Coordinateur</a>
 }
 
 /** Where a step sits, in words: the branch holding it, or the branching step it follows whatever was chosen. */

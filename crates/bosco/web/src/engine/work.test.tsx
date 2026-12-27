@@ -18,7 +18,7 @@ const t = (id: string, over: Partial<Task>): Task => ({
 })
 function board(): Task[] {
   return [
-    t("t-team", { title: "Comparer les assurances", assignee: { kind: "persona", id: "budget" }, creator: { kind: "persona", id: "coordinator" }, provenance: "persona" }),
+    t("t-team", { title: "Comparer les assurances", assignee: { kind: "persona", id: "budget" }, creator: { kind: "persona", id: "bosco" }, provenance: "persona" }),
     t("t-mine", { title: "Payer la cantine", category: "factures", due_at: "2099-12-18T22:59:00Z", revision: 3, description: "Avant vendredi." }),
     t("t-blocked", { title: "Renouveler le passeport", state: "blocked", assignee: { kind: "persona", id: "ops" }, revision: 1 }),
     t("t-failed", { title: "Synchroniser les photos", state: "failure", assignee: { kind: "persona", id: "ops" } }),
@@ -57,7 +57,7 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
     if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, auto_hold, interruption, ...item }) => item), watermark: 0 } })
     if (c.path === "/api/v1/proposals") return json({ status: 200, body: { proposals: [] } })
     if (c.path === "/api/v1/questions") return json({ status: 200, body: { items: [] } })
-    if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
+    if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["bosco", "budget", "ops", "shopper"].map((id) => ({ id })) } })
     const withAfter = (b: Record<string, unknown>) => {
       if (!Array.isArray(b.after)) return b
       const { after, ...rest } = b
@@ -398,7 +398,7 @@ describe("Travail", () => {
   it("closes an incident assigned to the owner, and leaves a persona's as it is", async () => {
     const tasks = host()
     tasks.push(t("i-mine", { title: "Bosco restauré", kind: "incident", creator: { kind: "effect_recovery" }, revision: 4 }),
-      t("i-coord", { title: "Effect outcome unknown", kind: "incident", assignee: { kind: "persona", id: "coordinator" }, creator: { kind: "effect_recovery" } }))
+      t("i-coord", { title: "Effect outcome unknown", kind: "incident", assignee: { kind: "persona", id: "bosco" }, creator: { kind: "effect_recovery" } }))
     await open("taches/i-mine")
     const finish = await screen.findByRole("button", { name: "Terminer" })
     expect(screen.queryByRole("button", { name: /Modifier|Annuler la tâche|Mettre en attente|Lancer/ })).toBeNull()
@@ -714,7 +714,7 @@ describe("Automatic task reporting", () => {
     ["board", "Lancée automatiquement"],
     ["owner", "Lancée par vous"],
     ["scheduled_task", "Lancée par une tâche programmée"],
-    ["coordinator", "Confiée par le Coordinateur"],
+    ["bosco", "Confiée par le Coordinateur"],
   ] as const)("says who started a running task (%s) on the board card and in its detail", async (startedBy, words) => {
     const tasks = host()
     const task = t(`run-${startedBy}`, { title: `Tâche ${startedBy}`, state: "running", assignee: { kind: "persona", id: "budget" }, started_by: startedBy })
@@ -890,7 +890,7 @@ describe("Explicit task launch", () => {
   })
 
   it("never offers to relaunch work given to an outside agent", async () => {
-    host().push(t("t-agent", { title: "Ranger l’étagère", category: "agent", state: "failure", assignee: { kind: "persona", id: "coordinator" }, agent: { id: "helper", name: "Helper" } }))
+    host().push(t("t-agent", { title: "Ranger l’étagère", category: "agent", state: "failure", assignee: { kind: "persona", id: "bosco" }, agent: { id: "helper", name: "Helper" } }))
     await open("taches")
     openMoves("t-agent")
     expect(within(card("t-agent")).queryByRole("button", { name: "Relancer" })).toBeNull()

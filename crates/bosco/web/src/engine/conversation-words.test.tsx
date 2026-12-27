@@ -21,7 +21,7 @@ function host(stream: () => string = () => EVENTS) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://127.0.0.1:8711")
     if (url.pathname === "/api/v1/session") return reply(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
-    if (url.pathname === "/api/v1/personas") return reply(200, { personas: [{ id: "coordinator" }] })
+    if (url.pathname === "/api/v1/personas") return reply(200, { personas: [{ id: "bosco" }] })
     const at = url.pathname.match(/^\/api\/v1\/personas\/(\w+)\/(.+)$/)
     if (!at) return reply(200, { items: [], watermark: 0 })
     const [, persona, rest] = at
@@ -54,7 +54,7 @@ const words = () => {
 const ENGLISH = /\b(Send|Stop|Message cognition|Model for this session|Model and variant|Search models|Chat models|models|Variant|No variant|none offered|unassigned|Active|from the server|no variants|variants|tools|parallel|lines?|running|done|Commands|Choose|Start a new|Load a skill|Browse|this session|Cancel|Context compacted|Model:)\b/
 
 beforeEach(() => {
-  location.hash = "conversation/coordinator/c1"
+  location.hash = "conversation/bosco/c1"
   Element.prototype.getAnimations ??= () => []
   Element.prototype.scrollIntoView ??= () => {}
 })

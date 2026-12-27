@@ -41,7 +41,7 @@ export function linkedWork(created: Created[], tasks: EngineTask[] | null): Link
 }
 
 /**
- * One goal the Coordinator delegated from this conversation with `persona_delegate`
+ * One goal Bosco delegated from this conversation with `persona_delegate`
  * (crates/bosco/src/delegation.rs), read from that call's own result: the task it created on the board, the
  * persona whose new conversation ran the turn, that conversation, its model, and how the turn ended. A done turn
  * carries the persona's answer, a blocked, failed or cancelled one its reason. The answer is the persona's text: shown
@@ -93,6 +93,6 @@ export function evidenceOf(entry: string): Evidence {
   return { kind: "other", text: entry }
 }
 
-/** Whether a task is a delegation: the Coordinator's task with the conversation that ran it in its evidence. */
+/** Whether a task is a delegation: Bosco's task with the conversation that ran it in its evidence. */
 export const isDelegated = (t: { category: string; creator: { kind: string; id?: string }; evidence?: string[] }) =>
-  t.creator.kind === "persona" && t.creator.id === "coordinator" && (t.evidence ?? []).some((e) => evidenceOf(e).kind === "conversation")
+  t.creator.kind === "persona" && t.creator.id === "bosco" && (t.evidence ?? []).some((e) => evidenceOf(e).kind === "conversation")

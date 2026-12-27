@@ -195,7 +195,7 @@ class Bosco:
         return self.get(route)["items"]
 
     def add_personas(self, *personas):
-        """Adds built-in personas, as the owner does in Personas: a new home has the Coordinator
+        """Adds built-in personas, as the owner does in Personas: a new home has Bosco
         alone, and serves one added from its next start."""
         for persona in personas:
             self.request("POST", f"personas/{persona}/restore")
@@ -275,13 +275,13 @@ class Bosco:
         raise AssertionError(f"the events of « {text} » stopped before the end of the turn")
 
     def propose(self, model, definition):
-        """Has the Coordinator propose `definition`; returns the question the owner then sees."""
+        """Has Bosco propose `definition`; returns the question the owner then sees."""
         from .fakes import Call
 
         workflow = definition["id"]
         sentence = f"Propose le workflow {workflow}."
         model.replies[sentence] = Call("workflow_propose", {"definition": json.dumps(definition)})
-        _, results = self.say("coordinator", sentence)
+        _, results = self.say("bosco", sentence)
         questions = self.items("questions?state=pending")
         question = next((c for c in questions if (c.get("change") or {}).get("target_id") == workflow), None)
         if question is None:

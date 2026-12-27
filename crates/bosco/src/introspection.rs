@@ -1,4 +1,4 @@
-//! The Coordinator's introspection tools: what the host is made of, read from what runs.
+//! Bosco's introspection tools: what the host is made of, read from what runs.
 //! `personas_list` (each persona's description, access, grants in effect, default model and
 //! the fields of its file not in effect), `models_list` (this conversation's model, each persona's
 //! default, the catalogue) and `mcp_servers` (each declared or granted server, what it offers,
@@ -6,7 +6,7 @@
 //! grants a definition holds and what a persona can call now are reported apart: a grant on a
 //! server not connected is granted but not callable.
 //!
-//! Coordinator-only: the `introspection` group of Personas. It reads, and `persona_propose`
+//! Bosco-only: the `introspection` group of Personas. It reads, and `persona_propose`
 //! keeps a proposal. Every answer comes from the host's own state: the definitions in effect
 //! ([`crate::persona_host::LiveRoster`]), the definition files through the owner's editor, the
 //! model precedence the editor shows, `withnav_session_http::catalog::list_models`, the
@@ -40,11 +40,11 @@ pub const PERSONA_PROPOSE: &str = "persona_propose";
 /// proposal the owner accepts or refuses ([`crate::proposals`]).
 pub const TOOLS: [&str; 4] = [PERSONAS_LIST, MODELS_LIST, MCP_SERVERS, PERSONA_PROPOSE];
 
-/// Where the Coordinator's hook finds the host once it is built: a weak reference, so the
+/// Where Bosco's hook finds the host once it is built: a weak reference, so the
 /// services holding the hook never keep the host alive.
 pub(crate) type HostCell = Arc<OnceLock<Weak<HostCore>>>;
 
-/// Installs the three tools in a Coordinator session; its grants decide which it is offered.
+/// Installs the three tools in Bosco session; its grants decide which it is offered.
 pub(crate) fn install(host: &HostCell, session: &StartedSession, actor: &mut AgentActor) {
     for name in TOOLS {
         actor.registry.register(Box::new(Introspect {
@@ -199,10 +199,9 @@ async fn models(host: &Arc<HostCore>, session: SessionId) -> Value {
             Some(json!({"persona": persona.id(), "model": model.effective, "source": model.source}))
         })
         .collect();
-    let (Some(service), Some(workspace)) = (
-        host.service(&Persona::Coordinator),
-        host.root(&Persona::Coordinator),
-    ) else {
+    let (Some(service), Some(workspace)) =
+        (host.service(&Persona::Bosco), host.root(&Persona::Bosco))
+    else {
         return json!({"persona_defaults": defaults});
     };
     let this = match service.session_summary(session).await {

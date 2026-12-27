@@ -55,7 +55,7 @@ async fn an_erased_run_says_so_and_its_event_is_still_refused_as_a_duplicate() {
     });
     engine.set_models(models);
     approved(&engine, &deciding()).await;
-    let mut callable = callable_definition("classe", &["coordinator"], &[]);
+    let mut callable = callable_definition("classe", &["bosco"], &[]);
     callable["steps"].as_array_mut().unwrap().remove(0);
     approved(&engine, &callable).await;
     approved(
@@ -78,12 +78,7 @@ async fn an_erased_run_says_so_and_its_event_is_still_refused_as_a_duplicate() {
     );
     let call = async |request: &str, reference: &str| {
         engine
-            .call_workflow(
-                "coordinator",
-                request,
-                "classe",
-                json!({"reference": reference}),
-            )
+            .call_workflow("bosco", request, "classe", json!({"reference": reference}))
             .await
             .unwrap()
     };
@@ -110,7 +105,7 @@ async fn an_erased_run_says_so_and_its_event_is_still_refused_as_a_duplicate() {
             call("req", "R-1").await,
             call("req", "R-2").await,
             engine
-                .workflow_call_state("coordinator", "req", "classe")
+                .workflow_call_state("bosco", "req", "classe")
                 .unwrap(),
             engine.wake_due_clocks().await.unwrap(),
         );
@@ -211,12 +206,12 @@ async fn until(what: &str, ready: impl Fn() -> bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_worker_purges_at_start_every_day_and_when_the_setting_is_saved() {
     let (_dir, clock, engine) = fresh();
-    let mut echo = callable_definition("classe", &["coordinator"], &[]);
+    let mut echo = callable_definition("classe", &["bosco"], &[]);
     echo["steps"].as_array_mut().unwrap().remove(0);
     approved(&engine, &echo).await;
     let call = async |request: &str| {
         engine
-            .call_workflow("coordinator", request, "classe", json!({"reference": "R"}))
+            .call_workflow("bosco", request, "classe", json!({"reference": "R"}))
             .await
             .unwrap();
         engine.drain_runs().await.unwrap();

@@ -12,7 +12,7 @@ import type { Offered } from "./definition"
 // before (kanban.owner_done@1 in the workflow-tasks skill).
 const TASK = "task-7f3a"
 const definition = {
-  lang: 1, kind: "workflow", id: "after-task", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  lang: 1, kind: "workflow", id: "after-task", persona: "bosco", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "kanban.owner_done@1", task_id: TASK, revision: 2 }], limits: { allowance_s: 60 },
   outputs: { hour: { type: "integer" } }, steps: [{ id: "wake", output: { hour: "dates.hour(now)" } }],
 }
@@ -123,7 +123,7 @@ describe("a workflow started when the owner finishes a task, after activation", 
 describe("an open workflow waiting for a task while the app re-renders it", () => {
   let wake: object = { task_id: TASK, revision: 2, state: "pending" }
   const reads: string[] = []
-  const base = { ...item(undefined), persona: "coordinator", definition_hash: "a".repeat(64), outputs: [],
+  const base = { ...item(undefined), persona: "bosco", definition_hash: "a".repeat(64), outputs: [],
     graph: { nodes: [{ id: "event", kind: "trigger", label: "kanban.owner_done@1" }, { id: "wake", kind: "output", label: "hour" }], edges: [{ from: "event", to: "wake" }] } }
   const signedOut = () => {}
   beforeEach(() => {
@@ -135,7 +135,7 @@ describe("an open workflow waiting for a task while the app re-renders it", () =
       reads.push(path)
       if (path.startsWith("/api/v1/workflows?")) return json({ items: [{ ...base, owner_done: wake }], watermark: 0 })
       if (path === "/api/v1/workflows/after-task") return json({ ...base, owner_done: wake })
-      if (path === "/api/v1/workflows/after-task/definition") return json({ definition, persona: "coordinator", version: 1 })
+      if (path === "/api/v1/workflows/after-task/definition") return json({ definition, persona: "bosco", version: 1 })
       if (path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
       return new Response(null, { status: 404 })
     }))

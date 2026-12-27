@@ -20,13 +20,13 @@ fn engine(now: &str) -> (tempfile::TempDir, Engine, ControlledClock) {
     let clock = ControlledClock::new(at(now));
     let engine =
         Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
-    engine.set_personas(["coordinator", "budget"]);
+    engine.set_personas(["bosco", "budget"]);
     (dir, engine, clock)
 }
 
 fn answer(summary: &str) -> Answer {
     serde_json::from_value(json!({"display": {"title": "Courses", "summary": summary, "blocks": [{"type": "text", "text": "x"}]},
-        "reads": [null], "author": "coordinator", "model": "m", "at": "2026-12-23T10:00:00Z"})).unwrap()
+        "reads": [null], "author": "bosco", "model": "m", "at": "2026-12-23T10:00:00Z"})).unwrap()
 }
 
 fn keep(mode: &str, rhythm: Option<Rhythm>) -> KeepDisplay {
@@ -37,7 +37,7 @@ fn keep(mode: &str, rhythm: Option<Rhythm>) -> KeepDisplay {
         answer: answer("En hausse."),
         recipe: (mode != "as_is").then(|| json!({"reads": []})),
         source: AnswerRef {
-            persona: "coordinator".into(),
+            persona: "bosco".into(),
             conversation: "c".into(),
             call: "call-1".into(),
         },

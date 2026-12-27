@@ -96,7 +96,7 @@ impl Store {
         &self,
         run_id: String,
         clock: Arc<dyn Clock>,
-        coordinator: String,
+        bosco: String,
     ) -> Result<(), RunError> {
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
@@ -120,7 +120,7 @@ impl Store {
                 .optional()?;
             if let Some(effect) = in_doubt {
                 let reason = "non-idempotent effect in doubt";
-                super::effects::record_unknown(tx, &run_id, &effect, &coordinator, reason)?;
+                super::effects::record_unknown(tx, &run_id, &effect, &bosco, reason)?;
             } else {
                 tx.execute(
                     "UPDATE effect SET state='intent' WHERE run_id=?1 AND state='dispatching'",

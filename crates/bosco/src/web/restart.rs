@@ -82,7 +82,7 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
     Json(body(&state).await).into_response()
 }
 
-/// `POST`: `{"when": "now"}` restarts, `{"when": "idle"}` once no persona is working. A Bosco
+/// `POST`: `{"when": "now"}` restarts, `{"when": "idle"}` once no persona is working. Bosco
 /// that cannot restart answers as `GET` does, and goes on.
 pub(super) async fn post(
     State(state): State<HostState>,

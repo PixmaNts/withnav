@@ -3,13 +3,13 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { nameOf } from "./persona-names"
 
 /** The persona the Conversation tab opens when the hash names none. */
-export const DEFAULT_PERSONA = "coordinator"
+export const DEFAULT_PERSONA = "bosco"
 
 export { nameOf }
 
 // Each persona keeps one WithNav crew colour, so the same face marks it in the
 // conversation list, the thread and Personas. A persona added later gets a neutral one rather than a borrowed face.
-const COLORS: Record<string, string> = { coordinator: "var(--nav)", budget: "var(--lux)", ops: "var(--vig)", shopper: "var(--car)" }
+const COLORS: Record<string, string> = { bosco: "var(--nav)", budget: "var(--lux)", ops: "var(--vig)", shopper: "var(--car)" }
 export const colorOf = (persona: string) => COLORS[persona] ?? "var(--son)"
 
 /** The persona's face: its initial on its colour, a rounded square. */

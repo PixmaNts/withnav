@@ -88,6 +88,14 @@ fn token() -> String {
     ulid::Ulid::generate().to_string().to_lowercase()
 }
 
+/// `text` cut to `most` characters, an ellipsis marking the cut.
+fn shorter(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    text.chars().take(most).chain(['…']).collect()
+}
+
 #[derive(Clone, Default)]
 struct Locks {
     /// One thing at a time on the draft: writing it, trying it, putting it on a proposal.

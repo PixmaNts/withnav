@@ -219,12 +219,7 @@ struct Host<'a> {
 }
 
 fn short(value: &Value) -> String {
-    let text = value.to_string();
-    if text.chars().count() > 200 {
-        text.chars().take(200).chain(['…']).collect()
-    } else {
-        text
-    }
+    super::shorter(&value.to_string(), 200)
 }
 
 impl Host<'_> {

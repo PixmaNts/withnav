@@ -344,7 +344,7 @@ pub struct InboxAnswer {
     pub error: Option<String>,
 }
 
-/// What the proposal says of the trials of one rendez-vous.
+/// What the proposal says of the trials of one trigger.
 fn rehearsed(title: &str, had: Option<&trial::Rehearsed>, files: &str) -> String {
     let Some(had) = had else {
         return format!("« {title} » n’a pas été essayé avant cette proposition.");

@@ -101,7 +101,7 @@ fn writes_to_him(trigger: &Trigger) -> Option<String> {
         .then(|| format!("vous écrire quand « {} » passe", trigger.title))
 }
 
-/// The rendez-vous that changed their name and kept their words: each old one with the one new one
+/// The triggers that changed their name and kept their words: each old one with the one new one
 /// of which the question would say the same. What they do may differ ([`changed_triggers`]).
 fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Trigger, &'a Trigger)> {
     let mut left: Vec<&Trigger> = new
@@ -123,15 +123,15 @@ fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Trigger, 
         .collect()
 }
 
-/// What the question says of a rendez-vous that only changed its name: no right comes or goes, but its
-/// clock is a new one. Unsaid, a rendez-vous the owner had paused ran again (found on 2026-12-23).
+/// What the question says of a trigger that only changed its name: no right comes or goes, but its
+/// clock is a new one. Unsaid, a trigger the owner had paused ran again (found on 2026-12-23).
 pub fn renamed_triggers(old: &Manifest, new: &Manifest) -> Vec<Ability> {
     renamed_alone(old, new)
         .into_iter()
         .map(|(had, now)| Ability {
             about: "trigger".to_owned(),
             text: format!(
-                "Le rendez-vous « {} » s’appelle maintenant « {} ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.",
+                "Le déclencheur « {} » s’appelle maintenant « {} ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.",
                 had.name, now.name
             ),
             warn: true,
@@ -139,7 +139,7 @@ pub fn renamed_triggers(old: &Manifest, new: &Manifest) -> Vec<Ability> {
         .collect()
 }
 
-/// What [`rights`] cannot tell of the rendez-vous, compared as whole versions: the rights added and
+/// What [`rights`] cannot tell of the triggers, compared as whole versions: the rights added and
 /// dropped beside theirs. One renamed reads as the old one dropped and the new one added; one that
 /// keeps its words and does something else is said to change.
 pub fn changed_triggers(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
@@ -174,7 +174,7 @@ pub fn changed_triggers(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<Str
                 old.trigger(&trigger.name)
                     .is_some_and(|had| had != *trigger && said(had) == said(trigger))
             })
-            .map(|trigger| format!("changer ce que fait le rendez-vous « {} »", trigger.title)),
+            .map(|trigger| format!("changer ce que fait le déclencheur « {} »", trigger.title)),
     );
     added.extend(
         renamed_alone(old, new)
@@ -184,7 +184,7 @@ pub fn changed_triggers(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<Str
                 same.name.clone_from(&had.name);
                 same != **had
             })
-            .map(|(_, now)| format!("changer ce que fait le rendez-vous « {} »", now.title)),
+            .map(|(_, now)| format!("changer ce que fait le déclencheur « {} »", now.title)),
     );
     (added, renamed(old, new))
 }
@@ -200,7 +200,7 @@ pub fn changed_program(old: (&Manifest, &Files), new: (&Manifest, &Files)) -> Op
             .any(|trigger| old.0.trigger(&trigger.name).is_some());
     (stays && old.1.get(PROGRAM) != new.1.get(PROGRAM)).then(|| Ability {
         about: "trigger".to_owned(),
-        text: "Le programme que ce rendez-vous lance seul a changé.".to_owned(),
+        text: "Le programme que ce déclencheur lance seul a changé.".to_owned(),
         warn: true,
     })
 }

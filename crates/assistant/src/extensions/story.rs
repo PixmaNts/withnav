@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 const EXPECTED: [&str; 7] = [
     "shows", "hides", "order", "says", "buttons", "none", "raises",
 ];
-/// `answer` and `trouble` stand for the model in a step that runs a rendez-vous.
+/// `answer` and `trouble` stand for the model in a step that runs a trigger.
 const CALL: [&str; 9] = [
     "call", "args", "now", "fetch", "tool", "send", "answer", "trouble", "expect",
 ];

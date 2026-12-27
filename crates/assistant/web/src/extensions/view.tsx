@@ -48,7 +48,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
   const bar = of.views.some((v) => v.name === view && v.place === "bar")
-  // A slow reading may end after the one asked later, such as what follows a rendez-vous: only the last one asked counts.
+  // A slow reading may end after the one asked later, such as what follows a trigger: only the last one asked counts.
   const reading = useRef(0)
   const load = useCallback(async (again = false) => {
     const mine = ++reading.current
@@ -75,7 +75,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     see()
     return () => document.removeEventListener("visibilitychange", see)
   }, [news, version, of.id, view])
-  // A rendez-vous or a workflow that ran changed its data: what is shown is read again.
+  // A trigger or a workflow that ran changed its data: what is shown is read again.
   const ran = of.triggers?.map((m) => `${m.running} ${m.last_at} ${m.published_at}`).join()
   // What a workflow wrote may leave in an address this view asks: such a view waits for his press.
   const held = of.views.some((v) => v.name === view && v.held)
@@ -84,7 +84,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const auto = held ? undefined : of.written
   const unread = useRef(waiting)
   unread.current = waiting
-  // While new data waits for his press, only opening another view reads: not a rendez-vous that ends, nor a new version.
+  // While new data waits for his press, only opening another view reads: not a trigger that ends, nor a new version.
   const opened = useRef<typeof load>(null)
   useEffect(() => {
     if (opened.current === load && unread.current) return

@@ -105,7 +105,7 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
 }
 
 impl Inner {
-    /// « Ne plus recevoir »: the rendez-vous goes on, its messages stop.
+    /// « Ne plus recevoir »: the trigger goes on, its messages stop.
     pub(super) async fn silence(
         &self,
         extension: &str,

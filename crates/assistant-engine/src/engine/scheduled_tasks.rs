@@ -1,4 +1,4 @@
-//! ScheduledTasks the owner schedules: "in four hours, have Shopper check my shortlist", or "every
+//! Scheduled tasks the owner schedules: "in four hours, have Shopper check my shortlist", or "every
 //! fifteen minutes, have Ops read the status report". Unlike a reminder, each firing spends a
 //! model turn: the host claims it ([`Engine::claim_due_scheduled_task`]) and runs the persona's turn
 //! as a delegation, then closes its task with [`Engine::close_delegated_task`]. The timing
@@ -44,7 +44,7 @@ pub enum StopScheduledTask {
 /// it with the turn's outcome.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClaimedScheduledTask {
-    /// The extension and the rendez-vous this firing is for.
+    /// The extension and the trigger this firing is for.
     pub trigger: Option<(String, String)>,
     /// The scheduled task as the claim left it (advanced, its last task this one).
     pub scheduled_task: ScheduledTaskItem,
@@ -185,7 +185,7 @@ impl Engine {
             return Err(EngineError::Invalid(vec![invalid(
                 "",
                 &format!(
-                    "{MAX_ACTIVE_SCHEDULED_TASKS} scheduled_tasks are already active: stop one first"
+                    "{MAX_ACTIVE_SCHEDULED_TASKS} scheduled tasks are already active: stop one first"
                 ),
             )]));
         };
@@ -206,12 +206,12 @@ impl Engine {
         })
     }
 
-    /// The rendez-vous of extension `id`: name, paused, next due in milliseconds.
+    /// The triggers of extension `id`: name, paused, next due in milliseconds.
     pub fn triggers_of(&self, id: &str) -> Result<Vec<(String, bool, Option<i64>)>, EngineError> {
         Ok(self.store.triggers_of(id.to_owned())?)
     }
 
-    /// Pauses or resumes a rendez-vous; `false` when there is none of that name.
+    /// Pauses or resumes a trigger; `false` when there is none of that name.
     pub async fn pause_trigger(
         &self,
         id: &str,
@@ -227,7 +227,7 @@ impl Engine {
         Ok(found)
     }
 
-    /// ScheduledTasks, newest first (at most 200): the active ones, or all.
+    /// Scheduled tasks, newest first (at most 200): the active ones, or all.
     pub fn scheduled_tasks(
         &self,
         active_only: bool,

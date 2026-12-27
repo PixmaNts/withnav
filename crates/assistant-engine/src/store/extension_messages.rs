@@ -1,4 +1,4 @@
-//! What rendez-vous tell the owner (`extension_message.sql`).
+//! What triggers tell the owner (`extension_message.sql`).
 
 #![allow(clippy::disallowed_macros)]
 
@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, StoreError};
 
-/// A message an extension's rendez-vous published.
+/// A message an extension's trigger published.
 #[derive(Clone, Debug)]
 pub struct Posted {
     pub key: String,
@@ -16,7 +16,7 @@ pub struct Posted {
     pub trigger: String,
     pub title: String,
     pub text: String,
-    /// When the rendez-vous published it, in milliseconds, and in which version.
+    /// When the trigger published it, in milliseconds, and in which version.
     pub published: i64,
     pub version: i64,
     /// Telegram reached him then.
@@ -47,8 +47,8 @@ pub enum Sending {
 }
 
 /// What must still hold of a message `m` for it to leave: unread, its extension not silenced, the
-/// version that wrote it in service (which also means the same installation and a rendez-vous that
-/// writes) and that rendez-vous not paused.
+/// version that wrote it in service (which also means the same installation and a trigger that
+/// writes) and that trigger not paused.
 const MAY_LEAVE: &str = "m.acknowledged_at IS NULL
     AND NOT EXISTS(SELECT 1 FROM extension_silenced s WHERE s.extension_id=m.extension_id)
     AND EXISTS(SELECT 1 FROM extension e WHERE e.id=m.extension_id AND e.state='enabled'
@@ -268,7 +268,7 @@ impl Store {
         })
     }
 
-    /// Whether the last message of this rendez-vous may not have reached Telegram.
+    /// Whether the last message of this trigger may not have reached Telegram.
     pub(crate) fn message_not_sent(&self, id: &str, trigger: &str) -> Result<bool, StoreError> {
         self.read(|tx| {
             tx.query_row(

@@ -2200,7 +2200,7 @@ impl Emitter for PersistingEmitter {
                 // The first message with words of its own becomes the title (the store
                 // guards: only when there is no title yet). A subagent's result and a
                 // navigator wake never open a conversation, so they never name one; a
-                // parent's brief, a mission or a task does. A title write failure is
+                // parent's brief, a scheduled task or a task does. A title write failure is
                 // ignored: the event write below is authoritative.
                 if kind == "message.received"
                     && !matches!(
@@ -3073,7 +3073,7 @@ mod tests {
         assert_eq!(loaded.meta.title.as_deref(), Some("fais ceci"));
     }
 
-    // Given conversations opened by a parent agent, a delegation, a mission or a task
+    // Given conversations opened by a parent agent, a delegation, a scheduled task or a task
     // When their first message is stored
     // Then each is named after that message, as one the Captain opens
     #[tokio::test]

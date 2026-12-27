@@ -86,7 +86,7 @@ pub struct ExtensionItem {
     /// Its views that have a place, in the order of the manifest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewItem>,
-    /// Its rendez-vous, in the order of the manifest.
+    /// Its triggers, in the order of the manifest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<TriggerItem>,
     /// The tools that take a file: a drop on its page offers them.
@@ -94,7 +94,7 @@ pub struct ExtensionItem {
     pub drops: Vec<ToolItem>,
 }
 
-/// One rendez-vous of an extension in service, as its page shows it.
+/// One trigger of an extension in service, as its page shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TriggerItem {
     pub name: String,
@@ -274,7 +274,7 @@ pub struct Evidence {
     /// data he has, or what a removal does with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<DataEffect>,
-    /// What came of running each rendez-vous once in the trial, one sentence each.
+    /// What came of running each trigger once in the trial, one sentence each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rehearsals: Vec<String>,
     /// The trials left data in its tables: the question offers to start with it.

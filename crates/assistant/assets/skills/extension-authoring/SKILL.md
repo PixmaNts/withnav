@@ -267,13 +267,13 @@ def page():
 
 A view of the bar may bring its own HTML page, when what he must do with the figures (sliders, filters, a layout) is beyond these blocks: load the extension-pages skill first.
 
-Nothing watches a source as it changes, no other persona uses an extension in conversation, and no view or tool calls a model: only a rendez-vous does.
+Nothing watches a source as it changes, no other persona uses an extension in conversation, and no view or tool calls a model: only a trigger does.
 
 ## Tools a workflow may call
 
 `workflow = "read"` or `"write"` under a `[tools.name]` lets a step of a workflow he approves call it (skill `workflow-authoring`, « Something recurrent that needs judgement »): a persona thinks, the workflow runs it at an hour, you keep and show. Such a function, and every function it uses, only calls `sql` and `now`: one that could reach `fetch`, `tool` or `send` is refused. It takes no `file`, returns a dictionary (at most 64 KiB), and its inputs are one value each. Write it to be called again with the same item (`INSERT OR IGNORE` on what identifies it), to delete what is older than you keep, and give the page a view per day. Changing its inputs or removing it stops the workflows that use it until they are revised: the proposal names them.
 
-## What runs by itself: a rendez-vous
+## What runs by itself: a trigger
 
 An extension may run alone at an hour (each day, each week, every few hours), ask a model one closed question and write him a short message, on Aujourd'hui and on Telegram. Load the extension-meetings skill before you write one, or when he asks for a reminder, a digest, or to be told of something.
 

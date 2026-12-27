@@ -126,7 +126,7 @@ export const interruptionWords = (t: EngineTaskDetail) => {
 export const STARTED_BY_FR: Record<string, string> = {
   board: "Lancée automatiquement",
   owner: "Lancée par vous",
-  scheduled_task: "Lancée par une mission",
+  scheduled_task: "Lancée par une tâche programmée",
   coordinator: "Confiée par le Coordinateur",
 }
 export const startedByWords = (t: EngineTask) => (t.state === "running" && t.started_by ? STARTED_BY_FR[t.started_by] ?? null : null)

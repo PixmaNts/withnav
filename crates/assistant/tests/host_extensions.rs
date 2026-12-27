@@ -1445,7 +1445,7 @@ async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
     }
 }
 
-// Given an extension whose rendez-vous calls a tool that acts, in `before` and in `after`
+// Given an extension whose trigger calls a tool that acts, in `before` and in `after`
 // When it is tried in a conversation, approved and launched by the owner
 // Then the tool is never called
 #[tokio::test(flavor = "multi_thread")]
@@ -1486,7 +1486,7 @@ async fn a_trigger_never_calls_a_tool_that_acts() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("the rendez-vous never ended");
+    panic!("the trigger never ended");
 }
 
 #[path = "host_extension_files/mod.rs"]

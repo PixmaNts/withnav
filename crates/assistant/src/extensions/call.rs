@@ -126,7 +126,7 @@ impl World for Silence {
 pub(super) struct Writes {
     pub id: String,
     pub what: String,
-    /// What a step of a rendez-vous records in the same transaction as the program's own rows.
+    /// What a step of a trigger records in the same transaction as the program's own rows.
     pub then: Option<Then>,
 }
 
@@ -137,7 +137,7 @@ pub(super) enum Then {
     /// `after` published: what was collected is done with.
     Publish {
         name: String,
-        /// The rendez-vous may write to him: a message out of bounds keeps nothing.
+        /// The trigger may write to him: a message out of bounds keeps nothing.
         message: bool,
     },
     /// The call of a workflow's step: an answer the step could not keep is refused before the
@@ -173,7 +173,7 @@ pub(super) struct Call {
     pub writes: Option<Writes>,
     /// When it is over, whatever it still does: [`PATIENCE`] from the moment it was asked for, the
     /// wait for its tools included. Two waits of three minutes one after the other outlived the turn
-    /// a rendez-vous holds (found by reading on 2026-12-23).
+    /// a trigger holds (found by reading on 2026-12-23).
     pub until: Instant,
 }
 

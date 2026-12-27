@@ -211,7 +211,7 @@ describe("a page of an extension", () => {
   })
 })
 
-describe("the rendez-vous of an extension", () => {
+describe("the trigger of an extension", () => {
   const TRIGGER = { name: "digest", title: "Veille du matin", when: "chaque jour à 07:30", paused: false, running: false, next_at: "2027-01-02T07:30:00+01:00", last_at: "2026-03-04T07:30:00+01:00", published_at: "2026-03-03T07:30:00+01:00", trouble: "Le modèle n’a pas répondu.", model: "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison)." }
   const list = (trigger: object) => () => ({ body: { items: [{ ...BUDGET, triggers: [{ ...TRIGGER, ...trigger }] }] } })
 
@@ -219,7 +219,7 @@ describe("the rendez-vous of an extension", () => {
     answers["/api/v1/extensions"] = list({})
     answers["/api/v1/extensions/budget/trigger"] = () => ({ status: 204 })
     await open()
-    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    const section = await screen.findByRole("region", { name: "Déclencheurs" })
     const said = section.textContent!.replaceAll("\u00a0", " ").replaceAll("\u202f", " ")
     expect(said).toContain("Veille du matin")
     expect(said).toContain("chaque jour à 07:30")
@@ -248,7 +248,7 @@ describe("the rendez-vous of an extension", () => {
   it("says that a run is under way, and that a paused one waits for him", async () => {
     answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, triggers: [{ ...TRIGGER, running: true }, { ...TRIGGER, name: "weekly", title: "Bilan", paused: true, next_at: undefined, last_at: undefined, published_at: undefined, trouble: undefined }] }] } })
     await open()
-    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    const section = await screen.findByRole("region", { name: "Déclencheurs" })
     const said = section.textContent!.replaceAll("\u00a0", " ").replaceAll("\u202f", " ")
     expect(said).toContain("En cours : la page montre ce qui est déjà enregistré.")
     expect(said).toContain("En pause : rien ne part tout seul.")
@@ -259,13 +259,13 @@ describe("the rendez-vous of an extension", () => {
 })
 
 describe("the messages of an extension", () => {
-  it("says on a rendez-vous that it may write, and lets him silence it", async () => {
+  it("says on a trigger that it may write, and lets him silence it", async () => {
     let silenced = false
     answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, triggers: [{ name: "soir", title: "Humeur", when: "chaque jour à 18:00", paused: false, running: false, writes: true }] }] } })
     answers["/api/v1/extensions/budget"] = () => ({ body: { item: BUDGET, abilities: [], tables: [], versions: [], copies: [], silenced } })
     answers["/api/v1/extensions/budget/messages"] = () => { silenced = true; return { status: 204 } }
     await open()
-    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    const section = await screen.findByRole("region", { name: "Déclencheurs" })
     expect(section.textContent).toContain("Peut vous écrire.")
     const manage = document.querySelector<HTMLDetailsElement>("[data-section=extension-manage]")!
     await act(async () => { manage.open = true; fireEvent(manage, new Event("toggle")) })
@@ -305,9 +305,9 @@ const DETAIL = {
 const show = (app: object = DETAIL) => render(<ProposedApp app={appOf(app)!} />)
 
 describe("a proposed app", () => {
-  it("says what came of running its rendez-vous once", async () => {
+  it("says what came of running its trigger once", async () => {
     show({ ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."] } })
-    expect((await screen.findByRole("heading", { name: "L’essai des rendez-vous" })).parentElement!.textContent).toContain("1 essai, 1 appel au modèle")
+    expect((await screen.findByRole("heading", { name: "L’essai des déclencheurs" })).parentElement!.textContent).toContain("1 essai, 1 appel au modèle")
   })
 
   it("shows what he will see and what it may do, then answers the version shown with his choice", async () => {
@@ -410,9 +410,9 @@ describe("readings that cross", () => {
     const { rerender } = render(<ViewBox of={of("1")} view="page" given={{}} page />)
     await act(async () => { rerender(<ViewBox of={of("2")} view="page" given={{}} page />) })
     expect(waiting).toHaveLength(2)
-    await act(async () => { waiting[1](answer("Après le rendez-vous.")) })
+    await act(async () => { waiting[1](answer("Après le déclencheur.")) })
     await act(async () => { waiting[0](answer("Avant.")) })
-    expect(await screen.findByText("Après le rendez-vous.")).toBeTruthy()
+    expect(await screen.findByText("Après le déclencheur.")).toBeTruthy()
     expect(screen.queryByText("Avant.")).toBeNull()
   })
 })
@@ -676,7 +676,7 @@ describe("a view that reaches outside, once a workflow wrote", () => {
 })
 
 describe("a view that waits for his press", () => {
-  it("is not read by a rendez-vous that ends, nor by a change of version", async () => {
+  it("is not read by a trigger that ends, nor by a change of version", async () => {
     let written = 1, version = 1, last_at = "2026-12-24T07:30:00Z", views = 0
     const items = () => [{ ...BUDGET, written, version, triggers: [{ name: "digest", title: "Veille", when: "07:30", paused: false, running: false, last_at }], views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
     answers["/api/v1/extensions"] = () => ({ body: { items: items() } })

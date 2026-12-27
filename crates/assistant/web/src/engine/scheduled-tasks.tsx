@@ -87,7 +87,7 @@ export function timingOf(m: NewScheduledTask): TimingValue {
 
 async function schedule(request: NewScheduledTask) {
   const created = await createScheduledTask(request)
-  return `ScheduledTask programmée : « ${created.title} », ${nameOf(created.persona)}, ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}premier tour ${atFr(created.next_due_at)}.`
+  return `Tâche programmée : « ${created.title} », ${nameOf(created.persona)}, ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}premier tour ${atFr(created.next_due_at)}.`
 }
 
 /** Each repetition's cost in words: « soit jusqu’à 96 tours par jour » under a day, nothing for longer periods. */
@@ -98,7 +98,7 @@ const perDay = (every: number) => (every < 1440 ? `, soit jusqu’à ${Math.floo
  * some time). Nothing is chosen for the owner beyond « une fois, dans 4 h »: a repetition is only ever picked by hand.
  * The form says what each firing costs before it is sent; one click sends it once. `initial`: a proposed one, to correct.
  */
-export function ScheduledTaskForm({ personas, initial, onSignedOut, send = schedule, submitLabel = "Programmer la mission" }: {
+export function ScheduledTaskForm({ personas, initial, onSignedOut, send = schedule, submitLabel = "Programmer la tâche" }: {
   personas: string[]
   initial?: NewScheduledTask
   onSignedOut?: () => void
@@ -122,7 +122,7 @@ export function ScheduledTaskForm({ personas, initial, onSignedOut, send = sched
     if (busy) return
     setDone(null)
     if (!persona) { setError("Choisissez le persona qui fera le travail."); return }
-    if (!goal.trim()) { setError("Écrivez le but de la mission."); return }
+    if (!goal.trim()) { setError("Écrivez le but de la tâche."); return }
     const when = timingOfValue(timing)
     if (typeof when === "string") { setError(when); return }
     const request: NewScheduledTask = { persona, goal: goal.trim(), ...(title.trim() ? { title: title.trim() } : {}), ...when }
@@ -140,7 +140,7 @@ export function ScheduledTaskForm({ personas, initial, onSignedOut, send = sched
       setError(err instanceof EngineError && err.code === "invalid"
         ? `Refusée : ${err.fields.map((f) => `${FIELD_FR[f.path] ?? f.path ?? ""}${f.path ? " — " : ""}${f.message}`).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown
-          ? "Résultat inconnu : la mission a peut-être été programmée. Regardez la liste avant de recommencer ; rien n’est renvoyé tout seul."
+          ? "Résultat inconnu : la tâche a peut-être été programmée. Regardez la liste avant de recommencer ; rien n’est renvoyé tout seul."
           : `Non programmée : ${say(err)}.`)
     } finally {
       setBusy(false)
@@ -148,7 +148,7 @@ export function ScheduledTaskForm({ personas, initial, onSignedOut, send = sched
     }
   }
   return (
-    <form aria-label="Nouvelle mission" data-section="scheduled-task-form" className="flex flex-col gap-3 border-t px-3 py-3" onSubmit={(e) => void submit(e)}>
+    <form aria-label="Nouvelle tâche programmée" data-section="scheduled-task-form" className="flex flex-col gap-3 border-t px-3 py-3" onSubmit={(e) => void submit(e)}>
       <div className="grid gap-3 @min-[44rem]:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
         <Field>
           <FieldLabel htmlFor={`${uid}persona`}>Persona</FieldLabel>
@@ -199,8 +199,8 @@ export function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: Engin
   const stop = async () => {
     setBusy(true)
     try { await stopScheduledTask(m.id); setError(null) } catch (e) {
-      setError(e instanceof EngineError && e.code === "scheduled_task_not_active" ? "Cette mission était déjà terminée ou arrêtée."
-        : e instanceof EngineError && e.status === 404 ? "Cette mission n’existe plus."
+      setError(e instanceof EngineError && e.code === "scheduled_task_not_active" ? "Cette tâche programmée était déjà terminée ou arrêtée."
+        : e instanceof EngineError && e.status === 404 ? "Cette tâche programmée n’existe plus."
           : e instanceof EngineError && e.unknown ? "Résultat inconnu : relisez la liste." : `Non arrêtée : ${say(e)}.`)
     } finally { setBusy(false); void refreshScheduledTasks() }
   }
@@ -226,7 +226,7 @@ export function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: Engin
         {error && <span role="alert" className="text-meta text-destructive">{error}</span>}
       </span>
       {m.state === "active" && (
-        <Button size="sm" variant="ghost" disabled={busy} data-action="scheduled-task-stop" aria-label={`Arrêter la mission : ${m.title}`}
+        <Button size="sm" variant="ghost" disabled={busy} data-action="scheduled-task-stop" aria-label={`Arrêter la tâche programmée : ${m.title}`}
           className="@max-[40rem]:min-h-11" onClick={() => void stop()}>
           <StopCircleIcon aria-hidden />{m.kind === "every" ? "Arrêter les prochains" : "Annuler"}
         </Button>
@@ -246,26 +246,26 @@ export function ScheduledTasksPanel({ personas, onSignedOut }: { personas: strin
     <section aria-labelledby="m-title-h" data-section="scheduled_tasks" className="@container overflow-hidden rounded-xl border bg-card">
       <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
         <RobotIcon aria-hidden className="size-4 text-muted-foreground" />
-        <h2 id="m-title-h" className="m-0 font-semibold">ScheduledTasks</h2>
+        <h2 id="m-title-h" className="m-0 font-semibold">Tâches programmées</h2>
         <span className="num text-meta text-muted-foreground">{active.length} programmée{active.length > 1 ? "s" : ""}</span>
         <Button size="sm" variant={open ? "ghost" : "outline"} className="ml-auto @max-[40rem]:min-h-11" aria-expanded={open} data-action="scheduled-task-add" onClick={() => setOpen((v) => !v)}>
-          {open ? "Fermer" : "Nouvelle mission"}
+          {open ? "Fermer" : "Nouvelle tâche programmée"}
         </Button>
       </div>
-      {error && <p role="status" className="m-0 border-t px-3 py-2 text-meta text-destructive">ScheduledTasks non relues : {error}.{at ? " La liste montre la dernière lecture." : ""}</p>}
+      {error && <p role="status" className="m-0 border-t px-3 py-2 text-meta text-destructive">Tâches programmées non relues : {error}.{at ? " La liste montre la dernière lecture." : ""}</p>}
       {active.length === 0 ? (
         !open && (
           <p className="m-0 border-t px-3 py-2.5 text-meta text-muted-foreground" data-section="scheduled-tasks-empty">
-            Aucune mission à venir. Une mission fait travailler un persona au moment voulu, une fois ou à intervalle régulier ; un rappel, lui, vous prévient seulement.
+            Aucune tâche programmée à venir. Une tâche programmée fait travailler un persona au moment voulu, une fois ou à intervalle régulier ; un rappel, lui, vous prévient seulement.
           </p>
         )
       ) : (
-        <ul aria-label="ScheduledTasks à venir" className="m-0 list-none divide-y border-t p-0">{active.map((m) => <ScheduledTaskLine key={m.id} scheduled_task={m} />)}</ul>
+        <ul aria-label="Tâches programmées à venir" className="m-0 list-none divide-y border-t p-0">{active.map((m) => <ScheduledTaskLine key={m.id} scheduled_task={m} />)}</ul>
       )}
       {past.length > 0 && (
         <details className="border-t" data-section="scheduled-tasks-past">
           <summary className={cn("cursor-pointer px-3 py-2.5 text-meta text-muted-foreground", "@max-[40rem]:min-h-11")}>Terminées ou arrêtées · {past.length}</summary>
-          <ul aria-label="ScheduledTasks terminées ou arrêtées" className="m-0 list-none divide-y border-t p-0">{past.map((m) => <ScheduledTaskLine key={m.id} scheduled_task={m} />)}</ul>
+          <ul aria-label="Tâches programmées terminées ou arrêtées" className="m-0 list-none divide-y border-t p-0">{past.map((m) => <ScheduledTaskLine key={m.id} scheduled_task={m} />)}</ul>
         </details>
       )}
       {open && <ScheduledTaskForm personas={personas} onSignedOut={onSignedOut} />}

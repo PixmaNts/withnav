@@ -204,7 +204,7 @@ describe("Mettre en pause", () => {
     host()
     await open("#personas/shopper")
     const section = screen.getByRole("region", { name: "Pause" })
-    expect(section.textContent).toMatch(/aucune tâche, scheduled_task ni étape de workflow ne démarre/)
+    expect(section.textContent).toMatch(/aucune tâche, tâche programmée ni étape de workflow ne démarre/)
     expect(section.textContent).toMatch(/réponse en cours va jusqu’au bout/)
     expect(section.textContent).toMatch(/vos nouveaux messages lui sont refusés/)
     expect(section.textContent).toMatch(/exécution de workflow déjà en file ou commencée attend.*continue à la reprise/)

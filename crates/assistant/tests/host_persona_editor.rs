@@ -3578,7 +3578,7 @@ impl Host {
             .clone()
     }
 
-    /// ScheduledTask `id` once its last task is no longer running, within 30 s.
+    /// Scheduled task `id` once its last task is no longer running, within 30 s.
     async fn settled(&self, id: &str) -> Value {
         for _ in 0..600 {
             let scheduled_task = self
@@ -3773,7 +3773,7 @@ async fn the_owner_schedules_scheduled_tasks_that_run_without_a_browser() {
     assert_eq!(
         host.task_count().await,
         tasks,
-        "a stopped scheduled_task never fires"
+        "a stopped scheduled task never fires"
     );
     let active = json_body(host.read("/api/v1/scheduled-tasks").await).await;
     assert_eq!(active["scheduled_tasks"], json!([]));

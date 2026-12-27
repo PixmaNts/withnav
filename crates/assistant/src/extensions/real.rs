@@ -279,7 +279,7 @@ impl Real {
             Tools::new()
         } else {
             // A server that never lists its tools would hold the call, its guards and the turn of
-            // a rendez-vous without end.
+            // a trigger without end.
             tokio::time::timeout_at(call.until.into(), apps.tools())
                 .await
                 .map_err(|_| "the tools did not answer in time".to_owned())?

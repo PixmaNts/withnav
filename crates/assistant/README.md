@@ -120,8 +120,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
     call caught without an outcome keeps its own incident. None of it counts as a failure of the
     workflow, which runs normally at its next event.
   - Schedules (cron, one instant, HTTP sources) skip what came due since the backup, whatever
-    `catch_up` says, and run at their next occurrence. A recurring mission does the same; a one-time
-    mission already due is stopped.
+    `catch_up` says, and run at their next occurrence. A recurring scheduled task does the same; a one-time
+    scheduled task already due is stopped.
   - The tasks to do of a persona whose « Tâches automatiques » are on are blocked: put back to do
     those you still want, and the persona takes them. A task a persona was working on is failed, as
     after any stop, and not run again. Every other task is untouched.
@@ -516,7 +516,7 @@ reads (`GET /api/v1/reminder-firings`) and the owner acknowledges. Nothing runs,
 model is called when a timer fires. A timer due while the host was off fires once when it starts
 again; a notice not yet read counts the further occurrences instead of adding new notices.
 
-Scheduled missions are the owner's alone (`POST /api/v1/scheduled-tasks`, no persona tool): a persona,
+Scheduled scheduled tasks are the owner's alone (`POST /api/v1/scheduled-tasks`, no persona tool): a persona,
 a goal, and the timers' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a timer, each
 firing spends a model turn. While `bosco serve` runs, browser open or not, each deadline
 claims the firing and creates its task in one `engine.db` transaction, before any model is
@@ -529,9 +529,9 @@ rule. The task is the owner's, assigned to the persona,
 category `scheduled_task`, `data: {"scheduled_task_id"}`, its outcome in `result`/`block_reason` and its
 `evidence` `scheduled_task:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
-stopped server left running is failed at the next start, never run again. Stopping a mission ends
+stopped server left running is failed at the next start, never run again. Stopping a scheduled task ends
 its future firings, not a task already running. Timers, notices and tasks already on the board
-never start a mission.
+never start a scheduled task.
 
 A task already on the board runs in two ways. The owner starts it by hand
 (`POST /api/v1/tasks/{id}/start`, « Lancer »): an ordinary `todo` task assigned to a served,
@@ -597,7 +597,7 @@ Telegram; a running turn or workflow step ends normally. A workflow run already 
 two steps, waits and goes on at the resume without losing its allowance.
 
 Deleting a persona is refused while a turn or task of it runs, or while an approved workflow, an
-active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once, its
+active scheduled task or a Telegram topic names it. Once the owner typed its id, it is gone at once, its
 open tasks become the owner's and its data is erased: conversations, its « Toujours » rules, its
 model in the administration's assignments, `<persona_roots>/<id>`, the unmodified skills Bosco
 installed in `config/personas/<id>/` and the definition. A folder the owner chose is never erased:
@@ -635,7 +635,7 @@ permission rules, checked when the ways are offered and at every reading (`displ
 Bosco's own reads need no rule, a file, `fetch` or MCP read needs a written `allow` rule. An MCP tool is not called again once the fingerprint of
 its server and declaration changed. Asking again also checks `display` itself before any call to the
 model. A recomputed display keeps no word of the model: its names are those of the data, and a unit
-of measure it keeps is marked as the model's. One asked again on a rhythm is a mission (`scheduled_task_display`): the same worker, one task per firing, put off
+of measure it keeps is marked as the model's. One asked again on a rhythm is a scheduled task (`scheduled_task_display`): the same worker, one task per firing, put off
 while its persona is paused and skipped after a restore. A refresh replaces the whole answer or
 leaves it, with its date and the reason. A row whose answer is damaged is listed as `unreadable`.
 

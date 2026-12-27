@@ -337,9 +337,7 @@ impl Faults {
             })
             .collect();
         if triggers.len() > MAX_TRIGGERS {
-            self.say(format!(
-                "an extension has at most {MAX_TRIGGERS} rendez-vous"
-            ));
+            self.say(format!("an extension has at most {MAX_TRIGGERS} triggers"));
         }
         if !views.iter().any(|view| view.place.is_some()) {
             self.say("an extension needs a view with a place, [views.<name>]: without it the owner sees nothing");
@@ -347,11 +345,11 @@ impl Faults {
         for (at, name) in names.iter().enumerate() {
             if names[..at].contains(name) {
                 self.say(format!(
-                    "\"{name}\" is used twice: views, tools and rendez-vous share one set of names"
+                    "\"{name}\" is used twice: views, tools and triggers share one set of names"
                 ));
             }
         }
-        // A rendez-vous is not a function itself: its two steps are.
+        // A trigger is not a function itself: its two steps are.
         let functions = views
             .iter()
             .map(|view| &view.name)
@@ -370,7 +368,7 @@ impl Faults {
         for name in triggers.iter().flat_map(|m| [&m.before, &m.after]) {
             if names.contains(name) {
                 self.say(format!(
-                    "\"{name}\" is a step of a rendez-vous: it cannot also be a view or a tool"
+                    "\"{name}\" is a step of a trigger: it cannot also be a view or a tool"
                 ));
             }
         }

@@ -38,7 +38,7 @@ export function ProposedApp({ app }: { app: ShownExtension }) {
       {evidence.data && <Effect data={evidence.data} />}
       {evidence.withheld.length > 0 && <Callout tone="warn">Essai sans joindre {evidence.withheld.join(", ")} : vous ne l’avez pas encore approuvé.</Callout>}
       <Examples app={app} />
-      {evidence.rehearsals.length > 0 && <Part title="L’essai des rendez-vous">{evidence.rehearsals.map((came) => <p key={came} className="m-0 [overflow-wrap:anywhere]">{typo(visible(came))}</p>)}</Part>}
+      {evidence.rehearsals.length > 0 && <Part title="L’essai des déclencheurs">{evidence.rehearsals.map((came) => <p key={came} className="m-0 [overflow-wrap:anywhere]">{typo(visible(came))}</p>)}</Part>}
       {!removal && <Part title="Ce qu’elle peut faire">
         {app.base_version !== undefined && <p className="m-0 font-medium">
           {app.added.length ? <span className="text-warn">Ce changement lui permet en plus de : {app.added.join(" ; ")}.</span> : "Aucun droit ajouté par ce changement."}

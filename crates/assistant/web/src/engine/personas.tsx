@@ -735,7 +735,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
   delegation: ["Délégation", "Confier un but au tour d’un autre persona"],
-  scheduled_tasks: ["ScheduledTasks", "Préparer vos missions programmées et les lire, sans rien programmer"],
+  scheduled_tasks: ["Tâches programmées", "Préparer vos tâches programmées et les lire, sans rien programmer"],
   introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona"],
   workflow_notes: ["Notes vers un workflow", "Lancer un workflow approuvé sur une de vos notes ; accordé à part, au Coordinateur seul"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
@@ -753,7 +753,7 @@ function unavailableLabel(group: DefinitionGroup) {
 function reasonFr(reason: string | undefined) {
   if (!reason) return "indisponible"
   if (/delegates to a persona, granted to the Coordinator only/.test(reason)) return "délègue à un persona, réservé au Coordinateur"
-  if (/prepares the owner's scheduled tasks, granted to the Coordinator only/.test(reason)) return "prépare vos missions, réservé au Coordinateur"
+  if (/prepares the owner's scheduled tasks, granted to the Coordinator only/.test(reason)) return "prépare vos tâches programmées, réservé au Coordinateur"
   if (/reads the host, granted to the Coordinator only/.test(reason)) return "lit la configuration de Bosco, réservé au Coordinateur"
   if (/granted to the Coordinator only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
   if (/never granted to a persona/.test(reason)) return "jamais accordé à un persona"
@@ -804,7 +804,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
       )}
       {group.id === "scheduled_tasks" && total > 0 && (
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground" data-section="scheduled-tasks-group-note">
-          Chaque outil s’accorde à part. Avec <code className="font-mono">scheduled_task_propose</code>, {nameOf(persona)} propose une tâche programmée (un persona, un but, quand) : rien n’est programmé tant que vous n’avez pas accepté la proposition. Avec <code className="font-mono">scheduled_tasks_read</code>, il lit la liste de vos missions, sans pouvoir les arrêter ni les changer.
+          Chaque outil s’accorde à part. Avec <code className="font-mono">scheduled_task_propose</code>, {nameOf(persona)} propose une tâche programmée (un persona, un but, quand) : rien n’est programmé tant que vous n’avez pas accepté la proposition. Avec <code className="font-mono">scheduled_tasks_read</code>, il lit la liste de vos tâches programmées, sans pouvoir les arrêter ni les changer.
         </p>
       )}
       {group.id === "tasks" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Une tâche que {nameOf(persona)} crée porte son nom comme auteur. <code className="font-mono">task_create</code> ne lui est offert que dans vos conversations, et seulement avec l’accès Complet.</p>}

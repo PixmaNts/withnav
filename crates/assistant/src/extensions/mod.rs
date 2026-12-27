@@ -136,9 +136,9 @@ pub struct Extensions {
     given: Mutex<Vec<(String, given::Given)>>,
     /// The Coordinator's folder, where the owner's attachments are.
     folder: OnceLock<PathBuf>,
-    /// The one bounded request to a persona's model a rendez-vous makes.
+    /// The one bounded request to a persona's model a trigger makes.
     agents: OnceLock<Arc<dyn PersonaAgents>>,
-    /// The rendez-vous under way, by extension and name: two runs of one never overlap.
+    /// The triggers under way, by extension and name: two runs of one never overlap.
     running_triggers: Mutex<HashSet<(String, String)>>,
     #[cfg(test)]
     budget: Mutex<Option<(Duration, Duration)>>,

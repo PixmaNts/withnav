@@ -1,11 +1,11 @@
-//! A rendez-vous: a function that collects at an hour, at most one model step answering in a
+//! A trigger: a function that collects at an hour, at most one model step answering in a
 //! closed form, and a function that publishes. All of it is in the manifest, so the owner approves
 //! the instruction and the form with the code.
 
 use serde_json::{Map, Value};
 use toml::{Table, Value as Toml};
 
-/// The rendez-vous one extension may declare.
+/// The triggers one extension may declare.
 pub const MAX_TRIGGERS: usize = 4;
 /// The hours "every" may hold: the ones that cut a day in equal parts, so that the sentence the
 /// owner reads ("toutes les 6 heures") stays true across midnight.

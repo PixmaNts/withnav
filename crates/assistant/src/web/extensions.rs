@@ -241,7 +241,7 @@ struct OfTrigger {
     action: Ask,
 }
 
-/// `POST /api/v1/extensions/{id}/trigger`: starts a rendez-vous now, pauses or resumes it. A run
+/// `POST /api/v1/extensions/{id}/trigger`: starts a trigger now, pauses or resumes it. A run
 /// goes on after the answer; the list says when it ends.
 pub(super) async fn trigger(
     State(state): State<HostState>,

@@ -1,4 +1,4 @@
-//! What rendez-vous tell the owner, for the host that posts them and the channel that sends them.
+//! What triggers tell the owner, for the host that posts them and the channel that sends them.
 
 use assistant_api::web::ReminderFiring;
 
@@ -35,7 +35,7 @@ impl Engine {
         Ok(self.store.silenced(id)?)
     }
 
-    /// Whether the last message of this rendez-vous may not have reached Telegram.
+    /// Whether the last message of this trigger may not have reached Telegram.
     pub fn message_not_sent(&self, id: &str, trigger: &str) -> Result<bool, EngineError> {
         Ok(self.store.message_not_sent(id, trigger)?)
     }

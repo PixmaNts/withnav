@@ -254,7 +254,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
                       </p>
                       <pre className="m-0 mt-1 overflow-x-auto rounded-lg bg-muted p-3 font-mono text-meta">{backup.restore_command}</pre>
                       <p className="m-0 mt-2 text-meta text-muted-foreground">
-                        Au premier démarrage, les exécutions non terminées sont arrêtées et rien n’est renvoyé. Les horaires et les missions
+                        Au premier démarrage, les exécutions non terminées sont arrêtées et rien n’est renvoyé. Les horaires et les tâches programmées
                         passés depuis la sauvegarde ne sont pas rattrapés. Les tâches automatiques attendent votre accord. Un incident dans
                         Travail en donne la liste.
                       </p>

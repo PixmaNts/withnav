@@ -24,7 +24,7 @@ function stateFr(k: KeptDisplay): string {
   if (k.mode === "recomputed") return `Recalculée sans modèle, ${read}`
   const next = k.scheduled_task?.state === "active" && k.scheduled_task.every_minutes
     ? `${everyFr(k.scheduled_task.every_minutes)}, prochaine fois ${atFr(k.scheduled_task.next_due_at)}`
-    : k.scheduled_task ? "arrêtée dans vos missions" : "quand vous appuyez"
+    : k.scheduled_task ? "arrêtée dans vos tâches programmées" : "quand vous appuyez"
   return `L${read.slice(1)} · redemandée : ${next[0].toLowerCase()}${next.slice(1)}`
 }
 

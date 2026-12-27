@@ -1,4 +1,4 @@
-//! What a rendez-vous tells the owner: on the page, and on a fake Bot API.
+//! What a trigger tells the owner: on the page, and on a fake Bot API.
 
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -49,7 +49,7 @@ type Bot = (
     Box<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()>>>>,
 );
 
-/// The fake Bot API and the channel that sends to it, on the rendez-vous' clock.
+/// The fake Bot API and the channel that sends to it, on the trigger's clock.
 async fn bot(rdv: &Rdv, answers: u16) -> Bot {
     bot_with(rdv, answers, || {}).await
 }
@@ -91,7 +91,7 @@ async fn received(server: &MockServer) -> Vec<Value> {
         .collect()
 }
 
-// Given a rendez-vous that begins to write to him
+// Given a trigger that begins to write to him
 // When its proposal is written
 // Then one sentence says so with when and how often, and it counts as a new right
 #[tokio::test]
@@ -119,7 +119,7 @@ async fn the_proposal_says_that_it_may_write_and_a_version_that_begins_to_has_a_
     assert!(!rights(&before).contains(&right) && rights(&after).contains(&right));
 }
 
-// Given a rendez-vous that writes
+// Given a trigger that writes
 // When it runs, runs with nothing new, is run paused by « Lancer maintenant », then tried as a draft
 // Then he has one message, and the paused run published without writing
 #[tokio::test]
@@ -156,7 +156,7 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     assert_eq!(rdv.messages(), [first]);
 }
 
-// Given a rendez-vous that writes, whose `after` waits for its data
+// Given a trigger that writes, whose `after` waits for its data
 // When Bosco stops meanwhile, and nobody awaits the run any more
 // Then the publication is kept and he has its message
 #[tokio::test]
@@ -185,7 +185,7 @@ async fn a_stop_while_publishing_keeps_the_message() {
 }
 
 // Given a title over 80 characters
-// When the rendez-vous publishes
+// When the trigger publishes
 // Then nothing is kept and the run says which bound
 #[tokio::test]
 async fn a_message_out_of_bounds_keeps_nothing() {
@@ -287,7 +287,7 @@ async fn the_coordinator_learns_only_whether_telegram_reaches_him() {
     assert!(crate::telegram::reaches_him(config));
 }
 
-// Given a draft whose rendez-vous writes
+// Given a draft whose trigger writes
 // When the Coordinator tries it
 // Then he reads the message, that nothing was sent, and that it would reach the page alone
 #[tokio::test]
@@ -364,7 +364,7 @@ async fn read(rdv: &Rdv) {
 }
 
 // Given a reminder whose facts and words are the same every day
-// When its rendez-vous runs on three days
+// When its trigger runs on three days
 // Then he is written to each day
 #[tokio::test]
 async fn the_same_words_on_another_day_are_sent_again() {
@@ -386,7 +386,7 @@ async fn the_same_words_on_another_day_are_sent_again() {
 }
 
 // Given a message waiting for the channel
-// When meanwhile its rendez-vous is paused, a new version no longer writes, or the extension is
+// When meanwhile its trigger is paused, a new version no longer writes, or the extension is
 //   removed and installed again
 // Then it does not leave
 #[tokio::test]
@@ -450,7 +450,7 @@ async fn a_message_published_without_telegram_stays_on_the_page() {
     assert_eq!(rdv.messages().len(), 1);
 }
 
-/// Two rendez-vous that write, each with a message waiting.
+/// Two triggers that write, each with a message waiting.
 async fn two_waiting(rdv: &Rdv) {
     let mut files = writes(&rdv.feed.origin, "v3", "Humeur");
     files.get_mut("extension.toml").unwrap().push_str(

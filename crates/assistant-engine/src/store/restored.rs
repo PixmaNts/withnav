@@ -202,12 +202,12 @@ impl Store {
             paragraph(&mut text, "Exécutions arrêtées", &runs);
             paragraph(&mut text, "Workflows dont un horaire est passé sans être rattrapé", &schedules);
             paragraph(&mut text, "Sources HTTP dont un relevé est passé sans être rattrapé", &sources);
-            paragraph(&mut text, "ScheduledTasks échues non lancées", &scheduled_tasks);
+            paragraph(&mut text, "Tâches programmées échues non lancées", &scheduled_tasks);
             paragraph(&mut text, "Tâches automatiques bloquées en attendant votre accord", &tasks);
             if running > 0 {
                 text.push_str(&format!("\n\nTâches en cours d’un persona, mises en échec sans être reprises : {running}."));
             }
-            text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que le Bosco d’origine ne l’a pas fait. Une exécution ne se reprend pas : son workflow tournera à son prochain événement ou à son prochain horaire. Ce qui est urgent est à faire à la main. Une tâche bloquée se remet à faire depuis sa fiche. Une mission d’une seule fois se recrée. Les prochains horaires partent normalement.");
+            text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que le Bosco d’origine ne l’a pas fait. Une exécution ne se reprend pas : son workflow tournera à son prochain événement ou à son prochain horaire. Ce qui est urgent est à faire à la main. Une tâche bloquée se remet à faire depuis sa fiche. Une tâche programmée d’une seule fois se recrée. Les prochains horaires partent normalement.");
             text.push_str("\n\nCe qui est arrivé après la sauvegarde (messages, articles d’une source) est inconnu de celui-ci : un workflow qui le relit le traitera comme nouveau.");
             super::kanban::insert_owner_incident(tx, &incident, CATEGORY, &title(runs.len()), &text)?;
             Ok(RestoreSettled::Stopped(runs.len()))

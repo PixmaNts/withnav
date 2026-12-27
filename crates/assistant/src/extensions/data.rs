@@ -27,7 +27,7 @@ const QUERY: Duration = Duration::from_secs(2);
 /// The calls the register remembers: far more than anything asks twice.
 const CALLS: i64 = 2_000;
 
-/// The most one collection of a rendez-vous weighs.
+/// The most one collection of a trigger weighs.
 const COLLECTION: usize = 32 << 10;
 /// The most a workflow's step keeps of an answer, as the engine bounds it.
 const STEP_ANSWER: usize = 64 << 10;
@@ -387,7 +387,7 @@ impl Data {
         Ok(())
     }
 
-    /// The bookkeeping of a step of a rendez-vous, inside its transaction.
+    /// The bookkeeping of a step of a trigger, inside its transaction.
     fn settle(&self, then: &Then, result: &Value, now: &str) -> rusqlite::Result<()> {
         match then {
             Then::Step { .. } => {}
@@ -417,9 +417,9 @@ impl Data {
         Ok(())
     }
 
-    /// Where the rendez-vous `name` stands; a new one stands at the start.
+    /// Where the trigger `name` stands; a new one stands at the start.
     pub(super) fn trigger(&mut self, name: &str) -> Result<TriggerState, String> {
-        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be read: {error}");
+        let words = |error: rusqlite::Error| format!("the trigger cannot be read: {error}");
         self.guarded(None).map_err(words)?;
         let row = self
             .db
@@ -441,7 +441,7 @@ impl Data {
 
     /// What `before` returned and `after` has not run on yet, oldest first.
     pub(super) fn collected(&mut self, name: &str) -> Result<Vec<Value>, String> {
-        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be read: {error}");
+        let words = |error: rusqlite::Error| format!("the trigger cannot be read: {error}");
         self.guarded(None).map_err(words)?;
         let rows: Vec<String> = self
             .db
@@ -455,7 +455,7 @@ impl Data {
 
     /// A manual run retries a failed collection; the clock starts fresh. A stop marks no failure.
     pub(super) fn retry_collection(&mut self, name: &str, manual: bool) -> Result<bool, String> {
-        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        let words = |error: rusqlite::Error| format!("the trigger cannot be kept: {error}");
         self.guarded(None).map_err(words)?;
         if manual {
             return self
@@ -483,7 +483,7 @@ impl Data {
     /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
     /// made that day. A day keeps its count: a clock set back finds it again.
     pub(super) fn count_call(&mut self, name: &str, day: &str, most: u32) -> Result<bool, String> {
-        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        let words = |error: rusqlite::Error| format!("the trigger cannot be kept: {error}");
         self.guarded(None).map_err(words)?;
         self.db
             .execute(
@@ -503,7 +503,7 @@ impl Data {
         trouble: Option<&str>,
         retry: bool,
     ) -> Result<(), String> {
-        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        let words = |error: rusqlite::Error| format!("the trigger cannot be kept: {error}");
         self.guarded(None).map_err(words)?;
         let tx = self.db.transaction().map_err(words)?;
         if retry {
@@ -706,7 +706,7 @@ impl Data {
     }
 }
 
-/// Where one rendez-vous stands, as the extension's own file keeps it.
+/// Where one trigger stands, as the extension's own file keeps it.
 #[derive(Debug, Default)]
 pub(super) struct TriggerState {
     pub trouble: Option<String>,

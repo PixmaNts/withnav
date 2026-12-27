@@ -680,7 +680,7 @@ describe("Automatic task reporting", () => {
     const tasks = host()
     tasks.push(t("wf-start", { title: "Tâche de workflow", assignee: { kind: "persona", id: "budget" }, creator: { kind: "workflow", id: "budget" } }),
       t("detail-rights", { title: "Tâche avec droits", assignee: { kind: "persona", id: "budget" }, required_rights: ["send_mail"] }),
-      t("detail-scheduled-task", { title: "Tâche de mission", assignee: { kind: "persona", id: "budget" }, data: { scheduled_task_id: "m-1" } }))
+      t("detail-scheduled-task", { title: "Tâche programmée", assignee: { kind: "persona", id: "budget" }, data: { scheduled_task_id: "m-1" } }))
     await open("taches")
     expect(within(card("wf-start")).getByRole("button", { name: /^Lancer/ })).toBeTruthy()
     await go("taches/wf-start")
@@ -689,7 +689,7 @@ describe("Automatic task reporting", () => {
     expect(await screen.findByText("send_mail")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
     await go("taches/detail-scheduled-task")
-    expect(await screen.findByRole("heading", { level: 1, name: "Tâche de mission" })).toBeTruthy()
+    expect(await screen.findByRole("heading", { level: 1, name: "Tâche programmée" })).toBeTruthy()
     expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
   })
 
@@ -714,7 +714,7 @@ describe("Automatic task reporting", () => {
   it.each([
     ["board", "Lancée automatiquement"],
     ["owner", "Lancée par vous"],
-    ["scheduled_task", "Lancée par une mission"],
+    ["scheduled_task", "Lancée par une tâche programmée"],
     ["coordinator", "Confiée par le Coordinateur"],
   ] as const)("says who started a running task (%s) on the board card and in its detail", async (startedBy, words) => {
     const tasks = host()

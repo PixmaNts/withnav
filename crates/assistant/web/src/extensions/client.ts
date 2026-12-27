@@ -177,7 +177,7 @@ export function appOf(o: unknown): ShownExtension | undefined {
 /** Proposes to bring a version back or to take the extension away: the owner answers it like any other. */
 export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then(read).then((o) => text(o.proposal))
 export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).then((o) => text(o.proposal))
-/** Starts a rendez-vous now, pauses or resumes it. A run goes on after the answer: the list says when it ends. */
+/** Starts a trigger now, pauses or resumes it. A run goes on after the answer: the list says when it ends. */
 export async function askTrigger(id: string, name: string, action: "run" | "pause" | "resume"): Promise<void> {
   const response = await post(of(id, "/trigger"), { name, action })
   if (!response.ok) await read(response)

@@ -39,7 +39,7 @@ pub(super) struct Record {
     pub tools: BTreeMap<String, String>,
     /// The personas whose model he accepted to read the trials.
     pub personas: BTreeSet<String>,
-    /// How each rendez-vous was tried.
+    /// How each trigger was tried.
     pub rehearsed: BTreeMap<String, Rehearsed>,
     /// A day, and the requests to a model the trials made that day.
     pub calls: (String, u32),
@@ -56,7 +56,7 @@ pub(super) enum Ask<'a> {
     Persona(&'a str),
 }
 
-/// The trials of one rendez-vous of a draft.
+/// The trials of one trigger of a draft.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Rehearsed {
     pub runs: u32,
@@ -99,7 +99,7 @@ pub(super) fn count_call(dirs: &AssistantDirs, id: &str, day: &str) -> Result<bo
     Ok(true)
 }
 
-/// Names one set of files: a rendez-vous tried on other files says nothing of these.
+/// Names one set of files: a trigger tried on other files says nothing of these.
 pub(super) fn digest_of(files: &Files) -> String {
     use sha2::Digest;
     let mut all = sha2::Sha256::new();
@@ -314,7 +314,7 @@ impl Extensions {
         Ok(done)
     }
 
-    /// One run of a rendez-vous of the draft, noted for the proposal however it ends: how it ended, in
+    /// One run of a trigger of the draft, noted for the proposal however it ends: how it ended, in
     /// the words the proposal repeats, and what it saw.
     pub(super) async fn rehearse(
         self: &Arc<Self>,

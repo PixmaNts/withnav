@@ -1,4 +1,4 @@
-//! A rendez-vous on a fake clock, with a model and a site that count what they receive.
+//! A trigger on a fake clock, with a model and a site that count what they receive.
 
 use std::collections::VecDeque;
 use std::future::pending;
@@ -179,7 +179,7 @@ struct Rdv {
 }
 
 impl Rdv {
-    /// Approved on 2026-03-02 at 06:00 in Paris, before the first rendez-vous.
+    /// Approved on 2026-03-02 at 06:00 in Paris, before the first trigger.
     async fn new(model_step: bool) -> Self {
         let clock = Arc::new(FakeClock(Mutex::new(instant("2026-03-02T05:00:00Z"))));
         let home = Home::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
@@ -293,7 +293,7 @@ async fn until(mut done: impl FnMut() -> bool) {
 }
 
 // Given an approved digest
-// When its rendez-vous runs, then runs again with nothing new
+// When its trigger runs, then runs again with nothing new
 // Then the model is asked once, without any tool, on what was collected, and the second run ends
 //   before the model and publishes nothing
 #[tokio::test]
@@ -319,7 +319,7 @@ async fn a_run_collects_asks_once_and_publishes_and_an_empty_one_asks_nobody() {
     assert!(item.last_at.is_some() && item.published_at.is_some());
 }
 
-// Given a rendez-vous without a model step
+// Given a trigger without a model step
 // When it runs
 // Then what was collected is published with no answer and no trouble, and no model is asked
 #[tokio::test]
@@ -333,7 +333,7 @@ async fn a_run_without_a_model_step_publishes_what_it_collected() {
     assert_eq!(rdv.model.calls(), 0);
 }
 
-// Given two rendez-vous of one app at the same hour, one waiting on a site that is slow to answer
+// Given two triggers of one app at the same hour, one waiting on a site that is slow to answer
 // When the other asks its model again meanwhile
 // Then it waits its turn to write, longer than SQLite would have, and both end well
 #[tokio::test(flavor = "multi_thread")]
@@ -503,7 +503,7 @@ async fn a_stop_after_the_collection_leaves_it_to_the_next_run() {
     assert_eq!(rdv.model.calls(), 2);
 }
 
-// Given a daily rendez-vous and Bosco asleep for three nights
+// Given a daily trigger and Bosco asleep for three nights
 // When it wakes
 // Then one run is due, not three, and the next one is the following morning
 #[tokio::test]
@@ -670,7 +670,7 @@ async fn a_run_of_a_removed_installation_writes_nothing() {
     assert!(rdv.collected().is_empty());
 }
 
-// Given a paused rendez-vous
+// Given a paused trigger
 // When its hour passes and it is resumed
 // Then nothing was due, and nothing missed is run: it starts at its next hour
 #[tokio::test]
@@ -711,7 +711,7 @@ async fn a_removed_extension_has_no_trigger_left() {
     assert_eq!(rdv.model.calls(), 0);
 }
 
-// Given a rendez-vous launched by hand again and again in one day
+// Given a trigger launched by hand again and again in one day
 // When the day's requests to the model are spent
 // Then the next run says so without asking, and publishes nothing more
 #[tokio::test]
@@ -726,7 +726,7 @@ async fn the_requests_to_the_model_are_bounded_by_day() {
     assert_eq!(rdv.editions().await.len(), 6);
 }
 
-// Given a draft with a rendez-vous
+// Given a draft with a trigger
 // When the Coordinator runs it once in a trial and proposes it
 // Then the model was asked once on the trial's data, the owner's data holds nothing of it, and the
 //   proposal says what came of it, what it will do by itself and who reads it
@@ -837,7 +837,7 @@ async fn attempt(home: &Home, more: Value) -> String {
         .unwrap()
 }
 
-// Given a rendez-vous read by the model of a persona nobody approved, whose `after` reads a new
+// Given a trigger read by the model of a persona nobody approved, whose `after` reads a new
 //   address
 // When it is tried, then once the owner accepted that model
 // Then neither receives anything before his yes, and the address he did not accept still hears
@@ -913,7 +913,7 @@ async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_proposal_counts_them
     );
 }
 
-// Given a rendez-vous paused while its model is asked
+// Given a trigger paused while its model is asked
 // When the answer is malformed
 // Then it is asked again only when he launched it himself
 #[tokio::test]
@@ -969,7 +969,7 @@ async fn a_clock_set_back_gives_no_more_requests() {
     assert_eq!(rdv.model.calls(), 7);
 }
 
-// Given rendez-vous due at 07:30 in Paris
+// Given triggers due at 07:30 in Paris
 // When the owner's zone becomes Tokyo's
 // Then the next one is 07:30 there; the same zone set again keeps one already due
 #[tokio::test]
@@ -1056,11 +1056,11 @@ async fn what_is_collected_drops_the_kept_views() {
 }
 
 // Given a digest in service
-// When a new version changes its program only, then renames its rendez-vous
+// When a new version changes its program only, then renames its trigger
 // Then the proposal says the first, and shows the second as removed and added
 #[tokio::test]
 async fn the_proposal_says_a_changed_program_and_a_renamed_trigger() {
-    const CHANGED: &str = "Le programme que ce rendez-vous lance seul a changé.";
+    const CHANGED: &str = "Le programme que ce déclencheur lance seul a changé.";
     let rdv = Rdv::new(true).await;
     let proposal = rdv
         .home
@@ -1079,7 +1079,7 @@ async fn the_proposal_says_a_changed_program_and_a_renamed_trigger() {
     renamed.insert("extension.toml".into(), toml.clone());
     let proposal = rdv.home.propose(Some(renamed.clone()), &[APPROVE]).await;
     let seen = &proposal.app;
-    let now = "Le rendez-vous « digest » s’appelle maintenant « matin ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.";
+    let now = "Le déclencheur « digest » s’appelle maintenant « matin ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.";
     assert!(
         seen.abilities.iter().any(|a| a.text == now),
         "{:?}",
@@ -1098,7 +1098,7 @@ async fn the_proposal_says_a_changed_program_and_a_renamed_trigger() {
     );
     let proposal = rdv.home.propose(Some(renamed), &[APPROVE]).await;
     let seen = &proposal.app;
-    let does = "changer ce que fait le rendez-vous « Veille du matin »";
+    let does = "changer ce que fait le déclencheur « Veille du matin »";
     assert!(seen.abilities.iter().any(|a| a.text == now && a.warn));
     assert_eq!(seen.added, [does]);
     assert_eq!(seen.dropped, Vec::<String>::new());

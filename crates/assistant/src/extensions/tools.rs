@@ -153,7 +153,7 @@ impl Tool for ExtensionTool {
                 json!(["id"]),
             ),
             TRY => (
-                "Run one view, tool or rendez-vous of the draft for real (a rendez-vous: before, the model once, after): real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. It reaches only what he approved or allowed with extension_allow: ask him before trying a new address or tool.",
+                "Run one view, tool or trigger of the draft for real (a trigger: before, the model once, after): real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. It reaches only what he approved or allowed with extension_allow: ask him before trying a new address or tool.",
                 json!({"id": id, "call": {"type": "string"}, "args": args,
                     "reset": {"type": "boolean", "description": "Start the trial data again from the owner's."}}),
                 json!(["id", "call"]),
@@ -180,7 +180,7 @@ impl Tool for ExtensionTool {
                     "origin": {"type": "string", "description": "https://host or http://host:port, without a path."},
                     "secret": {"type": "string", "description": "The name of the secret to present there."},
                     "tool": {"type": "string", "description": "server__tool, as extension_sources lists it."},
-                    "persona": {"type": "string", "description": "The persona of a rendez-vous' model step."},
+                    "persona": {"type": "string", "description": "The persona of a trigger' model step."},
                     "question": {"type": "string", "description": "Bosco's own sentence: call once without it, the refusal gives it; then copy it letter for letter."}
                 }),
                 json!(["id"]),
@@ -373,7 +373,7 @@ impl ExtensionTool {
             "owner_reached_by": reached(extensions),
             "trigger": "An extension may declare [triggers.<name>] that run by themselves at an hour; see the extension-triggers skill.",
             "files": "A file that is no text (a PDF, a spreadsheet) reaches a program as its name, size, type and a reference, at most 10 MB; Bosco reads no format itself. A tool of an MCP server that reads it, listed under files in [reach], is handed it.",
-            "not_available": "Writing to anyone but him (a message from a rendez-vous reaches him alone), a mail, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
+            "not_available": "Writing to anyone but him (a message from a trigger reaches him alone), a mail, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
         })
         .to_string())
     }
@@ -671,7 +671,7 @@ impl ExtensionTool {
         ))
     }
 
-    /// What one run of a rendez-vous did on trial; `writes` when it may write to the owner.
+    /// What one run of a trigger did on trial; `writes` when it may write to the owner.
     fn ran(&self, writes: bool, came: &str, seen: Seen) -> String {
         let mut said = format!("{}\n{came}", cut(&seen.trace.join("\n"), 4_000));
         if !seen.collected.is_empty() {

@@ -110,7 +110,7 @@ impl Extensions {
         silenced.map(Some).map_err(|error| error.to_string())
     }
 
-    /// The owner silences its messages, or takes them again; its rendez-vous go on either way.
+    /// The owner silences its messages, or takes them again; its triggers go on either way.
     pub async fn silence(&self, id: &str, silenced: bool) -> Result<(), String> {
         self.serving(id)?;
         let done = self.engine.silence_extension(id, silenced).await;

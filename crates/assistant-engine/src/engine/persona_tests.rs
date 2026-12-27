@@ -48,7 +48,7 @@ fn scheduled_task(
 ) -> NewScheduledTask {
     NewScheduledTask {
         persona: persona.into(),
-        goal: format!("ScheduledTask of {persona}"),
+        goal: format!("Scheduled task of {persona}"),
         in_minutes,
         every_minutes,
         ..NewScheduledTask::default()

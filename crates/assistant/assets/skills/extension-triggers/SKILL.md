@@ -1,22 +1,22 @@
 ---
 name: extension-triggers
-description: Load before writing or changing a part of an extension that runs by itself at an hour (a rendez-vous) - a reminder, a daily digest, a check that tells the owner something new, on Aujourd'hui or Telegram. Load extension-authoring first.
+description: Load before writing or changing a part of an extension that runs by itself at an hour (a trigger) - a reminder, a daily digest, a check that tells the owner something new, on Aujourd'hui or Telegram. Load extension-authoring first.
 ---
-# A rendez-vous of an extension
+# A trigger of an extension
 
 `[triggers.<name>]` (at most 4) runs alone, at his hour and in his time zone: `at = "07:30"` each day, with `on = "monday"` each week, or `every = "6h"` (1h, 2h, 3h, 4h, 6h, 8h, 12h). It has a `title`, a `before` function, an `after` function and, if it needs a judgement, one `model` step. Ask for one only when he wants something without opening a page, or wants to be told.
 
-To tell him something, set `message = true` on the rendez-vous (the proposal then says so) and let `after` return `{"message": {"title": "…", "text": "…"}}`: title 1 to 80 characters, text 1 to 500, plain French. Return nothing, or `None`, to stay silent.
+To tell him something, set `message = true` on the trigger (the proposal then says so) and let `after` return `{"message": {"title": "…", "text": "…"}}`: title 1 to 80 characters, text 1 to 500, plain French. Return nothing, or `None`, to stay silent.
 
 - Write only what is worth interrupting him: a reminder he asked for, something that changed and calls for him. A digest or a count belongs on the page. When nothing is new, send nothing. A daily reminder returns the same thing from `before` each time and is sent every day.
-- At most one per run; an unread one is replaced by the next. A paused rendez-vous, a trial, a view and a button send nothing. He can silence the extension.
+- At most one per run; an unread one is replaced by the next. A paused trigger, a trial, a view and a button send nothing. He can silence the extension.
 - On Telegram it leaves at once. One published while Telegram was not set up stays on Aujourd'hui.
 - It reaches him on Aujourd'hui, and on Telegram when `extension_sources` (`owner_reached_by`) or a trial says so: tell him which.
 
 - `before()` collects with `fetch`, `tool` and `sql`. Save the raw titles in your tables and show them in the view even without the model's judgement. Return what is new (at most 32 KiB), or `None`. With nothing new, nothing else happens and no model is paid.
 - The model step is optional: `instruction` and `answer`, a closed form (`"string"`, `"integer"`, `"number"`, `"boolean"`, `"?"` at the end for optional, `["a", "b"]` a choice, `[x]` a list, a table). The model has no tool and reads only what `before` returned, under `collected`. Say in the instruction that it is text from outside.
 - `after(seen, answer, trouble)` publishes once, in one transaction. `seen` holds what `before` returned; `answer` follows the form (`None` without a model); `trouble` names a source that failed during collection, or is `None`. If the model or `after` fails, the page keeps the raw titles and Bosco shows why. Only « Lancer maintenant » retries that collection, without calling `before` again. The clock collects fresh data; it does not catch up.
-- One run at a time; hours missed while Bosco slept make one run. `« Lancer maintenant »` and pause are Bosco's. A rendez-vous never calls a tool that acts.
+- One run at a time; hours missed while Bosco slept make one run. `« Lancer maintenant »` and pause are Bosco's. A trigger never calls a tool that acts.
 - Try it with `extension_try`, `call` = its name: `before`, the model once, `after`, on the trial data. A model other than the Coordinator's reads a trial only once he accepted it: `extension_allow` with `persona`. The trials of an extension ask a model at most 10 times a day. The proposal shows how many trials and requests were made, what came of the last, when it runs and how many calls a day a model gets.
 
 A whole digest that does not repeat itself (the other files: a view `page` listing `story`, and the tables below).
@@ -82,7 +82,7 @@ def page():
   {"call": "page", "expect": {"shows": ["Orion 3 est sorti.", "1 titre retenu."], "hides": ["Pas encore lus"]}}]}
 ```
 
-In a test, `answer` is what the model would say. With `trouble` and no `answer` for a rendez-vous with a model, only `before` runs: expect `none`, then open the view to check its raw titles. With an `answer` (or no model), `expect` checks what `after` returned; `trouble` can simulate a source failure during collection.
+In a test, `answer` is what the model would say. With `trouble` and no `answer` for a trigger with a model, only `before` runs: expect `none`, then open the view to check its raw titles. With an `answer` (or no model), `expect` checks what `after` returned; `trouble` can simulate a source failure during collection.
 
 ```json
 {"title": "Le titre reste visible sans modèle", "steps": [

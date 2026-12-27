@@ -198,7 +198,7 @@ async fn the_guides_example_passes_its_own_checks() {
 
 // Given the guide's digest, word for word
 // When Bosco checks it
-// Then its rendez-vous runs in its story and the same title is told once
+// Then its trigger runs in its story and the same title is told once
 #[tokio::test]
 async fn the_guides_digest_passes_its_own_checks() {
     let home = Home::new();

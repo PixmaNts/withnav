@@ -28,7 +28,7 @@ pub struct PersonaUse {
     /// Approved workflows run as the persona, or whose steps name it as a task's assignee. A
     /// retired one counts until its last admitted run has ended.
     pub workflows: Vec<String>,
-    /// ScheduledTasks still scheduled for the persona.
+    /// Scheduled tasks still scheduled for the persona.
     pub scheduled_tasks: Vec<NamedUse>,
     /// Tasks not finished and not running, which go to the owner when the persona is retired.
     pub open_tasks: u64,

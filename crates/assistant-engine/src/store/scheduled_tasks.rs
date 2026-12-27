@@ -1,4 +1,4 @@
-//! ScheduledTasks the owner schedules: creation, stop, listing, and the claim of a due firing, each
+//! Scheduled tasks the owner schedules: creation, stop, listing, and the claim of a due firing, each
 //! one transaction. A claim advances the scheduled task past now and creates the task tracking the
 //! firing, already running under the firing's lock, before any model is called: a claim
 //! replayed after a crash finds nothing due, and an interrupted firing is a running delegation
@@ -44,17 +44,17 @@ pub(crate) struct DisplayClock {
     pub zone: String,
 }
 
-/// A rendez-vous as the engine holds it: its name, whether the owner paused it, and when it is
+/// A trigger as the engine holds it: its name, whether the owner paused it, and when it is
 /// next due.
 pub(crate) type TriggerRow = (String, bool, Option<i64>);
 
-/// The zone a rendez-vous follows: the owner's, as it is now.
+/// The zone a trigger follows: the owner's, as it is now.
 fn zone_now(tx: &Transaction<'_>) -> rusqlite::Result<String> {
     Ok(super::limits::owner_zone_name(tx)?
         .unwrap_or_else(|| assistant_core::time::zone::DEFAULT_ZONE.to_owned()))
 }
 
-/// Moves the deadlines of the rendez-vous to the hour they name in `zone`, the owner's new one.
+/// Moves the deadlines of the triggers to the hour they name in `zone`, the owner's new one.
 /// One already due is left: it runs once.
 pub(super) fn rezone_triggers(tx: &Transaction<'_>, zone: &str, now: i64) -> rusqlite::Result<()> {
     let all: Vec<(String, String)> = tx
@@ -75,7 +75,7 @@ pub(super) fn rezone_triggers(tx: &Transaction<'_>, zone: &str, now: i64) -> rus
 }
 
 /// Brings the scheduled tasks of extension `id` to what `manifest` declares, in the transaction that
-/// records the approval; `None` for a removal. A rendez-vous left as it was keeps its hour, so
+/// records the approval; `None` for a removal. A trigger left as it was keeps its hour, so
 /// that an approval never makes a missed one run; a new hour counts from now.
 pub(super) fn follow_triggers(
     tx: &Transaction<'_>,
@@ -108,7 +108,7 @@ pub(super) fn follow_triggers(
         // The task of a firing is the Coordinator's, who wrote the extension: the persona named for
         // the model step may not exist here, and a task for nobody would stop every scheduled task's claim.
         let persona = "coordinator";
-        let goal = format!("Rendez-vous « {} » de l’extension « {id} »", trigger.title);
+        let goal = format!("Déclencheur « {} » de l’extension « {id} »", trigger.title);
         match had.iter().find(|(_, name, ..)| *name == trigger.name) {
             None => {
                 let scheduled_task = format!("app-trigger-{id}-{}", trigger.name);
@@ -163,7 +163,7 @@ pub(crate) fn next_occurrence(cron: &str, zone: &str, now: i64) -> Option<i64> {
 #[derive(Clone, Debug)]
 pub(crate) struct ClaimedRow {
     pub scheduled_task: ScheduledTaskItem,
-    /// The extension and the rendez-vous this firing is for.
+    /// The extension and the trigger this firing is for.
     pub trigger: Option<(String, String)>,
     pub task_id: String,
     pub generation: u64,
@@ -301,7 +301,7 @@ impl Store {
             let Some(scheduled_task) = scheduled_task_by_id(tx, &id)? else {
                 return Ok((Stopped::Missing, None));
             };
-            // A rendez-vous is paused and resumed on its extension's page, never stopped here.
+            // A trigger is paused and resumed on its extension's page, never stopped here.
             let trigger = tx
                 .prepare("SELECT 1 FROM app_trigger WHERE scheduled_task_id=?1")?
                 .exists([&id])?;
@@ -469,7 +469,7 @@ impl Store {
         })
     }
 
-    /// The rendez-vous of extension `id`, those a version no longer declares included.
+    /// The triggers of extension `id`, those a version no longer declares included.
     pub(crate) fn triggers_of(&self, id: String) -> Result<Vec<TriggerRow>, StoreError> {
         self.read(|tx| {
             tx.prepare(
@@ -522,7 +522,7 @@ impl Store {
         .await
     }
 
-    /// ScheduledTasks newest first: the active ones only, or all.
+    /// Scheduled tasks newest first: the active ones only, or all.
     pub(crate) fn scheduled_tasks(
         &self,
         active_only: bool,

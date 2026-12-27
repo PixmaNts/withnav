@@ -556,7 +556,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           <StateBadge state={task.state} />
           {task.kind !== "task" && <Badge variant="outline">{KIND_FR[task.kind] ?? task.kind}</Badge>}
           {delegated && <Badge variant="outline" data-section="delegated-badge">Délégation</Badge>}
-          {scheduled_task && <Badge variant="outline" data-section="scheduled-task-badge">ScheduledTask programmée</Badge>}
+          {scheduled_task && <Badge variant="outline" data-section="scheduled-task-badge">Tâche programmée</Badge>}
           {task.agent && <Badge variant="outline" data-section="agent-badge">Agent extérieur</Badge>}
         </div>
         <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-muted-foreground">
@@ -594,8 +594,8 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               <dt className="text-muted-foreground">État</dt><dd className="m-0">{held ? "Attente manuelle" : task.state === "waiting" ? "Attente automatique : un reçu, une date ou une réponse." : task.agent && task.state === "running" ? "Un agent extérieur y travaille." : STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
               {delegated && <><dt className="text-muted-foreground">Délégation</dt><dd className="m-0" data-section="delegation-note">Le Coordinateur a confié ce but à {partyFr(task.assignee)}, dont un tour a tourné dans sa propre conversation, sans vous. Une tâche simplement attribuée, elle, ne démarre aucun travail.</dd></>}
               {scheduled_task && (
-                <><dt className="text-muted-foreground">ScheduledTask</dt><dd className="m-0" data-section="scheduled-task-note">
-                  Vous avez programmé cette mission : à son échéance, un tour de {partyFr(task.assignee)} a tourné en arrière-plan, dans sa propre conversation, sans vous.
+                <><dt className="text-muted-foreground">Tâche programmée</dt><dd className="m-0" data-section="scheduled-task-note">
+                  Vous avez programmé cette tâche programmée : à son échéance, un tour de {partyFr(task.assignee)} a tourné en arrière-plan, dans sa propre conversation, sans vous.
                   {ranIn?.kind === "conversation" && <>{" "}<a href={`#conversation/${encodeURIComponent(ranIn.persona)}/${encodeURIComponent(ranIn.conversation)}`} data-action="scheduled-task-conversation" className="text-info no-underline hover:underline">Ouvrir sa conversation</a></>}
                 </dd></>
               )}
@@ -812,7 +812,7 @@ function ScheduledTaskEvidence({ id }: { id: string }) {
   const { scheduled_tasks, at } = useScheduledTasks()
   useEffect(() => { if (!at) void refreshScheduledTasks() }, [at])
   const m = scheduled_tasks.find((x) => x.id === id)
-  return <a href="#taches" data-action="evidence-scheduled-task" data-scheduled-task-id={id} className="text-info no-underline hover:underline">ScheduledTask programmée{m ? ` : ${m.title}` : ""}</a>
+  return <a href="#taches" data-action="evidence-scheduled-task" data-scheduled-task-id={id} className="text-info no-underline hover:underline">Tâche programmée{m ? ` : ${m.title}` : ""}</a>
 }
 
 const FIELD_FR: Record<string, string> = { title: "titre", category: "catégorie", description: "description", due_at: "échéance", assignee: "destinataire" }

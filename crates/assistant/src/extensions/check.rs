@@ -280,7 +280,7 @@ impl Version<'_> {
         }
     }
 
-    /// A rendez-vous in a story: `before`, then `after` with the simulated answer, unless
+    /// A trigger in a story: `before`, then `after` with the simulated answer, unless
     /// the collection is empty or the step simulates a model failure.
     fn trigger_step(
         &self,
@@ -313,9 +313,7 @@ impl Version<'_> {
                     })?)
                 }
                 (None, Some(_)) => {
-                    return Err(one(
-                        "this rendez-vous has no model step: no answer".to_owned()
-                    ));
+                    return Err(one("this trigger has no model step: no answer".to_owned()));
                 }
                 (Some(_), None) if step["trouble"].is_string() => None,
                 (Some(_), None) => {
@@ -379,7 +377,7 @@ impl Version<'_> {
         }
         if step.get("answer").is_some() || step.get("trouble").is_some() {
             return Err(one(
-                "only a step that runs a rendez-vous takes answer and trouble".to_owned(),
+                "only a step that runs a trigger takes answer and trouble".to_owned(),
             ));
         }
         let (inputs, tool) = match (manifest.view(name), manifest.tool(name)) {

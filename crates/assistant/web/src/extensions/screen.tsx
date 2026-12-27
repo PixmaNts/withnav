@@ -60,8 +60,8 @@ function Triggers({ of }: { of: ExtensionItem }) {
     await refreshExtensions()
   }
   return (
-    <section aria-label="Rendez-vous" className="flex max-w-prose flex-col gap-2">
-      <h2 className="m-0 font-medium">Rendez-vous</h2>
+    <section aria-label="Déclencheurs" className="flex max-w-prose flex-col gap-2">
+      <h2 className="m-0 font-medium">Déclencheurs</h2>
       {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
       <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{of.triggers!.map((m) => (
         <li key={m.name} className="flex flex-col gap-1.5 px-3.5 py-3">
@@ -112,7 +112,7 @@ function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
           {detail.silenced !== undefined && (
             <section className="flex flex-col gap-1.5">
               <h3 className="m-0 font-medium">Ses messages</h3>
-              <p className="m-0 text-muted-foreground">{typo(detail.silenced ? "Coupés : elle ne vous écrit plus. Ses rendez-vous continuent." : "Elle peut vous écrire. Les couper ne change rien à ses rendez-vous.")}</p>
+              <p className="m-0 text-muted-foreground">{typo(detail.silenced ? "Coupés : elle ne vous écrit plus. Ses déclencheurs continuent." : "Elle peut vous écrire. Les couper ne change rien à ses déclencheurs.")}</p>
               <Button size="sm" variant="outline" className="self-start" disabled={busy} data-action="extension-silence" onClick={() => void ask(askSilence(of.id, !detail.silenced).then(read))}>{detail.silenced ? "Recevoir de nouveau ses messages" : "Ne plus recevoir ses messages"}</Button>
             </section>
           )}

@@ -192,7 +192,7 @@ impl Engine {
                 ),
                 Full::ScheduledTasks => invalid(
                     "rhythm",
-                    format!("{MAX_ACTIVE_SCHEDULED_TASKS} scheduled_tasks are already active: stop one first"),
+                    format!("{MAX_ACTIVE_SCHEDULED_TASKS} scheduled tasks are already active: stop one first"),
                 ),
             }])
         })

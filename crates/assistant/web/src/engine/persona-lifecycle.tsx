@@ -38,10 +38,10 @@ export function PauseSection({ persona, paused, onPaused, onUnauthorized }: { pe
       <h2 id={id} className="m-0 text-lead font-semibold">Pause</h2>
       <p className="m-0 text-muted-foreground">
         {paused ? <strong className="font-medium text-warn">{name} est en pause. </strong> : null}
-        En pause, aucune tâche, scheduled_task ni étape de workflow ne démarre pour {name}, même après un redémarrage, et vos nouveaux messages lui sont refusés, ici comme sur Telegram. Une réponse en cours va jusqu’au bout, une étape de workflow aussi, et ses conversations restent lisibles.
+        En pause, aucune tâche, tâche programmée ni étape de workflow ne démarre pour {name}, même après un redémarrage, et vos nouveaux messages lui sont refusés, ici comme sur Telegram. Une réponse en cours va jusqu’au bout, une étape de workflow aussi, et ses conversations restent lisibles.
       </p>
       <p className="m-0 text-meta text-muted-foreground">
-        À la reprise, ses tâches et les évènements reçus entre-temps repartent, une mission unique échue part dans la minute, et une mission répétée attend sa prochaine échéance. Une exécution de workflow déjà en file ou commencée attend entre deux étapes et continue à la reprise, sans perdre de son temps alloué.
+        À la reprise, ses tâches et les évènements reçus entre-temps repartent, une tâche programmée unique échue part dans la minute, et une tâche programmée répétée attend sa prochaine échéance. Une exécution de workflow déjà en file ou commencée attend entre deux étapes et continue à la reprise, sans perdre de son temps alloué.
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" className="pointer-coarse:min-h-11" disabled={busy} data-action="persona-pause" onClick={() => void toggle()}>
@@ -84,7 +84,7 @@ const BLOCKER_FR: Record<string, string> = {
   turn_running: "Une conversation travaille encore ou attend votre réponse. Arrêtez-la, ou attendez sa fin.",
   task_running: "Une tâche est en cours. Arrêtez-la dans Travail, ou attendez sa fin :",
   workflow: "Un workflow approuvé passe par ce persona. Demandez au Coordinateur une version qui en désigne un autre, puis approuvez-la :",
-  scheduled_task: "Une mission est programmée. Arrêtez-la dans Travail :",
+  scheduled_task: "Une tâche programmée existe. Arrêtez-la dans Travail :",
   telegram_topic: "Un topic Telegram parle à ce persona. Donnez-le à un autre, ou retirez-le, dans telegram.json :",
   telegram_unreadable: "telegram.json est illisible : un topic parle peut-être à ce persona. Corrigez d’abord le fichier.",
 }

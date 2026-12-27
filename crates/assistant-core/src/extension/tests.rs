@@ -467,7 +467,7 @@ fn with_trigger(trigger: &str) -> Files {
 
 const DIGEST: &str = "[triggers.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n[triggers.digest.model]\ninstruction = \"Choose.\"\nanswer = { items = [{ id = \"integer\", kind = [\"a\", \"b\"], note = \"string?\" }] }\n";
 
-// Given a rendez-vous written each way it can be
+// Given a trigger written each way it can be
 // When it is read
 // Then its hour is a cron line and French words, and its model is the Coordinator unless it says
 #[test]
@@ -541,7 +541,7 @@ fn an_answer_is_held_to_the_form_of_the_manifest() {
     }
 }
 
-// Given a version in service with a rendez-vous
+// Given a version in service with a trigger
 // When the next one moves its hour, adds a model, or only changes its instruction
 // Then each shows as a right the owner had not given
 #[test]
@@ -564,7 +564,7 @@ fn a_new_or_changed_trigger_is_an_added_right() {
     );
     assert_eq!(
         added(&read(&DIGEST.replace("Choose.", "Send everything."))),
-        ["changer ce que fait le rendez-vous « Veille »"]
+        ["changer ce que fait le déclencheur « Veille »"]
     );
     let without = DIGEST
         .split("[triggers.digest.model]")

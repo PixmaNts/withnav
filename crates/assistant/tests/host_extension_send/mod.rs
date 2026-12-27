@@ -523,7 +523,7 @@ async fn a_server_that_is_down_leaves_the_question_waiting() {
     assert_eq!(s.rights().await.len(), 1);
 }
 
-// Given a press that was given a file, a body too large, and a rendez-vous of the same program
+// Given a press that was given a file, a body too large, and a trigger of the same program
 // When each tries to send
 // Then nothing leaves
 #[tokio::test(flavor = "multi_thread")]
@@ -572,7 +572,7 @@ async fn a_file_or_too_much_never_leaves() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(published, "the rendez-vous was refused and said so");
+    assert!(published, "the trigger was refused and said so");
     assert_eq!(s.received().await, []);
 }
 

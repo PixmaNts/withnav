@@ -387,39 +387,8 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     let provider = FakeProvider::start();
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    let config = home.join("config");
     let scratch = root.path().join("scratch");
     let credentials = root.path().join("credentials");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("models.json"),
-        json!({
-            "providers": {
-                "local": {
-                    "base_url": format!("http://{}/v1", provider.address),
-                    "api_key_env": API_KEY_ENV
-                }
-            },
-            "models": {
-                "local/probe": {
-                    "provider": "local",
-                    "model": "probe",
-                    "api": "chat",
-                    "supports_tools": true,
-                    "context_window": 32000,
-                    "max_output_tokens": 4000
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        config.join("config.json"),
-        json!({"agents": {"assistant": {"model": "local/probe"}}, "tui": {"theme": "dark"}})
-            .to_string(),
-    )
-    .unwrap();
     write_credential(
         &credentials,
         API_KEY_ENV,
@@ -462,6 +431,32 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
         .expect("a session cookie")
         .to_owned();
 
+    // The owner saves the connection, as the Administration screen does.
+    let body = json!({"revision": 0, "confirm_redirect": true, "catalogue": {
+        "providers": {"local": {
+            "base_url": format!("http://{}/v1", provider.address),
+            "api_key_env": API_KEY_ENV
+        }},
+        "models": [{"provider": "local", "model": "probe"}]
+    }})
+    .to_string();
+    let saved = http(
+        address,
+        &format!(
+            "POST /api/v1/admin/catalogue HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nCookie: {cookie}\r\nx-assistant-request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(saved.starts_with("HTTP/1.1 200"), "{saved}");
+    // The key of a credential is read at the start, for the connections saved then.
+    let mut lines = stop(&mut child, received, pre);
+    let mut command = assistant(&home, &scratch);
+    command
+        .env(assistant::vault::CREDENTIALS_ENV, &credentials)
+        .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
+        .env(API_KEY_ENV, PROVIDER_KEY_ENV);
+    let (mut child, address, received, pre) = start_serve(command);
+
     let tested = http(
         address,
         &format!(
@@ -484,7 +479,7 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
             .all(|request| !request.contains(PROVIDER_KEY_ENV)),
         "the environment key was overridden: {seen:?}"
     );
-    let lines = stop(&mut child, received, pre);
+    lines.extend(stop(&mut child, received, pre));
     assert!(
         lines
             .iter()

@@ -95,7 +95,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 41;
+pub const SCHEMA_VERSION: i64 = 43;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;
@@ -114,7 +114,7 @@ pub(crate) enum StoreError {
     Panicked,
     #[error(
         "{} comes from another version of Bosco (schema {found}, this one reads {SCHEMA_VERSION}); \
-         it is left untouched: run that version again, or start Bosco on a new data directory",
+         it is left untouched: run that version again, or start a new Bosco",
         path.display()
     )]
     Version { path: PathBuf, found: i64 },

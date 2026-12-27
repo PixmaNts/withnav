@@ -177,8 +177,8 @@ async fn nested_wait_expires_and_requests_child_cancel() {
     let engine = &home.engine;
     let parent = queued_nested_child(engine).await;
     engine.store.execute_batch_for_test("INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('child',1); UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE workflow_id='child'".into()).await;
-    // When the wait exceeds a day, then the parent fails and cancellation is requested.
-    home.clock.advance(Duration::from_secs(86_401));
+    // When the wait exceeds a week, then the parent fails and cancellation is requested.
+    home.clock.advance(Duration::from_secs(7 * 86_400 + 1));
     engine.drive_call_runs().await.unwrap();
     failed_step(engine, &parent, "workflow_call_wait_expired");
     let child = &call_runs(engine, "child")[0].0;

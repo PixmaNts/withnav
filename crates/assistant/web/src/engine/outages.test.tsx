@@ -22,6 +22,8 @@ const OUTAGES = {
   sources: [{ source_id: "source.prix", reason: "fetch:status_503", since: "2026-12-22T07:00:00Z" },
     { source_id: "source.meteo", reason: "request_too_large", since: "2026-12-22T07:00:00Z" },
     { source_id: "source.velo", reason: "something_new", since: "2026-12-22T07:00:00Z" }],
+  capped: [{ workflow_id: "tri", runs_per_day: 4 }],
+  backup: { at: "2026-12-22T02:00:00Z", reason: "insufficient_space" },
 }
 
 describe("Aujourd’hui, services that do not answer", () => {
@@ -34,11 +36,14 @@ describe("Aujourd’hui, services that do not answer", () => {
       "source.prixLecture impossible depuis le 22 déc. 2026, 08:00 : le serveur a répondu par une erreur HTTP 503",
       "source.meteoLecture impossible depuis le 22 déc. 2026, 08:00 : la réponse et le programme de la source sont trop gros ensemble",
       "source.veloLecture impossible depuis le 22 déc. 2026, 08:00 : la vérification a échoué",
+      "triPlafond du jour atteint (4 par jour) : les départs suivants sont ignorés jusqu’à minuit",
+      "Sauvegarde automatiqueLa dernière a échoué le 22 déc. 2026, 03:00 : espace disque insuffisant",
     ])
-    expect(within(section).getByRole("link", { name: /tri/ }).getAttribute("href")).toBe("#workflows/tri")
+    expect(within(section).getByRole("link", { name: /triService/ }).getAttribute("href")).toBe("#workflows/tri")
+    expect(within(section).getByRole("link", { name: /Sauvegarde/ }).getAttribute("href")).toBe("#administration/reglages/sauvegardes")
     expect(screen.getByRole("heading", { name: "Rien ne vous attend." })).toBeTruthy()
 
-    answer = () => json({ workflows: [], sources: [] })
+    answer = () => json({ workflows: [], sources: [], capped: [] })
     page.rerender(today(new Date("2026-12-23T08:01:00Z")))
     await settle()
     expect(screen.queryByRole("heading", { name: "En panne" })).toBeNull()
@@ -51,7 +56,7 @@ describe("Aujourd’hui, services that do not answer", () => {
     answer = () => json({}, 500)
     page.rerender(today(new Date("2026-12-23T08:01:00Z")))
     expect(await screen.findByText(/^Pannes non relues/)).toBeTruthy()
-    expect(screen.getByText("tri")).toBeTruthy()
+    expect(screen.getAllByText("tri")).toHaveLength(2)
   })
 })
 

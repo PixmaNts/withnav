@@ -686,7 +686,7 @@ impl HostState {
         self
     }
 
-    /// The nightly backups, for the channel that tells the owner when they fail.
+    /// The nightly backups, once the server runs them.
     pub fn automatic_backups(&self) -> Option<Arc<crate::auto_backup::AutoBackups>> {
         self.auto_backups.clone()
     }

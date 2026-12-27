@@ -156,18 +156,6 @@ impl Course<'_> {
         Ok(None)
     }
 
-    /// Whether the time since `started` already takes the rest of the run's allowance. Only the
-    /// test hook runs between the two, so in production this reads no time: a step's own time is
-    /// charged when its work is committed.
-    pub(super) fn allowance_spent_before_step(&self, started: Instant, at: &RunPosition) -> bool {
-        let work_elapsed = self
-            .clock
-            .monotonic_now()
-            .checked_duration_since(started)
-            .unwrap_or_default();
-        work_elapsed.as_millis() >= u128::try_from(at.remaining_ms).unwrap_or(0)
-    }
-
     /// Give the step the values of the loop iteration it is at, and keep the claim long enough
     /// for a step of the loop's body. A workflow without a loop, or a loop not reached, changes
     /// nothing.

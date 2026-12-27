@@ -1,11 +1,10 @@
 //! A rendez-vous: `before` collects, at most one request to a model answers in a closed form, and
-//! `after` publishes. The engine's mission clock starts it; here is what a run does.
+//! `after` publishes. The engine's mission clock starts it; [`Run::scenario`] is what a run does.
 //!
 //! A collection is kept in the extension's own file until `after` published it with a model that
 //! answered: a silent source, a model out of reach or a stop loses nothing, and the next run takes
 //! it up.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,14 +15,12 @@ use assistant_engine::ports::agents::{AgentFailure, AgentRequest, PersonaAgents}
 use assistant_engine::{Engine, Posted};
 use serde_json::{Value, json};
 use sha2::Digest;
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use tokio::runtime::Handle;
 
-use super::call::{Call, Done, PATIENCE, Then, Writes, silence};
+use super::call::{Call, Done, PATIENCE, Then, Writes};
 use super::data::{Collected, Data};
 use super::real::Real;
-use super::{Extensions, Running, blocking, drafts};
+use super::{Draft, Extensions, Running, blocking, drafts};
 use crate::delegation::TURN_TIMEOUT;
 
 /// Bosco's own words before the author's: what follows the goal is what a program collected.
@@ -32,8 +29,9 @@ const PREFACE: &str = "A program collected what follows for a rendez-vous the ow
 const INPUT: usize = 64 << 10;
 const MAX_OUTPUT_TOKENS: u64 = 4_000;
 const MAX_ANSWER_BYTES: usize = 16 << 10;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome {
+pub(super) enum Outcome {
     /// `before` returned nothing and nothing waited: no model, no `after`.
     Nothing,
     Published,
@@ -43,6 +41,30 @@ pub enum Outcome {
     Superseded,
     /// The owner paused it: no request to a model, until he launches it himself.
     Paused,
+}
+
+/// Who started a run.
+enum Start {
+    /// The engine's clock: a pause holds it.
+    Clock,
+    /// « Lancer maintenant »: a pause lets it pass.
+    Owner,
+    /// A trial of the draft, held until its programs have ended.
+    Trial(Draft),
+}
+
+/// Why a run goes no further.
+enum Stop {
+    /// Its version left service: it writes nothing more.
+    Left,
+    Paused,
+    Failed(String),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
 }
 
 /// A run of one rendez-vous under way, until dropped.
@@ -97,23 +119,6 @@ impl Tell {
     }
 }
 
-/// One run: the version it follows, the data it works on, and its bounds.
-pub(super) struct Run {
-    pub version: Running,
-    pub meeting: Meeting,
-    pub path: PathBuf,
-    trial: bool,
-    /// The owner launched it himself: a pause lets it pass.
-    forced: bool,
-    /// Every wait of the run ends by then, and each program leaves its own time before it.
-    deadline: Instant,
-    program: Duration,
-    /// The draft a trial holds, until its programs have ended.
-    draft: Option<Draft>,
-}
-
-pub(super) type Draft = Arc<tokio::sync::OwnedMutexGuard<()>>;
-
 /// What a run saw on the way, for whoever tries it.
 #[derive(Debug, Default)]
 pub(super) struct Seen {
@@ -127,44 +132,313 @@ pub(super) struct Seen {
     pub calls: u32,
 }
 
-/// `wait`, given up at `deadline`.
-async fn within<T>(deadline: Instant, wait: impl Future<Output = T>) -> Result<T, String> {
-    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), wait)
-        .await
-        .map_err(|_| "L’extension est restée occupée trop longtemps.".to_owned())
+/// One run: the version it follows, the data it works on, and its bounds.
+pub(super) struct Run {
+    apps: Arc<Extensions>,
+    pub app: Running,
+    pub meeting: Meeting,
+    path: PathBuf,
+    start: Start,
+    /// Every wait of the run ends by then, and each program leaves its own time before it.
+    deadline: Instant,
+    program: Duration,
 }
 
-/// What came of asking the model.
-enum Asked {
-    Answer(Value),
-    Failed(String),
-    Halted,
-    Paused,
-}
+impl Run {
+    fn new(
+        apps: &Arc<Extensions>,
+        app: Running,
+        meeting: Meeting,
+        path: PathBuf,
+        start: Start,
+    ) -> Self {
+        let (lease, program) = apps.budget();
+        Self {
+            apps: Arc::clone(apps),
+            app,
+            meeting,
+            path,
+            start,
+            deadline: Instant::now() + lease,
+            program,
+        }
+    }
 
-/// The line of an error a person reads: the last of a program's, without the kind of its exception.
-fn told(why: &str) -> String {
-    let line = why
-        .lines()
-        .rfind(|line| !line.trim().is_empty() && !line.trim_start().starts_with("hint:"))
-        .unwrap_or_default()
-        .trim();
-    [
-        "ValueError: ",
-        "OSError: ",
-        "TimeoutError: ",
-        "PermissionError: ",
-    ]
-    .iter()
-    .find_map(|kind| line.strip_prefix(kind))
-    .unwrap_or(line)
-    .to_owned()
-}
+    /// [`Run::scenario`], to wherever it ends.
+    pub(super) async fn go(&self, seen: &mut Seen) -> Result<Outcome, String> {
+        match self.scenario(seen).await {
+            Ok(outcome) => Ok(outcome),
+            Err(Stop::Paused) => Ok(Outcome::Paused),
+            Err(Stop::Left) if self.apps.running(&self.app.id).is_ok() => Ok(Outcome::Superseded),
+            Err(Stop::Left) => {
+                Err("L’extension a été retirée : ce passage n’a rien écrit.".to_owned())
+            }
+            Err(Stop::Failed(why)) => Err(why),
+        }
+    }
 
-/// The JSON object of an answer, whatever words or fences surround it.
-fn object(text: &str) -> Option<Value> {
-    let (start, end) = (text.find('{')?, text.rfind('}')?);
-    serde_json::from_str(text.get(start..=end)?).ok()
+    /// Collect, ask, publish, tell.
+    async fn scenario(&self, seen: &mut Seen) -> Result<Outcome, Stop> {
+        let name = &self.meeting.name;
+        // What `before` returns waits in the app's file.
+        let collect = Then::Collect { name: name.clone() };
+        let before = self
+            .step(&self.meeting.before, json!({}), collect, None, seen)
+            .await?;
+        let trouble = trouble_of("La collecte", &before);
+        let of = name.clone();
+        let waiting = self.kept(move |data| data.collected(&of)).await?;
+        if waiting.is_empty() {
+            return self.end(Outcome::Nothing, trouble).await;
+        }
+        // The model reads the oldest that fit. Without its answer, all that waits is published
+        // with the reason and given again next time.
+        let (batch, answer, consume, trouble) = match &self.meeting.model {
+            None => (&waiting[..], None, true, trouble),
+            Some(model) => {
+                let oldest = fitting(&waiting);
+                match self.ask(model, oldest, seen).await? {
+                    Ok(answer) => (oldest, Some(answer), true, trouble),
+                    Err(why) => (&waiting[..], None, false, both(trouble, Some(why))),
+                }
+            }
+        };
+        seen.collected = batch.iter().map(|one| one.seen.clone()).collect();
+        seen.answer.clone_from(&answer);
+        let args = json!({"seen": seen.collected, "answer": answer, "trouble": trouble});
+        let publish = Then::Publish {
+            name: name.clone(),
+            upto: batch.last().map_or(0, |one| one.n),
+            consume,
+            message: self.meeting.writes,
+        };
+        // A trial sends nothing, and a paused one « Lancer maintenant » runs writes him nothing.
+        let writes =
+            self.meeting.writes && self.draft().is_none() && !self.apps.paused(&self.app.id, name);
+        let tell = writes.then(|| self.tell(batch));
+        let after = self
+            .step(&self.meeting.after, args, publish, tell, seen)
+            .await?;
+        seen.published = after.result.as_ref().ok().cloned();
+        let trouble = both(trouble, trouble_of("La publication", &after));
+        self.end(Outcome::Published, trouble).await
+    }
+
+    /// Records the end of the run: `outcome`, or its trouble.
+    async fn end(&self, outcome: Outcome, trouble: Option<String>) -> Result<Outcome, Stop> {
+        self.ran(trouble.clone()).await?;
+        Ok(trouble.map_or(outcome, Outcome::Trouble))
+    }
+
+    /// What the page reads of the last run.
+    async fn ran(&self, trouble: Option<String>) -> Result<(), Stop> {
+        let (name, now) = (self.meeting.name.clone(), self.apps.now());
+        self.kept(move |data| data.ran(&name, &now, trouble.as_deref()))
+            .await
+    }
+
+    fn draft(&self) -> Option<&Draft> {
+        match &self.start {
+            Start::Trial(draft) => Some(draft),
+            Start::Clock | Start::Owner => None,
+        }
+    }
+
+    /// Whether the version the run began with is still the one in service: a new one or a removal
+    /// ends it. It holds only while the file of the app is held.
+    fn in_service(&self) -> bool {
+        let now = || self.apps.running(&self.app.id);
+        self.draft().is_some() || now().is_ok_and(|now| now.version == self.app.version)
+    }
+
+    /// Reads or writes what the app's file keeps of the rendez-vous.
+    async fn kept<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Data) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, Stop> {
+        let file = within(self.deadline, self.apps.reading(&self.app.id)).await?;
+        if !self.in_service() {
+            return Err(Stop::Left);
+        }
+        let path = self.path.clone();
+        let done = blocking(file, move || work(&mut Data::existing(&path)?)).await;
+        Ok(done.map_err(|_| "le rendez-vous s’est arrêté".to_owned())??)
+    }
+
+    /// One program of the run, on its data.
+    async fn step(
+        &self,
+        function: &str,
+        args: Value,
+        then: Then,
+        tell: Option<Tell>,
+        seen: &mut Seen,
+    ) -> Result<Done, Stop> {
+        let id = self.app.id.as_str();
+        let call = format!("meeting:{}:{}", self.meeting.name, super::token());
+        let mut writes = Writes::new(call, function, &args);
+        writes.then = Some(then);
+        // Waited for no longer than leaves the program its time within the run's. A trial already
+        // holds its draft.
+        let held = within(self.deadline - self.program, async {
+            match self.draft() {
+                None => self.apps.writing(id).await,
+                Some(_) => self.apps.reading(id).await,
+            }
+        });
+        let held = (held.await?, self.draft().cloned());
+        if !self.in_service() {
+            return Err(Stop::Left);
+        }
+        if self.draft().is_none() {
+            // Suspended while the model was answering: nothing more runs.
+            self.apps.serving(id)?;
+        }
+        let call = Call::new(&self.app, function, args, self.apps.now(), Some(writes));
+        let world = Real::new(&self.apps, &call, &self.path, self.draft().is_some())
+            .await
+            .map(|world| Real { tell, ..world });
+        let mut done = self.apps.run(call, self.path.clone(), world, held).await;
+        seen.trace.append(&mut done.trace);
+        seen.withheld.append(&mut done.withheld);
+        Ok(done)
+    }
+
+    /// The one request to a model, asked again once when the answer is not of the form. The inner
+    /// error is why there is no answer, in the owner's words.
+    async fn ask(
+        &self,
+        step: &ModelStep,
+        collected: &[Collected],
+        seen: &mut Seen,
+    ) -> Result<Result<Value, String>, Stop> {
+        let agents = match self.reader(&step.persona) {
+            Ok(agents) => agents,
+            Err(why) => return Ok(Err(why)),
+        };
+        let failed = |why: &str| Ok(Err(why.to_owned()));
+        let values: Vec<&Value> = collected.iter().map(|one| &one.seen).collect();
+        let mut request = AgentRequest {
+            persona: step.persona.clone(),
+            goal: format!(
+                "{PREFACE}\n\n{}\n\nAnswer with one JSON object and nothing else, in exactly this form (a key ending in ? may be left out):\n{}",
+                step.instruction,
+                step.answer.described()
+            ),
+            data: json!({"collected": values}).to_string(),
+            max_output_tokens: MAX_OUTPUT_TOKENS,
+            max_answer_bytes: MAX_ANSWER_BYTES,
+            timeout: Duration::ZERO,
+        };
+        // The requests to the model, the retry included, share what the two programs leave.
+        let (lease, _) = self.apps.budget();
+        let model = lease.saturating_sub(self.program.saturating_mul(2));
+        let until = (Instant::now() + model).min(self.deadline - self.program);
+        for _ in 0..2 {
+            if matches!(self.start, Start::Clock)
+                && self.apps.paused(&self.app.id, &self.meeting.name)
+            {
+                return Err(Stop::Paused);
+            }
+            request.timeout = until.saturating_duration_since(Instant::now());
+            if request.timeout.is_zero() {
+                return failed("Le modèle n’a pas fini à temps.");
+            }
+            if let Some(why) = self.count_request().await? {
+                return Ok(Err(why));
+            }
+            seen.calls += 1;
+            let answered = tokio::time::timeout_at(until.into(), agents.run(request.clone())).await;
+            let said = match answered.unwrap_or(Err(AgentFailure::TimedOut)) {
+                Ok(said) => said,
+                Err(
+                    AgentFailure::Rejected(_)
+                    | AgentFailure::AnswerOutOfBounds
+                    | AgentFailure::OutputLimit,
+                ) => continue,
+                Err(AgentFailure::TimedOut) => return failed("Le modèle n’a pas fini à temps."),
+                Err(_) => return failed("Le modèle n’a pas répondu."),
+            };
+            if let Some(answer) =
+                object(&said).and_then(|said| step.answer.check("answer", &said).ok())
+            {
+                return Ok(Ok(answer));
+            }
+        }
+        failed("Le modèle a répondu deux fois hors du format demandé.")
+    }
+
+    /// The models, when the one of `persona` may read what this run collected.
+    fn reader(&self, persona: &str) -> Result<&Arc<dyn PersonaAgents>, String> {
+        let apps = &self.apps;
+        let agents = apps.agents.get().ok_or("Le modèle n’a pas répondu.")?;
+        if apps
+            .engine
+            .paused_personas()
+            .is_ok_and(|paused| paused.contains(persona))
+        {
+            return Err(format!("Le persona « {persona} » est en pause."));
+        }
+        if !agents.serves(persona) {
+            return Err(format!("Le persona « {persona} » n’existe pas ici."));
+        }
+        // Before the card, what a trial holds of the owner reaches no model he has not approved:
+        // the Coordinator's already reads every trial.
+        if self.draft().is_some()
+            && drafts::trial_on(&apps.dirs, &self.app.id, &self.path).his
+            && persona != "coordinator"
+            && !apps.running(&self.app.id).is_ok_and(|had| {
+                had.manifest
+                    .meetings
+                    .iter()
+                    .filter_map(|meeting| meeting.model.as_ref())
+                    .any(|model| model.persona == persona)
+            })
+        {
+            return Err(format!(
+                "Le modèle du persona « {persona} » n’est pas encore approuvé : il ne lit pas un essai qui contient vos données."
+            ));
+        }
+        Ok(agents)
+    }
+
+    /// Counts one request to a model before it leaves; why none may, once the day is spent.
+    async fn count_request(&self) -> Result<Option<String>, Stop> {
+        let day = self.apps.now()[..10].to_owned();
+        if self.draft().is_some() {
+            return Ok(
+                match drafts::count_call(&self.apps.dirs, &self.app.id, &day) {
+                    Ok(true) => None,
+                    Ok(false) => Some(format!(
+                        "La limite de {} appels au modèle par jour pour les essais de cette extension est atteinte.",
+                        drafts::TRIAL_CALLS
+                    )),
+                    Err(why) => Some(why),
+                },
+            );
+        }
+        let (name, most) = (self.meeting.name.clone(), self.meeting.calls_a_day());
+        let counted = self.kept(move |data| data.count_call(&name, &day, most));
+        Ok((!counted.await?).then(|| {
+            format!("La limite de {most} appels au modèle est atteinte pour aujourd’hui.")
+        }))
+    }
+
+    /// What the message of a publication of `batch` is told with.
+    fn tell(&self, batch: &[Collected]) -> Tell {
+        Tell {
+            engine: self.apps.engine.clone(),
+            extension: self.app.id.clone(),
+            title: self.app.manifest.title.clone(),
+            meeting: self.meeting.name.clone(),
+            version: self.app.version,
+            facts: batch
+                .iter()
+                .map(|one| json!([one.n, one.at, one.seen]))
+                .collect(),
+            send: crate::telegram::reaches_him(&self.apps.dirs.config_dir),
+        }
+    }
 }
 
 impl Extensions {
@@ -193,51 +467,72 @@ impl Extensions {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn troubles(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
-        self.launch_troubles
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn take(self: &Arc<Self>, id: &str, name: &str) -> Result<Busy, String> {
         let key = (id.to_owned(), name.to_owned());
         if !self.busy().insert(key.clone()) {
             return Err("Ce rendez-vous est déjà en cours.".to_owned());
         }
-        self.troubles().remove(&key);
         Ok(Busy {
             extensions: Arc::clone(self),
             key,
         })
     }
 
-    /// One run now, on the owner's data, held by a pause as the clock's are.
-    pub async fn meet(self: &Arc<Self>, id: &str, name: &str) -> Result<Outcome, String> {
-        let _busy = self.take(id, name)?;
-        self.meet_taken(id, name, false).await
+    /// A run of a rendez-vous of the version in service, on the owner's data.
+    fn run_of(self: &Arc<Self>, id: &str, name: &str, start: Start) -> Result<Run, String> {
+        let app = self.serving(id)?;
+        let meeting = app
+            .manifest
+            .meeting(name)
+            .ok_or_else(|| format!("elle n’a pas de rendez-vous « {name} »"))?
+            .clone();
+        Ok(Run::new(self, app, meeting, self.data(id), start))
+    }
+
+    /// The run of a trial of `draft`, held in `held`, on the data at `path`.
+    pub(super) fn trial_run(
+        self: &Arc<Self>,
+        draft: Running,
+        meeting: Meeting,
+        path: PathBuf,
+        held: Draft,
+    ) -> Run {
+        Run::new(self, draft, meeting, path, Start::Trial(held))
     }
 
     /// The owner's « Lancer maintenant »: starts a run and returns; the page shows how it goes.
     pub fn launch(self: &Arc<Self>, id: &str, name: &str) -> Result<(), String> {
-        let version = self.serving(id)?;
-        if version.manifest.meeting(name).is_none() {
-            return Err(format!("elle n’a pas de rendez-vous « {name} »"));
-        }
+        let run = self.run_of(id, name, Start::Owner)?;
         let busy = self.take(id, name)?;
-        let launched = version.version;
-        let (this, id, name) = (Arc::clone(self), id.to_owned(), name.to_owned());
         tokio::spawn(async move {
             let _busy = busy;
-            if let Err(why) = this.meet_taken(&id, &name, true).await {
-                tracing::warn!(id, name, why, "a rendez-vous did not run");
-                // In memory only: the meeting's own column is what its next run reads as its trouble.
-                // A version approved since the launch is told nothing.
-                if this.running(&id).is_ok_and(|now| now.version == launched) {
-                    this.troubles().insert((id.clone(), name.clone()), why);
-                }
+            if let Err(why) = run.go(&mut Seen::default()).await {
+                tracing::warn!(
+                    id = run.app.id,
+                    name = run.meeting.name,
+                    why,
+                    "a rendez-vous did not run"
+                );
+                // For the page, unless another version took service: it is told nothing.
+                let _ = run.ran(Some(why)).await;
             }
         });
         Ok(())
+    }
+
+    /// The clock's run of a rendez-vous already taken.
+    async fn on_time(self: &Arc<Self>, id: &str, name: &str) -> Result<Outcome, String> {
+        if self.paused(id, name) {
+            return Ok(Outcome::Paused);
+        }
+        let run = self.run_of(id, name, Start::Clock)?;
+        run.go(&mut Seen::default()).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn meet(self: &Arc<Self>, id: &str, name: &str) -> Result<Outcome, String> {
+        let _busy = self.take(id, name)?;
+        self.on_time(id, name).await
     }
 
     /// What the clock's firing does, as the line of its task.
@@ -250,7 +545,7 @@ impl Extensions {
         let Ok(_busy) = self.take(id, name) else {
             return Ok("Un passage était déjà en cours.".to_owned());
         };
-        Ok(match self.meet_taken(id, name, false).await? {
+        Ok(match self.on_time(id, name).await? {
             Outcome::Nothing => "Rien de neuf.",
             Outcome::Published => "Publié.",
             Outcome::Superseded => {
@@ -277,368 +572,6 @@ impl Extensions {
             .is_ok_and(|all| all.iter().any(|(of, paused, _)| of == name && *paused))
     }
 
-    /// Whether the version `run` began with is still the one in service: a new one, a removal or
-    /// another installation ends it. It holds only while the file of the extension is held.
-    fn in_service(&self, run: &Run) -> bool {
-        let now = || self.running(&run.version.id);
-        run.trial || now().is_ok_and(|now| now.version == run.version.version)
-    }
-
-    /// How a run ends once its version left service: it writes nothing more.
-    fn halted(&self, run: &Run) -> Result<Outcome, String> {
-        match self.running(&run.version.id) {
-            Ok(_) => Ok(Outcome::Superseded),
-            Err(_) => Err("L’extension a été retirée : ce passage n’a rien écrit.".to_owned()),
-        }
-    }
-
-    /// Reads or writes the state of `run`; `None` when it may no longer.
-    async fn kept_state<T: Send + 'static>(
-        self: &Arc<Self>,
-        run: &Run,
-        work: impl FnOnce(&mut Data) -> Result<T, String> + Send + 'static,
-    ) -> Result<Option<T>, String> {
-        let file = within(run.deadline, self.reading(&run.version.id)).await?;
-        if !self.in_service(run) {
-            return Ok(None);
-        }
-        let path = run.path.clone();
-        blocking(file, move || work(&mut Data::existing(&path)?).map(Some))
-            .await
-            .map_err(|_| "le rendez-vous s’est arrêté".to_owned())?
-    }
-
-    /// The run of a trial of `draft` on the data at `path`. The caller holds the draft.
-    pub(super) fn trial_run(
-        &self,
-        draft: Running,
-        meeting: Meeting,
-        path: PathBuf,
-        held: Option<Draft>,
-    ) -> Run {
-        Run {
-            version: draft,
-            meeting,
-            path,
-            trial: true,
-            forced: true,
-            deadline: Instant::now() + self.budget().0,
-            program: self.budget().1,
-            draft: held,
-        }
-    }
-
-    async fn meet_taken(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        forced: bool,
-    ) -> Result<Outcome, String> {
-        let (lease, program) = self.budget();
-        let deadline = Instant::now() + lease;
-        if !forced && self.paused(id, name) {
-            return Ok(Outcome::Paused);
-        }
-        let version = self.serving(id)?;
-        let meeting = version
-            .manifest
-            .meeting(name)
-            .ok_or_else(|| format!("elle n’a pas de rendez-vous « {name} »"))?
-            .clone();
-        let run = Run {
-            version,
-            meeting,
-            path: self.data(id),
-            trial: false,
-            forced,
-            deadline,
-            program,
-            draft: None,
-        };
-        self.run_meeting(&run, &mut Seen::default()).await
-    }
-
-    /// One function of a run, on its data; `None` when the run may no longer go on.
-    async fn step(
-        self: &Arc<Self>,
-        run: &Run,
-        function: &str,
-        args: Value,
-        (then, tell): (Then, Option<Tell>),
-        number: i64,
-        seen: &mut Seen,
-    ) -> Result<Option<Done>, String> {
-        let id = run.version.id.as_str();
-        let step = if matches!(then, Then::Collect { .. }) {
-            "before"
-        } else {
-            "after"
-        };
-        let mut writes = Writes::new(
-            format!("meeting:{}:{number}:{step}", run.meeting.name),
-            function,
-            &args,
-        );
-        writes.then = Some(then);
-        // A trial already holds its draft. Waited for no longer than leaves the program its time
-        // within the run's.
-        let held = within(run.deadline - run.program, async {
-            match run.trial {
-                false => self.writing(id).await,
-                true => self.reading(id).await,
-            }
-        });
-        let held = held.await?;
-        let held = Arc::new((held, run.draft.clone()));
-        if !self.in_service(run) {
-            return Ok(None);
-        }
-        if !run.trial {
-            // Suspended while the model was answering: nothing more runs.
-            self.serving(id)?;
-        }
-        let call = Call::new(&run.version, function, args, self.now(), Some(writes));
-        let world = Real::new(self, &call, &run.path, run.trial)
-            .await
-            .map(|world| Real { tell, ..world });
-        let data = run.path.clone();
-        let mut done = self.run(call, data, world, Arc::clone(&held)).await;
-        seen.trace.append(&mut done.trace);
-        seen.withheld.append(&mut done.withheld);
-        Ok(Some(done))
-    }
-
-    /// The run itself.
-    pub(super) async fn run_meeting(
-        self: &Arc<Self>,
-        run: &Run,
-        seen: &mut Seen,
-    ) -> Result<Outcome, String> {
-        let name = run.meeting.name.clone();
-        let of = name.clone();
-        let number = self.kept_state(run, move |data| data.reserve(&of)).await?;
-        let Some(number) = number else {
-            return self.halted(run);
-        };
-        let then = Then::Collect {
-            name: name.clone(),
-            run: number,
-            trouble: None,
-        };
-        let before = self.step(
-            run,
-            &run.meeting.before,
-            json!({}),
-            (then, None),
-            number,
-            seen,
-        );
-        let Some(before) = before.await? else {
-            return self.halted(run);
-        };
-        let mut trouble = match &before.result {
-            Ok(_) => silence(&before.silent),
-            Err(why) => Some(format!("La collecte a échoué : {}", told(why))),
-        };
-        let of = name.clone();
-        let waiting = self
-            .kept_state(run, move |data| data.collected(&of))
-            .await?;
-        let Some(waiting) = waiting else {
-            return self.halted(run);
-        };
-        if waiting.is_empty() {
-            return self.ran(run, trouble).await;
-        }
-        let (batch, answer, consume) = match run.meeting.model.as_ref() {
-            None => (&waiting[..], None, true),
-            Some(step) => {
-                let batch = fitting(&waiting);
-                let values: Vec<&Value> = batch.iter().map(|one| &one.seen).collect();
-                match self.ask(run, step, &values, seen).await? {
-                    Asked::Answer(answer) => (batch, Some(answer), true),
-                    // Published with its trouble, and all of it given again next time.
-                    Asked::Failed(why) => {
-                        trouble = Some(match trouble {
-                            Some(before) => format!("{before} {why}"),
-                            None => why,
-                        });
-                        (&waiting[..], None, false)
-                    }
-                    Asked::Halted => return self.halted(run),
-                    Asked::Paused => return Ok(Outcome::Paused),
-                }
-            }
-        };
-        seen.collected = batch.iter().map(|one| one.seen.clone()).collect();
-        seen.answer = answer.clone();
-        let args = json!({"seen": seen.collected, "answer": answer, "trouble": trouble});
-        let then = Then::Publish {
-            name: name.clone(),
-            upto: batch.last().map_or(0, |one| one.n),
-            consume,
-            message: run.meeting.writes,
-        };
-        // A paused one « Lancer maintenant » runs publishes and writes nothing to him.
-        let tell = (run.meeting.writes && !run.trial && !self.paused(&run.version.id, &name))
-            .then(|| self.tell(run, batch));
-        let published = self.step(run, &run.meeting.after, args, (then, tell), number, seen);
-        let Some(published) = published.await? else {
-            return self.halted(run);
-        };
-        seen.published = published.result.as_ref().ok().cloned();
-        let late = match published.result {
-            Ok(_) => silence(&published.silent),
-            Err(why) => Some(format!("La publication a échoué : {}", told(&why))),
-        };
-        let trouble = match (trouble, late) {
-            (Some(had), Some(late)) if !had.contains(&late) => Some(format!("{had} {late}")),
-            (had, late) => had.or(late),
-        };
-        Ok(match self.ran(run, trouble).await? {
-            Outcome::Nothing => Outcome::Published,
-            other => other,
-        })
-    }
-
-    /// Records the end of a run: [`Outcome::Nothing`] or its trouble.
-    async fn ran(self: &Arc<Self>, run: &Run, trouble: Option<String>) -> Result<Outcome, String> {
-        let (name, now, kept) = (run.meeting.name.clone(), self.now(), trouble.clone());
-        let recorded = self.kept_state(run, move |data| data.ran(&name, &now, kept.as_deref()));
-        if recorded.await?.is_none() {
-            return self.halted(run);
-        }
-        Ok(trouble.map_or(Outcome::Nothing, Outcome::Trouble))
-    }
-
-    /// The one request to a model, asked again once when the answer is not of the form.
-    async fn ask(
-        self: &Arc<Self>,
-        run: &Run,
-        step: &ModelStep,
-        collected: &[&Value],
-        seen: &mut Seen,
-    ) -> Result<Asked, String> {
-        let persona = step.persona.as_str();
-        let failed = |why: &str| Ok(Asked::Failed(why.to_owned()));
-        let Some(agents) = self.agents.get() else {
-            return failed("Le modèle n’a pas répondu.");
-        };
-        if self
-            .engine
-            .paused_personas()
-            .is_ok_and(|paused| paused.contains(persona))
-        {
-            return failed(&format!("Le persona « {persona} » est en pause."));
-        }
-        if !agents.serves(persona) {
-            return failed(&format!("Le persona « {persona} » n’existe pas ici."));
-        }
-        let mut request = AgentRequest {
-            persona: persona.to_owned(),
-            goal: format!(
-                "{PREFACE}\n\n{}\n\nAnswer with one JSON object and nothing else, in exactly this form (a key ending in ? may be left out):\n{}",
-                step.instruction,
-                step.answer.described()
-            ),
-            data: json!({"collected": collected}).to_string(),
-            max_output_tokens: MAX_OUTPUT_TOKENS,
-            max_answer_bytes: MAX_ANSWER_BYTES,
-            timeout: Duration::ZERO,
-        };
-        // The requests to the model, the retry included, share what the two programs leave.
-        let (lease, _) = self.budget();
-        let model = lease.saturating_sub(run.program.saturating_mul(2));
-        let until = (Instant::now() + model).min(run.deadline - run.program);
-        for _ in 0..2 {
-            if !run.forced && self.paused(&run.version.id, &run.meeting.name) {
-                return Ok(Asked::Paused);
-            }
-            // Before the card, what a trial holds of the owner reaches no model he has not
-            // approved: the Coordinator's already reads every trial.
-            if run.trial
-                && drafts::trial_on(&self.dirs, &run.version.id, &run.path).his
-                && persona != "coordinator"
-                && !self.running(&run.version.id).is_ok_and(|had| {
-                    had.manifest
-                        .meetings
-                        .iter()
-                        .filter_map(|meeting| meeting.model.as_ref())
-                        .any(|model| model.persona == persona)
-                })
-            {
-                return failed(&format!(
-                    "Le modèle du persona « {persona} » n’est pas encore approuvé : il ne lit pas un essai qui contient vos données."
-                ));
-            }
-            request.timeout = until.saturating_duration_since(Instant::now());
-            if request.timeout.is_zero() {
-                return failed("Le modèle n’a pas fini à temps.");
-            }
-            let day = self.now()[..10].to_owned();
-            if run.trial {
-                match drafts::count_call(&self.dirs, &run.version.id, &day) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return failed(&format!(
-                            "La limite de {} appels au modèle par jour pour les essais de cette extension est atteinte.",
-                            drafts::TRIAL_CALLS
-                        ));
-                    }
-                    Err(why) => return failed(&why),
-                }
-            } else {
-                let (name, most) = (run.meeting.name.clone(), run.meeting.calls_a_day());
-                let counted = self
-                    .kept_state(run, move |data| data.count_call(&name, &day, most))
-                    .await?;
-                match counted {
-                    None => return Ok(Asked::Halted),
-                    Some(true) => {}
-                    Some(false) => {
-                        return failed(&format!(
-                            "La limite de {most} appels au modèle est atteinte pour aujourd’hui."
-                        ));
-                    }
-                }
-            }
-            seen.calls += 1;
-            let answered = tokio::time::timeout_at(until.into(), agents.run(request.clone())).await;
-            let said = match answered.unwrap_or(Err(AgentFailure::TimedOut)) {
-                Ok(said) => said,
-                Err(
-                    AgentFailure::Rejected(_)
-                    | AgentFailure::AnswerOutOfBounds
-                    | AgentFailure::OutputLimit,
-                ) => continue,
-                Err(AgentFailure::TimedOut) => return failed("Le modèle n’a pas fini à temps."),
-                Err(_) => return failed("Le modèle n’a pas répondu."),
-            };
-            if let Some(answer) =
-                object(&said).and_then(|said| step.answer.check("answer", &said).ok())
-            {
-                return Ok(Asked::Answer(answer));
-            }
-        }
-        failed("Le modèle a répondu deux fois hors du format demandé.")
-    }
-
-    /// What the message of a publication of `batch` is told with.
-    fn tell(&self, run: &Run, batch: &[Collected]) -> Tell {
-        Tell {
-            engine: self.engine.clone(),
-            extension: run.version.id.clone(),
-            title: run.version.manifest.title.clone(),
-            meeting: run.meeting.name.clone(),
-            version: run.version.version,
-            facts: batch
-                .iter()
-                .map(|one| json!([one.n, one.at, one.seen]))
-                .collect(),
-            send: crate::telegram::reaches_him(&self.dirs.config_dir),
-        }
-    }
-
     /// The rendez-vous of `version` as its page shows them.
     pub(super) fn meetings(&self, version: &Running) -> Vec<MeetingItem> {
         if version.manifest.meetings.is_empty() {
@@ -661,42 +594,17 @@ impl Extensions {
                     .and_then(|data| data.meeting(&meeting.name).ok())
                     .unwrap_or_default();
                 let running = busy.contains(&(id.to_owned(), meeting.name.clone()));
-                let launched = self
-                    .troubles()
-                    .get(&(id.to_owned(), meeting.name.clone()))
-                    .cloned();
-                let mut trouble = launched.or(state.trouble);
-                if state.dropped > 0 {
-                    let lost = format!(
-                        "{} collecte(s) trop ancienne(s) ont été abandonnées.",
-                        state.dropped
-                    )
-                    .replace("(s)", if state.dropped > 1 { "s" } else { "" })
-                    .replace(
-                        "ont été abandonnées",
-                        if state.dropped > 1 {
-                            "ont été abandonnées"
-                        } else {
-                            "a été abandonnée"
-                        },
-                    );
-                    trouble = Some(match trouble {
-                        Some(why) => format!("{why} {lost}"),
-                        None => lost,
-                    });
-                }
-                if meeting.writes
+                let dropped = match state.dropped {
+                    0 => None,
+                    1 => Some("1 collecte trop ancienne a été abandonnée.".to_owned()),
+                    n => Some(format!("{n} collectes trop anciennes ont été abandonnées.")),
+                };
+                let unsent = meeting.writes
                     && self
                         .engine
                         .message_not_sent(id, &meeting.name)
-                        .unwrap_or(false)
-                {
-                    let lost = "Son dernier message n’est pas parti sur Telegram, ou Bosco n’en a pas eu la confirmation : il reste sur Aujourd’hui.";
-                    trouble = Some(match trouble {
-                        Some(why) => format!("{why} {lost}"),
-                        None => lost.to_owned(),
-                    });
-                }
+                        .unwrap_or(false);
+                let unsent = unsent.then(|| "Son dernier message n’est pas parti sur Telegram, ou Bosco n’en a pas eu la confirmation : il reste sur Aujourd’hui.".to_owned());
                 MeetingItem {
                     writes: meeting.writes,
                     name: meeting.name.clone(),
@@ -713,21 +621,66 @@ impl Extensions {
                         .map(|ms| self.instant(ms)),
                     last_at: state.last,
                     published_at: state.published,
-                    trouble,
+                    trouble: both(both(state.trouble, dropped), unsent),
                     waiting: state.waiting,
                 }
             })
             .collect()
     }
+}
 
-    /// The instant `ms` in the owner's zone, as `now()` writes it.
-    fn instant(&self, ms: i64) -> String {
-        let (_, zone) = self.engine.owner_zone();
-        OffsetDateTime::from_unix_timestamp(ms.div_euclid(1_000))
-            .ok()
-            .map(|at| assistant_core::time::zone::to_local(at, zone).unwrap_or(at))
-            .and_then(|at| at.format(&Rfc3339).ok())
-            .unwrap_or_default()
+/// `wait`, given up at `deadline`.
+async fn within<T>(deadline: Instant, wait: impl Future<Output = T>) -> Result<T, String> {
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), wait)
+        .await
+        .map_err(|_| "L’extension est restée occupée trop longtemps.".to_owned())
+}
+
+/// The line of an error a person reads: the last of a program's, without the kind of its exception.
+fn told(why: &str) -> String {
+    let line = why
+        .lines()
+        .rfind(|line| !line.trim().is_empty() && !line.trim_start().starts_with("hint:"))
+        .unwrap_or_default()
+        .trim();
+    [
+        "ValueError: ",
+        "OSError: ",
+        "TimeoutError: ",
+        "PermissionError: ",
+    ]
+    .iter()
+    .find_map(|kind| line.strip_prefix(kind))
+    .unwrap_or(line)
+    .to_owned()
+}
+
+/// The JSON object of an answer, whatever words or fences surround it.
+fn object(text: &str) -> Option<Value> {
+    let (start, end) = (text.find('{')?, text.rfind('}')?);
+    serde_json::from_str(text.get(start..=end)?).ok()
+}
+
+/// What the owner reads when a source did not answer.
+fn silence(silent: &[String]) -> Option<String> {
+    (!silent.is_empty()).then(|| format!("Pas de réponse de {}.", silent.join(", ")))
+}
+
+/// What went wrong with a program of a run: its sources that did not answer, or its failure.
+fn trouble_of(step: &str, done: &Done) -> Option<String> {
+    match &done.result {
+        Ok(_) => silence(&done.silent),
+        Err(why) => Some(format!("{step} a échoué : {}", told(why))),
+    }
+}
+
+/// Two troubles as one, the second left out when the first already says it.
+fn both(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) if !first.contains(&second) => {
+            Some(format!("{first} {second}"))
+        }
+        (first, second) => first.or(second),
     }
 }
 

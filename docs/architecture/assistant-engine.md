@@ -125,7 +125,7 @@ Status: **in service**.
 (`limits.allowance_s`), a few minutes as a rule. Waiting does not count. A run may wait for:
 
 - a card, until its deadline;
-- a workflow it called, 24 hours at most;
+- a workflow it called, 7 days at most;
 - a date or a delay set by a `schedule` step, 30 days at most.
 
 Waiting for something from outside (an invoice's receipt) is a **kanban task**, not a running workflow
@@ -174,7 +174,7 @@ Status: **in service**, on the page.
 
 An HTTP source reports, per check, **checked** or **couldn't check**, with the reason and the last
 success. A failed source is never read as "nothing new". Source health is separate from events. After
-three failed checks in a row the owner is told: on Aujourd'hui as long as it lasts, once on Telegram.
+three failed checks in a row Aujourd'hui shows the source as long as it lasts.
 
 ### 3.4 Text from outside
 
@@ -621,9 +621,7 @@ Status: **in service in part**. Planned: an incident that wakes the Coordinator,
   that does not answer (an MCP server, a `fetch`, a model) do not count.
 - Aujourd'hui shows an enabled workflow as long as its last run ended because an outside service did not
   answer.
-- The third failure leaves an incident on the board, as an unknown outcome does (6.5). With
-  notifications on, Telegram tells the owner, one line
-  per problem and not one per run.
+- The third failure leaves an incident on the board, as an unknown outcome does (6.5).
 
 ### 6.5 Unknown outcomes
 

@@ -336,30 +336,17 @@ CREATE TABLE agent_call (
 -- A call that acts outside, of a run step or of a task session.
 CREATE TABLE effect (
     id TEXT PRIMARY KEY NOT NULL,
-    run_id TEXT REFERENCES run(id),
-    node_id TEXT,
-    iteration INTEGER CHECK (iteration >= 0),
-    attempt INTEGER CHECK (attempt >= 0),
-    task_id TEXT,
-    session_id TEXT,
-    call_id TEXT,
+    run_id TEXT NOT NULL REFERENCES run(id),
+    node_id TEXT NOT NULL,
+    iteration INTEGER NOT NULL CHECK (iteration >= 0),
+    attempt INTEGER NOT NULL CHECK (attempt >= 0),
     effect_class TEXT NOT NULL CHECK (effect_class IN ('read', 'idempotent', 'non_idempotent')),
     state TEXT NOT NULL CHECK (state IN ('intent', 'dispatching', 'sent', 'failed', 'refused', 'unknown')),
     incident_task_id TEXT UNIQUE,
-    arguments TEXT,
-    outcome TEXT,
-    CHECK (
-        (run_id IS NOT NULL AND node_id IS NOT NULL AND iteration IS NOT NULL AND attempt IS NOT NULL
-         AND task_id IS NULL AND session_id IS NULL AND call_id IS NULL)
-        OR
-        (run_id IS NULL AND node_id IS NULL AND iteration IS NULL AND attempt IS NULL
-         AND task_id IS NOT NULL AND session_id IS NOT NULL AND call_id IS NOT NULL)
-    )
+    outcome TEXT
 ) STRICT;
 
-CREATE UNIQUE INDEX effect_run_key ON effect(run_id, node_id, iteration, attempt) WHERE run_id IS NOT NULL;
-
-CREATE UNIQUE INDEX effect_task_key ON effect(task_id, session_id, call_id) WHERE task_id IS NOT NULL;
+CREATE UNIQUE INDEX effect_run_key ON effect(run_id, node_id, iteration, attempt);
 
 -- Retention
 
@@ -725,8 +712,7 @@ CREATE TABLE extension_message (
     occurrences INTEGER NOT NULL DEFAULT 1,
     acknowledged_at INTEGER,
     telegram TEXT NOT NULL DEFAULT 'waiting' CHECK (telegram IN
-        ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored')),
-    attempts INTEGER NOT NULL DEFAULT 0
+        ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored'))
 ) STRICT;
 
 CREATE UNIQUE INDEX extension_message_unread ON extension_message(extension_id, meeting)

@@ -425,6 +425,11 @@ async fn a_refusal_is_a_failure_with_its_reason() {
     let failure = home.automatic().await["last_failure"].clone();
     assert_eq!(failure["reason"], "insufficient_space");
     assert!(home.names().is_empty());
+    let outages = body(home.send("GET", "/api/v1/outages", None).await).await;
+    assert_eq!(
+        outages["backup"],
+        json!({"at": "2026-12-01T02:00:00Z", "reason": "insufficient_space"})
+    );
     std::fs::remove_file(sparse).unwrap();
 
     std::fs::remove_dir_all(home.backups()).unwrap();

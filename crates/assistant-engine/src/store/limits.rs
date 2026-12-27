@@ -2,6 +2,7 @@
 //! here, inside its own transaction.
 #![allow(clippy::disallowed_macros)]
 
+use assistant_api::web::CappedWorkflow;
 use assistant_core::time::instant;
 use assistant_core::time::zone::{self, DEFAULT_ZONE, Resolved, Zone};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -44,6 +45,29 @@ pub(in crate::store) fn owner_zone_name(tx: &Transaction<'_>) -> rusqlite::Resul
 }
 
 impl Store {
+    /// The enabled workflows that reached `limits.runs_per_day` for the current day of the
+    /// owner, by id.
+    pub(crate) fn capped_workflows(&self, now_ms: i64) -> Result<Vec<CappedWorkflow>, StoreError> {
+        self.read(|tx| {
+            let ids = tx
+                .prepare("SELECT id FROM workflow WHERE state='enabled' ORDER BY id")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut capped = Vec::new();
+            for workflow_id in ids {
+                if let Some((cap, runs)) = cap_count(tx, &workflow_id, now_ms)?
+                    && runs >= cap
+                {
+                    capped.push(CappedWorkflow {
+                        workflow_id,
+                        runs_per_day: cap.unsigned_abs(),
+                    });
+                }
+            }
+            Ok(capped)
+        })
+    }
+
     pub(crate) fn owner_zone_name(&self) -> Result<Option<String>, StoreError> {
         self.read(owner_zone_name)
     }
@@ -72,8 +96,8 @@ impl Store {
     }
 }
 
-/// The bounds of the owner's local day holding `now_ms`, and its date.
-fn day_bounds(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
+/// The bounds of the owner's local day holding `now_ms`.
+fn day_bounds(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<(i64, i64)> {
     let invalid = || rusqlite::Error::InvalidQuery;
     let instant = instant::from_ms(now_ms).ok_or_else(invalid)?;
     let name = owner_zone_name(tx)?.unwrap_or_else(|| DEFAULT_ZONE.to_owned());
@@ -89,13 +113,7 @@ fn day_bounds(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<(i64, i64, 
         };
     let ms =
         |at: OffsetDateTime| -> rusqlite::Result<i64> { instant::to_ms(at).ok_or_else(invalid) };
-    let day = format!(
-        "{:04}-{:02}-{:02}",
-        date.year(),
-        u8::from(date.month()),
-        date.day()
-    );
-    Ok((ms(midnight(date)?)?, ms(midnight(next)?)?, day))
+    Ok((ms(midnight(date)?)?, ms(midnight(next)?)?))
 }
 
 /// The workflow's cap and the runs it has already counted for the day of the owner, counting
@@ -108,7 +126,7 @@ fn cap_count(
     let Some(cap) = cap_of(tx, workflow)? else {
         return Ok(None);
     };
-    let (start, end, _) = day_bounds(tx, now_ms)?;
+    let (start, end) = day_bounds(tx, now_ms)?;
     let runs: i64 = tx.query_row(
         "SELECT count(*) FROM run r JOIN event e ON e.admission_id=r.event_admission_id
          WHERE r.workflow_id=?1 AND e.received>=?2 AND e.received<?3",

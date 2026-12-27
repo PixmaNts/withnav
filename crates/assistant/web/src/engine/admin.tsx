@@ -524,8 +524,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           )}
           {!state.files_in_sync && (
             <Banner tone="warn" title="Les fichiers du service ne correspondent plus au document enregistré." data-section="admin-files-out-of-sync">
-              Quelqu’un a modifié <code className="font-mono">models.json</code> ou <code className="font-mono">config.json</code> à la main. Le document enregistré fait foi :
-              le prochain enregistrement remplace ce qui a été édité.
+              <code className="font-mono">models.json</code> ou <code className="font-mono">config.json</code> a été modifié à la main, ou n’a pas pu être écrit.
+              Le document enregistré fait foi : le prochain enregistrement ou le prochain démarrage récrit ces fichiers.
             </Banner>
           )}
           {receipt && (

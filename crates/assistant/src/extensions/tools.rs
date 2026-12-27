@@ -17,11 +17,12 @@ use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
+use super::Draft;
 use super::call::{Call, Writes};
 use super::check::{SHOWN, as_text, cut, shown};
 use super::given::From;
 use super::handover;
-use super::meetings::{Draft, Outcome, Seen};
+use super::meetings::{Outcome, Seen};
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
 use super::real::Real;
@@ -701,7 +702,7 @@ impl ExtensionTool {
 
     async fn attempt(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let draft = Arc::new(self.extensions.drafting(id).await);
+        let draft = self.extensions.drafting(id).await;
         self.attempted_on(id, args, draft).await
     }
 
@@ -831,11 +832,9 @@ impl ExtensionTool {
         } else {
             extensions.trial(&draft, reset).await?
         };
-        let id = draft.id.clone();
-        let run_writes = meeting.writes;
-        let run = extensions.trial_run(draft, meeting, path, Some(lock));
+        let run = extensions.trial_run(draft, meeting, path.clone(), lock);
         let mut seen = Seen::default();
-        let outcome = extensions.run_meeting(&run, &mut seen).await;
+        let outcome = run.go(&mut seen).await;
         let came = match &outcome {
             Ok(Outcome::Nothing) => {
                 "rien à publier : la collecte n’a rien rendu, aucun modèle n’a été appelé."
@@ -852,15 +851,16 @@ impl ExtensionTool {
             Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
         };
         // By what the tables hold now, whatever the trial was started with.
-        let his = drafts::trial_on(&extensions.dirs, &id, &run.path).his;
-        let mut kept = drafts::trial(&extensions.dirs, &id);
+        let id = &run.app.id;
+        let his = drafts::trial_on(&extensions.dirs, id, &path).his;
+        let mut kept = drafts::trial(&extensions.dirs, id);
         let on = if his { "" } else { ", sans vos données" };
         let had = kept.rehearsed.entry(run.meeting.name.clone()).or_default();
         had.runs += 1;
         had.calls += seen.calls;
-        had.of = drafts::digest_of(&run.version.files);
+        had.of = drafts::digest_of(&run.app.files);
         had.came = format!("Dernier essai{on} : {came}");
-        drafts::keep_trial(&extensions.dirs, &id, &kept)?;
+        drafts::keep_trial(&extensions.dirs, id, &kept)?;
         outcome?;
         let mut said = format!("{}\n{came}", cut(&seen.trace.join("\n"), 4_000));
         if !seen.collected.is_empty() {
@@ -869,7 +869,7 @@ impl ExtensionTool {
                 cut(&Value::Array(seen.collected).to_string(), 3_000)
             ));
         }
-        if run_writes {
+        if run.meeting.writes {
             let written = seen
                 .published
                 .as_ref()
@@ -974,8 +974,11 @@ impl ExtensionTool {
             id: &self.conversation,
             known_total: &args["known_total"],
         };
-        let _draft = self.extensions.drafting(id).await;
-        let proposed = self.extensions.propose_draft(id, sentence, by).await?;
+        let draft = self.extensions.drafting(id).await;
+        let proposed = self
+            .extensions
+            .propose_draft(id, sentence, by, &draft)
+            .await?;
         let note = format!("{CARD}{}", proposed.note);
         Ok(put(&proposed.card_id, proposed.version, note))
     }
@@ -1294,7 +1297,12 @@ mod tests {
         };
         let proposed = home
             .extensions
-            .propose_draft("garden", "Vos relevés.", by)
+            .propose_draft(
+                "garden",
+                "Vos relevés.",
+                by,
+                &home.extensions.drafting("garden").await,
+            )
             .await
             .unwrap();
         let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();

@@ -1,6 +1,7 @@
 //! What the owner reads of his extensions: the list, one extension, its card, its exports and the
 //! pictures it names.
 
+use super::shown::held;
 use super::*;
 use assistant_core::extension::Access;
 
@@ -381,15 +382,4 @@ fn drops(manifest: &Manifest) -> Vec<ToolItem> {
             fields: tool.input.iter().map(rules::Input::field).collect(),
         })
         .collect()
-}
-
-/// Whether the view `name` is not read by itself after a workflow wrote: an extension a workflow
-/// writes in, and a view that can reach outside, by its code or by the pictures Bosco fetches for
-/// it. What a step kept could leave in an address with nobody acting.
-pub(super) fn held(manifest: &Manifest, source: &str, name: &str) -> bool {
-    manifest
-        .tools
-        .iter()
-        .any(|tool| tool.workflow == Some(Access::Write))
-        && (!manifest.reach.fetch.is_empty() || rules::reaches_outside(source, name).is_some())
 }

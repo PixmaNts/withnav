@@ -38,11 +38,11 @@ pub struct Outgoing {
 #[derive(Clone, Copy, Debug)]
 pub enum Sending {
     Sent,
-    /// Refused before anything reached him: tried again, a few times.
-    Again,
-    /// The reply was lost: it may have reached him, so it is not sent again.
-    Unknown,
-    /// Not to be sent: too old, or its extension is no longer in service.
+    /// Nothing left: it waits to be sent again.
+    NotLeft,
+    /// Refused, or the reply was lost and it may have reached him: not sent again.
+    Failed,
+    /// Not to be sent: too old.
     Dropped,
 }
 
@@ -55,9 +55,6 @@ const MAY_LEAVE: &str = "m.acknowledged_at IS NULL
       AND e.active_version=m.version)
     AND NOT EXISTS(SELECT 1 FROM mission_meeting mm WHERE mm.extension_id=m.extension_id
       AND mm.name=m.meeting AND mm.paused=1)";
-
-/// The sends tried of a message Telegram refuses.
-const ATTEMPTS: i64 = 5;
 
 fn notice(row: &Row<'_>) -> rusqlite::Result<NoticeItem> {
     let extension = NoticeExtension {
@@ -190,27 +187,13 @@ impl Store {
         })
     }
 
-    /// Whether the message `id`, claimed already, may still leave: asked again before a retry.
-    pub(crate) fn may_still_leave(&self, id: i64) -> Result<bool, StoreError> {
-        self.read(|tx| {
-            tx.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM extension_message AS m
-                       WHERE m.id=?1 AND m.telegram='sending' AND {MAY_LEAVE})"
-                ),
-                [id],
-                |row| row.get(0),
-            )
-        })
-    }
-
     /// Writes that message `id` is about to leave, if [`MAY_LEAVE`] holds; `false` otherwise, and
     /// it waits no longer.
     pub(crate) async fn claim_message(&self, id: i64) -> Result<bool, StoreError> {
         self.write(move |tx| {
             let claimed = tx.execute(
                 &format!(
-                    "UPDATE extension_message AS m SET telegram='sending', attempts=attempts+1
+                    "UPDATE extension_message AS m SET telegram='sending'
                  WHERE id=?1 AND telegram='waiting' AND acknowledged_at IS NULL
                    AND {MAY_LEAVE}"
                 ),
@@ -229,29 +212,17 @@ impl Store {
     }
 
     pub(crate) async fn message_came_to(&self, id: i64, came: Sending) -> Result<(), StoreError> {
+        let became = match came {
+            Sending::Sent => "sent",
+            Sending::NotLeft => "waiting",
+            Sending::Failed => "failed",
+            Sending::Dropped => "dropped",
+        };
         self.write(move |tx| {
-            match came {
-                Sending::Sent => tx.execute(
-                    "UPDATE extension_message SET telegram='sent' WHERE id=?1",
-                    [id],
-                )?,
-                Sending::Unknown => tx.execute(
-                    "UPDATE extension_message SET telegram='failed' WHERE id=?1",
-                    [id],
-                )?,
-                Sending::Dropped => tx.execute(
-                    "UPDATE extension_message SET telegram='dropped' WHERE id=?1",
-                    [id],
-                )?,
-                Sending::Again => tx.execute(
-                    "UPDATE extension_message AS m SET telegram=CASE
-                       WHEN EXISTS(SELECT 1 FROM extension_silenced s
-                         WHERE s.extension_id=m.extension_id) THEN 'dropped'
-                       WHEN attempts < ?2 THEN 'waiting' ELSE 'failed' END
-                     WHERE id=?1",
-                    params![id, ATTEMPTS],
-                )?,
-            };
+            tx.execute(
+                "UPDATE extension_message SET telegram=?2 WHERE id=?1",
+                params![id, became],
+            )?;
             Ok(())
         })
         .await

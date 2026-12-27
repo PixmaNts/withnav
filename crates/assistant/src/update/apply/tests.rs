@@ -96,6 +96,7 @@ impl Home {
         let layout = Layout {
             bin_dir,
             status_path: status::path(&data),
+            dirs: crate::AssistantDirs::under(dir.path()).unwrap(),
         };
         Self { _dir: dir, layout }
     }
@@ -418,7 +419,9 @@ async fn a_release_of_another_database_schema_is_not_switched_to() {
 
     assert_eq!(status.failed_step, Some(Step::Install));
     let reason = status.reason.unwrap();
-    assert!(reason.contains("needs a new data directory"), "{reason}");
+    for folder in [&home.layout.dirs.data_dir, &home.layout.dirs.config_dir] {
+        assert!(reason.contains(&folder.display().to_string()), "{reason}");
+    }
     assert_eq!(home.pointer(), Path::new("0.1.0"));
     assert!(!ops.actions.iter().any(|action| action == "restart"));
     assert!(!home.layout.bin_dir.join("0.2.0").exists());

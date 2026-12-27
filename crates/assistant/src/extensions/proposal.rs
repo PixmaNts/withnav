@@ -19,7 +19,7 @@ use super::check::{check, opened, shown};
 use super::data::Data;
 use super::files::{copy, gone};
 use super::real::Real;
-use super::{Extensions, Running, blocking, changes, drafts, total};
+use super::{Draft, Extensions, Running, blocking, changes, drafts, total};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -187,6 +187,7 @@ impl Extensions {
         draft: &Running,
         path: &Path,
         only: Option<&[String]>,
+        held: &Draft,
     ) -> Drawn {
         let mut out = Drawn::default();
         // No picture of an address he has not approved: his browser, or Bosco for him, would tell
@@ -200,7 +201,9 @@ impl Extensions {
         for view in views.filter(|view| view.place.is_some() && asked(&view.name)) {
             let call = Call::new(draft, &view.name, opened(view), self.now(), None);
             let world = Real::new(self, &call, path, true).await;
-            let done = self.run(call, path.to_owned(), world, ()).await;
+            let done = self
+                .run(call, path.to_owned(), world, Arc::clone(held))
+                .await;
             let held = !done.withheld.is_empty();
             if held {
                 out.held.push(view.name.clone());
@@ -236,6 +239,7 @@ impl Extensions {
         self: &Arc<Self>,
         draft: &Running,
         by: &By<'_>,
+        held: &Draft,
     ) -> Result<(Evidence, bool), String> {
         let checked = self.checked(&draft.id, &draft.files).await?;
         if !checked.faults.is_empty() {
@@ -253,14 +257,14 @@ impl Extensions {
         let Drawn {
             mut shows,
             mut faults,
-            held,
+            held: blocked,
             withheld,
-        } = self.drawn(draft, &path, None).await;
+        } = self.drawn(draft, &path, None, held).await;
         // The figure he can check is one of his own page, not of an empty one.
         let real = shows.clone();
-        if !held.is_empty() {
+        if !blocked.is_empty() {
             let blank = self.blank(draft, true)?;
-            let more = self.drawn(draft, &blank, Some(&held)).await;
+            let more = self.drawn(draft, &blank, Some(&blocked), held).await;
             shows.extend(more.shows);
             faults.extend(more.faults);
         }
@@ -339,6 +343,7 @@ impl Extensions {
         id: &str,
         sentence: &str,
         by: By<'_>,
+        held: &Draft,
     ) -> Result<Proposed, String> {
         let draft = self.draft(id)?;
         let active = self.active_files(id);
@@ -348,7 +353,7 @@ impl Extensions {
             );
         }
         let tools = self.pins(&draft, &drafts::trial(&self.dirs, id)).await?;
-        let (evidence, tried) = self.evidence(&draft, &by).await?;
+        let (evidence, tried) = self.evidence(&draft, &by, held).await?;
         let first = !self.approved(id)?;
         // Frozen before the card is there: he approves the data it was made of, by its digest.
         let trial = (first && tried)
@@ -456,11 +461,11 @@ impl Extensions {
             return Err("the id of the extension is not one".to_owned());
         }
         let files = drafts::read(&folder.join("files")).map_err(|error| error.to_string())?;
-        let _draft = self.drafting(&request.id).await;
+        let held = self.drafting(&request.id).await;
         let dir = drafts::dir(&self.dirs, &request.id);
         crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
         drafts::write(&dir.join("files"), &files)?;
-        let proposed = self.propose_draft(&request.id, &request.sentence, By::Owner);
+        let proposed = self.propose_draft(&request.id, &request.sentence, By::Owner, &held);
         Ok(proposed.await?.card_id)
     }
 }

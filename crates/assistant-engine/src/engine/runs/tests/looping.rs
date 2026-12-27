@@ -371,43 +371,6 @@ async fn an_expired_claim_stops_the_loop_before_any_further_task() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exhausted_allowance_prevents_the_next_local_step() {
-    let (_dir, clock, engine) = fresh();
-    let mut flow = workflow();
-    flow["limits"]["allowance_s"] = json!(5);
-    propose(&engine, &flow, true).await;
-    let items = vec!["one".into(), "two".into()];
-    let bytes = crate::notes::event(
-        "loop-notes",
-        "budget",
-        "note",
-        Some(&items),
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
-    engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "loop-notes".into(),
-            Arc::new(clock.clone()),
-        )
-        .await
-        .unwrap();
-    let task_clock = clock.clone();
-    let hook = move |_: &str, node: &str| {
-        if node == "created" {
-            task_clock.advance(Duration::from_secs(5));
-        }
-        true
-    };
-    assert_eq!(engine.drain_stopping(&hook).await.unwrap(), 1);
-    let run = engine.runs(&RunQuery::default()).unwrap().items.remove(0);
-    assert_eq!(run.state, "timed_out");
-    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 0);
-}
-
 async fn admit_items(
     engine: &Engine,
     clock: &ControlledClock,

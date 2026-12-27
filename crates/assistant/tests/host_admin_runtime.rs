@@ -189,8 +189,7 @@ async fn a_config_file_that_cannot_be_edited_leaves_the_catalogue_file_intact() 
         .write_catalogue(state.revision, catalogue, CatalogueConsent::default())
         .await
         .unwrap();
-    let message = refusal(outcome);
-    assert!(message.contains("not a JSON object"), "{message}");
+    assert!(matches!(outcome, AdminWrite::Applied(_)), "{outcome:?}");
     assert_eq!(
         std::fs::read(home.dirs.models_path()).unwrap(),
         models_before

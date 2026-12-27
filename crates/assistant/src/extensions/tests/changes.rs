@@ -29,7 +29,12 @@ async fn proposed(home: &Home, files: &Files) -> (ExtensionCard, CardItem) {
     home.draft(files);
     let card = home
         .extensions
-        .propose_draft("garden", "Range vos plantes.", By::Owner)
+        .propose_draft(
+            "garden",
+            "Range vos plantes.",
+            By::Owner,
+            &home.extensions.drafting("garden").await,
+        )
         .await
         .unwrap();
     (
@@ -352,7 +357,12 @@ async fn starting_without_trial_data_is_not_called_empty_when_rows_come_with_the
     done.result.unwrap();
     let proposed = home
         .extensions
-        .propose_draft("garden", "Range vos plantes.", By::Owner)
+        .propose_draft(
+            "garden",
+            "Range vos plantes.",
+            By::Owner,
+            &home.extensions.drafting("garden").await,
+        )
         .await
         .unwrap();
     assert!(

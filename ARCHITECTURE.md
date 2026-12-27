@@ -1198,15 +1198,19 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
   (`PersonaHost::run_missions`) is spawned by `web/serve.rs` after the interrupted delegations are
   failed, waiting on the engine's clock (`Engine::wait_for_missions`). The Coordinator's
-  `mission_draft` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group `missions`)
-  only call `Engine::check_mission` and `Engine::missions`: the owner's route alone creates one.
+  `scheduled_task_propose` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group
+  `missions`) create none: the owner's route does, or his acceptance of a proposal
+  (`Engine::accept_mission`, which settles it in the same transaction).
 
-- Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
+- Settings from a conversation: the Coordinator's `settings_read` and `settings_propose`
   (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
-  read five documents (settings, time zone, conversations, retention, backups), listing
-  every value that may leave, and check changes with the saves' own validation, writing nothing.
-  The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
-  the revision the draft was made on.
+  read five documents (settings, time zone, conversations, retention, backups), listing every value
+  that may leave, and check changes with the saves' own validation; the proposal
+  (`proposals/setting.rs`) is saved on the revision it read.
+
+- What Administration saves and a proposal may save too (settings documents, outside agents) is
+  written in one place, `crates/assistant/src/administration.rs`, with what takes it into effect;
+  the routes and `proposals::answer` call it.
 
 - MCP servers from a conversation: the Coordinator's `mcp_draft` (`crates/assistant/src/mcp_sheet.rs`,
   group `connections`) writes nothing and refuses anything that reads as a token; that file also

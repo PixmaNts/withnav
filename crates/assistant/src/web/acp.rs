@@ -4,8 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -28,48 +27,13 @@ use super::{
 };
 use crate::acp::probe;
 use crate::acp_agents::{
-    Agents, BYPASS, Declared, FILE, FailedTry, Tried, Unready, check_start, check_words,
-    failed_tries, over_ssh, record_try, runnable, valid_id,
+    Agents, Asked, FILE, FailedTry, NotSaved, Tried, Unready, check_start, failed_tries,
+    record_try, runnable, started,
 };
 use crate::settings::revision_of;
 
 /// Characters of a failed try's reason shown to the owner.
 const DETAIL_CHARS: usize = 600;
-/// Successful tries remembered until their declaration is saved.
-const REMEMBERED: usize = 8;
-
-/// The tries of this run of the host: one under way at most, and what the last ones announced, by
-/// what they started. A save takes it from here, never from what the page says.
-#[derive(Default)]
-pub(super) struct Tries {
-    /// Set by a test that cannot wait out [`crate::acp::STARTUP`].
-    startup: Option<Duration>,
-    busy: tokio::sync::Mutex<()>,
-    found: Mutex<Vec<(String, Tried)>>,
-}
-
-impl Tries {
-    fn keep(&self, started: String, tried: Option<Tried>) {
-        let mut found = self.found.lock().unwrap_or_else(|e| e.into_inner());
-        found.retain(|(of, _)| *of != started);
-        found.extend(tried.map(|tried| (started, tried)));
-        let over = found.len().saturating_sub(REMEMBERED);
-        found.drain(..over);
-    }
-
-    fn of(&self, started: &str) -> Option<Tried> {
-        let found = self.found.lock().unwrap_or_else(|e| e.into_inner());
-        found
-            .iter()
-            .find(|(of, _)| of == started)
-            .map(|(_, tried)| tried.clone())
-    }
-}
-
-/// What starts the process: a change to any of it voids a former try.
-fn started(command: &[String], folder: &str, env: &BTreeMap<String, String>) -> String {
-    json!([command, folder, env]).to_string()
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,19 +42,6 @@ struct Start {
     folder: String,
     #[serde(default)]
     env: BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Asked {
-    id: String,
-    name: String,
-    command: Vec<String>,
-    folder: String,
-    #[serde(default)]
-    env: BTreeMap<String, String>,
-    mode: Option<String>,
-    enabled: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -151,98 +102,38 @@ pub(super) async fn get(State(state): State<HostState>) -> Result<Response, Refu
     Ok(Json(view(dir, text.as_deref(), &agents)).into_response())
 }
 
-/// Reads the file, applies `change` and replaces it, only if it is still what `revision` names.
+/// Saves `change` of the declarations read at `revision` and answers with them.
 async fn write(
     state: &HostState,
     revision: &str,
     status: StatusCode,
-    change: impl FnOnce(&mut Agents) -> Result<(), Refusal>,
+    change: impl FnOnce(&mut Agents) -> Result<(), NotSaved>,
 ) -> Result<Response, Refusal> {
-    let Some(dir) = state.config_dir.as_deref() else {
+    let Some(admin) = state.administration() else {
         return Err(problem::internal().into());
     };
-    let _guard = state.settings_lock.lock().await;
-    let (before, mut agents) = read(dir)?;
-    let changed = || {
-        issue(
-            StatusCode::CONFLICT,
-            "acp_changed",
-            "the agents changed; reload before saving",
-        )
-    };
-    if revision != revision_of(before.as_deref().map(str::as_bytes), None) {
-        return Err(changed().into());
-    }
-    let file = dir.join(FILE);
-    // The atomic write renames a new file over this name, which would disconnect a link.
-    if std::fs::symlink_metadata(&file).is_ok_and(|found| found.file_type().is_symlink()) {
-        return Err(issue(StatusCode::CONFLICT, "acp_linked", FILE).into());
-    }
-    change(&mut agents)?;
-    let Ok(text) = serde_json::to_string_pretty(&agents) else {
-        return Err(problem::internal().into());
-    };
-    // What the next read would refuse is never written.
-    if Agents::parse(&text).is_err() {
-        return Err(invalid("too_many").into());
-    }
-    let written = crate::private_file::replace_unchanged(
-        &file,
-        before.as_deref().map(str::as_bytes),
-        text.as_bytes(),
-    );
-    Ok(match written {
-        Ok(true) => (status, Json(view(dir, Some(&text), &agents))).into_response(),
-        Ok(false) => changed(),
-        Err(error) => {
-            tracing::error!(%error, "writing acp-agents.json failed");
-            problem::internal()
-        }
-    })
+    let (text, agents) = admin
+        .agents(Some(revision), change)
+        .await
+        .map_err(refused)?;
+    Ok((status, Json(view(&admin.config_dir, Some(&text), &agents))).into_response())
 }
 
-/// The declaration `asked` becomes, with what its own start announced when tried, or what the
-/// `former` one did if it starts the same thing.
-fn declare(
-    tries: &Tries,
-    asked: Asked,
-    former: Option<&Declared>,
-) -> Result<Declared, &'static str> {
-    if !valid_id(&asked.id) {
-        return Err("id");
+fn refused(why: NotSaved) -> Refusal {
+    let conflict =
+        |code, message: &str| issue(StatusCode::CONFLICT, code, message.to_owned()).into();
+    match why {
+        NotSaved::Invalid(why) => invalid(why).into(),
+        NotSaved::Changed => conflict("acp_changed", "the agents changed; reload before saving"),
+        NotSaved::Exists => conflict("acp_exists", "This agent id is already declared"),
+        NotSaved::Linked => conflict("acp_linked", FILE),
+        NotSaved::Unreadable(why) => conflict("acp_unreadable", &why),
+        NotSaved::Missing => problem::not_found().into(),
+        NotSaved::Failed(error) => {
+            tracing::error!(%error, "writing acp-agents.json failed");
+            problem::internal().into()
+        }
     }
-    let name = asked.name.trim().to_owned();
-    let mode = asked.mode.unwrap_or_else(|| BYPASS.to_owned());
-    check_start(&asked.command, &asked.folder, &asked.env)?;
-    check_words(&name, &mode)?;
-    if !over_ssh(&asked.command) && !Path::new(&asked.folder).is_dir() {
-        return Err("folder_missing");
-    }
-    let now = started(&asked.command, &asked.folder, &asked.env);
-    let tried = tries.of(&now).or_else(|| {
-        former
-            .filter(|old| started(&old.command, &old.folder, &old.env) == now)
-            .and_then(|old| old.tried.clone())
-    });
-    if ![BYPASS, "own"].contains(&mode.as_str())
-        && tried
-            .as_ref()
-            .is_some_and(|t| !t.sign_in_needed && !t.modes.contains(&mode))
-    {
-        return Err("mode");
-    }
-    Ok(Declared {
-        id: asked.id,
-        name,
-        command: asked.command,
-        folder: asked.folder,
-        env: asked.env,
-        mode,
-        enabled: asked
-            .enabled
-            .unwrap_or_else(|| former.is_none_or(|old| old.enabled)),
-        tried,
-    })
 }
 
 pub(super) async fn create(
@@ -252,24 +143,9 @@ pub(super) async fn create(
     let Save { revision, agent } = object::<Save>(request, MAX_BODY_BYTES)?;
     let tries = Arc::clone(&state.acp);
     write(&state, &revision, StatusCode::CREATED, |agents| {
-        if agents.agents.iter().any(|old| old.id == agent.id) {
-            let why = "This agent id is already declared";
-            return Err(issue(StatusCode::CONFLICT, "acp_exists", why).into());
-        }
-        let declared = declare(&tries, agent, None).map_err(invalid)?;
-        agents.agents.push(declared);
-        Ok(())
+        agents.put(&tries, agent, false)
     })
     .await
-}
-
-/// The declared agent a route names.
-fn found<'a>(agents: &'a mut Agents, id: &str) -> Result<&'a mut Declared, Refusal> {
-    agents
-        .agents
-        .iter_mut()
-        .find(|agent| agent.id == id)
-        .ok_or_else(|| problem::not_found().into())
 }
 
 pub(super) async fn replace(
@@ -284,9 +160,8 @@ pub(super) async fn replace(
     }
     let tries = Arc::clone(&state.acp);
     write(&state, &revision, StatusCode::OK, |agents| {
-        let old = found(agents, &id)?;
-        *old = declare(&tries, agent, Some(old)).map_err(invalid)?;
-        Ok(())
+        agents.found(&id)?;
+        agents.put(&tries, agent, true)
     })
     .await
 }
@@ -299,7 +174,7 @@ pub(super) async fn toggle(
     let id = params(target)?;
     let Toggle { revision, enabled } = object::<Toggle>(request, MAX_BODY_BYTES)?;
     write(&state, &revision, StatusCode::OK, |agents| {
-        found(agents, &id)?.enabled = enabled;
+        agents.found(&id)?.enabled = enabled;
         Ok(())
     })
     .await
@@ -314,7 +189,7 @@ pub(super) async fn remove(
     let Remove { revision } = object::<Remove>(request, MAX_BODY_BYTES)?;
     let dir = state.config_dir.clone();
     write(&state, &revision, StatusCode::OK, |agents| {
-        let old = found(agents, &id)?;
+        let old = agents.found(&id)?;
         let gone = started(&old.command, &old.folder, &old.env);
         agents.agents.retain(|agent| agent.id != id);
         let shared = agents
@@ -423,7 +298,9 @@ pub(super) async fn test(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::acp_agents::Tries;
     use crate::web::HostConfig;
+    use std::time::Duration;
 
     // Given a program that never answers
     // When its try runs out of the time it is given
@@ -440,10 +317,9 @@ mod tests {
         let mut state = HostState::new(engine, dir.path().join("browser.db"), token, &config)
             .unwrap()
             .with_config_dir(dir.path().to_owned());
-        state.acp = Arc::new(Tries {
-            startup: Some(Duration::from_millis(200)),
-            ..Tries::default()
-        });
+        let mut tries = Tries::default();
+        tries.startup = Some(Duration::from_millis(200));
+        state.acp = Arc::new(tries);
         let asked = json!({"command": ["sleep", "60"], "folder": dir.path()});
         let response = test(State(state), Ok(Bytes::from(asked.to_string()))).await;
         let body = axum::body::to_bytes(response.into_response().into_body(), 4096)

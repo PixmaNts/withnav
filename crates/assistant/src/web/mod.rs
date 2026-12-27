@@ -564,7 +564,7 @@ pub struct HostState {
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// The tries of outside agents.
-    acp: Arc<acp::Tries>,
+    acp: Arc<crate::acp_agents::Tries>,
     /// At most one offline preview runs at a time per host, bounding the private copy's memory.
     previews: Arc<tokio::sync::Semaphore>,
     /// At most one decision-model test runs at a time per host.
@@ -691,6 +691,18 @@ impl HostState {
         )));
         self.dirs = Some(dirs);
         self
+    }
+
+    /// What saves the owner's changes; `None` for a host without a configuration directory.
+    fn administration(&self) -> Option<crate::administration::Administration> {
+        Some(crate::administration::Administration {
+            engine: self.engine.clone(),
+            config_dir: self.config_dir.clone()?,
+            lock: Arc::clone(&self.settings_lock),
+            telegram: self.telegram.clone(),
+            personas: self.conversations.as_ref().map(|c| c.host.clone()),
+            tries: Arc::clone(&self.acp),
+        })
     }
 
     /// The nightly backups, once the server runs them.

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react"
+import { useEffect, useId, useState, useSyncExternalStore, type FormEvent } from "react"
 import { ArrowRightIcon, RobotIcon, StopCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -10,7 +10,7 @@ import { Pill } from "../ui"
 import { EngineError, createMission, listMissions, stopMission, reasonOf, type EngineMission, type NewMission } from "./api"
 import { PersonaAvatar, nameOf } from "./persona"
 import { AFTER_DUE_MS, REMINDERS_POLL_MS } from "./reminders"
-import { atFr, durationFr, everyFr, inFr, timingOfValue, TimingFields, type TimingValue } from "./reminder-views"
+import { amountOf, atFr, durationFr, everyFr, inFr, localInput, timingOfValue, TimingFields, type TimingValue } from "./reminder-views"
 import { stateFr, taskHref } from "./task-words"
 
 /**
@@ -72,14 +72,23 @@ const say = (e: unknown) => reasonOf(e)
 /** The French field name for a refused path. */
 const FIELD_FR: Record<string, string> = { persona: "Persona", goal: "But", title: "Titre", in_minutes: "Quand", at: "Quand", every_minutes: "Quand" }
 
-/** A mission as the form starts it: empty, or pre-filled (say from a conversation) for the owner to check and send. */
-export type MissionPrefill = { persona?: string; goal?: string; title?: string; timing?: Partial<TimingValue> }
+/** The form's « Quand » for a request's timing, exactly: delays in minutes or hours, an instant kept as given, and a repetition's own first firing. */
+export function timingOf(m: NewMission): TimingValue {
+  const blank = { at: "" }
+  if (m.every_minutes !== undefined) {
+    const every = { mode: "every" as const, ...amountOf(m.every_minutes), ...blank }
+    if (m.in_minutes !== undefined) return { ...every, first: { mode: "in", ...amountOf(m.in_minutes), at: "" } }
+    if (m.at !== undefined) return { ...every, first: { mode: "at", amount: "1", unit: "h", at: localInput(m.at), exactAt: m.at } }
+    return every
+  }
+  if (m.at !== undefined) return { mode: "at", amount: "4", unit: "h", at: localInput(m.at), exactAt: m.at }
+  return { mode: "in", ...amountOf(m.in_minutes ?? 240), ...blank }
+}
 
-/**
- * What became of one press of « Programmer la mission »: about to be sent, refused (nothing scheduled, the owner may
- * correct and send again), scheduled, or sent without a readable answer (perhaps scheduled; never sent again).
- */
-export type SendOutcome = { kind: "sending" } | { kind: "refused" } | { kind: "scheduled"; mission: EngineMission } | { kind: "unknown" }
+async function schedule(request: NewMission) {
+  const created = await createMission(request)
+  return `Mission programmée : « ${created.title} », ${nameOf(created.persona)}, ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}premier tour ${atFr(created.next_due_at)}.`
+}
 
 /** Each repetition's cost in words: « soit jusqu’à 96 tours par jour » under a day, nothing for longer periods. */
 const perDay = (every: number) => (every < 1440 ? `, soit jusqu’à ${Math.floor(1440 / every)} tours par jour` : "")
@@ -87,24 +96,25 @@ const perDay = (every: number) => (every < 1440 ? `, soit jusqu’à ${Math.floo
 /**
  * Scheduling a mission: the persona, the goal, an optional title, and when (once in some time or at a date, or every
  * some time). Nothing is chosen for the owner beyond « une fois, dans 4 h »: a repetition is only ever picked by hand.
- * The form says what each firing costs before it is sent; one click sends it once.
+ * The form says what each firing costs before it is sent; one click sends it once. `initial`: a proposed one, to correct.
  */
-export function MissionForm({ personas, draft, onSignedOut, onScheduled, onOutcome, submitLabel = "Programmer la mission" }: {
+export function MissionForm({ personas, initial, onSignedOut, send = schedule, submitLabel = "Programmer la mission" }: {
   personas: string[]
-  draft?: MissionPrefill
-  onSignedOut: () => void
-  onScheduled?: (m: EngineMission) => void
-  onOutcome?: (o: SendOutcome) => void
+  initial?: NewMission
+  onSignedOut?: () => void
+  /** Sends the request: what was done, or nothing when the sender says it itself. */
+  send?: (request: NewMission) => Promise<string | void>
   submitLabel?: string
 }) {
-  const [persona, setPersona] = useState(draft?.persona ?? "")
-  const [goal, setGoal] = useState(draft?.goal ?? "")
-  const [title, setTitle] = useState(draft?.title ?? "")
-  const [timing, setTiming] = useState<TimingValue>({ mode: "in", amount: "4", unit: "h", at: "", ...draft?.timing })
+  const uid = useId()
+  const [persona, setPersona] = useState(initial?.persona ?? "")
+  const [goal, setGoal] = useState(initial?.goal ?? "")
+  const [title, setTitle] = useState(initial?.title ?? "")
+  const [timing, setTiming] = useState<TimingValue>(() => (initial ? timingOf(initial) : { mode: "in", amount: "4", unit: "h", at: "" }))
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  // A persona the draft names but the host does not serve stays visible, so the owner sees why it is refused.
+  // A persona the proposal names but the host does not serve stays visible, so the owner sees why it is refused.
   const options = persona && !personas.includes(persona) ? [...personas, persona] : personas
   const who = persona ? nameOf(persona) : "le persona choisi"
   const submit = async (e: FormEvent) => {
@@ -118,17 +128,15 @@ export function MissionForm({ personas, draft, onSignedOut, onScheduled, onOutco
     const request: NewMission = { persona, goal: goal.trim(), ...(title.trim() ? { title: title.trim() } : {}), ...when }
     setError(null)
     setBusy(true)
-    onOutcome?.({ kind: "sending" })
     try {
-      const created = await createMission(request)
-      setGoal("")
-      setTitle("")
-      setDone(`Mission programmée : « ${created.title} », ${nameOf(created.persona)}, ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}premier tour ${atFr(created.next_due_at)}.`)
-      onScheduled?.(created)
-      onOutcome?.({ kind: "scheduled", mission: created })
+      const said = await send(request)
+      if (said) {
+        setGoal("")
+        setTitle("")
+        setDone(said)
+      }
     } catch (err) {
-      onOutcome?.(err instanceof EngineError && err.unknown ? { kind: "unknown" } : { kind: "refused" })
-      if (err instanceof EngineError && err.status === 401) { onSignedOut(); return }
+      if (err instanceof EngineError && err.status === 401) { onSignedOut?.(); return }
       setError(err instanceof EngineError && err.code === "invalid"
         ? `Refusée : ${err.fields.map((f) => `${FIELD_FR[f.path] ?? f.path ?? ""}${f.path ? " — " : ""}${f.message}`).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown
@@ -143,23 +151,23 @@ export function MissionForm({ personas, draft, onSignedOut, onScheduled, onOutco
     <form aria-label="Nouvelle mission" data-section="mission-form" className="flex flex-col gap-3 border-t px-3 py-3" onSubmit={(e) => void submit(e)}>
       <div className="grid gap-3 @min-[44rem]:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
         <Field>
-          <FieldLabel htmlFor="m-persona">Persona</FieldLabel>
-          <NativeSelect id="m-persona" className="w-full" value={persona} onChange={(e) => setPersona(e.currentTarget.value)}>
+          <FieldLabel htmlFor={`${uid}persona`}>Persona</FieldLabel>
+          <NativeSelect id={`${uid}persona`} className="w-full" value={persona} onChange={(e) => setPersona(e.currentTarget.value)}>
             <NativeSelectOption value="">Choisir…</NativeSelectOption>
             {options.map((p) => <NativeSelectOption key={p} value={p}>{nameOf(p)}</NativeSelectOption>)}
           </NativeSelect>
         </Field>
         <Field>
-          <FieldLabel htmlFor="m-title">Titre <span className="font-normal text-muted-foreground">(facultatif)</span></FieldLabel>
-          <Input id="m-title" maxLength={200} value={title} placeholder="La première ligne du but par défaut" onChange={(e) => setTitle(e.currentTarget.value)} />
+          <FieldLabel htmlFor={`${uid}title`}>Titre <span className="font-normal text-muted-foreground">(facultatif)</span></FieldLabel>
+          <Input id={`${uid}title`} maxLength={200} value={title} placeholder="La première ligne du but par défaut" onChange={(e) => setTitle(e.currentTarget.value)} />
         </Field>
       </div>
       <Field>
-        <FieldLabel htmlFor="m-goal">But</FieldLabel>
-        <Textarea id="m-goal" maxLength={4000} rows={3} value={goal} placeholder="Vérifier ma liste de chaises et me dire laquelle a baissé" onChange={(e) => setGoal(e.currentTarget.value)} />
+        <FieldLabel htmlFor={`${uid}goal`}>But</FieldLabel>
+        <Textarea id={`${uid}goal`} maxLength={4000} rows={3} value={goal} placeholder="Vérifier ma liste de chaises et me dire laquelle a baissé" onChange={(e) => setGoal(e.currentTarget.value)} />
       </Field>
       <div className="grid gap-3 @min-[44rem]:grid-cols-[minmax(0,14rem)_auto] @min-[44rem]:items-end">
-        <TimingFields idPrefix="m" value={timing} onChange={setTiming} allowFirst />
+        <TimingFields idPrefix={uid} value={timing} onChange={setTiming} allowFirst />
       </div>
       <FieldDescription data-section="mission-cost">
         À chaque échéance, un vrai tour de {who} tourne en arrière-plan, sur son modèle, avec ses droits, dans une nouvelle conversation à lui : il peut consommer des jetons.

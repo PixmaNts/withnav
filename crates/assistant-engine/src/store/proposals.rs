@@ -3,7 +3,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use assistant_api::web::ProposalItem;
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::{Store, StoreError};
 
@@ -20,6 +20,15 @@ fn item(row: &Row<'_>) -> rusqlite::Result<ProposalItem> {
         conversation: row.get(6)?,
         content: row.get(7)?,
     })
+}
+
+/// Settles an open proposal; one already settled is left as it is.
+pub(super) fn settle(tx: &Transaction<'_>, id: &str, state: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE proposal SET state=?2 WHERE id=?1 AND state='open'",
+        params![id, state],
+    )
+    .map(drop)
 }
 
 impl Store {
@@ -81,13 +90,6 @@ impl Store {
         state: &'static str,
     ) -> Result<(), StoreError> {
         let id = id.to_owned();
-        self.write(move |tx| {
-            tx.execute(
-                "UPDATE proposal SET state=?2 WHERE id=?1 AND state='open'",
-                params![id, state],
-            )
-            .map(drop)
-        })
-        .await
+        self.write(move |tx| settle(tx, &id, state)).await
     }
 }

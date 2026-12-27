@@ -1412,12 +1412,12 @@ impl SessionHooks for PersonaHooks {
         crate::displays::tool::install(&self.host, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
-            crate::settings_tools::install(host, actor);
-            crate::mcp_sheet::install(host, actor);
+            crate::settings_tools::install(host, session, actor);
+            crate::mcp_sheet::install(host, session, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::agent_work::install(host, engine, session, actor);
-                crate::mission_tools::install(engine, actor);
+                crate::mission_tools::install(host, engine, session, actor);
                 crate::note_runs::install(engine, actor);
                 let owner = self.engine.as_ref().is_some_and(|hooks| {
                     hooks

@@ -152,7 +152,8 @@ impl Talk {
     }
 
     async fn hand_files(&mut self) {
-        let question = "Les fichiers que vous donnez, et les données que cette extension garde, pourront être confiés à l’outil « read » du serveur docs pendant les essais de l’extension « notes ».";
+        // As a model copies it: its own apostrophes and spaces.
+        let question = "Les fichiers que vous donnez, et les données que cette extension garde, pourront être confiés à l'outil «read» du serveur docs pendant les essais de l'extension « notes ».";
         self.allow(json!({"id": ID, "tool": READ, "question": question}))
             .await;
     }

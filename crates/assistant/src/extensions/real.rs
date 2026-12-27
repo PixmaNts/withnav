@@ -19,7 +19,7 @@ use super::call::{Call, Done, Outgoing, Outside, World};
 use super::handover::{self, Held};
 use super::meetings::Tell;
 use super::reach::{self, Door, Failed, site};
-use super::trial::{self, Holds, Tables};
+use super::trial::{self, Tables};
 use super::veil::Veil;
 use super::{Extensions, Running};
 use crate::AssistantDirs;
@@ -104,26 +104,20 @@ pub(super) struct Grants {
 /// A draft being tried.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Trial {
-    /// Its tables or its file input hold what is the owner's: it then reaches only what he already
-    /// approved, or a new address would receive it before he reads the card.
-    pub his: bool,
-    /// The addresses of his home network he agreed to.
-    pub home: Vec<String>,
-    /// The tools that may act that he agreed to, by name, with their declaration.
-    pub acts: BTreeMap<String, String>,
     /// The extension being tried.
     pub id: String,
-    /// The tools he agreed to hand his files to, by name, with their declaration.
-    pub files: BTreeMap<String, String>,
+    /// The tables of this call.
+    pub on: Tables,
+    /// What he let the trials do, and what the tables hold.
+    pub record: trial::Record,
 }
 
-/// The data a call of a trial may write what it reads into.
-pub(super) struct Keeps {
-    pub dirs: AssistantDirs,
-    pub id: String,
-    pub on: Tables,
-    /// The model typed a value of the call.
-    pub typed: bool,
+impl Trial {
+    /// Its tables or its file input hold what is the owner's: it then reaches only what he already
+    /// approved, or a new address would receive it before he reads the card.
+    fn his(&self) -> bool {
+        self.record.his(self.on)
+    }
 }
 
 /// Why a call of an MCP tool is not made.
@@ -156,7 +150,7 @@ impl Grants {
         id: &str,
         function: &str,
         approved: Option<&Running>,
-        trial: Option<(&trial::Record, Tables)>,
+        trial: Option<(trial::Record, Tables)>,
     ) -> Self {
         let reach = approved.map(|running| &running.manifest.reach);
         Self {
@@ -168,11 +162,9 @@ impl Grants {
             pressed: false,
             button: function.to_owned(),
             trial: trial.map(|(record, on)| Trial {
-                his: record.his(on),
-                home: record.allowed.iter().map(|(o, _)| o.clone()).collect(),
                 id: id.to_owned(),
-                files: record.files.clone(),
-                acts: record.acts.clone(),
+                on,
+                record,
             }),
         }
     }
@@ -210,7 +202,12 @@ impl Grants {
                 )),
             };
         };
-        if trial.files.get(name).is_some_and(|had| had == declaration) {
+        if trial
+            .record
+            .files
+            .get(name)
+            .is_some_and(|had| had == declaration)
+        {
             return Ok(());
         }
         Err(format!(
@@ -243,10 +240,16 @@ impl Grants {
                 format!("{words} n’est pas dans ce que vous avez approuvé")
             }));
         };
-        if trial.his {
+        if trial.his() {
             return Err(No::Withheld);
         }
-        if read_only || trial.acts.get(name).is_some_and(|had| had == declaration) {
+        if read_only
+            || trial
+                .record
+                .acts
+                .get(name)
+                .is_some_and(|had| had == declaration)
+        {
             return Ok(());
         }
         Err(No::Because(format!(
@@ -269,7 +272,6 @@ pub(super) struct Real {
     pub grants: Grants,
     /// What the trial could not reach because it holds the owner's data.
     pub withheld: Vec<String>,
-    pub private_read: bool,
     /// Something private was read otherwise than through a tool handed this call's file.
     pub private_elsewhere: bool,
     /// The files of this call that are no text.
@@ -278,8 +280,8 @@ pub(super) struct Real {
     pub data: std::path::PathBuf,
     /// Why a file was not handed over or not read, last.
     pub refused_file: Option<String>,
-    /// `None` when nothing a trial reads can be kept.
-    pub keeps: Option<Keeps>,
+    /// Where the record of a trial is; `None` when nothing it reads can be kept.
+    pub keeps: Option<AssistantDirs>,
     pub host: Option<PersonaHost>,
     /// The press under way; `None` for anything else, which sends nothing outside.
     pub act: Option<Act>,
@@ -287,14 +289,16 @@ pub(super) struct Real {
     pub tell: Option<Tell>,
 }
 
-/// This call read something private. What a trial may keep of it is marked first: the call after
-/// this one has only the trial's data to know it by.
-fn private(read: &mut bool, keeps: &Option<Keeps>) -> Result<(), (Raise, String)> {
-    if !*read && let Some(keeps) = keeps {
-        trial::mark(&keeps.dirs, &keeps.id, keeps.on, Holds::His)
-            .map_err(|why| (Raise::Os, why))?;
+/// This call read something private: from here on its trial holds it, for what the call may still
+/// reach and, when it keeps what it writes, for the calls after it.
+fn private(grants: &mut Grants, keeps: &Option<AssistantDirs>) -> Result<(), (Raise, String)> {
+    let Some(trial) = grants.trial.as_mut().filter(|trial| !trial.his()) else {
+        return Ok(());
+    };
+    if let Some(dirs) = keeps {
+        trial::mark(dirs, &trial.id, trial.on).map_err(|why| (Raise::Os, why))?;
     }
-    *read = true;
+    trial.record.set_his(trial.on);
     Ok(())
 }
 
@@ -370,25 +374,14 @@ impl Real {
             secrets,
             veil: Veil::new(sealed),
             reach: manifest.reach.fetch.clone(),
-            grants: Grants::new(
-                &app.id,
-                &call.function,
-                approved,
-                record.as_ref().map(|(record, on)| (record, *on)),
-            ),
+            grants: Grants::new(&app.id, &call.function, approved, record),
             withheld: Vec::new(),
-            private_read: false,
             private_elsewhere: false,
             files: Vec::new(),
             data: apps.dirs.data_dir.clone(),
             refused_file: None,
             // Only a tool can keep what it read: a view writes nothing.
-            keeps: on.filter(|_| call.writes.is_some()).map(|on| Keeps {
-                dirs: apps.dirs.clone(),
-                id: app.id.clone(),
-                on,
-                typed: false,
-            }),
+            keeps: (on.is_some() && call.writes.is_some()).then(|| apps.dirs.clone()),
             host: apps.core().ok().map(PersonaHost::from_core),
             act: None,
             tell: None,
@@ -403,14 +396,8 @@ impl Real {
 
     fn read(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
         let from = assistant_core::extension::origin(url).unwrap_or(url);
-        let mut trial = self.grants.trial.clone();
-        if self.private_read
-            && let Some(trial) = &mut trial
-        {
-            trial.his = true;
-        }
         if let Some(name) = from.strip_prefix("machine://") {
-            if trial.is_some_and(|trial| !trial.his) {
+            if self.grants.trial.as_ref().is_some_and(|trial| !trial.his()) {
                 return Err((
                     Raise::Permission,
                     "the state of his machine is his data: it is not read in a blank trial"
@@ -418,7 +405,7 @@ impl Real {
                 ));
             }
             self.private_elsewhere = true;
-            private(&mut self.private_read, &self.keeps)?;
+            private(&mut self.grants, &self.keeps)?;
             return report(Path::new(REPORT), name).map_err(|why| (Raise::Os, why));
         }
         let headers = match self.headers.get(from) {
@@ -429,16 +416,17 @@ impl Real {
         let approved = self.grants.origins.clone();
         let public: Vec<String>;
         let stay: Vec<String>;
-        let door = match &trial {
+        let door = match &self.grants.trial {
             None => Door::Approved(&self.reach),
-            Some(Trial { his: true, .. }) => {
+            Some(trial) if trial.his() => {
                 if !assistant_core::extension::within(&approved, url) {
                     return self.withhold(site(url).to_owned());
                 }
                 Door::Approved(&approved)
             }
             Some(trial) => {
-                public = trial.home.iter().chain(&approved).cloned().collect();
+                let home = trial.record.allowed.iter().map(|(origin, _)| origin);
+                public = home.chain(&approved).cloned().collect();
                 if headers.is_empty() {
                     Door::Public(&public)
                 } else {
@@ -453,7 +441,7 @@ impl Real {
         // Set as the request leaves: a refusal or a silence tells something of what was asked too.
         if !headers.is_empty() {
             self.private_elsewhere = true;
-            private(&mut self.private_read, &self.keeps)?;
+            private(&mut self.grants, &self.keeps)?;
         }
         let answer = self.runtime.block_on(async {
             let asked = reach::get(url, &headers, &door);
@@ -475,7 +463,8 @@ impl Real {
                 Err((Raise::Timeout, format!("pas de réponse de {name} ({why})")))
             }
             Err(Failed::Elsewhere(to))
-                if trial.is_some() && assistant_core::extension::within(&self.reach, &to) =>
+                if self.grants.trial.is_some()
+                    && assistant_core::extension::within(&self.reach, &to) =>
             {
                 self.withhold(self.veil.text(site(&to)))
             }
@@ -521,17 +510,6 @@ impl World for Real {
     }
 
     fn kept(&mut self, value: &Value) {
-        // Here, not after the call: a stopped turn no longer awaits it, and its rows stay.
-        if let Some(keeps) = &self.keeps
-            && keeps.typed
-            && keeps.on == Tables::Copy
-        {
-            let mut record = trial::record(&keeps.dirs, &keeps.id);
-            record.made_up = true;
-            if let Err(why) = trial::keep(&keeps.dirs, &keeps.id, &record) {
-                tracing::warn!(why, "what a trial typed was not noted");
-            }
-        }
         if let Some(tell) = self.tell.take() {
             tell.post(&self.runtime, value);
         }
@@ -564,16 +542,6 @@ impl World for Real {
             return Err((Raise::Os, format!("l’outil {name} n’est pas joignable")));
         };
         let (read_only, declaration) = tool.declared();
-        if self.private_read
-            && self.grants.trial.is_some()
-            && !self
-                .grants
-                .pins
-                .get(name)
-                .is_some_and(|pin| pin.declaration == declaration)
-        {
-            return self.withhold(tool_words(name));
-        }
         match self.grants.tool(name, read_only, declaration) {
             Ok(()) => {}
             Err(No::Withheld) => return self.withhold(tool_words(name)),
@@ -610,7 +578,7 @@ impl World for Real {
         }
         // Its error says what it read as well as its answer does.
         self.private_elsewhere = true;
-        private(&mut self.private_read, &self.keeps)?;
+        private(&mut self.grants, &self.keeps)?;
         answered(name, answer)
     }
 }
@@ -654,7 +622,7 @@ impl Real {
             }
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
-        private(&mut self.private_read, &self.keeps)?;
+        private(&mut self.grants, &self.keeps)?;
         handover::read(name, answer)
     }
 }
@@ -849,11 +817,14 @@ mod tests {
 
         let trial = |his, acts: &[(&str, &str)]| Grants {
             trial: Some(Trial {
-                his,
-                acts: acts
-                    .iter()
-                    .map(|(name, declaration)| ((*name).to_owned(), (*declaration).to_owned()))
-                    .collect(),
+                record: trial::Record {
+                    copy_free: !his,
+                    acts: acts
+                        .iter()
+                        .map(|(name, declaration)| ((*name).to_owned(), (*declaration).to_owned()))
+                        .collect(),
+                    ..Default::default()
+                },
                 ..Trial::default()
             }),
             ..service(true)
@@ -913,7 +884,10 @@ mod tests {
         assert!(said.contains("pas approuvé que vos fichiers"), "{said}");
         service.trial = Some(Trial {
             id: "notes".to_owned(),
-            files: [("docs__other".to_owned(), "o1".to_owned())].into(),
+            record: trial::Record {
+                files: [("docs__other".to_owned(), "o1".to_owned())].into(),
+                ..Default::default()
+            },
             ..Trial::default()
         });
         assert_eq!(service.file("docs__other", true, "o1"), Ok(()));

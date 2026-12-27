@@ -30,8 +30,9 @@ use crate::AssistantDirs;
 use crate::persona_host::{PersonaHost, Sent};
 
 /// The tables a draft is tried on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tables {
+    #[default]
     /// Begun as a copy of the owner's data, and kept from one try to the next.
     Copy,
     /// Empty at first: the way to try what he has not approved yet.
@@ -47,55 +48,41 @@ impl Tables {
     }
 }
 
-/// Whose the rows of one set of tables are. It only goes up until they are begun again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(super) enum Holds {
-    Nothing,
-    /// A copy of what he has, a file he gave, or what a call read behind a secret, from an MCP
-    /// tool or from a machine. So do tables nothing is known of.
-    #[default]
-    His,
-    /// Bosco read what a tool made of one of his files and may type it back: beginning the tables
-    /// again does not clear it.
-    HisForGood,
-}
-
-/// What Bosco knows of the trials of a draft.
+/// What Bosco knows of the trials of a draft. Without a record that can be read, everything counts
+/// as his (observed 2026-12-23: a lost record freed private rows).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Record {
-    pub copy: Holds,
-    pub blank: Holds,
+    /// Nothing of his went into the copy: a trial on it may reach what he has not approved.
+    pub copy_free: bool,
+    pub blank_free: bool,
     /// The copy keeps what a tool wrote of values the model typed: it is not all the owner's.
-    #[serde(default)]
     pub made_up: bool,
     /// Where he let the trials go before any approval: an origin, and a secret shown there.
-    #[serde(default)]
     pub allowed: BTreeSet<(String, Option<String>)>,
     /// The MCP tools that may act he let the trials use, with their declaration that day.
-    #[serde(default)]
     pub acts: BTreeMap<String, String>,
     /// The tools he let the trials hand his files to, with their declaration that day.
-    #[serde(default)]
     pub files: BTreeMap<String, String>,
     /// How each rendez-vous was tried.
-    #[serde(default)]
     pub rehearsed: BTreeMap<String, Rehearsed>,
+    /// A day, and the requests to a model the trials made that day.
+    pub calls: (String, u32),
 }
 
 impl Record {
     /// Whether a trial on `on` holds what is the owner's: it then reaches only what he approved.
     pub(super) fn his(&self, on: Tables) -> bool {
-        let holds = match on {
-            Tables::Copy => self.copy,
-            Tables::Blank => self.blank,
-        };
-        holds != Holds::Nothing
+        !match on {
+            Tables::Copy => self.copy_free,
+            Tables::Blank => self.blank_free,
+        }
     }
 
-    fn holds(&mut self, on: Tables) -> &mut Holds {
+    /// Something of his goes into the tables `on`: they stay his until begun again.
+    pub(super) fn set_his(&mut self, on: Tables) {
         match on {
-            Tables::Copy => &mut self.copy,
-            Tables::Blank => &mut self.blank,
+            Tables::Copy => self.copy_free = false,
+            Tables::Blank => self.blank_free = false,
         }
     }
 }
@@ -110,8 +97,6 @@ pub(super) struct Rehearsed {
     pub came: String,
 }
 
-/// Without a record that can be read, both sets of tables count as his: beginning them says what
-/// they hold (observed 2026-12-23: a lost record freed private rows).
 pub(super) fn record(dirs: &AssistantDirs, id: &str) -> Record {
     fs::read(drafts::dir(dirs, id).join("trial.json"))
         .ok()
@@ -127,37 +112,32 @@ pub(super) fn keep(dirs: &AssistantDirs, id: &str, record: &Record) -> Result<()
         .map_err(|error| error.to_string())
 }
 
-/// Notes that the tables `on` hold `holds`, before a later call could send it to a new address.
-pub(super) fn mark(dirs: &AssistantDirs, id: &str, on: Tables, holds: Holds) -> Result<(), String> {
+/// Notes that the tables `on` hold something of his, before a later call could send it to a new
+/// address.
+pub(super) fn mark(dirs: &AssistantDirs, id: &str, on: Tables) -> Result<(), String> {
     let mut record = record(dirs, id);
-    let had = record.holds(on);
-    if *had >= holds {
+    if record.his(on) {
         return Ok(());
     }
-    *had = holds;
+    record.set_his(on);
     keep(dirs, id, &record)
 }
 
 /// The requests to a model the trials of one extension may make in a day.
 pub(super) const TRIAL_CALLS: u32 = 10;
 
-/// Counts one request of a trial of `id` on the day `day`; `false` once the day's are made. Kept
-/// beside the drafts, so that beginning a trial again, or forgetting the draft, gives no more. The
+/// Counts one request of a trial of `id` on the day `day`; `false` once the day's are made. The
 /// caller holds the draft.
 pub(super) fn count_call(dirs: &AssistantDirs, id: &str, day: &str) -> Result<bool, String> {
-    let at = drafts::root(dirs).join(format!(".calls-{id}.json"));
-    let mut days: BTreeMap<String, u32> = fs::read(&at)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let made = days.entry(day.to_owned()).or_default();
-    if *made >= TRIAL_CALLS {
+    let mut record = record(dirs, id);
+    if record.calls.0 != day {
+        record.calls = (day.to_owned(), 0);
+    }
+    if record.calls.1 >= TRIAL_CALLS {
         return Ok(false);
     }
-    *made += 1;
-    crate::dirs::create_private(&drafts::root(dirs)).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(&days).map_err(|error| error.to_string())?;
-    crate::private_file::write_atomically(&at, &bytes).map_err(|error| error.to_string())?;
+    record.calls.1 += 1;
+    keep(dirs, id, &record)?;
     Ok(true)
 }
 
@@ -169,6 +149,13 @@ pub(super) fn digest_of(files: &Files) -> String {
         all.update(format!("{name}\0{}\0{text}", text.len()));
     }
     hex::encode(all.finalize())
+}
+
+/// A sentence as the model copies it: it writes apostrophes and spaces its own way, and a refusal
+/// after the owner accepted would ask him twice.
+fn spelled(text: &str) -> String {
+    let kept = |c: &char| !c.is_whitespace() && !matches!(c, '\'' | '’');
+    text.chars().filter(kept).collect()
 }
 
 /// The state of his machine is his too: a trial that reads it reaches nothing new.
@@ -302,15 +289,9 @@ impl Extensions {
         match on {
             Tables::Copy => {
                 record.made_up = false;
-                if record.copy != Holds::HisForGood {
-                    record.copy = if served || reads_a_machine(&draft.manifest) {
-                        Holds::His
-                    } else {
-                        Holds::Nothing
-                    };
-                }
+                record.copy_free = !served && !reads_a_machine(&draft.manifest);
             }
-            Tables::Blank => record.blank = Holds::Nothing,
+            Tables::Blank => record.blank_free = true,
         }
         keep(&self.dirs, id, &record)?;
         if on == Tables::Copy && served {
@@ -320,24 +301,17 @@ impl Extensions {
         Ok(path)
     }
 
-    /// One call of a draft, for real, on its tables `on`, with the files of its inputs; `typed`
-    /// when the model typed one of the others.
+    /// One call of a draft, for real, on its tables `on`, with the files of its inputs.
     pub(super) async fn on_trial(
         &self,
         call: Call,
         on: Tables,
         files: Vec<Held>,
-        typed: bool,
         held: Draft,
     ) -> Done {
         let path = on.path(&self.dirs, &call.app.id);
-        let world = Real::new(self, &call, Some(on)).await.map(|mut world| {
-            world.files = files;
-            if let Some(keeps) = &mut world.keeps {
-                keeps.typed = typed;
-            }
-            world
-        });
+        let world = Real::new(self, &call, Some(on)).await;
+        let world = world.map(|world| Real { files, ..world });
         self.run(call, path, world, held).await
     }
 
@@ -401,11 +375,18 @@ impl Extensions {
                 .any(|(name, value)| !value.is_null() && !files.contains(&name.as_str()));
         if !files.is_empty() {
             // Before the call: what it reads of his file is in the tables from then on.
-            mark(&self.dirs, &draft.id, on, Holds::His)?;
+            mark(&self.dirs, &draft.id, on)?;
         }
         let writes = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
         let call = Call::new(draft, name, with, self.now(), writes);
-        Ok(self.on_trial(call, on, given, typed, held).await)
+        let done = self.on_trial(call, on, given, Arc::clone(&held)).await;
+        // Noted once it is kept. A blank trial's card shows nothing of its data.
+        if typed && on == Tables::Copy && done.result.is_ok() {
+            let mut record = record(&self.dirs, &draft.id);
+            record.made_up = true;
+            keep(&self.dirs, &draft.id, &record)?;
+        }
+        Ok(done)
     }
 
     /// One run of a rendez-vous of the draft, noted for the card however it ends: how it ended, in
@@ -479,7 +460,7 @@ impl Extensions {
         } else {
             real::question(id, name)
         };
-        if question != Some(asked.as_str()) {
+        if question.map(spelled) != Some(spelled(&asked)) {
             return Err(if read_only {
                 format!(
                     "nothing is allowed: {name} is read-only, so the only thing to ask him is whether his files are handed to it. Ask with question = \"{asked}\""
@@ -560,11 +541,10 @@ impl Extensions {
             .get(name)
             .ok_or_else(|| handover::silent(name))?
             .clone();
-        let _draft = self.drafting(id).await;
         let had = record(&self.dirs, id);
         let running = self.running(id).ok();
         // No program runs here: only the right to hand the file over is asked.
-        let grants = real::Grants::new(id, "", running.as_ref(), Some((&had, Tables::Copy)));
+        let grants = real::Grants::new(id, "", running.as_ref(), Some((had, Tables::Copy)));
         let (read_only, declaration) = tool.declared();
         grants.file(name, read_only, declaration)?;
         let mut marks = 0;
@@ -580,8 +560,6 @@ impl Extensions {
         if marks != 1 {
             return Err("args: name the argument that takes the file, as {\"as\": \"base64\"} or {\"as\": \"path\"}".to_owned());
         }
-        // Before the call: what it says of his file may end up in the trials.
-        mark(&self.dirs, id, Tables::Copy, Holds::HisForGood)?;
         let _copies = handover::substitute(
             &self.dirs.data_dir,
             tool.runs_locally(),

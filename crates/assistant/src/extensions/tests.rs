@@ -25,7 +25,7 @@ async fn trial_call(
     let apps = &home.extensions;
     let call = Call::new(draft, function, args, apps.now(), writes);
     let held = apps.drafting(&draft.id).await;
-    apps.on_trial(call, on, Vec::new(), false, held).await
+    apps.on_trial(call, on, Vec::new(), held).await
 }
 
 /// The fenced block that follows the line naming `file` in the author's guides.

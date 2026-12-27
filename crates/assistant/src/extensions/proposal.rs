@@ -90,9 +90,7 @@ impl Extensions {
         let views = draft.manifest.views.iter();
         for view in views.filter(|view| view.place.is_some() && asked(&view.name)) {
             let call = Call::new(draft, &view.name, opened(view), self.now(), None);
-            let done = self
-                .on_trial(call, on, Vec::new(), false, Arc::clone(held))
-                .await;
+            let done = self.on_trial(call, on, Vec::new(), Arc::clone(held)).await;
             let held = !done.withheld.is_empty();
             if held {
                 out.held.push(view.name.clone());

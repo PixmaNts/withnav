@@ -706,13 +706,7 @@ const EMPTY: &str = "with an empty database";
 /// Checks `files` as the version of `id` to come. `live` is the owner's data, when there is some.
 /// Blocking: it runs the program once per view and per step.
 pub(super) fn check(bench: &Bench, id: &str, files: &Files, live: Option<&Path>) -> Checked {
-    let mut out = Checked {
-        faults: Vec::new(),
-        shows: Vec::new(),
-        passed: Vec::new(),
-        unproven: Vec::new(),
-        seeds: Vec::new(),
-    };
+    let mut out = Checked::default();
     let manifest = match assistant_core::extension::read(id, files) {
         Ok(manifest) => manifest,
         Err(faults) => {

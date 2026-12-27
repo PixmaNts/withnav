@@ -4843,30 +4843,6 @@ async fn uploads_wait_for_a_place_before_their_bytes_are_read() {
     host.personas.close().await;
 }
 
-// Given a disk with less free space than the host keeps
-// When a file or an image is attached
-// Then it is refused as such and nothing is stored
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nothing_is_attached_when_the_disk_is_nearly_full() {
-    let host = Host::new().await.limited(ConversationLimits {
-        keep_free: u64::MAX,
-        ..ConversationLimits::default()
-    });
-    let id = host.create(json!({})).await;
-    for rest in ["/files?name=a.txt", "/attachments?name=a.png"] {
-        assert_problem(
-            host.upload(&below("coordinator", &id, rest), png()).await,
-            StatusCode::INSUFFICIENT_STORAGE,
-            "disk_full",
-        )
-        .await;
-    }
-    let root = host.personas.workspace(Persona::Coordinator);
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
-    host.personas.close().await;
-}
-
 // Given no place left for another search
 // Then one more is refused as busy after a short wait
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

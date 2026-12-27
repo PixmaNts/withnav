@@ -537,40 +537,6 @@ async fn a_notice_that_fails_stops_neither_the_images_nor_the_cleaning() {
     host.channel(&bot).poll_once().await.unwrap();
     assert_eq!(turns(&host).await, 1);
     assert_eq!(images_in(&said_to_model(&host).await), 1);
-    bot.queue(vec![owners(3, "/new")]);
-    host.channel(&bot).poll_once().await.unwrap();
-    let conversations = host.conversations("coordinator").await;
-    bot.fails_sends(1);
-    bot.queue(vec![media(4, photo("good"))]);
-    host.channel(&bot)
-        .with_kept_free(u64::MAX)
-        .poll_once()
-        .await
-        .unwrap();
-    assert_eq!(host.conversations("coordinator").await, conversations);
-    host.personas.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_full_disk_stores_nothing_and_says_so() {
-    let (bot, host) = opened(true).await;
-    bot.file("p", png());
-    bot.queue(vec![media(1, photo("p"))]);
-    host.channel(&bot)
-        .with_kept_free(u64::MAX)
-        .poll_once()
-        .await
-        .unwrap();
-    assert_eq!(
-        bot.texts().await,
-        ["Le disque est presque plein : rien n’est enregistré."]
-    );
-    assert_eq!(turns(&host).await, 0);
-    assert!(
-        host.conversations("coordinator")
-            .await
-            .contains("\"sessions\":[]")
-    );
     host.personas.close().await;
 }
 

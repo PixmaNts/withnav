@@ -62,7 +62,7 @@ pub struct Conversations {
     pub(super) uploads: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
-/// What this host does at once for the owner's conversations, and the space it leaves on the disk.
+/// What this host does at once for the owner's conversations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConversationLimits {
     /// Searches reading the conversation databases.
@@ -71,12 +71,7 @@ pub struct ConversationLimits {
     pub uploads: usize,
     /// How long one more of either waits for a place before it is refused.
     pub wait: std::time::Duration,
-    /// Free bytes an image or a file must leave on the disk it goes to.
-    pub keep_free: u64,
 }
-
-/// The free space an upload or a received file leaves on the disk.
-pub(crate) const KEEP_FREE: u64 = 500_000_000;
 
 impl Default for ConversationLimits {
     fn default() -> Self {
@@ -84,8 +79,6 @@ impl Default for ConversationLimits {
             searches: 2,
             uploads: 2,
             wait: std::time::Duration::from_secs(10),
-            // The engine stops admitting work below this much.
-            keep_free: KEEP_FREE,
         }
     }
 }

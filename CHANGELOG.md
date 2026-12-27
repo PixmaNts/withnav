@@ -15,8 +15,8 @@ requests land in `develop`.
   data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
 - Bosco: deleting a persona no longer leaves a report to read or a persona « à garder »: what stays
   is listed before the confirmation, and a deletion cut short is finished by the next start.
-- Bosco: events and workflow calls are no longer refused ahead of time when the disk is nearly
-  full. A full disk now shows as the error of the write that met it.
+- Bosco: nothing is refused ahead of time when the disk is nearly full, attached files included,
+  and no sentence names a full disk. It shows as the error of the write that met it.
 - Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models
   from Administration. What is saved there is written into both files again at each start.
 - Bosco: the purge of finished runs follows the machine's date and no longer suspends itself or asks

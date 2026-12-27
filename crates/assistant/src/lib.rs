@@ -35,7 +35,6 @@ pub mod credentials;
 pub(crate) mod decision_models;
 pub mod delegation;
 pub mod dirs;
-pub mod disk;
 pub mod displays;
 pub mod engine_tools;
 pub mod extensions;

@@ -199,10 +199,10 @@ fn same_schema(
 ) -> Result<(), String> {
     match ops.schema_version(release_dir)? {
         SCHEMA_VERSION => Ok(()),
-        found => Err(format!(
-            "this release keeps its data in another format (schema {found}, this one \
-             {SCHEMA_VERSION}): it needs a new Bosco, with {}, so install it by hand",
-            dirs.a_new_bosco()
+        _ => Err(format!(
+            "Cette mise à jour utilise un autre format de données. Elle nécessite un nouveau Bosco : installez-la vous-même avec un nouveau dossier de données à la place de {} et un nouveau dossier de configuration à la place de {}.",
+            dirs.data_dir.display(),
+            dirs.config_dir.display()
         )),
     }
 }

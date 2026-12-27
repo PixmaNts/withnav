@@ -704,7 +704,7 @@ function ModelField({ view, value, models, invalid, onChange }: { view: Definiti
       {!m.host_override && m.assignment && (
         <Alert className="border-warn/45 bg-warn/8"><LockSimpleIcon aria-hidden className="text-warn" />
           <AlertTitle>Imposé par la configuration globale : <span className="font-mono">{m.assignment}</span></AlertTitle>
-          <AlertDescription><span className="font-mono">agents.{view.persona}.model</span> dans config.json l’emporte sur ce choix, et ne se modifie pas ici. Votre choix est enregistré et prendra effet quand cette ligne sera retirée.</AlertDescription></Alert>
+          <AlertDescription>La configuration globale impose ce modèle. Votre choix est enregistré et prendra effet quand ce réglage global sera retiré.</AlertDescription></Alert>
       )}
       <p className="m-0 text-meta text-muted-foreground">Aujourd’hui, une nouvelle conversation démarre avec {m.effective ? <code className="font-mono">{m.effective}</code> : "aucun modèle"}, choisi par {SOURCE_FR[m.source] ?? m.source}.</p>
     </>

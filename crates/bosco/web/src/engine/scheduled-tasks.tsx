@@ -172,7 +172,7 @@ export function ScheduledTaskForm({ personas, initial, onSignedOut, send = sched
       <FieldDescription data-section="scheduled-task-cost">
         À chaque échéance, un vrai tour de {who} tourne en arrière-plan, sur son modèle, avec ses droits, dans une nouvelle conversation à lui : il peut consommer des jetons.
         {" "}<span data-section="scheduled-task-repeat">{repeatFr(timing)}</span>
-        {" "}Pendant le tour, ni shell ni fetch, et aucune question : ce qui demanderait votre accord est refusé au persona, qui essaie autrement ; s’il ne peut pas finir, la tâche est bloquée. Il ne tourne que si Bosco est lancé.
+        {" "}Pendant le tour, le persona ne peut ni lancer de commande ni lire un site web, et ne peut pas vous poser de question. Ce qui demanderait votre accord lui est refusé : il essaie autrement, ou la tâche reste bloquée. Il ne travaille que si Bosco est lancé.
       </FieldDescription>
       {error && <FieldError role="alert">{error}</FieldError>}
       {done && <p role="status" className="m-0 text-meta text-accent-text">{done}</p>}

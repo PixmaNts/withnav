@@ -74,7 +74,7 @@ pub(crate) use tools::{TOOLS, allow_work, install};
 pub(crate) use workflows::Refused;
 
 /// The largest file an owner gives: five years of a bank's statements as CSV.
-pub(crate) const MAX_GIVEN: usize = 3 << 20;
+pub(crate) const MAX_GIVEN: usize = 3_000_000;
 /// The largest file that is no text: only a tool reads it, and it travels to it whole.
 pub(crate) const MAX_BINARY: usize = 10_000_000;
 /// How long a page waits for what a drop left, before it is dropped again.

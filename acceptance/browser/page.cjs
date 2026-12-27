@@ -86,7 +86,13 @@ async function mainScreens(page, errors) {
       await settled(page)
       await page.screenshot({ path: `${shots}/${hash}-${width}.png` })
       const title = await page.title()
-      const alerts = await page.locator("main [role=alert]:visible").allInnerTexts()
+      const alerts = await page.locator("main [role=alert]:visible").evaluateAll((nodes) => nodes
+        .filter((node) => !node.textContent.includes("La configuration globale impose ce modèle"))
+        .map((node) => node.innerText))
+      if (hash === "personas") {
+        const notices = await page.locator("main [role=alert]:visible").allInnerTexts()
+        check(`Personas explains the configured model at ${width} px`, notices.some((text) => text.includes("La configuration globale impose ce modèle") && text.includes("fake/chat")), notices.join(" | "))
+      }
       const wide = await overflow(page)
       const problems = [
         ...(title.startsWith(label) ? [] : [`title « ${title} »`]),
@@ -101,6 +107,13 @@ async function mainScreens(page, errors) {
   check("Travail shows the tasks", (await page.locator("article[data-task-id]").count()) === 3)
 }
 
+async function quietQuestion(page) {
+  await page.goto(link)
+  const question = page.locator('[data-section="today-question"][data-kind="run"]').filter({ hasText: "quiet" })
+  await question.waitFor()
+  check("the workflow question waits on Today", await question.isVisible())
+}
+
 /**
  * The answer stands in a slot of the thread's shadow root and its box in the browser's top layer: neither exists in the
  * page's own tests, and a box nobody could see passed them all on 2026-12-23.
@@ -109,7 +122,7 @@ async function keptAnswer(page, errors) {
   await page.goto(link)
   await page.locator("[data-section=shell]").waitFor()
   await page.goto(`${url}/#conversation/bosco/${input.conversation}`)
-  const answer = page.getByRole("article", { name: "Réponse dessinée : Mes tâches" })
+  const answer = page.getByRole("article", { name: "Affichage : Mes tâches" })
   await answer.waitFor()
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 800 })
@@ -144,7 +157,7 @@ async function keptAnswer(page, errors) {
   await page.locator("[data-section=bar-column] a").click()
   await page.getByRole("heading", { level: 1, name: "Mes tâches du jour" }).waitFor()
   await page.setViewportSize({ width: 360, height: 800 })
-  await page.getByRole("link", { name: "Apps" }).click()
+  await page.locator('a[href="#bar"]:visible').first().click()
   await page.locator("[data-section=bar-grid] a").first().waitFor()
   const grid = await page.locator("[data-section=bar-grid] a").allInnerTexts()
   const gear = await page.getByRole("link", { name: "Administration", exact: true }).isVisible()
@@ -241,9 +254,14 @@ async function ownPage(page, errors) {
   // Version 2 is approved while version 1 is open.
   await page.evaluate(async () => {
     for (;;) {
-      const questions = await (await fetch("/api/v1/cards?state=pending")).json()
-      const question = questions.items.find((c) => c.change?.target_kind === "app")
-      if (question) return fetch(`/api/v1/cards/${question.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ option: "approve", binding: question.binding }) })
+      const { proposals } = await (await fetch("/api/v1/proposals")).json()
+      const proposal = proposals.find((p) => p.kind === "app" && p.target === "trip")
+      if (proposal) {
+        const shown = await (await fetch(`/api/v1/proposals/${proposal.id}`)).json()
+        const answer = await fetch(`/api/v1/proposals/${proposal.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ choice: "approve", shown: shown.shown }) })
+        if (!answer.ok) throw new Error(`proposal answer: ${answer.status}`)
+        return
+      }
       await new Promise((done) => setTimeout(done, 200))
     }
   })
@@ -651,7 +669,7 @@ async function main() {
     page.setDefaultTimeout(20_000)
     const errors = listen(page)
     try {
-      await { pictures, firstStart, mainScreens, keptAnswer, ownPage, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
+      await { pictures, firstStart, mainScreens, quietQuestion, keptAnswer, ownPage, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
     } catch (error) {
       await page.screenshot({ path: `${shots}/failure.png` }).catch(() => {})
       check("the page answers the journey", false, `${error.message} | ${errors.join(" | ")}`)

@@ -5979,7 +5979,7 @@ async fn a_marked_task_that_ends_blocked_says_the_state() {
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert_eq!(
         bot.sent().await,
-        ["budget finished: Blocked task (blocked); see the task in the web app."]
+        ["budget — tâche bloquée : Blocked task ; consultez la tâche dans l’interface web."]
     );
     host.personas.close().await;
 }
@@ -6073,7 +6073,7 @@ async fn a_marked_task_failed_by_restart_recovery_says_so() {
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert_eq!(
         bot.sent().await,
-        ["budget finished: Recovered task (failure); see the task in the web app."]
+        ["budget — tâche échouée : Recovered task ; consultez la tâche dans l’interface web."]
     );
     host.personas.close().await;
 }
@@ -6110,7 +6110,7 @@ async fn a_task_end_line_clips_and_cleans_the_title() {
     assert_eq!(
         sent,
         [format!(
-            "budget finished: {visible} (blocked); see the task in the web app."
+            "budget — tâche bloquée : {visible} ; consultez la tâche dans l’interface web."
         )]
     );
     assert!(

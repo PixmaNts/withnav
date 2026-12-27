@@ -571,11 +571,11 @@ async fn a_text_file_behaves_as_before() {
     assert_eq!(got.lock().unwrap().len(), 0);
     let (status, said) = talk
         .bosco
-        .give("gros.csv", &vec![b'a'; (3 << 20) + 1], "press-0002")
+        .give("gros.csv", &vec![b'a'; 3_000_001], "press-0002")
         .await;
     assert_eq!(status, 422);
     assert!(
-        said.to_string().contains("« gros.csv » dépasse 3 Mio."),
+        said.to_string().contains("« gros.csv » dépasse 3 Mo."),
         "{said}"
     );
 }

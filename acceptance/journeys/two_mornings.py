@@ -1,5 +1,7 @@
 """Two mornings of a watch the owner approved once: search, judge, ask on Telegram, delegate."""
 
+import json
+
 from harness.fakes import Bot, Call, Mcp, Model, labels
 from harness.world import Bosco, write_config
 
@@ -85,6 +87,7 @@ def definition():
         "persona": "budget",
         "mode": "queued",
         "sensitivity": "private",
+        "ask_on_telegram": True,
         "inputs": [],
         # A cron fires once a minute at most: each morning is one minute here.
         "subscribe": [
@@ -148,7 +151,8 @@ def run(report, world):
     question = bosco.propose(model, definition())
     report.check(
         "the proposal waits on a question that names the tool, and nothing runs before the answer",
-        question["change"]["rights_delta"]["added"] == ["mcp:shop/search_offers"]
+        question["definition"]["rights_delta"]["added"] == ["mcp:shop/search_offers"]
+        and json.loads(question["definition"]["definition"])["ask_on_telegram"] is True
         and not bosco.items(f"runs?workflow={WORKFLOW}")
         and len(shop.calls) == 1,
         f"question {question}, calls {shop.calls}",

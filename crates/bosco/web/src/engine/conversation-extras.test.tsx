@@ -457,7 +457,7 @@ describe("what a persona can do with a file that is not plain text", () => {
     // Windows-1252, as French banks write it: « Libellé;12€ ».
     const csv = () => bytes("releve.csv", new Uint8Array([0x4c, 0x69, 0x62, 0x65, 0x6c, 0x6c, 0xe9, 0x3b, 0x31, 0x32, 0x80, 0x0a]))
     const heavy = csv()
-    Object.defineProperty(heavy, "size", { value: 3 * 1024 * 1024 + 1 })
+    Object.defineProperty(heavy, "size", { value: 3_000_001 })
     const tools = ["read", "app_look"]
     expect(await said({ tools }, csv())).toBeNull()
     for (const [options, file] of [[{}, csv()], [{ tools }, BINARY()], [{ tools }, bytes("photo.bin", new Uint8Array([1, 0, 0xff, 2]))], [{ tools }, heavy]] as [Options, File][]) {

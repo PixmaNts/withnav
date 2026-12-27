@@ -20,7 +20,7 @@ export async function readsAsIs(file: File): Promise<boolean | null> {
 const startOf = async (file: File) => { try { return new Uint8Array(await file.slice(0, LOOKED_AT).arrayBuffer()) } catch { return null } }
 
 /** The largest file the app tools read (`MAX_GIVEN` of the host). */
-const GIVEN_MAX = 3 * 1024 * 1024
+const GIVEN_MAX = 3_000_000
 
 /**
  * Whether the tools that write apps read `file` although `read` does not: a text in another encoding, as French

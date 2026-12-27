@@ -126,7 +126,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
     those you still want, and the persona takes them. A task a persona was working on is failed, as
     after any stop, and not run again. Every other task is untouched.
   - The Telegram channel skips the messages waiting for it, as at a first start. Reminders do fire:
-    they only leave a notice.
+    they only leave a firing.
   - One incident for you, in Travail, gives the counts and
     the first names of each kind, and how to run again what still matters. A run is not resumed:
     its workflow runs at its next event or occurrence, and what is urgent has to be done by hand.
@@ -508,16 +508,16 @@ anything starts.
 
 The reminders' tools, `reminders_read`, `reminder_create` and `reminder_cancel` (the `reminders` group in
 Personas), may be granted to any persona; none holds them by default. `reminder_create` sets a
-passive timer, once or repeating, recorded as set by the persona in the conversation it was
+passive reminder, once or repeating, recorded as set by the persona in the conversation it was
 called from; the writes reach only the owner's conversations of a persona with full access, and a
-persona reads and cancels only its own timers. `bosco serve` fires timers while it runs,
-whether or not a browser is open: each firing leaves a notice in `engine.db` that the web app
+persona reads and cancels only its own reminders. `bosco serve` fires reminders while it runs,
+whether or not a browser is open: each firing leaves a firing in `engine.db` that the web app
 reads (`GET /api/v1/reminder-firings`) and the owner acknowledges. Nothing runs, no message is sent and no
-model is called when a timer fires. A timer due while the host was off fires once when it starts
-again; a notice not yet read counts the further occurrences instead of adding new notices.
+model is called when a reminder fires. A reminder due while the host was off fires once when it starts
+again; a firing not yet read counts the further occurrences instead of adding new firings.
 
 Scheduled scheduled tasks are the owner's alone (`POST /api/v1/scheduled-tasks`, no persona tool): a persona,
-a goal, and the timers' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a timer, each
+a goal, and the reminders' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a reminder, each
 firing spends a model turn. While `bosco serve` runs, browser open or not, each deadline
 claims the firing and creates its task in one `engine.db` transaction, before any model is
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
@@ -530,7 +530,7 @@ category `scheduled_task`, `data: {"scheduled_task_id"}`, its outcome in `result
 `evidence` `scheduled_task:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
 stopped server left running is failed at the next start, never run again. Stopping a scheduled task ends
-its future firings, not a task already running. Timers, notices and tasks already on the board
+its future firings, not a task already running. Reminders, their firings and tasks already on the board
 never start a scheduled task.
 
 A task already on the board runs in two ways. The owner starts it by hand

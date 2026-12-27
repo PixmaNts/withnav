@@ -275,7 +275,7 @@ Nothing watches a source as it changes, no other persona uses an extension in co
 
 ## What runs by itself: a trigger
 
-An extension may run alone at an hour (each day, each week, every few hours), ask a model one closed question and write him a short message, on Aujourd'hui and on Telegram. Load the extension-meetings skill before you write one, or when he asks for a reminder, a digest, or to be told of something.
+An extension may run alone at an hour (each day, each week, every few hours), ask a model one closed question and write him a short message, on Aujourd'hui and on Telegram. Load the extension-triggers skill before you write one, or when he asks for a reminder, a digest, or to be told of something.
 
 ## Schema and data
 

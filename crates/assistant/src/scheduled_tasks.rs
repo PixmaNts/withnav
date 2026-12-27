@@ -30,7 +30,7 @@ use crate::task_turns::Opening;
 const SOURCE: &str = "schedule:owner";
 
 /// What a scheduled task's conversation opens with, before the goal.
-const BRIEF: &str = "The owner scheduled the scheduled_task below for you; it runs now, at its \
+const BRIEF: &str = "The owner scheduled the task below for you; it runs now, at its \
 deadline. The owner is not in this conversation: nobody can answer a question or approve an \
 action here. Work with what you are allowed to do, then end with your answer for the owner.\n\n\
 ScheduledTask:\n";

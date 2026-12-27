@@ -241,7 +241,7 @@ fn engine_blockers(found: &PersonaUse) -> Vec<Blocker> {
     );
     add(
         "scheduled_task",
-        "a scheduled_task is scheduled for this persona: stop it first",
+        "a scheduled task exists for this persona: stop it first",
         items(&found.scheduled_tasks),
     );
     blockers

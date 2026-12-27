@@ -885,7 +885,7 @@ pub struct TaskQuery {
     pub limit: Option<u32>,
 }
 
-/// `GET /api/v1/cards` query.
+/// Which of the workflows' questions to read.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunQuestionQuery {

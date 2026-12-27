@@ -62,7 +62,7 @@ pub(super) async fn create(
     Ok(
         match state.engine.create_scheduled_task(scheduled_task).await {
             Ok(scheduled_task) => (StatusCode::CREATED, Json(scheduled_task)).into_response(),
-            Err(error) => problem::engine_failure(error, "scheduling a scheduled_task failed"),
+            Err(error) => problem::engine_failure(error, "creating a scheduled task failed"),
         },
     )
 }
@@ -83,6 +83,6 @@ pub(super) async fn stop(
             problem::problem(StatusCode::CONFLICT, "scheduled_task_not_active", vec![])
         }
         Ok(StopScheduledTask::Missing) => problem::not_found(),
-        Err(error) => problem::engine_failure(error, "stopping a scheduled_task failed"),
+        Err(error) => problem::engine_failure(error, "stopping a scheduled task failed"),
     })
 }

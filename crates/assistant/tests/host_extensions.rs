@@ -909,12 +909,16 @@ async fn an_app_in_service_obeys_the_written_rules() {
         let read = calls().await - before;
         let call = format!("press-000{at}");
         let (_, said) = talk.bosco.press("ring", json!({}), &call).await;
-        if let Some(id) = said["ask"]["id"].as_str() {
-            let question = format!("/api/v1/extension-questions/{id}");
-            let answer = json!({"send": true}).to_string();
+        if let Some(id) = said["question"]["id"].as_str() {
+            let question = format!("/api/v1/questions/{id}");
+            let answer = json!({"reply": "allow"}).to_string();
             talk.bosco.post(&question, answer).await;
         }
-        seen.push((read, calls().await - before - read, said["ask"].is_object()));
+        seen.push((
+            read,
+            calls().await - before - read,
+            said["question"].is_object(),
+        ));
         for id in rules {
             assert!(
                 PermissionStore::open(home.data())

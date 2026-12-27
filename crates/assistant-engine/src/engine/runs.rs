@@ -3,19 +3,93 @@
 //! workflows it triggers.
 
 use assistant_api::input::Admission;
+use assistant_api::web::{Page, PathStep, RunDetail, RunItem, RunQuery};
 use assistant_core::time::instant;
 
+use super::query::{cursor, diagnostic, limit};
 use super::{Engine, EngineError};
 use crate::admission::ParsedEvent;
+use crate::history::projection;
 use crate::refusal::Refusal;
 use crate::store::notes::NoteAdmission;
+use crate::store::workflow_views::RunFilter;
+use crate::store::{RUN_STATES, run_state};
 use crate::workers::drive;
 use std::time::Duration;
 
 /// The longest the event-run worker sleeps between two drives.
 pub(crate) const MAX_EVENT_SLEEP: Duration = Duration::from_secs(60);
 
+/// The most nodes a run detail lists; a longer path is marked truncated.
+const PATH_LIMIT: usize = 200;
+
+/// How long a running run's expired claim must stay untaken before it is reported as stalled.
+const STALLED_CLAIM_MS: i64 = 5 * 60 * 1000;
+
 impl Engine {
+    /// Runs, newest first, filtered by equality on workflow and state.
+    pub fn runs(&self, query: &RunQuery) -> Result<Page<RunItem>, EngineError> {
+        let mut errors = Vec::new();
+        if query.workflow.as_deref() == Some("") {
+            errors.push(diagnostic("workflow", "empty workflow id"));
+        }
+        if let Some(state) = &query.state
+            && !RUN_STATES.iter().any(|(name, _)| name == state)
+        {
+            errors.push(diagnostic("state", "unknown run state"));
+        }
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        Ok(self.store.run_page(RunFilter {
+            workflow: query.workflow.clone(),
+            state: query.state.clone(),
+            after,
+            limit,
+            stalled_before: self.now_ms() - STALLED_CLAIM_MS,
+        })?)
+    }
+
+    /// One run: its path and numeric usage in commit order, its outputs and its effects.
+    pub fn run(&self, id: &str) -> Result<Option<RunDetail>, EngineError> {
+        // One node past the bound, so the projection can say the path was cut.
+        let Some(record) = self.store.run_detail(
+            id.to_owned(),
+            PATH_LIMIT + 1,
+            self.now_ms() - STALLED_CLAIM_MS,
+        )?
+        else {
+            return Ok(None);
+        };
+        let state = run_state(&record.item.state)
+            .ok_or_else(|| EngineError::Store("a run has an unknown state".into()))?;
+        let history = projection::project(state, record.nodes, PATH_LIMIT);
+        let right_withdrawn = self.store.run_withdrawn_right(id.to_owned())?;
+        Ok(Some(RunDetail {
+            right_withdrawn,
+            item: record.item,
+            path: history
+                .nodes
+                .into_iter()
+                .map(|node| PathStep {
+                    node_id: node.node_id,
+                    iteration: node.iteration,
+                    duration_ms: node.duration_ms,
+                    usage: node.usage,
+                    decision: node.decision,
+                    failure: node.failure,
+                    nothing_found: node.nothing_found,
+                    unanswered: node.unanswered,
+                })
+                .collect(),
+            truncated: history.truncated,
+            outputs: record.outputs,
+            effects: record.effects,
+        }))
+    }
+
     /// Requeue the expired claims of the runs the engine drives, then run every queued one to its
     /// end; returns how many runs finished. Called at `bosco serve` start; the workers that wake
     /// runs later drain those of their own source.

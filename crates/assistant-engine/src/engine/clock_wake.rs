@@ -62,12 +62,6 @@ impl Engine {
         .await
     }
 
-    /// The engine clock's time in Unix milliseconds.
-    pub(crate) fn clock_now_ms(&self) -> Result<i64, EngineError> {
-        crate::run::clock_ms(self.clock.as_ref())
-            .map_err(|error| EngineError::Store(format!("run: {error:?}")))
-    }
-
     /// The first instant waiting that was still ahead at `cutoff`, if one waits. One already
     /// due at `cutoff` was tried in that scan; it is left to the next reading, a minute later at
     /// most, so a workflow paused, disabled or whose admission failed is not retried in a loop.

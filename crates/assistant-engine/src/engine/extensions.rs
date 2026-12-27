@@ -2,12 +2,13 @@
 //! answer to it (page or Telegram, [`Engine::answer_card`]) puts exactly that version in service,
 //! and the host's data follows in the same answer.
 
+use crate::ids::fresh_id;
 use std::sync::Arc;
 
 use assistant_api::extension::ExtensionVersion;
 
 use super::definitions::render;
-use super::{Engine, EngineError, fresh_id};
+use super::{Engine, EngineError};
 use crate::extensions::{ActiveExtension, KnownExtension, NewExtension, ProposedExtension};
 use crate::ports::extensions::{ExtensionHost, Prepared};
 use crate::store::extensions::ProposalIds;

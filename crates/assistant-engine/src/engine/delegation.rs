@@ -230,6 +230,20 @@ pub enum AttemptCallOutcome {
 }
 
 impl Engine {
+    /// Wakes the host's automatic-task loop after a board write that may have made a task
+    /// eligible or freed a bound. One permit is kept while nobody waits, so a change made
+    /// during a pass is not lost.
+    pub fn notify_board_changed(&self) {
+        self.board_changed.notify_one();
+    }
+
+    /// Waits until a board write may have made a task eligible or freed a bound, or a minute
+    /// passed, whichever comes first.
+    pub async fn wait_for_board_change(&self) {
+        self.sleep_until_due(None, self.board_changed.notified())
+            .await;
+    }
+
     /// Record the call before allowing it to run. False means it must not run.
     pub async fn record_attempt_call_dispatched(
         &self,

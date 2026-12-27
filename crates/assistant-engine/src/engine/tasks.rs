@@ -2,20 +2,23 @@
 //! picks the id, the kind and the first state; the host names the creator from the caller it
 //! authenticated, never from the request.
 
+use crate::ids::fresh_id;
 use assistant_core::time::instant;
 use std::time::SystemTime;
 
-use assistant_api::web::{Diagnostic, TaskDetail};
+use assistant_api::web::{Diagnostic, Page, TaskDetail, TaskItem, TaskQuery};
 use assistant_core::kanban::{Assignee, Creator, TaskKind, TaskState, task::Task};
 use assistant_core::time::zone::{self, Resolved, Zone};
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, Time};
 
+use super::query::{cursor, diagnostic, limit};
 use super::{Engine, EngineError};
 use crate::kanban::{
     CreateResult, CreateTask, DependencyRefusal, EditTaskOutcome, MAX_OWNER_WAIT_REASON,
     TaskFields, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
 };
+use crate::store::views::TaskFilter;
 use assistant_core::kanban::Actor;
 
 /// The persona that receives the engine's incidents; only checked for incident tasks.
@@ -92,7 +95,62 @@ impl NewTaskFields {
     }
 }
 
+const TASK_STATES: &[&str] = &[
+    "todo",
+    "running",
+    "waiting",
+    "blocked",
+    "done",
+    "failure",
+    "cancelled",
+];
+
 impl Engine {
+    /// Tasks, newest first, filtered by equality on state, assignee and category.
+    pub fn tasks(&self, query: &TaskQuery) -> Result<Page<TaskItem>, EngineError> {
+        let mut errors = Vec::new();
+        let state = query.state.clone();
+        if let Some(state) = &state
+            && !TASK_STATES.contains(&state.as_str())
+        {
+            errors.push(diagnostic("state", "unknown task state"));
+        }
+        let assignee = match query.assignee.as_deref() {
+            None => None,
+            Some("owner") => Some(("owner".to_owned(), None)),
+            Some("unassigned") => Some(("unassigned".to_owned(), None)),
+            Some(other) => match other.strip_prefix("persona:") {
+                Some(id) if !id.is_empty() => Some(("persona".to_owned(), Some(id.to_owned()))),
+                _ => {
+                    errors.push(diagnostic(
+                        "assignee",
+                        "expected owner, unassigned or persona:<id>",
+                    ));
+                    None
+                }
+            },
+        };
+        if query.category.as_deref() == Some("") {
+            errors.push(diagnostic("category", "empty category"));
+        }
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        Ok(self.store.task_page(TaskFilter {
+            state,
+            assignee,
+            category: query.category.clone(),
+            after,
+            limit,
+        })?)
+    }
+
+    pub fn task(&self, id: &str) -> Result<Option<TaskDetail>, EngineError> {
+        Ok(self.store.task_detail(id.to_owned())?)
+    }
+
     /// Refuses an empty creating persona with the diagnostic every creation path gives.
     pub(super) fn check_creator(creator: &str) -> Result<(), EngineError> {
         if creator.is_empty() {
@@ -717,7 +775,7 @@ fn due_instant(text: &str, now: SystemTime, zone: &dyn Zone) -> Result<i64, &'st
 }
 
 pub(super) fn task_id(now: SystemTime) -> String {
-    super::fresh_id("task", now)
+    fresh_id("task", now)
 }
 
 #[cfg(test)]

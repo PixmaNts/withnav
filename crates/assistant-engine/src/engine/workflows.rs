@@ -3,13 +3,272 @@
 //! their own blocks).
 
 use crate::workers::choose::MAX_ITEMS;
-use assistant_api::web::{Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration};
+use assistant_api::web::{
+    ClockWake, CronWake, Graph, GraphEdge, GraphNode, KindRef, Outages, OutputDeclaration,
+    OwnerDoneWake, Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
+};
 use assistant_core::display;
 use assistant_core::extension::WORKFLOW_SERVER;
+use assistant_core::time::instant;
 use serde_json::Value;
 
+use super::query::{cursor, limit};
 use super::reading::{self, clip, condition, literal, minutes, names, quoted, text_of, title};
+use super::{Engine, EngineError};
 use crate::source::capitalised;
+use crate::store::workflow_views::{WorkflowFilter, WorkflowRow};
+
+impl Engine {
+    /// Workflows, newest first, each with the sentence of its active version.
+    pub fn workflows(&self, query: &WorkflowQuery) -> Result<Page<WorkflowItem>, EngineError> {
+        let mut errors = Vec::new();
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        let page = self.store.workflow_page(WorkflowFilter { after, limit })?;
+        let now_ms = self.now_ms();
+        Ok(Page {
+            items: page
+                .items
+                .into_iter()
+                .map(|row| workflow(row, now_ms).item)
+                .collect(),
+            next_cursor: page.next_cursor,
+            watermark: page.watermark,
+        })
+    }
+
+    /// Why the version in service of the workflow `id` cannot run now: the first of its steps
+    /// whose extension no longer offers the tool it was written for.
+    fn unfit_of(&self, id: &str) -> Result<Option<String>, EngineError> {
+        let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(tools) = tools else {
+            return Ok(None);
+        };
+        let Some(definition) = self.store.active_workflow(id.to_owned())? else {
+            return Ok(None);
+        };
+        Ok(
+            assistant_core::definitions::blocks::all(&definition["steps"])
+                .into_iter()
+                .filter_map(|step| step.get("tool"))
+                .find_map(|tool| tools.unfit(tool)),
+        )
+    }
+
+    /// One workflow with the graph and declared outputs of its active version and its cross-run
+    /// memory summary.
+    pub fn workflow(&self, id: &str) -> Result<Option<WorkflowDetail>, EngineError> {
+        let now_ms = self.now_ms();
+        let Some(mut detail) = self
+            .store
+            .workflow_detail(id.to_owned())?
+            .map(|row| workflow(row, now_ms))
+        else {
+            return Ok(None);
+        };
+        detail.problem = self.unfit_of(id)?;
+        detail.seen = self
+            .store
+            .seen_summary(id.to_owned())?
+            .into_iter()
+            .map(|entry| SeenSet {
+                set: entry.set,
+                count: entry.count,
+                last_key: entry.last_key,
+            })
+            .collect();
+        Ok(Some(detail))
+    }
+
+    /// One workflow's active version as stored, with its persona: `None` when the workflow is
+    /// unknown, has no active version, or its stored record does not read back as the canonical
+    /// JSON object its hash names (a malformed or legacy record), so nothing partial is shown.
+    pub fn workflow_definition(&self, id: &str) -> Result<Option<WorkflowDefinition>, EngineError> {
+        let Some(row) = self.store.workflow_detail(id.to_owned())? else {
+            return Ok(None);
+        };
+        let (Some(version), Some((hash, text))) = (row.active_version, row.definition) else {
+            return Ok(None);
+        };
+        let Ok(definition @ serde_json::Value::Object(_)) =
+            serde_json::from_str::<serde_json::Value>(&text)
+        else {
+            return Ok(None);
+        };
+        let canonical = crate::store::definitions::StoredDefinition::of(&row.id, &definition).ok();
+        if version == 0 || canonical.is_none_or(|stored| stored.hash != hash || stored.text != text)
+        {
+            return Ok(None);
+        }
+        let Some(persona) = row
+            .persona
+            .or_else(|| definition["persona"].as_str().map(str::to_owned))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(WorkflowDefinition {
+            definition,
+            persona,
+            version,
+        }))
+    }
+
+    /// What does not work now: the enabled workflows whose last finished run met an outside
+    /// service that did not answer or that reached their runs of the day, and
+    /// [`Engine::source_outages`]. The backups are the host's to add.
+    pub fn outages(&self) -> Result<Outages, EngineError> {
+        Ok(Outages {
+            workflows: self.store.workflow_outages()?,
+            sources: self.source_outages()?,
+            capped: self.store.capped_workflows(self.now_ms())?,
+            backup: None,
+        })
+    }
+}
+
+/// A workflow row as the API shows it, at `now_ms`; a definition that does not parse shows no
+/// sentence or graph.
+fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
+    let parsed = row.definition.as_ref().and_then(|(hash, text)| {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .map(|definition| (hash.clone(), definition))
+    });
+    let cron = parsed
+        .as_ref()
+        .and_then(|(_, definition)| cron_wake(&row, definition, now_ms));
+    let subscriptions: Vec<KindRef> = row
+        .subscriptions
+        .into_iter()
+        .map(|(kind, version)| KindRef { kind, version })
+        .collect();
+    let retired = row.state == "disabled";
+    WorkflowDetail {
+        problem: None,
+        item: WorkflowItem {
+            id: row.id,
+            state: row.state,
+            mode: row.mode,
+            active_version: row.active_version,
+            sentence: parsed
+                .as_ref()
+                .map(|(_, definition)| sentence(definition, &subscriptions)),
+            subscriptions: subscriptions.clone(),
+            failure_streak: row.failure_streak,
+            persona: row.persona,
+            clock: parsed
+                .as_ref()
+                .and_then(|(_, definition)| {
+                    assistant_core::definitions::validator::clock_instant(definition)
+                })
+                .map(|(at, at_ms)| {
+                    let (run_id, run_state) = row.clock_run.clone().unzip();
+                    // A passed instant never runs once skipped, nor on a retired workflow's
+                    // return.
+                    let skipped = row.clock_skipped || retired;
+                    let state = match (&run_id, at_ms <= now_ms) {
+                        (Some(_), _) => "started",
+                        (None, true) if skipped => "skipped",
+                        (None, true) => "due",
+                        (None, false) => "scheduled",
+                    };
+                    ClockWake {
+                        at,
+                        state: state.into(),
+                        run_id,
+                        run_state,
+                    }
+                }),
+            cron,
+            owner_done: parsed
+                .as_ref()
+                .and_then(|(_, definition)| {
+                    assistant_core::definitions::validator::owner_done_binding(definition)
+                })
+                .map(|(task_id, revision)| {
+                    let (run_id, run_state) = row.owner_done_run.clone().unzip();
+                    let state = match (&run_id, row.owner_done_pending) {
+                        (Some(_), _) => "started",
+                        (None, Some(true)) => "pending",
+                        (None, _) => "stale",
+                    };
+                    OwnerDoneWake {
+                        task_id,
+                        revision,
+                        state: state.into(),
+                        run_id,
+                        run_state,
+                    }
+                }),
+        },
+        definition_hash: parsed.as_ref().map(|(hash, _)| hash.clone()),
+        graph: parsed
+            .as_ref()
+            .map(|(_, definition)| graph(definition, &subscriptions)),
+        outputs: parsed
+            .as_ref()
+            .map(|(_, definition)| outputs(definition))
+            .unwrap_or_default(),
+        seen: Vec::new(),
+    }
+}
+
+/// The recurring schedule of `row`'s active version and where it stands at `now_ms`. Occurrences
+/// wait only while the workflow is disabled or its persona paused; an enabled workflow's are
+/// taken by the worker within a minute, so they are never reported as waiting.
+fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> Option<CronWake> {
+    use assistant_core::time::cron::{MAX_CATCH_UP, occurrence_text, policy_name};
+    let schedule = assistant_core::definitions::validator::cron_schedule(definition)?;
+    let version = i64::try_from(row.active_version?).ok()?;
+    let now = instant::from_ms(now_ms)?;
+    let last = row
+        .cron_last_event
+        .as_deref()
+        .and_then(|id| crate::cron::occurrence_of(id, &row.id, version));
+    let since_ms = [
+        row.cron_activated_ms,
+        last.and_then(instant::to_ms),
+        row.cron_skipped_through_ms,
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    // Nothing waits for a retired workflow: what passes meanwhile is never caught up.
+    let retired = row.state == "disabled";
+    let held = !retired && (row.state != "enabled" || row.persona_paused);
+    let waiting = match since_ms.and_then(instant::from_ms) {
+        Some(since) if held => schedule
+            .cron
+            .firings_after(since, schedule.zone)
+            .map_while(Result::ok)
+            .take_while(|occurrence| *occurrence <= now)
+            .take(MAX_CATCH_UP + 1)
+            .count() as u64,
+        _ => 0,
+    };
+    let (last_run_id, last_run_state) = row.cron_last_run.clone().unzip();
+    Some(CronWake {
+        expression: schedule.cron.text(),
+        timezone: schedule.timezone.into(),
+        catch_up: policy_name(schedule.catch_up).into(),
+        schedule: crate::cron::describe(&schedule.cron),
+        next: schedule
+            .cron
+            .next_after(now, schedule.zone)
+            .ok()
+            .flatten()
+            .filter(|_| !retired)
+            .map(occurrence_text),
+        state: if waiting > 0 { "due" } else { "scheduled" }.into(),
+        waiting,
+        last: last.map(occurrence_text),
+        last_run_id,
+        last_run_state,
+    })
+}
 
 /// The graph's trigger node. `event` is a reserved step id, so no step can take it.
 const TRIGGER: &str = "event";

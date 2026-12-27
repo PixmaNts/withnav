@@ -2,8 +2,8 @@ use super::*;
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::sample;
 use assistant_api::web::{
-    Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, RunItem, RunOutput, RunQuery,
-    WorkflowItem, WorkflowQuery,
+    CardQuery, Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, Page, RunItem, RunOutput,
+    RunQuery, TaskItem, TaskQuery, WorkflowItem, WorkflowQuery,
 };
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

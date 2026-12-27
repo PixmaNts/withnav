@@ -7,7 +7,9 @@ use assistant_api::web::{
 };
 use assistant_core::time::instant;
 
-use super::{Engine, EngineError, RUN_STATES, diagnostic};
+use super::query::diagnostic;
+use super::{Engine, EngineError};
+use crate::store::RUN_STATES;
 use crate::store::simulation::ReplaySnapshotOutcome;
 use assistant_api::web::Diagnostic;
 

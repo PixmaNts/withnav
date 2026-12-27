@@ -2,18 +2,20 @@
 //! stores it as one numbered version with its proposal, and accepting that proposal activates
 //! exactly that version or nothing. Here too, what an extension's card and a question show.
 
+use crate::ids::fresh_id;
 use assistant_api::web::{
-    CallableWorkflowItem, CardItem, CardSubject, DefinitionChange, Diagnostic, KindRef, SourceItem,
-    WithdrawnRight, WorkflowVersionItem,
+    CallableWorkflowItem, CardItem, CardQuery, CardSubject, DefinitionChange, Diagnostic, KindRef,
+    Page, SourceItem, WithdrawnRight, WorkflowVersionItem,
 };
 use assistant_core::{definitions, display};
 use serde_json::Value;
 
-use super::{Engine, EngineError, fresh_id, workflows};
+use super::query::{cursor, diagnostic, limit};
+use super::{Engine, EngineError, workflows};
 use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
 use crate::store::cards::{AnswerResult, Answered};
 use crate::store::definitions::{Author, OfferedDefinition, Proposed, RolledBack, callable};
-use crate::store::views::{CardRecord, StoredChange};
+use crate::store::views::{CardFilter, CardRecord, StoredChange};
 
 /// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
 /// the bound keeps a runaway model output out of the writer.
@@ -73,7 +75,45 @@ pub enum CardAnswered {
     Missing,
 }
 
+const CARD_STATES: &[&str] = &[
+    "pending",
+    "approved",
+    "refused",
+    "ignored",
+    "expired",
+    "withdrawn",
+];
+
 impl Engine {
+    /// Cards, newest first, filtered by state.
+    pub fn cards(&self, query: &CardQuery) -> Result<Page<CardItem>, EngineError> {
+        let mut errors = Vec::new();
+        if let Some(state) = &query.state
+            && !CARD_STATES.contains(&state.as_str())
+        {
+            errors.push(diagnostic("state", "unknown card state"));
+        }
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        let page = self.store.card_page(CardFilter {
+            state: query.state.clone(),
+            after,
+            limit,
+        })?;
+        Ok(Page {
+            items: page.items.into_iter().map(render).collect(),
+            next_cursor: page.next_cursor,
+            watermark: page.watermark,
+        })
+    }
+
+    pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
+        Ok(self.store.card_detail(id.to_owned())?.map(render))
+    }
+
     /// The MCP tools the agent steps of `definition` list that the host knows to only read.
     fn reading_tools(&self, definition: &Value) -> Vec<String> {
         use assistant_core::definitions::{blocks, validator::AGENT_MCP_TOOL_PREFIX};

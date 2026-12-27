@@ -6,9 +6,15 @@ use super::{Engine, EngineError};
 use crate::ports::transform::{TransformError, TransformReply, TransformRequest};
 use crate::source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 use crate::workers::drive;
+use assistant_api::web::SourceOutage;
 use serde_json::Value;
 
 impl Engine {
+    /// The HTTP input sources in service that failed their last three checks or more, by id.
+    pub fn source_outages(&self) -> Result<Vec<SourceOutage>, EngineError> {
+        Ok(self.store.source_outages()?)
+    }
+
     /// The source's active definition, version and generation, when it is an active HTTP input.
     pub fn active_source(&self, source_id: &str) -> Result<Option<ActiveSource>, EngineError> {
         Ok(self.store.active_source(source_id)?)

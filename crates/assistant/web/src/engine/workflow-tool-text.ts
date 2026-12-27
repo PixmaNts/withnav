@@ -39,9 +39,6 @@ const NATIVE_RIGHT = /^native:(.+)$/
 /** The right a text call asks for, as the card's `rights_delta` writes it. */
 export const textRight = (call: Pick<TextCall, "server" | "name">) => call.server === undefined ? `native:${call.name}` : `mcp:${call.server}/${call.name}`
 
-/** Whether `right` is the right to call a native tool a step may name. */
-export const isNativeRight = (right: string) => NATIVE_TOOLS.has(NATIVE_RIGHT.exec(right)?.[1] ?? "")
-
 /** A withdrawable tool right in words: an extension’s action by name, `<server>/<tool>` as it is, `native:<tool>` as the native tool it names. */
 export const toolWords = (target: string) => {
   const extension = /^(?:mcp:)?extension:([a-z0-9_-]+)\/(.+)$/.exec(target)

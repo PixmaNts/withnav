@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, rightsCheck, type EngineCard } from "./api"
+import type { EngineCard } from "./api"
 import { readDefinitions } from "./definition"
 import { ProposedDefinition, definitionDiff } from "./cards"
 
@@ -31,15 +31,6 @@ const modificationCard = (definition: unknown = newDefinition, delta = { added: 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a modification card", () => {
-  it("verifies removed rights against the base definition and allows activation", () => {
-    const card = modificationCard()
-    const check = rightsCheck(readDefinitions(card))
-    expect(check.kind).toBe("tools")
-    expect(check.kind === "tools" && [check.persona, check.calls.length, check.removed]).toEqual(["coordinator", 0, ["mcp:fixture/lookup"]])
-    expect(activatable(readDefinitions(card))).toBe(true)
-    expect(activatable(readDefinitions(modificationCard(newDefinition, { added: [], removed: [] })))).toBe(false)
-  })
-
   it("shows the base version, a line diff and the removed right before activation", () => {
     const answer = vi.fn(async () => {})
     render(<ProposedDefinition offered={modificationCard()} answer={answer} />)

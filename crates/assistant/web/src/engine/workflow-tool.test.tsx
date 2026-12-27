@@ -2,7 +2,7 @@
 import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, decisions, rightsCheck, toolCall, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, decisions, mcpCalls, toolCall, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
@@ -36,11 +36,11 @@ const decideDefinition = (model: string | undefined, args: unknown = { text: "ev
   } } }],
 })
 const RIGHTS = ["mcp:fixture/lookup", "mcp:fixture/notify"]
-const cardWith = (added: string[], extra: { removed?: string[]; request?: string[]; definition?: unknown } = {}): EngineCard => {
+const cardWith = (added: string[], extra: { removed?: string[]; definition?: unknown } = {}): EngineCard => {
   const delta = { added, removed: extra.removed ?? [] }
   return {
     id: "card-mcp", state: "pending", subject: { kind: "change", change_id: "change-mcp" },
-    request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: null, proposed_hash: "c".repeat(64), rights_delta: { ...delta, added: extra.request ?? added } },
+    request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: null, proposed_hash: "c".repeat(64), rights_delta: delta },
     options: ["approve"], binding: "d".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
     change: { target_kind: "workflow", target_id: "fixture-note", version: 1, proposed_hash: "c".repeat(64), rights_delta: delta,
       affected_readers: [], sentence: "Quand une note arrive : appelle l’outil fixture/lookup…", definition: JSON.stringify(extra.definition ?? definition, null, 2) },
@@ -50,35 +50,15 @@ const cardWith = (added: string[], extra: { removed?: string[]; request?: string
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
 describe("a change card asking for MCP calls", () => {
-  it("is approvable only with exactly the distinct calls of its tool steps, nested ones included", () => {
+  it("reads every call of its tool steps, nested ones included", () => {
     const card = cardWith(RIGHTS)
-    const check = rightsCheck(readDefinitions(card))
-    expect(check.kind).toBe("tools")
-    expect(check.kind === "tools" && [check.persona, check.calls.map((call) => `${call.step}:${call.server}/${call.name}`)])
+    const read = mcpCalls(readDefinitions(card).proposed)!
+    expect([read.persona, read.calls.map((call) => `${call.step}:${call.server}/${call.name}`)])
       .toEqual(["coordinator", ["lookup:fixture/lookup", "notify:fixture/notify", "again:fixture/lookup"]])
     expect(activatable(readDefinitions(card))).toBe(true)
-    expect(activatable(readDefinitions(cardWith([], { definition: { ...definition, steps: [definition.steps[2]] } })))).toBe(true)
   })
 
-  it.each([
-    ["an unknown right", cardWith([...RIGHTS, "mail"]), "droit non reconnu : mail"],
-    ["a malformed right", cardWith(["mcp:/lookup", "mcp:fixture/notify"]), "droit non reconnu"],
-    ["a missing nested call", cardWith(["mcp:fixture/lookup"]), "ne correspondent pas"],
-    ["an extra call", cardWith([...RIGHTS, "mcp:fixture/zap"]), "ne correspondent pas"],
-    ["unsorted rights", cardWith([...RIGHTS].reverse()), "ne correspondent pas"],
-    ["a duplicate right", cardWith([RIGHTS[0], ...RIGHTS]), "ne correspondent pas"],
-    ["a removed right without a base modification", cardWith(RIGHTS, { removed: ["mcp:fixture/old"] }), "ne correspondent pas"],
-    ["a malformed tool step", cardWith(RIGHTS, { definition: { ...definition, steps: [{ id: "x", tool: { server: "Bad/Server", name: "lookup", result: {} } }] } }), "mal formé"],
-    ["rights without a tool step", cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [] } }), "ne correspondent pas"],
-    ["tool steps without rights", cardWith([]), "ne correspondent pas"],
-  ])("refuses %s", (_, card, why) => {
-    const check = rightsCheck(readDefinitions(card))
-    expect(check.kind).toBe("mismatch")
-    expect(check.kind === "mismatch" && check.why).toContain(why)
-    expect(activatable(readDefinitions(card))).toBe(false)
-  })
-
-  it("counts a tool call inside a loop body among the rights the card asks for", () => {
+  it("reads a tool call inside a loop body", () => {
     const loopDefinition = { ...definition, steps: [
       { id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [
         { id: "loop_lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "item" }, result: { matched: { type: "boolean" } } } },
@@ -86,23 +66,15 @@ describe("a change card asking for MCP calls", () => {
       { id: "reference", output: { reference: "event.payload.reference" } },
     ] }
     const card = cardWith(["mcp:fixture/lookup"], { definition: loopDefinition })
-    const check = rightsCheck(readDefinitions(card))
-    expect(check.kind).toBe("tools")
-    expect(check.kind === "tools" && check.calls.map((call) => `${call.step}:${call.server}/${call.name}`))
+    expect(mcpCalls(readDefinitions(card).proposed)!.calls.map((call) => `${call.step}:${call.server}/${call.name}`))
       .toEqual(["loop_lookup:fixture/lookup"])
     expect(activatable(readDefinitions(card))).toBe(true)
-  })
-
-  it("never activates a modification without its base or a card without a full binding", () => {
-    const card = cardWith(RIGHTS)
-    expect(activatable(readDefinitions({ ...card, change: { ...card.change!, base_version: 1 } }))).toBe(false)
   })
 
   it("shows the persona, each call, what it sends and keeps, and what activation does not grant", () => {
     const answer = vi.fn(async () => {})
     render(<ProposedDefinition offered={cardWith(RIGHTS)} answer={answer} />)
     const calls = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
-    expect(calls.dataset.rightsCheck).toBe("tools")
     expect(within(calls).getByTitle("Coordinateur")).toBeTruthy()
     expect([...calls.querySelectorAll("[data-mcp-call]")].map((li) => li.getAttribute("data-mcp-call"))).toEqual(["mcp:fixture/lookup", "mcp:fixture/notify", "mcp:fixture/lookup"])
     const first = calls.querySelector<HTMLElement>('[data-mcp-call="mcp:fixture/lookup"]')!
@@ -147,7 +119,7 @@ describe("a change card asking for MCP calls", () => {
     const badCard = cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [bad, definition.steps[2]] } })
     expect(activatable(readDefinitions(badCard))).toBe(false)
     render(<ProposedDefinition offered={badCard} answer={async () => {}} />)
-    expect(screen.getByText(/illisible ou un appel d’outil est mal formé/)).toBeTruthy()
+    expect(screen.getByText(/Appel d’outil illisible/)).toBeTruthy()
   })
 
   it("shows explicit and normalized default decision models, declared data, branches and cost limits", () => {
@@ -222,9 +194,10 @@ describe("a change card asking for MCP calls", () => {
     expect(activatable(readDefinitions(card))).toBe(true)
   })
 
-  it("says why a mismatched card cannot be approved and offers no Activer", () => {
-    render(<ProposedDefinition offered={cardWith(["mcp:fixture/lookup"])} answer={async () => {}} />)
-    expect(document.querySelector('[data-rights-check="mismatch"]')?.textContent).toContain("ne correspondent pas")
+  it("says why a proposal with a call it cannot read cannot be approved, and offers no Activer", () => {
+    const bad = { ...definition, steps: [{ id: "x", tool: { server: "Bad/Server", name: "lookup", result: {} } }] }
+    render(<ProposedDefinition offered={cardWith(RIGHTS, { definition: bad })} answer={async () => {}} />)
+    expect(document.querySelector('[data-tool-check="unreadable"]')?.textContent).toContain("Appel d’outil illisible")
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
     expect(screen.getByText("Cette proposition ne s’active pas depuis cette page.")).toBeTruthy()
   })
@@ -328,7 +301,6 @@ describe("a step on an extension", () => {
   const card = cardWith(["mcp:extension:watch/add"], { definition: calls })
 
   it("can be approved, and says which extension, which action and that it writes", async () => {
-    expect(rightsCheck(readDefinitions(card)).kind).toBe("tools")
     expect(activatable(readDefinitions(card))).toBe(true)
     render(<ProposedDefinition offered={card} answer={async () => {}} />)
     await settle()
@@ -343,7 +315,7 @@ describe("a step on an extension", () => {
 
   it("is not approvable when it claims an access that is no access", () => {
     const bad = { ...definition, steps: [{ id: "put", tool: { ...step.tool, access: "both" } }] }
-    expect(rightsCheck(readDefinitions(cardWith(["mcp:extension:watch/add"], { definition: bad }))).kind).toBe("mismatch")
+    expect(activatable(readDefinitions(cardWith(["mcp:extension:watch/add"], { definition: bad })))).toBe(false)
   })
 })
 

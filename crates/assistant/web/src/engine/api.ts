@@ -9,7 +9,7 @@ import { noteRefusal } from "./origin-refused-store"
 
 import { allSteps, type Reading, type Definition } from "./definition"
 import { armsOf } from "./workflow-graph"
-import { isNativeRight, textCall, textRight, type TextCall } from "./workflow-tool-text"
+import { textCall, type TextCall } from "./workflow-tool-text"
 
 export type Party = { kind: string; id?: string }
 export type Provenance = "owner" | "persona" | "workflow" | "external"
@@ -771,8 +771,6 @@ export type McpCall = { step: string; server: string; name: string; arguments: [
 /** The extension a step's `server` names, when it names one rather than an MCP server. */
 export const extensionOf = (server: string) => /^extension:([a-z0-9_-]+)$/.exec(server)?.[1]
 
-/** A server id never holds `/` (assistant-core definitions::rights), so the first `/` after `mcp:` ends it. */
-const MCP_RIGHT = /^mcp:((?:extension:)?[a-z0-9_-]+)\/(.+)$/s
 const SERVER_ID = /^[a-z0-9_-]+$/
 
 /** One declared `tool` or `transform` result field, read from the JSON Schema subset the engine admits. */
@@ -874,10 +872,6 @@ export function callableContract(definition: Definition | null): CallableContrac
   }
   return { description: raw.description, input, allow, pin }
 }
-
-/** The right one callable persona asks for, as the card's `rights_delta` writes it. */
-export const executeRight = (persona: string) => `execute:${persona}`
-const isExecuteRight = (right: string) => right.startsWith("execute:") && right.length > "execute:".length
 
 /** A `tool` step as the call it makes, or null when it is not in the shape the engine validates. */
 export function toolCall(step: unknown): McpCall | null {
@@ -1223,122 +1217,19 @@ export function sourceCard({ change, proposed }: Reading): SourceDefinition | nu
   }
 }
 
-/** Whether a source change card's rights ask for exactly the origin its fetch URL names (and drop the base's). */
-export function sourceRightsCheck(read: Reading): { kind: "ok" } | { kind: "mismatch"; why: string } {
-  const change = read.change
-  const source = sourceCard(read)
-  if (!source) return { kind: "mismatch", why: "la définition de la source est illisible" }
-  const delta = change.rights_delta
-  if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
-  const now = `net:${sourceOrigin(source.url)}`
-  let before: string | undefined
-  if (change.base_version !== undefined) {
-    if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie" }
-    const base = read.base?.root
-    if (!base || !isObject(base.fetch) || typeof base.fetch.url !== "string") return { kind: "mismatch", why: "la version précédente est illisible" }
-    const origin = sourceOrigin(base.fetch.url)
-    if (!origin) return { kind: "mismatch", why: "l’URL de la version précédente est illisible" }
-    before = `net:${origin}`
-  }
-  const expectedAdded = before === now ? [] : [now]
-  const expectedRemoved = before !== undefined && before !== now ? [before] : []
-  const same = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
-  if (!same(delta.added, expectedAdded) || !same(delta.removed, expectedRemoved)) {
-    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas à l’accès réseau de la source (${now})` }
-  }
-  return { kind: "ok" }
-}
-
 /** The right one MCP call asks for, as the card's `rights_delta` writes it. */
 export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.server}/${call.name}`
 
 /**
- * What the rights a change card asks for are, checked against the definition it shows: `none`, exactly the calls
- * of its tool steps (`tools`), or `mismatch` with the reason. Anything but these exact `mcp:<server>/<tool>` and `native:<tool>` rights,
- * in the engine's sorted and distinct form, the same in the bound request, is a mismatch the page cannot approve.
- */
-export type RightsCheck = { kind: "none" } | { kind: "tools"; persona: string; calls: McpCall[]; texts: TextCall[]; removed: string[] } | { kind: "mismatch"; why: string }
-const sortedRights = (read: { calls: McpCall[]; texts: TextCall[] }) => [...new Set([...read.calls.map(mcpRight), ...read.texts.map(textRight)])].sort()
-const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
-const sortedExecute = (contract: CallableContract | undefined) => (contract?.allow ?? []).map(executeRight).sort()
-
-export function rightsCheck(reading: Reading): RightsCheck {
-  const { change } = reading
-  const delta = change.rights_delta
-  if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
-  const read = mcpCalls(reading.proposed)
-  if (!read) return { kind: "mismatch", why: "la définition affichée est illisible ou un appel d’outil est mal formé" }
-  const proposed = callableContract(reading.proposed)
-  if (proposed === null) return { kind: "mismatch", why: "le contrat d’outil de la définition affichée est illisible" }
-  const strange = [...delta.added, ...delta.removed].filter((right) => !MCP_RIGHT.test(right) && !isNativeRight(right) && !isExecuteRight(right))
-  if (strange.length) return { kind: "mismatch", why: `droit non reconnu : ${strange.join(", ")}` }
-  const after = sortedRights(read)
-  let before: string[] = []
-  let baseContract: CallableContract | undefined
-  if (change.base_version !== undefined) {
-    if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits retirés ne peuvent pas être vérifiés" }
-    const previous = mcpCalls(reading.base)
-    if (!previous) return { kind: "mismatch", why: "la version précédente est illisible ou un appel d’outil y est mal formé" }
-    before = sortedRights(previous)
-    const parsed = callableContract(reading.base)
-    if (parsed === null) return { kind: "mismatch", why: "la version précédente est illisible ou son contrat d’outil est mal formé" }
-    baseContract = parsed
-  }
-  const mcpAdded = after.filter((right) => !before.includes(right))
-  const mcpRemoved = before.filter((right) => !after.includes(right))
-  const afterExecute = sortedExecute(proposed)
-  const beforeExecute = sortedExecute(baseContract)
-  const executeAdded = afterExecute.filter((right) => !beforeExecute.includes(right))
-  const executeRemoved = beforeExecute.filter((right) => !afterExecute.includes(right))
-  const expectedAdded = [...mcpAdded, ...executeAdded].sort()
-  const expectedRemoved = [...mcpRemoved, ...executeRemoved].sort()
-  if (!sameList(delta.added, expectedAdded) || !sameList(delta.removed, expectedRemoved)) {
-    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels et aux personas autorisés de la définition (${[...after, ...afterExecute].sort().join(", ") || "aucun"}${change.base_version !== undefined ? ` ; version précédente ${[...before, ...beforeExecute].sort().join(", ") || "aucun"}` : ""})` }
-  }
-  if (!mcpAdded.length && !mcpRemoved.length) return { kind: "none" }
-  if (!read.persona) return { kind: "mismatch", why: "le persona du workflow n’est pas indiqué" }
-  return { kind: "tools", persona: read.persona, calls: read.calls, texts: read.texts, removed: mcpRemoved }
-}
-
-/** Whether a callable contract's execute rights on `c` match `allow` and its base version. */
-export type CallableCheck = { kind: "ok" } | { kind: "mismatch"; why: string }
-export function callableCheck(read: Reading): CallableCheck {
-  const { change } = read
-  if (change.target_kind !== "workflow") return { kind: "ok" }
-  const delta = change.rights_delta
-  if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
-  const proposed = callableContract(read.proposed)
-  if (proposed === null) return { kind: "mismatch", why: "le contrat d’outil de la définition affichée est illisible" }
-  let base: CallableContract | undefined
-  if (change.base_version !== undefined) {
-    if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits d’exécution retirés ne peuvent pas être vérifiés" }
-    const parsed = callableContract(read.base)
-    if (parsed === null) return { kind: "mismatch", why: "la version précédente est illisible ou son contrat d’outil est mal formé" }
-    base = parsed
-  }
-  const actualExecute = [...delta.added, ...delta.removed].filter(isExecuteRight)
-  if (proposed === undefined && base === undefined && !actualExecute.length) return { kind: "ok" }
-  const after = sortedExecute(proposed)
-  const before = sortedExecute(base)
-  const expectedAdded = after.filter((right) => !before.includes(right))
-  const expectedRemoved = before.filter((right) => !after.includes(right))
-  const actualAdded = delta.added.filter(isExecuteRight).sort()
-  const actualRemoved = delta.removed.filter(isExecuteRight).sort()
-  if (!sameList(actualAdded, expectedAdded) || !sameList(actualRemoved, expectedRemoved)) {
-    return { kind: "mismatch", why: `les droits d’exécution (ajout ${actualAdded.join(", ") || "aucun"}, retrait ${actualRemoved.join(", ") || "aucun"}) ne correspondent pas aux personas autorisés (${after.join(", ") || "aucun"}${base ? ` ; version précédente ${before.join(", ") || "aucun"}` : ""})` }
-  }
-  return { kind: "ok" }
-}
-
-/**
- * Whether the page may offer Activer: the definition read, either no rights asked or exactly the calls its tool steps
- * declare ([rightsCheck]), and every step it would activate readable so the owner sees what it asks.
+ * Whether the page may offer Activer: the rights and every step the version would activate readable, so the owner
+ * sees what it asks. The rights themselves are Bosco's: it computes them from the definition it activates.
  */
 export const activatable = (read: Reading) => {
   const definition = read.proposed
-  if (read.change.target_kind === "source") return sourceCard(read) !== null && sourceRightsCheck(read).kind === "ok"
+  if (!read.change.rights_delta) return false
+  if (read.change.target_kind === "source") return sourceCard(read) !== null
   return read.change.target_kind === "workflow"
-    && ["none", "tools"].includes(rightsCheck(read).kind) && callableCheck(read).kind === "ok" && agentsReadable(definition) && decisions(definition) !== null && transformAsks(definition) !== null && askSteps(definition) !== null && taskWaits(definition) !== null && seenSteps(definition) !== null && clockAt(definition) !== null && cronSchedule(definition) !== null && ownerDoneBinding(definition) !== null
+    && mcpCalls(definition) !== null && callableContract(definition) !== null && agentsReadable(definition) && decisions(definition) !== null && transformAsks(definition) !== null && askSteps(definition) !== null && taskWaits(definition) !== null && seenSteps(definition) !== null && clockAt(definition) !== null && cronSchedule(definition) !== null && ownerDoneBinding(definition) !== null
 }
 
 /** Whether the page can show every `agent` step the definition would activate: each readable, under a named persona. */

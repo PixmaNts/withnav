@@ -58,10 +58,9 @@ describe("a workflow started when the owner finishes a task, before activation",
     expect(answer).toHaveBeenCalledWith("accept")
   })
 
-  it("keeps the exact MCP right check and the persona step check on this trigger", () => {
+  it("keeps the persona step check on this trigger", () => {
     const withTool = { ...definition, steps: [lookup, ...definition.steps] }
     expect(activatable(readDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
-    expect(activatable(readDefinitions(cardOf(withTool)))).toBe(false)
     expect(activatable(readDefinitions(cardOf({ ...definition, steps: [ask, ...definition.steps] })))).toBe(true)
     expect(activatable(readDefinitions(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] })))).toBe(false)
   })

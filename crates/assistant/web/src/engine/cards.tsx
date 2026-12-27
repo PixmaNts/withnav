@@ -11,7 +11,7 @@ import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
 import { readDefinitions, parseDefinition, type Definition, type Offered, type Reading } from "./definition"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, taskWaits, transformAsks, reasonOf, type AgentAsk, type ProposedChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, seenSteps, sourceCard, taskWaits, transformAsks, reasonOf, type AgentAsk, type ProposedChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -167,7 +167,7 @@ export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simpl
  */
 type RequestProps = { reading: Reading; part: "alert" | "detail" }
 
-/** The calls of a change card whose answer is kept as text. Whether the card can be activated is [rightsCheck]'s to say. */
+/** The calls of a change card whose answer is kept as text. */
 function TextRequest({ reading: { change, proposed }, part }: RequestProps) {
   if (part === "alert" || change.target_kind !== "workflow") return null
   const calls = textCalls(proposed?.root)
@@ -514,8 +514,7 @@ function SourceRequest({ reading, part }: RequestProps) {
   if (!source) {
     return part === "alert" ? <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette proposition ne peut pas être activée.</p> : null
   }
-  const rights = sourceRightsCheck(reading)
-  if (part === "alert") return rights.kind === "mismatch" ? <p data-source-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {rights.why}. Cette page ne peut pas activer cette proposition.</p> : null
+  if (part === "alert") return null
   return (
     <section data-section="card-source" aria-label="Source HTTP" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Source HTTP</p>
@@ -539,28 +538,27 @@ function SourceRequest({ reading, part }: RequestProps) {
 /** A right as the engine names it (`mcp:…`, `native:…`, `execute:…`, `net:…`), in words. */
 const rightFr = (right: string) => right.startsWith("execute:") ? `être lancé par ${nameOf(right.slice(8))}` : right.startsWith("net:") ? `lire ${right.slice(4)}` : toolWords(right).replace(/^mcp:/, "")
 
-/** The rights this version loses, and why the page cannot vouch for the rights it asks for. */
+/** The rights this version asks for and loses. */
 function RightsAlert({ reading }: { reading: Reading }) {
   const { change } = reading
   if (!change.rights_delta) return <p className="m-0 text-meta text-destructive">Droits demandés : inconnus</p>
-  const check = change.target_kind === "workflow" ? rightsCheck(reading) : null
   return <>
     {change.rights_delta.added.length > 0 && <p data-rights-added className="m-0 [overflow-wrap:anywhere]">Ajoute : {change.rights_delta.added.map(rightFr).join(", ")}</p>}
-    {check?.kind === "mismatch" && <p data-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {check.why}. Cette page ne peut pas activer cette proposition.</p>}
     {change.rights_delta.removed.length > 0 && <p data-rights-removed className="m-0 text-destructive [overflow-wrap:anywhere]">Retire : {change.rights_delta.removed.map(rightFr).join(", ")}</p>}
   </>
 }
 
 /** The MCP calls a change card asks for. The calls that keep a text are described by [TextRequest]. */
 function ToolRequest({ reading, part }: RequestProps) {
-  if (part === "alert" || !reading.change.rights_delta || reading.change.target_kind !== "workflow") return null
-  const check = rightsCheck(reading)
-  if (check.kind !== "tools" || !check.calls.length) return null
+  if (reading.change.target_kind !== "workflow") return null
+  const check = mcpCalls(reading.proposed)
+  if (part === "alert") return check ? null : <p role="alert" data-tool-check="unreadable" className="m-0 text-meta text-destructive">Appel d’outil illisible : cette page ne peut pas montrer ce que ce workflow demanderait, ni activer cette proposition.</p>
+  if (!check?.calls.length) return null
   const title = check.calls.every((call) => extensionOf(call.server)) ? "Appels à vos extensions demandés" : "Appels d’outils MCP demandés"
   return (
-    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="card-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">{title}</p>
-      <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>
+      {check.persona && <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>

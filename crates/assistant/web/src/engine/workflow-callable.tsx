@@ -1,4 +1,4 @@
-import { callableCheck, callableContract, type CallableContract } from "./api"
+import { callableContract, type CallableContract } from "./api"
 import type { Reading } from "./definition"
 
 /** What activating a callable contract does for the model, and what it does not grant. */
@@ -33,16 +33,14 @@ export function CallableRequest({ reading, part }: { reading: Reading; part: "al
   if (!change || change.target_kind !== "workflow") return null
   const proposed = callableContract(reading.proposed)
   const baseVersion = change.base_version !== undefined
-  const base = baseVersion && change.base_definition ? callableContract(reading.base) : undefined
+  const base = baseVersion && change.base_definition ? callableContract(reading.base) ?? undefined : undefined
   const delta = change.rights_delta
   const executeInvolved = !!delta && [...delta.added, ...delta.removed].some((right) => right.startsWith("execute:"))
   if (proposed === undefined && base === undefined && !executeInvolved) return null
-  const check = callableCheck(reading)
-  if (check.kind === "mismatch" || proposed === null || base === null || (baseVersion && !change.base_definition)) {
-    const why = check.kind === "mismatch" ? check.why : "la définition affichée est illisible"
+  if (proposed === null) {
     return part === "detail" ? null : (
-      <p role="alert" data-callable-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">
-        Contrat d’outil non vérifié : {why}. Cette page ne peut pas activer cette proposition.
+      <p role="alert" data-callable-check="unreadable" className="m-0 text-meta text-destructive">
+        Contrat d’outil illisible : cette page ne peut pas activer cette proposition.
       </p>
     )
   }

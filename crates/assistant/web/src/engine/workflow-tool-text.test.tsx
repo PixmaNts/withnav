@@ -2,7 +2,7 @@
 import { toolWords } from "./workflow-tool-text"
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import { activatable, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
 import { readDefinitions } from "./definition"
 import { ProposedDefinition } from "./cards"
 import { kindOf, nodeDescription, nodeRunStatus } from "./workflow-canvas"
@@ -44,15 +44,11 @@ describe("a tool step that keeps a text", () => {
     expect(section.textContent).toContain("reste dans le dossier de travail du persona")
   })
 
-  it("is approvable only with exactly the rights of its text calls", () => {
+  it("is approvable only when its text calls can be read", () => {
     const card = cardOf(["mcp:docs/get", "native:read"])
-    expect(rightsCheck(readDefinitions(card)).kind).toBe("tools")
     expect(activatable(readDefinitions(card))).toBe(true)
-    for (const added of [[], ["native:read"], ["mcp:docs/get"], ["mcp:docs/get", "native:glob"], ["native:read", "mcp:docs/get"], ["mcp:docs/get", "native:bash"]])
-      expect(activatable(readDefinitions(cardOf(added)))).toBe(false)
-    const wrong = cardOf(["mcp:docs/get", "native:read"])
-    wrong.change!.definition = wrong.change!.definition.replace('"truncate"', '"ask"')
-    expect(activatable(readDefinitions(wrong))).toBe(false)
+    card.change!.definition = card.change!.definition.replace('"truncate"', '"ask"')
+    expect(activatable(readDefinitions(card))).toBe(false)
   })
 
   it("offers Activer and names the persona, without an empty MCP list", () => {

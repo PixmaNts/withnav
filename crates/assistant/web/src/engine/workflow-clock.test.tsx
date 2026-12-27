@@ -14,7 +14,6 @@ const definition = {
   subscribe: [{ event: "clock.once@1", at: AT }], limits: { allowance_s: 60 },
   outputs: { done: { type: "boolean" } }, steps: [{ id: "mark", output: { done: "True" } }],
 }
-const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "'constant'" }, result: { matched: { type: "boolean" } } } }
 const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard => ({
   id: "card-clock", state, subject: { kind: "change", change_id: "change-clock" },
   request: { target: { kind: "workflow", id: "clock-out" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
@@ -48,12 +47,6 @@ describe("a workflow started once by the clock, before activation", () => {
     expect(section.textContent).not.toContain("l’exécution peut être annulée")
     fireEvent.click(screen.getByRole("button", { name: "Activer clock-out version 1" }))
     expect(answer).toHaveBeenCalledWith("accept")
-  })
-
-  it("keeps a clock workflow calling an MCP tool on the exact right check", () => {
-    const withTool = { ...definition, steps: [lookup, ...definition.steps] }
-    expect(activatable(readDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
-    expect(activatable(readDefinitions(cardOf(withTool)))).toBe(false)
   })
 
   it("never activates a clock subscription without a readable instant", () => {

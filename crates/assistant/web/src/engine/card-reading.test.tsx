@@ -187,7 +187,7 @@ describe("an approval card", () => {
   })
 
   it.each([
-    ["a tool it cannot read", [{ id: "x", tool: { server: "s", name: "n" } }], "Droits non vérifiés"],
+    ["a tool it cannot read", [{ id: "x", tool: { server: "s", name: "n" } }], "Appel d’outil illisible"],
     ["a persona step it cannot read", [{ id: "x", agent: { goal: 3 } }], "Étape persona illisible"],
     ["a question it cannot read", [{ id: "x", ask: {} }], "Étape « demander » illisible"],
     ["a calculation it cannot read", [{ id: "x", transform: {} }], "Transformation N1 illisible"],

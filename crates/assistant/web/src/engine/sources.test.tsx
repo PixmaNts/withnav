@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, sourceCard, sourceRightsCheck, type EngineCard, type EngineSource } from "./api"
+import { activatable, sourceCard, type EngineCard, type EngineSource } from "./api"
 import { readDefinitions } from "./definition"
 import { ProposedDefinition } from "./cards"
 import { EngineWorkflows } from "./workflows"
@@ -42,7 +42,6 @@ describe("a source change card", () => {
     const answer = vi.fn(async () => {})
     const card = sourceCardOf()
     expect(sourceCard(readDefinitions(card))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
-    expect(sourceRightsCheck(readDefinitions(card)).kind).toBe("ok")
     expect(activatable(readDefinitions(card))).toBe(true)
     render(<ProposedDefinition offered={card} answer={answer} />)
     const section = screen.getByRole("region", { name: "Source HTTP" })
@@ -57,8 +56,7 @@ describe("a source change card", () => {
     expect(answer).toHaveBeenCalledWith("accept")
   })
 
-  it("refuses activation when the net right does not match the URL or the definition is unreadable", () => {
-    expect(activatable(readDefinitions(sourceCardOf(definition, ["net:https://other.example"])))).toBe(false)
+  it("refuses activation when the definition is unreadable", () => {
     expect(activatable(readDefinitions(sourceCardOf({ ...definition, program: "" })))).toBe(false)
     expect(sourceCard(readDefinitions(sourceCardOf(definition)))?.fields).toEqual([
       { name: "id", text: "string", optional: false },

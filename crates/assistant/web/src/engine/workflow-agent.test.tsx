@@ -69,13 +69,12 @@ describe("a change card with persona steps", () => {
     expect(answer).toHaveBeenCalledWith("accept")
   })
 
-  it("keeps a mixed card's exact MCP right and shows both its call and its persona step", () => {
+  it("shows both the MCP call and the persona steps of a mixed card", () => {
     const card = cardOf({ ...definition, steps: [lookup, ...definition.steps] }, ["mcp:fixture/lookup"])
     expect(activatable(readDefinitions(card))).toBe(true)
     render(<ProposedDefinition offered={card} answer={async () => {}} />)
     expect(document.querySelector('[data-section="card-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
     expect(document.querySelectorAll('[data-section="card-agent-steps"] [data-agent-step]')).toHaveLength(2)
-    expect(activatable(readDefinitions(cardOf({ ...definition, steps: [lookup, ...definition.steps] })))).toBe(false)
   })
 
   it.each([

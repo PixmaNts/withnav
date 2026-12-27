@@ -24,7 +24,7 @@ To change one: `app_read` first, then `edits`. Change only what he asked; the pa
 id = "garden"
 title = "Jardin"
 api = 1
-icon = "garden"                                  # optional: its look in his bar of applications
+icon = "garden"                                  # optional: its look in his bar of apps
 color = "green"
 
 [reach]                                          # everything it may read outside; nothing else is possible
@@ -187,7 +187,7 @@ Each block may have a `label`. `state` is `ok`, `warn`, `bad`, `info` or `off`, 
 - `open`: `{"view": name, "with": {…}}`: a touch shows that view with these inputs, for the detail of a bar, a row, a month. Bosco adds the way back. **Every figure he may doubt opens on the lines it is made of.**
 - `do`: buttons, on an item or on the whole display. `{"tool": name, "with": {…}}` calls a tool. An input left out of `with` is asked by Bosco in its own dialog, which names the item the button stands on (its `title` must be enough to recognise it); give `None` to an optional one you do not want asked. `label` replaces the tool's own. `choices: {"input": ["a", "b"]}` offers choices that come from the data, for an input of type `string`. `{"task": {"title": …, "due": "2026-12-31"}}` offers « Ajouter à mes tâches »: Bosco writes these words, takes no `label`, and shows him the title and the date before it creates the task. A `file` input is always left out: only he gives a file.
 
-## Its place among his applications
+## Its place among his apps
 
 His pages stand in a bar of their own. Propose `icon` and `color` in the manifest (his own choice wins over them): icons `bar`, `chart`, `money`, `cart`, `home`, `garden`, `health`, `sport`, `book`, `news`, `code`, `server`, `package`, `calendar`, `mail`, `car`, `travel`, `food`, `music`, `film`, `game`, `heart`, `star`, `bell`, `key`, `tool`, `idea`, `pet`; colours `blue`, `gold`, `red`, `green`, `purple`, `indigo`.
 

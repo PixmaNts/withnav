@@ -5,7 +5,7 @@ readers of a changed output, export and import. Product specification:
 [bosco-engine.md](../bosco-engine.md) (sections 4.2, 4.3, 4.7, 4.9, 6.3).
 
 A **definition** is the reviewed description of something the engine runs: a workflow, an HTTP source or an
-event kind. The Coordinator writes it; the owner reads it as a graph and as a difference on a card.
+event kind. Bosco writes it; the owner reads it as a graph and as a difference on a card.
 
 A **persona is not one of them**. It is the file `config/personas/<id>.md`, edited by the owner, without
 version or card ([README](../../../crates/bosco/README.md#personas)).
@@ -42,11 +42,11 @@ Every step has an id, unique in the whole definition. Steps that can go several 
   either declared fields (`result`) or a bounded text (`text`)
   ([ADR 0037](../../adr/0037-workflow-native-tools-and-text.md)).
 
-Examples of every step are in the Coordinator's skills, `crates/bosco/assets/skills/workflow-*`.
+Examples of every step are in Bosco's skills, `crates/bosco/assets/skills/workflow-*`.
 
 ## 3. Validation before any card
 
-An invalid definition **never produces a card**: the Coordinator gets the errors (code, path, step id,
+An invalid definition **never produces a card**: Bosco gets the errors (code, path, step id,
 message) and corrects them.
 
 | Check | Example of a refusal |

@@ -15,7 +15,7 @@ plusieurs fois »). For example, replace both values in this single subscription
 `"subscribe":[{"event":"webhook.wake@1","source":"webhook","generation":1}]`.
 
 Explain before proposing that each accepted signal starts one run, that the sender may send many,
-and that only the owner can stop the source afterwards, from the web screen; a stop ends the
+and that only the owner can stop the source afterwards, from the web interface; a stop ends the
 acknowledgements, not a run already started. The signal carries no business data: there is no
 `event.payload`, so use `now` for its time and read what the workflow needs with an `agent` step or
 an authorized MCP tool, and keep the definition free of anything the sender says. A `task` step

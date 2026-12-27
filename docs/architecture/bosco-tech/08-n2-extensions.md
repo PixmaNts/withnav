@@ -7,7 +7,7 @@ It relies on four other documents, named below by one word: [execution](01-execu
 [definitions](03-definitions.md), [rights](06-rights-guard-secrets.md) and [inputs](07-inputs-and-apis.md).
 Where it needs more than what exists today, it says so.
 
-An **N2 extension** is code the coordinator writes, on the owner's request, to reach something the
+An **N2 extension** is code Bosco writes, on the owner's request, to reach something the
 engine has no connector for: a carrier's tracking API, a homelab service, a price page. It declares
 **tools** (called by workflows and personas) and **sources** (polled inputs that emit events). This
 document fixes the extension API, the process isolation, and how the capabilities an extension holds
@@ -174,7 +174,7 @@ with the definition, that this operation can be undone (owner decision 1, sectio
   it is used. An extension whose tests fail is **blocked** (no tool call, no poll; its sources
   report *couldn't check*) until a new version passes, and the owner is told once. Example: a
   CPython update changes `html.parser` behaviour, the tracking extension's fixture test fails, and
-  its tools are refused until the coordinator proposes a fixed version.
+  its tools are refused until Bosco proposes a fixed version.
 - **Wasm components** (componentize-py on Wasmtime) stay the studied alternative, reopened if the
   verification of section 6 cannot pass on the target host.
 
@@ -212,7 +212,7 @@ the core of this API. The supervision pattern of the harness's MCP client is reu
 environment, own process group, kill on drop, bounded framing, output redaction),
 rewritten in the engine: the harness keeps it in a private function, and sharing it would touch the start-up
 of every MCP server of `nav`. Tool calls keep the shape of MCP's
-`tools/call`, so the coordinator writes familiar code.
+`tools/call`, so Bosco writes familiar code.
 
 ### 3.2 Engine → payload
 
@@ -494,7 +494,7 @@ sequenceDiagram
 - **At most one mutating request per invocation.** A tool that must change two things is two tool
   calls (two workflow steps), each with its own effect record, review and possible card. A second
   mutating request is refused with `operation_denied`. Example: a "restart then clear cache" tool
-  is refused at its second `POST`; the coordinator writes two tools instead.
+  is refused at its second `POST`; Bosco writes two tools instead.
 - **Effect classes for extension tools in the first version** (execution, section 6.2):
 
 | Class | Rule | On doubt (crash or timeout after `dispatching`) |
@@ -745,7 +745,7 @@ Throwaway, outside the repository, on the owner's NixOS server, with fake origin
 1. Build the profile of 5.3, the launcher's stub and attestation, and run the probe of 6.1 on the
    NixOS host.
 2. One realistic read extension (parcel tracking against a fake API) and one write extension
-   (homelab service restart against a fake service), written by the coordinator's model against the
+   (homelab service restart against a fake service), written by Bosco's model against the
    SDK; measured: correct at first attempt and after one round of test failures.
 3. Measured: cold start p50 and p95 per invocation (including attestation), memory per process,
    review latency per request, end-to-end tool call latency, freeze and thaw.
@@ -805,7 +805,7 @@ Throwaway, outside the repository, on the owner's NixOS server, with fake origin
 
 ```mermaid
 flowchart TD
-    ask(("Owner asks<br/>the coordinator")) --> draft["Draft: manifest, bundle"]
+    ask(("Owner asks<br/>Bosco")) --> draft["Draft: manifest, bundle"]
     draft --> v{"Validate manifest and bundle<br/>(schema, closed format, origins,<br/>operations, secrets, deadlines)"}
     v -- errors --> draft
     v -- ok --> gate{"Isolation verified<br/>on this host?"}
@@ -820,7 +820,7 @@ flowchart TD
 ```
 
 - **Tests of an unapproved bundle** run in the production sandbox, started only by an **owner
-  gesture** (a "Run tests" button on the web page; the coordinator cannot start them), against a
+  gesture** (a "Run tests" button on the web page; Bosco cannot start them), against a
   **fake broker**:
   - each `net.fetch` is answered from fixtures in the bundle; a request with no fixture fails the
     test; no real network;
@@ -847,7 +847,7 @@ To settle before the code that needs them:
 - **Backup and restore of the bundles**, which are stored apart from `engine.db`.
 - **A persona that calls an N2 tool directly**: how its session waits for a card and resumes. The rules above
   cover a workflow's call.
-- **Reads that the Coordinator makes for an extension**: who authorizes them.
+- **Reads that Bosco makes for an extension**: who authorizes them.
 - **What the other parts must gain**: `on_refused` on a tool step, a purpose on each step, a scope for named
   secrets, and the wider masking of section 4.8.
 

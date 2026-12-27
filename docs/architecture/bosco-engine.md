@@ -30,8 +30,8 @@ one-off approval is rechecked against current state. One owner, self-hosted.
   not a feature of the product. The engine provides generic pieces; the workflows carry the domain.
   A new domain is assembled from the same pieces, under the owner's control.
 - **No graphical editing of a workflow's logic for now** (2026-12-20). The page shows the graph and
-  lets the owner move its boxes. A workflow is created and changed with the Coordinator.
-- **The Coordinator chooses which workflows are pinned for a persona** (2026-12-20). A persona never
+  lets the owner move its boxes. A workflow is created and changed with Bosco.
+- **Bosco chooses which workflows are pinned for a persona** (2026-12-20). A persona never
   pins its own tools. Pinning grants no right, and unpinning revokes none
   ([ADR 0034](../adr/0034-workflows-as-persona-tools.md)).
 - **No suggestion of a replacement model** (2026-12-21). The owner picks it. The search of a model's
@@ -60,7 +60,7 @@ flowchart LR
     kanban[("Kanban<br/>tasks, waiting")]
     disp["Dispatcher<br/>(deterministic)"]
     personas["Personas"]
-    coord["Coordinator"]
+    coord["Bosco"]
     owner(("Owner"))
 
     IN --> env --> wf
@@ -144,7 +144,7 @@ Every input admits its events through the same function of the engine. What exis
 | --- | --- | --- |
 | Clock | `clock.once@1`, `clock.cron@1` | no data; `now` is the scheduled instant (3.5) |
 | Owner finishes a task | `kanban.owner_done@1` | no data; names one task at one revision, once |
-| Owner's note | `owner.note@1` | a reference, a text, optional items; sent by the Coordinator at the owner's request, if it was granted that tool |
+| Owner's note | `owner.note@1` | a reference, a text, optional items; sent by Bosco at the owner's request, if it was granted that tool |
 | Webhook | `webhook.wake@1` | no data; one source per home, for one workflow, on the local machine only |
 | HTTP source | `source.<id>@1` | the fields declared by the source (3.7) |
 
@@ -206,7 +206,7 @@ Status: **in service**.
 Status: **in service**.
 
 The owner's free messages are not workflow events. In a Telegram topic they go to that topic's
-persona; in the private chat and in General they go to the Coordinator. In the web app the owner talks
+persona; in the private chat and in General they go to Bosco. In the web app the owner talks
 to any persona. Each Telegram place keeps its own conversation, also listed in the web app. The
 persona calls a workflow if needed (free text needs a model to be shaped).
 
@@ -214,7 +214,7 @@ persona calls a workflow if needed (free text needs a model to be shaped).
 
 Status: **in service** since 2026-12-20 ([ADR 0032](../adr/0032-http-input-sources.md)).
 
-A source reads one public JSON address on a schedule. The Coordinator proposes it; the owner approves
+A source reads one public JSON address on a schedule. Bosco proposes it; the owner approves
 its exact address, schedule and program on a card. The host makes the request, an N1 program without
 network access shapes the answer into one event, and one field of that event is its identity, so the
 same item starts a workflow once. The owner can stop a source for good; only a new approval starts it
@@ -238,7 +238,7 @@ persona's.
 
 **How a persona sees workflows** ([ADR 0034](../adr/0034-workflows-as-persona-tools.md)). A pinned
 workflow is a tool of its own in the persona's conversation. The others it may call are found with
-`workflow_search` and called with `workflow_call`. The Coordinator chooses the pins when it proposes
+`workflow_search` and called with `workflow_call`. Bosco chooses the pins when it proposes
 the workflow, and the owner approves them on the card. A pin is a choice of context: the execute right
 alone decides.
 
@@ -290,7 +290,7 @@ The page draws it as a graph. Step types:
 | `output` | write a declared output |
 
 A step that fails ends the run. The exact syntax is the JSON Schema
-`crates/bosco-core/schemas/workflow.json`; the Coordinator learns it from its skills, in
+`crates/bosco-core/schemas/workflow.json`; Bosco learns it from its skills, in
 `crates/bosco/assets/skills/`, and writes the definition during the conversation with the owner.
 
 **Keys already seen** ([ADR 0030](../adr/0030-seen-keys-across-runs.md)). A `seen` step checks or adds
@@ -411,7 +411,7 @@ yet.
 
 Status: **in service**.
 
-- **Test cases.** The Coordinator, or the owner from the card, runs a proposal on 1 to 20 synthetic
+- **Test cases.** Bosco, or the owner from the card, runs a proposal on 1 to 20 synthetic
   events, with canned answers for models, tools, called workflows and questions. The real engine runs
   them in a private copy in memory: nothing is sent. A pass proves the wiring, not the quality of the
   real answers.
@@ -440,9 +440,9 @@ Status: **in service**. These actions are the owner's alone, on the page; no too
 
 ### 5.1 Built-in personas
 
-Status: **in service in part**. Planned: the incident tools of the Coordinator (6.4).
+Status: **in service in part**. Planned: the incident tools of Bosco (6.4).
 
-- **Coordinator**: the owner's main conversation. It reads the engine's tasks, workflows, runs and
+- **Bosco**: the owner's main conversation. It reads the engine's tasks, workflows, runs and
   cards, creates tasks, proposes workflows and HTTP sources, and tests its proposals, **only on the
   owner's request**. It never takes initiative. A proposal does nothing until the owner approves its
   card (6.3).
@@ -453,7 +453,7 @@ Status: **in service in part**. Planned: the incident tools of the Coordinator (
   holds no rights of its own and cannot be prompted.
 - **Budget, Ops and Shopper** ship as example personas. The owner can change or delete them.
 
-The owner creates the other personas from the page, or from a proposal of the Coordinator.
+The owner creates the other personas from the page, or from a proposal of Bosco.
 
 ### 5.2 A persona
 
@@ -470,7 +470,7 @@ are **not confined** to the persona's folder (7.4). Its environment:
   conversation, with the owner's permission card or a rule the owner made; a write is allowed once per
   card. A session the owner takes no part in (a task) never leaves the folder with those tools.
 
-A persona works on a task, on a mission the owner scheduled, on a goal the Coordinator hands over, or
+A persona works on a task, on a mission the owner scheduled, on a goal Bosco hands over, or
 in the owner's conversation. **Each task runs in its own session**: a persona waiting on a workflow is
 never muted. A persona never modifies a workflow.
 
@@ -485,7 +485,7 @@ cost is not measured: budgets are left to the model gateway.
 Status: **in service**. Bosco does not create topics: the owner links each topic to a persona.
 
 One topic belongs to one persona (a persona need not have a topic). A message in a topic goes to
-that persona; General and the private chat go to the Coordinator.
+that persona; General and the private chat go to Bosco.
 
 ## 6. Kanban, waking and incidents
 
@@ -547,7 +547,7 @@ result, one incident tells the owner what to check.
 
 ### 6.2 Waking
 
-Status: **in service in part**. Planned: an incident that wakes the Coordinator, and the return of a
+Status: **in service in part**. Planned: an incident that wakes Bosco, and the return of a
 background call's result to its caller.
 
 A workflow, the owner or another persona gives work to a persona by creating a task assigned to it.
@@ -556,7 +556,7 @@ The board starts that task by itself only when **the persona's « Tâches automa
 step says so ([ADR 0029](../adr/0029-automatic-tasks.md)). Otherwise the owner starts it by hand. A turn may
 last 10 minutes, and its end closes the task.
 Two other paths start a persona's turn, each on a task of its own: the owner's scheduled missions, and
-the Coordinator's delegation. The owner's messages are a separate, authenticated entry point and reach
+Bosco's delegation. The owner's messages are a separate, authenticated entry point and reach
 the persona directly.
 
 ```mermaid
@@ -612,7 +612,7 @@ stateDiagram-v2
 
 ### 6.4 Watchdog
 
-Status: **in service in part**. Planned: an incident that wakes the Coordinator, with tools to act on it
+Status: **in service in part**. Planned: an incident that wakes Bosco, with tools to act on it
 (cancel a run, disable a workflow, pause a persona).
 
 - A run over its allowance ends `timed_out`. A run that no longer moves is marked on the page.
@@ -649,8 +649,8 @@ temporary rights.
 | --- | --- | --- |
 | execute (returns the outputs of the call) | the personas the approved definition allows | in service |
 | read outputs without executing | personas granted it | planned |
-| read definition (steps, conditions, questions, prompts) | Coordinator | in service |
-| propose a change | Coordinator | in service |
+| read definition (steps, conditions, questions, prompts) | Bosco | in service |
+| propose a change | Bosco | in service |
 | approve, pause, retire | the owner | in service |
 
 ```mermaid
@@ -659,7 +659,7 @@ flowchart LR
     wf["Workflow<br/>(declared outputs)"]
     out[("Outputs<br/>+ history")]
     persona["Persona"]
-    coord["Coordinator"]
+    coord["Bosco"]
 
     input -- "read" --> wf
     wf --> out
@@ -784,7 +784,7 @@ on the owner's request.
 
 ```mermaid
 flowchart TD
-    ask(("Owner asks<br/>the coordinator")) --> draft["Coordinator writes manifest,<br/>code and tests"]
+    ask(("Owner asks<br/>Bosco")) --> draft["Bosco writes manifest,<br/>code and tests"]
     draft --> page["Web app creation page:<br/>declarations, diff, tests,<br/>authorizations"]
     page --> card{"Owner approves<br/>(card)"}
     card -- no --> stop["Not installed"]
@@ -838,7 +838,7 @@ MCP server keeps only the fields its steps declare.
 
 Status: **in service in part**. Planned: reminders, and the approval of workflows.
 
-- **Conversations**: the private chat and General talk to the Coordinator, a topic to its persona. Text
+- **Conversations**: the private chat and General talk to Bosco, a topic to its persona. Text
   only. `/new` starts afresh.
 - **Questions** of `ask` steps, with one button per option.
 - **What Bosco sends on its own**: a question waiting for the owner, the result of a task when he, or
@@ -867,8 +867,8 @@ the interface grows without designing everything upfront.
 
 | # | As the owner, I want to... | so that... | Status |
 | --- | --- | --- | --- |
-| 1 | connect a new input (e.g. a mailbox) by asking the Coordinator | I never edit configuration files | in part: HTTP sources; MCP servers are added on the page |
-| 2 | describe a workflow in plain words and have the Coordinator turn it into a definition I can read | automations stay understandable | in service |
+| 1 | connect a new input (e.g. a mailbox) by asking Bosco | I never edit configuration files | in part: HTTP sources; MCP servers are added on the page |
+| 2 | describe a workflow in plain words and have Bosco turn it into a definition I can read | automations stay understandable | in service |
 | 3 | see what a new workflow would have done on my recent events before I activate it | I trust it before it acts | in part: test cases for a new workflow, past events for a change |
 | 4 | create a persona with its own topic and tools | each domain has one voice | in service |
 | 5 | have a persona see only the outputs of the workflows it runs, never my raw mails | a model cannot bypass the rules I set | in part: a persona granted a mail server reads mail |
@@ -877,7 +877,7 @@ the interface grows without designing everything upfront.
 | 9 | add a task for a persona and see the tasks personas assign to me, including those waiting for something | we share one to-do board | in service |
 | 11 | be told once, with context, when something is stuck or when a call may or may not have happened | nothing fails silently and nothing is sent twice | in service |
 | 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: HTTP sources, on the page |
-| 13 | ask the Coordinator for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | postponed (N2) |
+| 13 | ask Bosco for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | postponed (N2) |
 | 14 | see each run of a workflow (path, decisions, effects) | I can understand and fix what it did | in service |
 | 15 | have a settings page (models and providers per role, API keys, decision model, budgets, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; Telegram, MCP servers and task limits apply at the next start |
 

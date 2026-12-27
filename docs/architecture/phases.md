@@ -89,7 +89,7 @@ sequenceDiagram
     P-->>D: turn ends
     D->>T: running → done, blocked, failure or cancelled
     Note over T: a lock that expires fails the task (System)
-    Note over T: an interrupted attempt with calls of unknown outcome opens a watchdog incident for the Coordinator
+    Note over T: an interrupted attempt with calls of unknown outcome opens a watchdog incident for Bosco
 ```
 
 The store checks `may_transition` and the lock generation before closing, so a stale session
@@ -158,7 +158,7 @@ Sources: `crates/bosco/src/agent_work.rs`, `agent_asks.rs`, `acp/`.
 
 ```mermaid
 sequenceDiagram
-    participant C as Coordinator
+    participant C as Bosco
     participant W as agent_delegate
     participant T as board task
     participant A as agent process (ACP)

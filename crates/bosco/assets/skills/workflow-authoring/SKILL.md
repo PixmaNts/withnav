@@ -148,7 +148,7 @@ Example, a weekly gardening page (app `jardin`, persona `jardinier`): read what 
 - **Search and context**: list in `tools` the MCP tools the persona searches and remembers with (a web search, his memory). When the work needs his context (what concerns him, his projects, his tastes), the persona gets the memory tools you hold yourself and the step lists them (add them to `tools` above as `mcp:<server>/<tool>`; add none if you hold none): say so with the proposal. It calls them as many times as `max_turns` allows; a fixed query before the step is not research. A tool that does not answer is told to it and the run goes on; after a call of a tool that may act gets no answer, the same call is refused for the rest of the step. With `fetch` listed it chooses and changes its own sources.
 - **Room**: a research on a reasoning model takes minutes: `max_turns` 30, `max_output_tokens` 12000, `timeout_s` 900, not less. End the goal with « Answer only with the object."
 - **Try it now**: once approved he presses « Lancer maintenant » on its page, or you call `workflow_start`; never do its work yourself.
-- **Persona first**: when he asks that a persona takes care of it, propose that persona with `persona_propose` before the workflow. Without that tool, tell him: Personas, Coordinateur, tick « Introspection », Enregistrer.
+- **Persona first**: when he asks that a persona takes care of it, propose that persona with `persona_propose` before the workflow. Without that tool, tell him: Personas, Bosco, tick « Introspection », Enregistrer.
 - **Nothing new**: an empty list keeps nothing and the run ends well.
 - **Limits**: up to 40 turns, 16384 output tokens and 1800 seconds; a reasoning model spends output tokens before it answers, so leave it room.
 

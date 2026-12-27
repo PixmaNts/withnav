@@ -24,9 +24,9 @@ stateDiagram-v2
     Waiting --> Done : Workflow, Persona, AssignedPersona
     Waiting --> Todo : Workflow, Persona, AssignedPersona
     Waiting --> Cancelled : Creator
-    Blocked --> Todo : System, Coordinator
+    Blocked --> Todo : System, Bosco
     Blocked --> Cancelled : Creator
-    Failure --> Todo : Coordinator
+    Failure --> Todo : Bosco
     Failure --> Running : Dispatcher (relaunch confirmed by the owner)
 ```
 

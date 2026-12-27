@@ -7,7 +7,7 @@ import { noteRefusal } from "./origin-refused-store"
 // The engine host's /api/v1 contract (crates/bosco-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
-import { allSteps, type Reading, type Definition } from "./definition"
+import { type Reading, type Definition } from "./definition"
 import { appOf, type ShownApp } from "../apps/client"
 import { armsOf } from "./workflow-graph"
 import { textCall, type TextCall } from "./workflow-tool-text"

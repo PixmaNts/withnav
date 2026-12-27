@@ -124,9 +124,14 @@ pub(super) fn tool_words(name: &str) -> String {
     format!("l’outil « {tool} » du serveur {server}")
 }
 
+/// `words` with its first « l’ » capitalised: the start of a sentence, where French wants « L’ ».
+pub(super) fn capitalise(words: &str) -> String {
+    words.replacen('l', "L", 1)
+}
+
 /// [`tool_words`] at the start of a sentence.
 pub(super) fn tool_words_starting(name: &str) -> String {
-    tool_words(name).replacen('l', "L", 1)
+    capitalise(&tool_words(name))
 }
 
 /// The question the owner answers before a version can be proposed with an acting tool.

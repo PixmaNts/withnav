@@ -14,7 +14,7 @@ use tokio::runtime::Handle;
 use withnav_harness::mcp::DirectOutcome;
 
 use super::call::Outgoing;
-use super::real::tool_words;
+use super::real::{capitalise, tool_words};
 
 /// What leaves, byte for byte: the owner agrees to this and nothing else.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -252,11 +252,6 @@ pub(super) fn of_tool(answer: &DirectOutcome) -> Option<ActionState> {
     }
 }
 
-/// « l’adresse … » at the start of a sentence.
-fn capital(words: &str) -> String {
-    words.replacen('l', "L", 1)
-}
-
 /// What came of a request that left: received, refused, or unknown. An address says only what its
 /// status says: a 202 is « accepted », not « done ».
 pub(super) fn outcome(made: &ActionMade) -> String {
@@ -266,11 +261,14 @@ pub(super) fn outcome(made: &ActionMade) -> String {
             let status = made
                 .status
                 .map_or_else(String::new, |status| format!(" par un succès ({status})"));
-            format!("{} a reçu la demande et répondu{status}.", capital(&target))
+            format!(
+                "{} a reçu la demande et répondu{status}.",
+                capitalise(&target)
+            )
         }
         ActionState::Error => format!(
             "{} a reçu la demande et répondu par une erreur : vérifiez là-bas ce qui a été fait. Bosco ne la renverra pas.",
-            capital(&target)
+            capitalise(&target)
         ),
         ActionState::Unknown => {
             let why = match made.status {

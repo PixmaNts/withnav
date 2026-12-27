@@ -139,7 +139,7 @@ function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
           {of.state === "suspended" && <Button size="sm" disabled={busy} onClick={() => void ask(lookAgain(of.id))}>Regarder de nouveau</Button>}
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void ask(askRemoval(of.id), "aujourdhui")}>Retirer cette extension</Button>
         </span>
-        <p className="m-0 text-meta text-muted-foreground">Revenir ou retirer prépare une carte sur Aujourd’hui : rien ne change avant votre réponse.</p>
+        <p className="m-0 text-meta text-muted-foreground">Revenir ou retirer prépare une proposition sur Aujourd’hui : rien ne change avant votre réponse.</p>
       </div>
     </details>
   )

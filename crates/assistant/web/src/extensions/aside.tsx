@@ -64,7 +64,7 @@ export function AsideScreen() {
           )}
         </li>
       ))}</ul>
-      <p className="m-0 text-meta text-muted-foreground">{typo("Remettre une app prépare une carte sur Aujourd’hui : rien ne change avant votre réponse.")}</p>
+      <p className="m-0 text-meta text-muted-foreground">{typo("Remettre une app prépare une proposition sur Aujourd’hui : rien ne change avant votre réponse.")}</p>
     </section>
   )
 }

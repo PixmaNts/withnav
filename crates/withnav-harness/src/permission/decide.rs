@@ -33,8 +33,9 @@ pub enum Control {
     Yolo,
     Bypass,
     Normal,
-    /// The call is on a list the Captain accepted (an approved workflow or app): it runs unless
-    /// a written rule asks or denies. A `Normal` call whose flows never answer is the other
+    /// The call is on a list the Captain accepted (an approved workflow or app), or its tool
+    /// changes and sends nothing ([`crate::tools::Approval::Unasked`]): it runs unless a written
+    /// rule asks or denies. A `Normal` call whose flows never answer is the other
     /// frame outside a conversation: only a written rule lets it run.
     Listed,
 }

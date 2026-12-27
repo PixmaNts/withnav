@@ -297,9 +297,30 @@ impl ToolContext {
     }
 }
 
+/// Who agrees before a call of a tool runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    /// The permission decision: the rules, the permission flow, the Captain.
+    Decided,
+    /// The call changes nothing and sends nothing out: it reads what the host holds, shows or
+    /// proposes. No one is asked, unless a written rule asks or denies.
+    Unasked,
+    /// The tool holds its own scope and confirmation: no rule is read.
+    Own,
+}
+
 pub trait Tool: Send + Sync {
-    fn is_memory_scope_control(&self) -> bool {
-        false
+    /// Who agrees before a call runs.
+    fn approval(&self) -> Approval {
+        Approval::Decided
+    }
+    /// The error a call with `args` would answer whatever the owner said, when the tool can
+    /// tell without doing anything: he is not asked to approve a call that would fail.
+    fn refusal<'a>(
+        &'a self,
+        _args: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Option<ToolResult>> + Send + 'a>> {
+        Box::pin(async { None })
     }
     /// Whether making this call again with the same arguments is work in progress as long as it
     /// brings another result, such as reading the next batch. Only for a call that acts on

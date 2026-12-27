@@ -340,7 +340,8 @@ status line shows the active tab's.
 
 **Permission request to answer.** Before each tool call of an assistant message, `run_loop`
 (`run_decided`) checks tool availability for the session and role and the call's arguments
-(`preflight`), then makes ONE decision through `agent/authorize.rs`, which calls
+(`preflight`), asks the tool whether the call could only fail (`Tool::refusal`, so the Captain is
+not asked to approve it), then makes ONE decision through `agent/authorize.rs`, which calls
 `permission::decide`. The order is fixed and stated once, authoritatively, in ADR 0015 ("Decision
 order"): yolo, a written `deny` rule, the fixed floor (`permission/floor.rs`: credentials ask, an
 unresolvable path asks), the protected check (WithNav's `config.json`, `withnav.db` and global flows
@@ -350,7 +351,9 @@ call runs, `approved_by: rule`, without an Instinct evaluation; `bash` keeps the
 the line the prefix rule cannot foresee), then the permission flows and the Captain. The step
 comments in `decide.rs` number the branches in this same order. No rule
 means ask; there are no default rules, and a tool the decision does not know (an MCP tool, a role-less
-actor's call) is judged like any other: no rule, ask. `bash` lines are split into commands
+actor's call) is judged like any other: no rule, ask. A tool may declare who agrees
+(`Tool::approval`): `Unasked` (it changes and sends nothing, as Bosco's reads and proposals) runs
+unless a written rule asks or denies; `Own` (the memory scope controls) reads no rule. `bash` lines are split into commands
 (`permission/shell.rs`) and each command's `rule_text` is matched; an opaque command matches no
 `allow` or `ask` rule and offers no "Always". WithNav's own conversation controls (`task`,
 `steer_subagent`, `decide_subagent`) act on the session and its children, whose own calls are decided,

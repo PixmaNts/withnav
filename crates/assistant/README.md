@@ -5,7 +5,7 @@ with its own executable, `bosco`, configuration, data and session composition. T
 name they were written under, `assistant`.
 
 `bosco serve` is the engine host: it serves the web app and the owner's API over
-`data/engine.db` (tasks, cards, workflows, runs), owned by `assistant-engine`. Browsers pair from
+`data/engine.db` (tasks, questions, workflows, runs), owned by `assistant-engine`. Browsers pair from
 the command line; scripts read with a bearer token. The proof-of-concept loop (daily mail digest,
 invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the engine replaces it.
 
@@ -28,9 +28,9 @@ copy the configuration whole, so the key is beside it and never in it.
 | `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas; see Telegram). |
 | `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and what it sent; never the bot token. |
 | `config/acp-agents.json` | Optional: the outside ACP agents the owner declares (command, folder, variables by reference), written from Administration › Agents extérieurs. |
-| `config/acp-failed-tries.json` | The latest failed tries of those agents, redacted, for their cards. Only a record: it may be removed. |
+| `config/acp-failed-tries.json` | The latest failed tries of those agents, redacted, for their questions. Only a record: it may be removed. |
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
-| `data/engine.db` | The engine: definitions, events, runs, tasks, cards. One schema: a database written by another version is refused and left as it is. |
+| `data/engine.db` | The engine: definitions, events, runs, tasks, questions. One schema: a database written by another version is refused and left as it is. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
 | `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password; while an identity provider is set, its address, the client identifier and the owner's `sub` there. |
 | `data/assistant.db` | Conversation history of `ask`. |
@@ -300,7 +300,7 @@ source at the first proposal or note: a closed payload the server builds, `{"ref
 workflow subscribed to it is proposed and activated like any other (`workflow_propose`, the
 owner's acceptance of its proposal). It runs only when the Coordinator calls `workflow_run_note
 {workflow, reference, text, items?}` (the `workflow_notes` group, the Coordinator's alone, by name, none
-by default; only in the owner's own conversations, through the permission flow, a card for it
+by default; only in the owner's own conversations, through the permission flow, a question for it
 allowing that one call): the note becomes one `owner.note@1` event with id
 `owner-note:<workflow>:<reference>`, admitted for that workflow alone (no other subscriber runs)
 if it is enabled at an active version, subscribed to the kind and its persona not paused, then
@@ -490,7 +490,7 @@ persona: its own model, definition, grants read live, skills and working folder.
 reaches it as the Coordinator's message (`parent:agent`), never as the owner's, and its
 conversation is a task turn, with nobody there: file tools inside its root only, the `bash` and
 `fetch` its persona is granted, judged like the owner's own calls against his words, and no engine
-write, question to him or further delegation. A call that would wait on his card is refused to the
+write, question to him or further delegation. A call that would wait on his question is refused to the
 persona, which reads why and goes on. The delegation is reported blocked, with what was refused,
 when nothing succeeds after a refusal, when the persona says it cannot go on, or at the fourth
 refusal. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
@@ -552,7 +552,7 @@ predecessor is `done`; otherwise they say why (incidents are not relaunched here
 back to `todo`, where automatic tasks could start it without a warning, not even when the owner gives
 it to another persona. A failed task of the owner's own keeps « Rouvrir ».
 « Relancer » opens the same confirmation dialog as « Lancer »: cancelling writes nothing and leaves
-the failed card, its result/reason and revision unchanged. Confirming makes one owner request
+the failed task, its result/reason and revision unchanged. Confirming makes one owner request
 (`POST /api/v1/tasks/{id}/relaunch`) that atomically checks identity, failure state, revision,
 rights, predecessors and persona eligibility and claims the task directly as `running` under a
 manual owner turn — no `PATCH` to `todo` before or after confirmation, so the automatic-task loop
@@ -691,19 +691,19 @@ editor is first read, and no model is given its connection); a granted server th
 declare is granted but unavailable. The file is read at startup; remove the entry or set
 `enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
 
-**What is asked.** Reading what Bosco holds (tasks, workflows, runs, cards, reminders, scheduled
+**What is asked.** Reading what Bosco holds (tasks, workflows, runs, questions, reminders, scheduled
 tasks, settings, personas, models, servers, extensions), drawing, proposing, asking a question or a
 secret change nothing and send nothing out: no question and no decision model, unless a written rule
 asks or denies (`Tool::approval`). What acts, creates work, runs a program, reads outside or sends
 is decided as before. A call that could only fail is refused without asking (`Tool::refusal`).
 
 No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
-call permissions: in a conversation the owner answers a permission card, as in nav. Writing
-something else in the conversation instead ignores the card: the call does not run, and the model
-reads that it got no answer, not a refusal. « Ignorer » on a permission or choice card says the
-same without writing anything, and the turn goes on. A card still waits after Bosco restarts:
+call permissions: in a conversation the owner answers a permission question, as in nav. Writing
+something else in the conversation instead ignores the question: the call does not run, and the model
+reads that it got no answer, not a refusal. « Ignorer » on a permission or choice question says the
+same without writing anything, and the turn goes on. A question still waits after Bosco restarts:
 answering it on the page resumes the conversation. If the file it would replace was changed in the meantime,
-allowing the card asks again instead of writing over the change. Aujourd'hui lists each
+allowing the question asks again instead of writing over the change. Aujourd'hui lists each
 conversation that waits, stopped ones included, and the conversation list says « vous attend ».
 Stopping a conversation, or `/new` on Telegram, withdraws its question. Search terms are sent to the configured adapter.
 
@@ -794,9 +794,9 @@ It works on a paused, retired or invalidated workflow and under a paused persona
 counts for no failure streak, sends no failure alert and opens no incident of its own. The tasks it
 created stay. Its history says that the owner cancelled it and when it ended.
 
-## Extensions: pages and cards written for the owner
+## Extensions: pages and widgets written for the owner
 
-An **extension** is a small program (a subset of Python, run by Monty) that adds pages, cards on
+An **extension** is a small program (a subset of Python, run by Monty) that adds pages, widgets on
 Aujourd'hui and buttons, with a SQLite file of its own. The Coordinator writes it from the owner's
 request (the `extensions` tools and the `extension-authoring` skill), or the owner does in his editor:
 
@@ -808,10 +808,10 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a ques
 - **The folder**: `extension.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
   `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
   author's guide is `assets/skills/extension-authoring/SKILL.md`; its example runs in Bosco's tests.
-- **Approval**: one version, one hash, one card, on the page or on Telegram. The card is bound to the
+- **Approval**: one version, one hash, one proposal, on the page or on Telegram. The proposal is bound to the
   digest of the files, the sentence, what it shows, the MCP tools as their servers declare them that
   day, with each server's configuration as written (address or command, environment and headers), and the trials' data he may start with. It waits for seven days. Nothing runs on the owner's
-  data before. On Telegram, a card whose rights and warnings do not fit one message has no approval
+  data before. On Telegram, a proposal whose rights and warnings do not fit one message has no approval
   button.
 - **A call** is a process of its own (`bosco-n1-worker call`): 2 s of computing, 256 MiB, no file, no
   socket. Where the kernel offers them, Landlock and seccomp hold it to that; otherwise the log says
@@ -831,7 +831,7 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a ques
   reach only the addresses and tools of the version in service and those he accepted with
   `extension_allow`, one question for each: an address (with the secret shown there), an MCP tool, or
   the model of a persona, with his data and his files. Without his yes the trial runs without it, and
-  the card says so. No trial sends an acting call.
+  the proposal says so. No trial sends an acting call.
 - **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other
   only from a tool of the extension, never from a view or by `extension_look`, and only when the owner
   allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the
@@ -843,7 +843,7 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a ques
   no format: `tool("server__tool", data={"file": file["ref"], "as": "base64"})` hands the bytes to an MCP
   tool, or `"as": "path"` a private copy in `data/extension-handover/`, only for a server Bosco starts as a
   command, erased when the call ends or at the next start. The tool is declared read-only, granted to the
-  Coordinator and listed under `files` in `[reach]`, which the card says; a trial hands it a file only once
+  Coordinator and listed under `files` in `[reach]`, which the proposal says; a trial hands it a file only once
   the owner allowed it with `extension_allow`, which covers the data the extension keeps too. A call hands
   over at most four files and 10 MB. The reference is good for one call, and the register keeps
   neither it nor the content.
@@ -1049,7 +1049,7 @@ at once.
 default. `bash` is a general shell: it starts in the persona's folder but is neither confined to
 it nor a sandbox, and Python runs through it (`python3`). `fetch` reads one http(s) address,
 local networks included. A persona calls both only in the owner's own conversations, through nav's permission
-flow unchanged (rules, the Instinct layer's judgement, the owner's card when it asks); a card
+flow unchanged (rules, the Instinct layer's judgement, the owner's question when it asks); a question
 for them is answered Allow once or Reject (Always is refused from the web app); read-only access
 removes `bash`. An `agent` step of an approved workflow may list them too, without a question at run time
 (see above). In a conversation, a command gets the host's `PATH`, `HOME`,
@@ -1071,19 +1071,19 @@ Shopper can also use the search tool described above.
 
 Every persona is granted the file tools `read`, `grep`, `glob`, `write` and `edit`, which work in
 its root ("Dossier de travail" in the Tools panel). Each call is bound to the file or folder its
-path resolves to before it is decided, and refused (a tool error, never a card) when that target
+path resolves to before it is decided, and refused (a tool error, never a question) when that target
 is a credential, lies in Bosco's configuration, definitions or data folders, in one of
 WithNav's, or in Bosco's per-user folders, when a search would reach one of them, when a glob pattern climbs out
 with `..` or an absolute path, when a write lands in a skill or agent folder (`.agents`,
 `.claude`, `.opencode`, `.skills`), when a link in the path leads nowhere, or when the path
 names another file by the time the call runs. Skills are read through `skill` only. In the
 owner's conversation a file call outside the root goes to the usual decision (rules, permission
-flow, the owner's card); a session the owner takes no part in stays in its root. The persona's
+flow, the owner's question); a session the owner takes no part in stays in its root. The persona's
 sessions have no scratch or temporary folder where a write would skip the decision.
 
 Every engine tool call passes the permission flow: a read it does not find read-only, or a write
 (task creation, workflow proposal) it does not find requested, waits on the owner's permission
-card in the conversation. That card allows a write once only (so does a file write's card,
+question in the conversation. That question allows a write once only (so does a file write's question,
 unless the file is in the persona's root: then Always stores one rule for that exact write of
 that file, for that persona in that root only, and nothing wider): it offers no Always, and the
 server refuses Always (which would store a rule) as well as the folder and session-configuration
@@ -1302,7 +1302,7 @@ Administration › Réglages also holds:
   by `serve` only, so every change here needs a restart, which the screen says.
 - **Retention.** The detail of a run finished more than 30 days ago is erased for good, at start
   and once a day: event contents, step inputs and results, tool and model answers. Kept: the run's
-  line (marked erased), its path, token counts and declared outputs, its cards, and what refuses a
+  line (marked erased), its path, token counts and declared outputs, its questions, and what refuses a
   duplicate event or a second send. A run still going, waiting, in doubt or tied to an open task is
   never touched. The same screen changes the duration (1 to 3650 days) or turns it off
   (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.

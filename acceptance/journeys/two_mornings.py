@@ -243,7 +243,7 @@ def run(report, world):
     report.check("the task says which tool", ORDER in reason, reason)
     report.equal("nothing was ordered", orders.calls, [])
     link = LINK + blocked["id"].replace(":", "%3A")
-    notice = f"shopper finished: {STEEL['title']} (blocked); {link}"
+    notice = f"shopper — tâche bloquée : {STEEL['title']} ; {link}"
     report.wait("the owner is told of it", lambda: bot.notices()[1:])
     report.equal("the notice names the task and links to it", bot.notices()[1:], [notice])
 

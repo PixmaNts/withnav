@@ -1179,7 +1179,7 @@ fn task_end_line(
     };
     let head = format!("{persona} — tâche {status} : {}", clip(title, 80));
     match web_url {
-        Some(base) => format!("{head}; {}", task_link(base, id)),
+        Some(base) => format!("{head} ; {}", task_link(base, id)),
         None => format!("{head} ; consultez la tâche dans l’interface web."),
     }
 }
@@ -1306,7 +1306,7 @@ pub(crate) mod tests {
             "{line}"
         );
         assert!(
-            line.starts_with("budget — tâche terminée : Pay the invoice; "),
+            line.starts_with("budget — tâche terminée : Pay the invoice ; "),
             "{line}"
         );
         let unchanged = task_end_line("budget", "Pay the invoice", "done", "task-1", None);

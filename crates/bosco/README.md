@@ -203,7 +203,7 @@ HTTP listener on an untrusted network or share its host name with untrusted apps
 
 Two settings, in Administration › Réglages › Adresse publique, read at the next start
 ([ADR 0043](../../docs/adr/0043-behind-a-trusted-proxy.md); configurations for Caddy, Nginx and
-Traefik in [the guide](../../book-bosco/en/src/behind-a-proxy.md)):
+Traefik in [the guide](../../book-bosco/en/src/sign-in.md)):
 
 ```json
 {"public_access": {"public_origin": "https://bosco.example", "trusted_proxies": ["127.0.0.1", "172.18.0.0/16"]}}

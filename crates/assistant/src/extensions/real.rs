@@ -16,10 +16,10 @@ use withnav_harness::session::UnattendedRefusal;
 
 use super::acting::{self, Act, Record};
 use super::call::{Call, Done, Outgoing, Outside, World};
-use super::drafts;
 use super::handover::{self, Held};
 use super::meetings::Tell;
 use super::reach::{self, Door, Failed, site};
+use super::trial::{self, Holds, Tables};
 use super::veil::Veil;
 use super::{Extensions, Running};
 use crate::AssistantDirs;
@@ -121,7 +121,9 @@ pub(super) struct Trial {
 pub(super) struct Keeps {
     pub dirs: AssistantDirs,
     pub id: String,
-    pub blank: bool,
+    pub on: Tables,
+    /// The model typed a value of the call.
+    pub typed: bool,
 }
 
 /// Why a call of an MCP tool is not made.
@@ -154,7 +156,7 @@ impl Grants {
         id: &str,
         function: &str,
         approved: Option<&Running>,
-        trial: Option<&drafts::Trial>,
+        trial: Option<(&trial::Record, Tables)>,
     ) -> Self {
         let reach = approved.map(|running| &running.manifest.reach);
         Self {
@@ -165,12 +167,12 @@ impl Grants {
                 .unwrap_or_default(),
             pressed: false,
             button: function.to_owned(),
-            trial: trial.map(|trial| Trial {
-                his: trial.his,
-                home: trial.allowed.origins(),
+            trial: trial.map(|(record, on)| Trial {
+                his: record.his(on),
+                home: record.allowed.iter().map(|(o, _)| o.clone()).collect(),
                 id: id.to_owned(),
-                files: trial.files.clone(),
-                acts: trial.acts.clone(),
+                files: record.files.clone(),
+                acts: record.acts.clone(),
             }),
         }
     }
@@ -289,7 +291,7 @@ pub(super) struct Real {
 /// this one has only the trial's data to know it by.
 fn private(read: &mut bool, keeps: &Option<Keeps>) -> Result<(), (Raise, String)> {
     if !*read && let Some(keeps) = keeps {
-        drafts::mark_private(&keeps.dirs, &keeps.id, keeps.blank)
+        trial::mark(&keeps.dirs, &keeps.id, keeps.on, Holds::His)
             .map_err(|why| (Raise::Os, why))?;
     }
     *read = true;
@@ -297,13 +299,12 @@ fn private(read: &mut bool, keeps: &Option<Keeps>) -> Result<(), (Raise, String)
 }
 
 impl Real {
-    /// The outside of `call` on the data at `data`: what it may reach is said here and nowhere
-    /// else. `trial` for a draft being tried; else its version is one the owner approved.
+    /// The outside of `call`: what it may reach is said here and nowhere else. `on` for a draft
+    /// being tried on those tables; else its version is one the owner approved.
     pub(super) async fn new(
         apps: &Extensions,
         call: &Call,
-        data: &Path,
-        trial: bool,
+        on: Option<Tables>,
     ) -> Result<Self, String> {
         let app = &call.app;
         let manifest = &app.manifest;
@@ -316,17 +317,23 @@ impl Real {
                 .await
                 .map_err(|_| "the tools did not answer in time".to_owned())?
         };
-        let state = trial.then(|| drafts::trial_on(&apps.dirs, &app.id, data));
+        let record = on.map(|on| (trial::record(&apps.dirs, &app.id), on));
         // A draft has beside its own trials what the version in service was approved with.
-        let served = trial.then(|| apps.running(&app.id).ok()).flatten();
-        let approved = if trial { served.as_ref() } else { Some(app) };
+        let served = on.and_then(|_| apps.running(&app.id).ok());
+        let approved = if on.is_some() {
+            served.as_ref()
+        } else {
+            Some(app)
+        };
         // What leaves in a header, to be taken out of what comes back.
         let mut sealed = Vec::new();
         let headers = headers(
             manifest,
             |origin, secret| {
-                state.as_ref().is_none_or(|state| {
-                    state.allowed.secret(origin, secret)
+                record.as_ref().is_none_or(|(record, _)| {
+                    record
+                        .allowed
+                        .contains(&(origin.to_owned(), Some(secret.to_owned())))
                         || approved.is_some_and(|had| {
                             let had = &had.manifest.reach.headers;
                             had.iter().any(|h| h.origin == origin && h.secret == secret)
@@ -363,7 +370,12 @@ impl Real {
             secrets,
             veil: Veil::new(sealed),
             reach: manifest.reach.fetch.clone(),
-            grants: Grants::new(&app.id, &call.function, approved, state.as_ref()),
+            grants: Grants::new(
+                &app.id,
+                &call.function,
+                approved,
+                record.as_ref().map(|(record, on)| (record, *on)),
+            ),
             withheld: Vec::new(),
             private_read: false,
             private_elsewhere: false,
@@ -371,10 +383,11 @@ impl Real {
             data: apps.dirs.data_dir.clone(),
             refused_file: None,
             // Only a tool can keep what it read: a view writes nothing.
-            keeps: (trial && call.writes.is_some()).then(|| Keeps {
+            keeps: on.filter(|_| call.writes.is_some()).map(|on| Keeps {
                 dirs: apps.dirs.clone(),
                 id: app.id.clone(),
-                blank: data.ends_with(drafts::BLANK),
+                on,
+                typed: false,
             }),
             host: apps.core().ok().map(PersonaHost::from_core),
             act: None,
@@ -508,6 +521,17 @@ impl World for Real {
     }
 
     fn kept(&mut self, value: &Value) {
+        // Here, not after the call: a stopped turn no longer awaits it, and its rows stay.
+        if let Some(keeps) = &self.keeps
+            && keeps.typed
+            && keeps.on == Tables::Copy
+        {
+            let mut record = trial::record(&keeps.dirs, &keeps.id);
+            record.made_up = true;
+            if let Err(why) = trial::keep(&keeps.dirs, &keeps.id, &record) {
+                tracing::warn!(why, "what a trial typed was not noted");
+            }
+        }
         if let Some(tell) = self.tell.take() {
             tell.post(&self.runtime, value);
         }

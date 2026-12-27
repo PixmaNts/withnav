@@ -646,9 +646,9 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
     );
     home.draft(&files);
     // A feed on this machine: a trial reaches it once the owner allowed that address.
-    let mut allowed = drafts::Trial::default();
-    allowed.allowed.add(&feed.origin, None);
-    drafts::keep_trial(&home.dirs, "garden", &allowed).unwrap();
+    let mut allowed = trial::Record::default();
+    allowed.allowed.insert((feed.origin.clone(), None));
+    trial::keep(&home.dirs, "garden", &allowed).unwrap();
     let said = crate::extensions::tools::attempted(
         &home.extensions,
         json!({"id": "garden", "call": "digest"}),
@@ -717,11 +717,13 @@ fn trial_home() -> (Home, Arc<Model>) {
 }
 
 fn allow(home: &Home, pairs: &[(&str, Option<&str>)]) {
-    let mut state = drafts::Trial::default();
+    let mut state = trial::Record::default();
     for (origin, secret) in pairs {
-        state.allowed.add(origin, *secret);
+        state
+            .allowed
+            .insert(((*origin).to_owned(), secret.map(str::to_owned)));
     }
-    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+    trial::keep(&home.dirs, "garden", &state).unwrap();
 }
 
 async fn attempt(home: &Home, more: Value) -> String {
@@ -1172,30 +1174,10 @@ async fn a_trial_that_read_something_private_is_not_said_without_his_data() {
     home.draft(&keyed(&feed.origin, &other.origin));
     allow(&home, &[(&feed.origin, Some("cle")), (&other.origin, None)]);
     attempt(&home, json!({"blank": true})).await;
-    let came = drafts::trial(&home.dirs, "garden").rehearsed["digest"]
+    let came = trial::record(&home.dirs, "garden").rehearsed["digest"]
         .came
         .clone();
     assert!(came.starts_with("Dernier essai : "), "{came}");
-}
-
-// Given a count of the trials' requests that cannot be read
-// When a trial would call a model
-// Then it is refused in a sentence, and the count is left as it is
-#[tokio::test]
-async fn an_unreadable_count_gives_no_more_trial_requests() {
-    let (home, model) = trial_home();
-    let feed = Feed::new("alpha\n").await;
-    home.draft(&veille(&feed.origin, "v1", true));
-    allow(&home, &[(&feed.origin, None)]);
-    let at = drafts::root(&home.dirs).join(".calls-garden.json");
-    fs::write(&at, "{\"2026-03-02\": 1").unwrap();
-    let said = attempt(&home, json!({})).await;
-    assert_eq!(model.calls(), 0, "{said}");
-    assert!(
-        said.contains("Le compte des appels des essais de cette extension est illisible"),
-        "{said}"
-    );
-    assert_eq!(fs::read_to_string(&at).unwrap(), "{\"2026-03-02\": 1");
 }
 
 // Given a run with little time, and the file of its extension held by someone else

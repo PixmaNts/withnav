@@ -1,16 +1,15 @@
-//! What is being written: `data/extension-drafts/<id>/` with `files/`, `trial.sqlite` (the data of
-//! the trials), `trial.json` (what Bosco knows of them), `blank.sqlite` (trials without anything of
-//! the owner's) and `proposed-<digest>.sqlite` (the trials' data as a card showed it). Nothing here is in service.
+//! What is being written: `data/extension-drafts/<id>/` with `files/`, the tables of its trials and
+//! their record ([`super::trial`]) and `proposed-<digest>.sqlite` (the trials' data as a card showed
+//! it). Nothing here is in service.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use assistant_core::extension::{Files, TESTS, file_refusal};
-use serde::{Deserialize, Serialize};
-
 use super::files::erase;
 use super::proposal::{InboxAnswer, InboxRequest};
+use super::trial::Tables;
 use crate::AssistantDirs;
+use assistant_core::extension::{Files, TESTS, file_refusal};
 
 pub(super) fn root(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extension-drafts")
@@ -86,166 +85,6 @@ fn put(staged: &Path, at: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What Bosco knows of the trials of a draft.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(super) struct Trial {
-    /// A tool was called with values the model typed: the data is not all the owner's.
-    #[serde(default)]
-    pub made_up: bool,
-    /// It holds the owner's data: a copy of what he has, or what a file he gave left there. Such a
-    /// trial reaches only what he already approved.
-    pub his: bool,
-    /// The blank tables hold what a call read behind a secret, from an MCP tool or from a machine:
-    /// they are then treated as his until they are begun again (2026-12-23).
-    #[serde(default)]
-    pub blank_his: bool,
-    #[serde(default)]
-    pub allowed: Allowed,
-    /// The MCP tools that may act he let the trials use, with their declaration that day.
-    #[serde(default)]
-    pub acts: std::collections::BTreeMap<String, String>,
-    /// The tools he let the trials hand his files to, with their declaration that day.
-    #[serde(default)]
-    pub files: std::collections::BTreeMap<String, String>,
-    /// The Coordinator read what a tool made of one of his files: the trials' data counts as his,
-    /// however often it is begun again.
-    #[serde(default)]
-    pub looked: bool,
-    /// How each rendez-vous was tried.
-    #[serde(default)]
-    pub rehearsed: std::collections::BTreeMap<String, Rehearsed>,
-}
-
-/// The trials of one rendez-vous of a draft.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(super) struct Rehearsed {
-    pub runs: u32,
-    pub calls: u32,
-    /// The files of the last one ([`digest_of`]), and what came of it.
-    pub of: String,
-    pub came: String,
-}
-
-/// The requests to a model the trials of one extension may make in a day.
-pub(super) const TRIAL_CALLS: u32 = 10;
-
-/// Counts one request of a trial of `id` on the day `day`; `false` once the day's are made. Kept
-/// beside the drafts, so that beginning a trial again, or forgetting the draft, gives no more. The
-/// caller holds the draft.
-pub(super) fn count_call(dirs: &AssistantDirs, id: &str, day: &str) -> Result<bool, String> {
-    let at = root(dirs).join(format!(".calls-{id}.json"));
-    // Only a count never begun starts at nothing: a damaged one would give the day again.
-    let unreadable = || {
-        "Le compte des appels des essais de cette extension est illisible : Bosco n’appelle pas de modèle pour un essai.".to_owned()
-    };
-    let mut days: std::collections::BTreeMap<String, u32> = match fs::read(&at) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| unreadable())?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
-        Err(_) => return Err(unreadable()),
-    };
-    let made = days.entry(day.to_owned()).or_default();
-    if *made >= TRIAL_CALLS {
-        return Ok(false);
-    }
-    *made += 1;
-    crate::dirs::create_private(&root(dirs)).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(&days).map_err(|error| error.to_string())?;
-    crate::private_file::write_atomically(&at, &bytes).map_err(|error| error.to_string())?;
-    Ok(true)
-}
-
-/// Names one set of files: a rendez-vous tried on other files says nothing of these.
-pub(super) fn digest_of(files: &Files) -> String {
-    use sha2::Digest;
-    let mut all = sha2::Sha256::new();
-    for (name, text) in files {
-        all.update(format!("{name}\0{}\0{text}", text.len()));
-    }
-    hex::encode(all.finalize())
-}
-
-/// Where the owner let the trials go before any approval.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(super) struct Allowed(Vec<Pair>);
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Pair {
-    origin: String,
-    #[serde(default)]
-    secret: Option<String>,
-}
-
-impl Allowed {
-    pub(super) fn add(&mut self, origin: &str, secret: Option<&str>) {
-        let pair = Pair {
-            origin: origin.to_owned(),
-            secret: secret.map(str::to_owned),
-        };
-        if !self.0.contains(&pair) {
-            self.0.push(pair);
-        }
-    }
-
-    pub(super) fn origins(&self) -> Vec<String> {
-        self.0.iter().map(|pair| pair.origin.clone()).collect()
-    }
-
-    pub(super) fn secret(&self, origin: &str, secret: &str) -> bool {
-        self.0
-            .iter()
-            .any(|pair| pair.origin == origin && pair.secret.as_deref() == Some(secret))
-    }
-}
-
-/// The tables of the trials that hold nothing of his.
-pub(super) const BLANK: &str = "blank.sqlite";
-
-/// Marks the data of one kind of trial of `id` as the owner's: a call of it read something private
-/// and may keep it, for a later call to send to a new address.
-pub(super) fn mark_private(dirs: &AssistantDirs, id: &str, blank: bool) -> Result<(), String> {
-    let mut state = trial(dirs, id);
-    let held = if blank {
-        &mut state.blank_his
-    } else {
-        &mut state.his
-    };
-    if std::mem::replace(held, true) {
-        return Ok(());
-    }
-    keep_trial(dirs, id, &state)
-}
-
-pub(super) fn trial(dirs: &AssistantDirs, id: &str) -> Trial {
-    let dir = dir(dirs, id);
-    fs::read(dir.join("trial.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| Trial {
-            his: dir.join("trial.sqlite").try_exists().unwrap_or(true),
-            // Fresh blank tables get their record as they are made: without a readable one, those
-            // there may hold private rows (observed 2026-12-23: a lost record freed them).
-            blank_his: dir.join(BLANK).try_exists().unwrap_or(true),
-            ..Trial::default()
-        })
-}
-
-/// The same, for the trial that runs on the tables at `data`: blank ones are his by their own mark.
-pub(super) fn trial_on(dirs: &AssistantDirs, id: &str, data: &Path) -> Trial {
-    let mut trial = trial(dirs, id);
-    if data.ends_with(BLANK) {
-        trial.his = trial.blank_his;
-    }
-    trial
-}
-
-pub(super) fn keep_trial(dirs: &AssistantDirs, id: &str, trial: &Trial) -> Result<(), String> {
-    let dir = dir(dirs, id);
-    crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(trial).map_err(|error| error.to_string())?;
-    crate::private_file::write_atomically(&dir.join("trial.json"), &bytes)
-        .map_err(|error| error.to_string())
-}
-
 /// Forgets a draft once a version is approved: left there, it would bring back in the next change
 /// what the owner just took out, and its old trial would hide his new rows (seen on 2026-12-23).
 pub(super) fn forget(dirs: &AssistantDirs, id: &str) {
@@ -256,7 +95,7 @@ pub(super) fn forget(dirs: &AssistantDirs, id: &str) {
 /// one is there ([`thaw`]).
 pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
     let staged = dir(dirs, id).join("proposed.new");
-    super::files::copy(&dir(dirs, id).join("trial.sqlite"), &staged)?;
+    super::files::copy(&Tables::Copy.path(dirs, id), &staged)?;
     let digest = super::files::digest(&staged)?;
     let to = proposed(dirs, id, &digest);
     fs::rename(&staged, to).map_err(|error| error.to_string())?;

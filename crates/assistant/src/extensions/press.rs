@@ -183,15 +183,13 @@ impl Extensions {
             Some(writes.clone()),
         );
         let data = self.data(id);
-        let world = Real::new(self, &asked, &data, false)
-            .await
-            .map(|mut world| {
-                world.files = files.clone();
-                if let Some(act) = act {
-                    world.pressed(act);
-                }
-                world
-            });
+        let world = Real::new(self, &asked, None).await.map(|mut world| {
+            world.files = files.clone();
+            if let Some(act) = act {
+                world.pressed(act);
+            }
+            world
+        });
         let done = self.run(asked, data, world, Arc::clone(&held)).await;
         if let Some(record) = done.asked {
             let ask = record.ask(

@@ -20,7 +20,8 @@ use tokio::runtime::Handle;
 use super::call::{Call, Done, PATIENCE, Then, Writes};
 use super::data::{Collected, Data};
 use super::real::Real;
-use super::{Draft, Extensions, Running, blocking, drafts};
+use super::trial::{self, Tables};
+use super::{Draft, Extensions, Running, blocking};
 use crate::delegation::TURN_TIMEOUT;
 
 /// Bosco's own words before the author's: what follows the goal is what a program collected.
@@ -49,8 +50,8 @@ enum Start {
     Clock,
     /// « Lancer maintenant »: a pause lets it pass.
     Owner,
-    /// A trial of the draft, held until its programs have ended.
-    Trial(Draft),
+    /// A trial of the draft on those tables, held until its programs have ended.
+    Trial(Draft, Tables),
 }
 
 /// Why a run goes no further.
@@ -239,7 +240,15 @@ impl Run {
 
     fn draft(&self) -> Option<&Draft> {
         match &self.start {
-            Start::Trial(draft) => Some(draft),
+            Start::Trial(draft, _) => Some(draft),
+            Start::Clock | Start::Owner => None,
+        }
+    }
+
+    /// The tables of a trial.
+    fn tables(&self) -> Option<Tables> {
+        match self.start {
+            Start::Trial(_, on) => Some(on),
             Start::Clock | Start::Owner => None,
         }
     }
@@ -295,7 +304,7 @@ impl Run {
             self.apps.serving(id)?;
         }
         let call = Call::new(&self.app, function, args, self.apps.now(), Some(writes));
-        let world = Real::new(&self.apps, &call, &self.path, self.draft().is_some())
+        let world = Real::new(&self.apps, &call, self.tables())
             .await
             .map(|world| Real { tell, ..world });
         let mut done = self.apps.run(call, self.path.clone(), world, held).await;
@@ -384,8 +393,9 @@ impl Run {
         }
         // Before the card, what a trial holds of the owner reaches no model he has not approved:
         // the Coordinator's already reads every trial.
-        if self.draft().is_some()
-            && drafts::trial_on(&apps.dirs, &self.app.id, &self.path).his
+        if self
+            .tables()
+            .is_some_and(|on| trial::record(&apps.dirs, &self.app.id).his(on))
             && persona != "coordinator"
             && !apps.running(&self.app.id).is_ok_and(|had| {
                 had.manifest
@@ -407,11 +417,11 @@ impl Run {
         let day = self.apps.now()[..10].to_owned();
         if self.draft().is_some() {
             return Ok(
-                match drafts::count_call(&self.apps.dirs, &self.app.id, &day) {
+                match trial::count_call(&self.apps.dirs, &self.app.id, &day) {
                     Ok(true) => None,
                     Ok(false) => Some(format!(
                         "La limite de {} appels au modèle par jour pour les essais de cette extension est atteinte.",
-                        drafts::TRIAL_CALLS
+                        trial::TRIAL_CALLS
                     )),
                     Err(why) => Some(why),
                 },
@@ -489,15 +499,16 @@ impl Extensions {
         Ok(Run::new(self, app, meeting, self.data(id), start))
     }
 
-    /// The run of a trial of `draft`, held in `held`, on the data at `path`.
+    /// The run of a trial of `draft`, held in `held`, on its tables `on`.
     pub(super) fn trial_run(
         self: &Arc<Self>,
         draft: Running,
         meeting: Meeting,
-        path: PathBuf,
+        on: Tables,
         held: Draft,
     ) -> Run {
-        Run::new(self, draft, meeting, path, Start::Trial(held))
+        let path = on.path(&self.dirs, &draft.id);
+        Run::new(self, draft, meeting, path, Start::Trial(held, on))
     }
 
     /// The owner's « Lancer maintenant »: starts a run and returns; the page shows how it goes.

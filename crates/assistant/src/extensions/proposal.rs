@@ -1,12 +1,12 @@
-//! From a draft to its card: the draft and the data of its trials, what the card shows of them, and
-//! the drafts the owner writes in his own editor. One thing at a time is done on a draft: what a card
-//! shows is what was checked, and the data it offers is the data it showed.
+//! From a draft to its card: what the card shows of it, and the drafts the owner writes in his own
+//! editor. One thing at a time is done on a draft: what a card shows is what was checked, and the
+//! data it offers is the data it showed.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, Shown};
-use assistant_core::extension::{self as rules, Files, Kind, Manifest, ToolPin, Tools as Pins};
+use assistant_core::extension::{self as rules, Kind, Manifest, ToolPin, Tools as Pins};
 use assistant_core::time::zone::Zone;
 use assistant_engine::Proposal;
 use assistant_engine::cards::APPROVE;
@@ -15,11 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::call::Call;
-use super::check::{check, opened, shown};
+use super::check::opened;
 use super::data::Data;
-use super::files::{copy, gone};
-use super::real::Real;
-use super::{Draft, Extensions, Running, blocking, changes, drafts, total};
+use super::trial::{self, Tables};
+use super::{Draft, Extensions, Running, changes, drafts, total};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -37,112 +36,9 @@ pub(super) enum By<'a> {
 }
 
 impl Extensions {
-    pub(super) fn draft_files(&self, id: &str) -> Result<Files, String> {
-        let at = drafts::standing(drafts::dir(&self.dirs, id).join("files"));
-        drafts::read(&at).map_err(|error| format!("the draft cannot be read: {error}"))
-    }
-
-    pub(super) fn active_files(&self, id: &str) -> Files {
-        self.running(id)
-            .map(|running| running.files)
-            .unwrap_or_default()
-    }
-
-    pub(super) async fn checked(
-        self: &Arc<Self>,
-        id: &str,
-        files: &Files,
-    ) -> Result<super::check::Checked, String> {
-        // What reading alone can tell needs no process, nor the owner's data.
-        if let Err(faults) = rules::read(id, files) {
-            return Ok(super::check::Checked {
-                faults,
-                shows: Vec::new(),
-                passed: Vec::new(),
-                unproven: Vec::new(),
-                seeds: Vec::new(),
-            });
-        }
-        let extensions = Arc::clone(self);
-        let file = extensions.reading(id).await;
-        let live = match extensions.running(id) {
-            Ok(_) => Some(extensions.data(id)),
-            Err(_) => None,
-        };
-        let (id, files) = (id.to_owned(), files.clone());
-        blocking(file, move || {
-            let bench = extensions.bench()?;
-            Ok(check(&bench, &id, &files, live.as_deref()))
-        })
-        .await
-        .map_err(|_| "the check stopped".to_owned())?
-    }
-
-    /// The draft of `id`, ready to run, or its faults.
-    pub(super) fn draft(&self, id: &str) -> Result<Running, String> {
-        let files = self.draft_files(id)?;
-        if files.is_empty() {
-            return Err(format!(
-                "there is no draft of \"{id}\": write it with extension_write"
-            ));
-        }
-        let manifest = rules::read(id, &files)
-            .map_err(|faults| format!("the draft has faults:\n- {}", faults.join("\n- ")))?;
-        Ok(Running::unapproved(id, files, manifest))
-    }
-
-    /// The trials' data on the draft's schema; begun again from the owner's when it cannot follow,
-    /// because a step nobody approved may still change. The caller holds the draft.
-    pub(super) async fn trial(&self, draft: &Running, reset: bool) -> Result<PathBuf, String> {
-        let _file = self.reading(&draft.id).await;
-        let path = drafts::dir(&self.dirs, &draft.id).join("trial.sqlite");
-        let migrate = || {
-            Data::open(&path)
-                .and_then(|mut data| data.migrate(draft.schema()))
-                .map(|_| ())
-        };
-        if !reset && path.exists() && migrate().is_ok() {
-            return Ok(path);
-        }
-        // Erased, then written down, then made: a stop or a failure between two of them must never
-        // leave his rows in a trial that its record calls empty of him (found by reading on
-        // 2026-12-23).
-        gone(&path).map_err(left)?;
-        let mut trial = drafts::trial(&self.dirs, &draft.id);
-        trial.made_up = false;
-        trial.his =
-            trial.looked || self.running(&draft.id).is_ok() || reads_a_machine(&draft.manifest);
-        drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
-        if self.running(&draft.id).is_ok() {
-            copy(&self.data(&draft.id), &path)?;
-        }
-        migrate()?;
-        Ok(path)
-    }
-
-    /// Tables for the trials of what the owner has not approved yet: empty of anything of his, so
-    /// they may reach a new address until one of their calls keeps something private.
-    pub(super) fn blank(&self, draft: &Running, reset: bool) -> Result<PathBuf, String> {
-        let path = drafts::dir(&self.dirs, &draft.id).join(drafts::BLANK);
-        let migrate = || {
-            Data::open(&path)
-                .and_then(|mut data| data.migrate(draft.schema()))
-                .map(|_| ())
-        };
-        if reset || !path.exists() || migrate().is_err() {
-            gone(&path).map_err(left)?;
-            let mut trial = drafts::trial(&self.dirs, &draft.id);
-            trial.blank_his = false;
-            // Before the tables are there: without a record they count as the owner's.
-            drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
-            migrate()?;
-        }
-        Ok(path)
-    }
-
     /// The MCP tools of the draft as they are now, which the card binds: each must answer, and one
     /// that may act must be one the owner allowed by name.
-    async fn pins(&self, draft: &Running, state: &drafts::Trial) -> Result<Pins, String> {
+    async fn pins(&self, draft: &Running, state: &trial::Record) -> Result<Pins, String> {
         let mut out = Pins::new();
         if draft.manifest.reach.read.is_empty() {
             return Ok(out);
@@ -180,29 +76,22 @@ impl Extensions {
         Ok(out)
     }
 
-    /// The views of `draft` that have a place, on the real sources and the data at `path`; on blank
-    /// tables, `only` those that were kept from a source.
+    /// The views of `draft` that have a place, on the real sources and the tables `on`; on blank
+    /// ones, `only` those that were kept from a source.
     async fn drawn(
-        self: &Arc<Self>,
+        &self,
         draft: &Running,
-        path: &Path,
+        on: Tables,
         only: Option<&[String]>,
         held: &Draft,
     ) -> Drawn {
         let mut out = Drawn::default();
-        // No picture of an address he has not approved: his browser, or Bosco for him, would tell
-        // that site that he is there.
-        let approved = self
-            .running(&draft.id)
-            .map(|running| running.manifest.reach.fetch)
-            .unwrap_or_default();
         let asked = |name: &String| only.is_none_or(|only| only.contains(name));
         let views = draft.manifest.views.iter();
         for view in views.filter(|view| view.place.is_some() && asked(&view.name)) {
             let call = Call::new(draft, &view.name, opened(view), self.now(), None);
-            let world = Real::new(self, &call, path, true).await;
             let done = self
-                .run(call, path.to_owned(), world, Arc::clone(held))
+                .on_trial(call, on, Vec::new(), false, Arc::clone(held))
                 .await;
             let held = !done.withheld.is_empty();
             if held {
@@ -215,7 +104,7 @@ impl Extensions {
             }
             let display = done.result.and_then(|mut value| {
                 super::check::page_data(&mut value, Some(view))?;
-                shown(&self.pictures(value, &approved), &draft.manifest)
+                self.displayed(draft, value)
             });
             match display {
                 Ok(None) => {}
@@ -251,20 +140,20 @@ impl Extensions {
         if checked.passed.is_empty() && checked.unproven.is_empty() {
             return Err("write at least one test in tests/ first: its result is what the owner sees on the card".to_owned());
         }
-        let path = self.trial(draft, false).await?;
+        let path = self.tables(draft, Tables::Copy, false).await?;
         let tried = self.left_something(draft, &path)?;
-        let state = drafts::trial(&self.dirs, &draft.id);
+        let state = trial::record(&self.dirs, &draft.id);
         let Drawn {
             mut shows,
             mut faults,
             held: blocked,
             withheld,
-        } = self.drawn(draft, &path, None, held).await;
+        } = self.drawn(draft, Tables::Copy, None, held).await;
         // The figure he can check is one of his own page, not of an empty one.
         let real = shows.clone();
         if !blocked.is_empty() {
-            let blank = self.blank(draft, true)?;
-            let more = self.drawn(draft, &blank, Some(&blocked), held).await;
+            self.tables(draft, Tables::Blank, true).await?;
+            let more = self.drawn(draft, Tables::Blank, Some(&blocked), held).await;
             shows.extend(more.shows);
             faults.extend(more.faults);
         }
@@ -303,7 +192,7 @@ impl Extensions {
             data,
             totals,
             rehearsals: {
-                let files = drafts::digest_of(&draft.files);
+                let files = trial::digest_of(&draft.files);
                 let meetings = draft.manifest.meetings.iter();
                 meetings
                     .map(|meeting| {
@@ -352,7 +241,7 @@ impl Extensions {
                 "the draft is the version in service: there is nothing to propose".to_owned(),
             );
         }
-        let tools = self.pins(&draft, &drafts::trial(&self.dirs, id)).await?;
+        let tools = self.pins(&draft, &trial::record(&self.dirs, id)).await?;
         let (evidence, tried) = self.evidence(&draft, &by, held).await?;
         let first = !self.approved(id)?;
         // Frozen before the card is there: he approves the data it was made of, by its digest.
@@ -484,7 +373,7 @@ pub struct InboxAnswer {
 }
 
 /// What the card says of the trials of one rendez-vous.
-fn rehearsed(title: &str, had: Option<&drafts::Rehearsed>, files: &str) -> String {
+fn rehearsed(title: &str, had: Option<&trial::Rehearsed>, files: &str) -> String {
     let Some(had) = had else {
         return format!("« {title} » n’a pas été essayé avant cette carte.");
     };
@@ -511,16 +400,6 @@ struct Drawn {
     /// The views that could not reach a source because of his data, and those sources.
     held: Vec<String>,
     withheld: Vec<String>,
-}
-
-/// The state of his machine is his too: a trial that reads it reaches nothing new.
-/// Why a trial is not begun anew.
-fn left(error: std::io::Error) -> String {
-    format!("what the last trial kept could not be erased, so nothing was tried: {error}")
-}
-
-fn reads_a_machine(manifest: &Manifest) -> bool {
-    manifest.reach.machines().next().is_some()
 }
 
 /// The figure the owner can compare with what he already knows; needed when the page shows figures

@@ -24,6 +24,7 @@ const NOW: &str = "2026-12-23T07:30:00+01:00";
 /// What an author sees of one display or one failure.
 pub(super) const SHOWN: usize = 2_500;
 
+#[derive(Default)]
 pub(super) struct Checked {
     pub faults: Vec<String>,
     /// What the checks drew.

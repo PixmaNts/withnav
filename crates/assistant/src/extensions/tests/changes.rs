@@ -97,10 +97,13 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
     files.insert(PROGRAM.into(), program);
     home.draft(&files);
     let draft = home.extensions.draft("garden").unwrap();
-    let path = home.extensions.trial(&draft, false).await.unwrap();
+    home.extensions
+        .tables(&draft, Tables::Copy, false)
+        .await
+        .unwrap();
     let args = json!({"name": "Thym", "every": 4, "place": "balcon"});
     let call = Some(Writes::new("try:1".to_owned(), "add", &args));
-    let done = trial_call(&home, &draft, "add", args, call, path).await;
+    let done = trial_call(&home, &draft, "add", args, call, Tables::Copy).await;
     done.result.unwrap();
     let (shown, card) = proposed(&home, &files).await;
     assert!(shown.evidence.tried);
@@ -347,13 +350,16 @@ async fn starting_without_trial_data_is_not_called_empty_when_rows_come_with_the
     files.insert(PROGRAM.into(), program);
     home.draft(&files);
     let draft = home.extensions.draft("garden").unwrap();
-    let path = home.extensions.trial(&draft, false).await.unwrap();
+    home.extensions
+        .tables(&draft, Tables::Copy, false)
+        .await
+        .unwrap();
     let args = json!({"name": "Thym", "every": 4, "place": "balcon"});
     let call = Some(Writes::new("try:1".to_owned(), "add", &args));
-    let mut state = drafts::trial(&home.dirs, "garden");
+    let mut state = trial::record(&home.dirs, "garden");
     state.made_up = true;
-    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
-    let done = trial_call(&home, &draft, "add", args, call, path).await;
+    trial::keep(&home.dirs, "garden", &state).unwrap();
+    let done = trial_call(&home, &draft, "add", args, call, Tables::Copy).await;
     done.result.unwrap();
     let proposed = home
         .extensions

@@ -145,9 +145,13 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     rdv.feed.set(Some("delta\n"));
     let draft = rdv.home.extensions.draft("garden").unwrap();
     let meeting = draft.manifest.meeting("digest").unwrap().clone();
-    let path = rdv.home.extensions.trial(&draft, true).await.unwrap();
+    let extensions = &rdv.home.extensions;
+    extensions.tables(&draft, Tables::Copy, true).await.unwrap();
     let held = rdv.home.extensions.drafting("garden").await;
-    let run = rdv.home.extensions.trial_run(draft, meeting, path, held);
+    let run = rdv
+        .home
+        .extensions
+        .trial_run(draft, meeting, Tables::Copy, held);
     let mut seen = crate::extensions::meetings::Seen::default();
     let outcome = run.go(&mut seen).await;
     assert_eq!(outcome, Ok(Outcome::Published));

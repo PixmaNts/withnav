@@ -5,10 +5,9 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
-use assistant_core::extension::{
-    self as rules, Kind, Meeting, Tools as Pins, arguments, file_refusal, valid_id,
-};
+use assistant_core::extension::{self as rules, Tools as Pins, valid_id};
 use assistant_engine::cards::APPROVE;
 use assistant_engine::extensions::{APPROVE_ERASE, NewExtension};
 use serde_json::{Map, Value, json};
@@ -17,17 +16,15 @@ use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
-use super::Draft;
-use super::call::{Call, Writes};
-use super::check::{SHOWN, as_text, cut, shown};
+use super::call::Done;
+use super::check::{SHOWN, as_text, cut, page_data};
 use super::given::From;
-use super::handover;
-use super::meetings::{Outcome, Seen};
+use super::meetings::Seen;
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
-use super::real::Real;
-use super::{Extensions, Pressed, Running, drafts, real};
-use crate::persona_host::{PersonaHost, Sent};
+use super::trial::Tables;
+use super::{Extensions, Pressed, Running, real};
+use crate::persona_host::PersonaHost;
 
 pub(crate) const SOURCES: &str = "extension_sources";
 pub(crate) const LOOK: &str = "extension_look";
@@ -324,7 +321,8 @@ impl ExtensionTool {
                 let path = std::path::Path::new("/run/bosco-host/state.json");
                 (url.to_owned(), real::report(path, name)?)
             } else {
-                let answer = reach::get(url, &[], &Door::Public(&self.home())).await;
+                let answer =
+                    reach::get(url, &[], &Door::Public(&extensions.home_addresses())).await;
                 let answer = answer.map_err(|failed| match failed {
                     Failed::Status(status, body) => format!("HTTP {status} from {url}: {body}"),
                     Failed::Silent(why) | Failed::Elsewhere(why) => format!("{url}: {why}"),
@@ -347,10 +345,8 @@ impl ExtensionTool {
                 )
             }
         } else if let (Some(name), Some(path)) = (args["tool"].as_str(), args["file"].as_str()) {
-            (
-                format!("{name} on {path}"),
-                self.handed(args, name, path).await?,
-            )
+            let read = extensions.look_through(id_of(args)?, name, path, given_args(args));
+            (format!("{name} on {path}"), read.await?)
         } else if let Some(name) = args["tool"].as_str() {
             let tools = extensions.tools().await;
             let tool = tools.get(name).ok_or_else(|| {
@@ -408,131 +404,27 @@ impl ExtensionTool {
         ))
     }
 
-    /// What a tool makes of a file he gave, under the consent its trials need.
-    async fn handed(&self, args: &Value, name: &str, path: &str) -> Said {
-        let id = id_of(args)?;
-        let extensions = &self.extensions;
-        let file = extensions.given_path(path)?;
-        let held = file.held.ok_or_else(|| {
-            format!("{path} is a text: the program receives it as it is, look at it without tool")
-        })?;
-        let tools = extensions.tools().await;
-        let tool = tools
-            .get(name)
-            .ok_or_else(|| handover::silent(name))?
-            .clone();
-        let _draft = extensions.drafting(id).await;
-        let mut trial = drafts::trial(&extensions.dirs, id);
-        let running = extensions.running(id).ok();
-        // No program runs here: only the right to hand the file over is asked.
-        let grants = real::Grants::new(id, "", running.as_ref(), Some(&trial));
-        let (read_only, declaration) = tool.declared();
-        grants.file(name, read_only, declaration)?;
-        let mut with = given_args(args);
-        let mut marks = 0;
-        for value in with.values_mut() {
-            if let Some(mark) = value
-                .as_object_mut()
-                .filter(|mark| mark.len() == 1 && mark.get("as").is_some_and(Value::is_string))
-            {
-                mark.insert("file".to_owned(), held.handle.clone().into());
-                marks += 1;
-            }
-        }
-        if marks != 1 {
-            return Err("args: name the argument that takes the file, as {\"as\": \"base64\"} or {\"as\": \"path\"}".to_owned());
-        }
-        // Written before the call: what it says of his file may end up in the trials.
-        trial.his = true;
-        trial.looked = true;
-        drafts::keep_trial(&extensions.dirs, id, &trial)?;
-        let _copies = handover::substitute(
-            &extensions.dirs.data_dir,
-            tool.runs_locally(),
-            name,
-            &mut with,
-            std::slice::from_ref(&held),
-        )
-        .map_err(|(_, why)| why)?;
-        let host = PersonaHost::from_core(extensions.core()?);
-        let cancel = CancellationToken::new();
-        let answer = real::granted(&host, &tool, with, &cancel, Sent::File).await?;
-        handover::read(name, answer).map_err(|(_, why)| why)
-    }
-
-    /// The home addresses the owner agreed to: by an approval, or for the trials of a draft.
-    fn home(&self) -> Vec<String> {
-        let extensions = &self.extensions;
-        let mut home: Vec<String> = extensions
-            .list()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|item| extensions.running(&item.id).ok())
-            .flat_map(|running| running.manifest.reach.fetch)
-            .collect();
-        for entry in std::fs::read_dir(drafts::root(&extensions.dirs))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let id = entry.file_name().to_string_lossy().into_owned();
-            home.extend(drafts::trial(&extensions.dirs, &id).allowed.origins());
-        }
-        home
-    }
-
     async fn allow(&self, args: &Value) -> Said {
         let id = id_of(args)?;
         let extensions = &self.extensions;
-        let _draft = extensions.drafting(id).await;
-        let mut trial = drafts::trial(&extensions.dirs, id);
         let text = |name: &str| args[name].as_str().filter(|text| !text.is_empty());
         if let Some(name) = text("tool") {
             if text("origin").is_some() || text("secret").is_some() {
                 return Err("one thing at a time: a tool, or an origin".to_owned());
             }
-            let tools = extensions.tools().await;
-            let tool = tools
-                .get(name)
-                .ok_or_else(|| format!("no tool \"{name}\" answers now"))?;
-            let (read_only, declaration) = tool.declared();
-            if read_only {
-                // Nothing else is asked for a tool that only reads: this is about his files.
-                let question = handover::question(id, name);
-                if text("question") != Some(question.as_str()) {
-                    return Err(format!(
-                        "nothing is allowed: {name} is read-only, so the only thing to ask him is whether his files are handed to it. Ask with question = \"{question}\""
-                    ));
-                }
-                trial.files.insert(name.to_owned(), declaration.to_owned());
-                drafts::keep_trial(&extensions.dirs, id, &trial)?;
-                return Ok(format!(
+            let only_reads = extensions.allow_tool(id, name, text("question")).await?;
+            return Ok(if only_reads {
+                format!(
                     "He agreed: the trials of \"{id}\" may hand his files and its data to {name}, as its server declares it today."
-                ));
-            }
-            // He answered the words he read: they must be Bosco's.
-            let question = real::question(id, name);
-            if text("question") != Some(question.as_str()) {
-                return Err(format!(
-                    "nothing is allowed: the question he read was not Bosco's. Ask again with question = \"{question}\""
-                ));
-            }
-            trial.acts.insert(name.to_owned(), declaration.to_owned());
-            drafts::keep_trial(&extensions.dirs, id, &trial)?;
-            return Ok(format!(
-                "He agreed: a tool of \"{id}\" may use {name}, as its server declares it today. Never a view."
-            ));
+                )
+            } else {
+                format!(
+                    "He agreed: a tool of \"{id}\" may use {name}, as its server declares it today. Never a view."
+                )
+            });
         }
-        let origin = text("origin").unwrap_or_default();
-        if rules::origin(origin) != Some(origin) || origin.contains('*') {
-            return Err(
-                "origin is written \"https://host\" or \"http://host:port\", without a path"
-                    .to_owned(),
-            );
-        }
-        let secret = text("secret");
-        trial.allowed.add(origin, secret);
-        drafts::keep_trial(&extensions.dirs, id, &trial)?;
+        let (origin, secret) = (text("origin").unwrap_or_default(), text("secret"));
+        extensions.allow_origin(id, origin, secret).await?;
         Ok(match secret {
             Some(secret) => format!(
                 "He agreed: the trials of \"{id}\" present the secret \"{secret}\" to {origin}."
@@ -603,16 +495,6 @@ impl ExtensionTool {
 
     async fn write(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let _draft = self.extensions.drafting(id).await;
-        self.written(id, args).await
-    }
-
-    /// The draft is the caller's.
-    async fn written(&self, id: &str, args: &Value) -> Said {
-        let mut files = self.extensions.draft_files(id)?;
-        if files.is_empty() || args["restart"] == true {
-            files = self.extensions.active_files(id);
-        }
         // Some models send an object as its JSON text.
         let given = match &args["files"] {
             Value::String(text) => {
@@ -620,38 +502,23 @@ impl ExtensionTool {
             }
             other => other.clone(),
         };
-        for (name, text) in given.as_object().into_iter().flatten() {
-            if let Some(why) = file_refusal(name) {
-                return Err(why);
-            }
-            match text {
-                Value::Null => files.remove(name),
-                // A test given as an object rather than as its text means the same.
-                text => files.insert(name.clone(), listing(text)),
-            };
-        }
-        for (at, edit) in args["edits"].as_array().into_iter().flatten().enumerate() {
-            let part = |key: &str| edit[key].as_str().unwrap_or_default();
-            let (file, old, new) = (part("file"), part("old"), part("new"));
-            let text = files
-                .get_mut(file)
-                .ok_or_else(|| format!("edits[{at}]: no file \"{file}\" in the draft"))?;
-            match text.matches(old).count() {
-                1 if !old.is_empty() => *text = text.replacen(old, new, 1),
-                count => {
-                    return Err(format!(
-                        "edits[{at}]: \"old\" is found {count} times in {file}, it must be once; nothing was written"
-                    ));
-                }
-            }
-        }
-        if files.values().map(String::len).sum::<usize>() > rules::MAX_BYTES {
-            return Err("an extension is at most 256 KiB".to_owned());
-        }
-        let dir = drafts::dir(&self.extensions.dirs, id);
-        crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
-        drafts::write(&dir.join("files"), &files)?;
-        let checked = self.extensions.checked(id, &files).await?;
+        let whole = given.as_object().into_iter().flatten();
+        let whole = whole.map(|(name, text)| {
+            // A test given as an object rather than as its text means the same.
+            (name.clone(), (!text.is_null()).then(|| listing(text)))
+        });
+        let edits: Vec<[&str; 3]> = args["edits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|edit| ["file", "old", "new"].map(|key| edit[key].as_str().unwrap_or_default()))
+            .collect();
+        let _draft = self.extensions.drafting(id).await;
+        let restart = args["restart"] == true;
+        let checked = self
+            .extensions
+            .write_draft(id, restart, whole.collect(), &edits)
+            .await?;
         if !checked.faults.is_empty() {
             let faults: Vec<String> = checked
                 .faults
@@ -702,83 +569,31 @@ impl ExtensionTool {
 
     async fn attempt(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let draft = self.extensions.drafting(id).await;
-        self.attempted_on(id, args, draft).await
-    }
-
-    /// The draft is the caller's.
-    async fn attempted_on(&self, id: &str, args: &Value, lock: Draft) -> Said {
         let extensions = &self.extensions;
+        let held = extensions.drafting(id).await;
         let draft = extensions.draft(id)?;
         let name = args["call"].as_str().unwrap_or_default();
-        if let Some(meeting) = draft.manifest.meeting(name).cloned() {
-            return self.rehearse(draft, meeting, args, lock).await;
-        }
-        let (inputs, tool) = match (draft.manifest.view(name), draft.manifest.tool(name)) {
-            (Some(view), _) => (view.input.clone(), false),
-            (_, Some(tool)) => (tool.input.clone(), true),
-            _ => {
-                return Err(format!(
-                    "call names a view or a tool: {}",
-                    draft.manifest.callables()
-                ));
-            }
-        };
-        let (reset, blank) = (args["reset"] == true, args["blank"] == true);
-        let path = if blank {
-            extensions.blank(&draft, reset)?
+        let on = if args["blank"] == true {
+            Tables::Blank
         } else {
-            extensions.trial(&draft, reset).await?
+            Tables::Copy
         };
-        let given = given_args(args);
-        let files: Vec<&str> = inputs
-            .iter()
-            .filter(|input| input.kind == Kind::File)
-            .map(|input| input.name.as_str())
-            .filter(|name| given.get(*name).is_some_and(|value| !value.is_null()))
-            .collect();
-        if blank && !files.is_empty() {
-            return Err(
-                "a blank trial holds nothing of the owner's: give his files to a trial without blank"
-                    .to_owned(),
-            );
-        }
-        let takes = !draft.manifest.reach.files.is_empty();
-        let (with, held, _) = extensions.given_files(&inputs, &given, From::Conversation, takes)?;
-        let with =
-            arguments(&inputs, &with).map_err(|faults| format!("args: {}", faults.join("; ")))?;
-        let had = drafts::trial(&extensions.dirs, id);
-        // One value the model types, beside a file or not, may be made up; a file is his own.
-        let typed = tool
-            && with
-                .as_object()
-                .into_iter()
-                .flatten()
-                .any(|(name, value)| !value.is_null() && !files.contains(&name.as_str()));
-        if !blank {
-            // Written before the call: what it reads is in the trial's data from then on.
-            let mut state = had.clone();
-            state.his |= !files.is_empty();
-            state.made_up |= typed;
-            drafts::keep_trial(&extensions.dirs, id, &state)?;
+        let reset = args["reset"] == true;
+        if let Some(meeting) = draft.manifest.meeting(name).cloned() {
+            let writes = meeting.writes;
+            let (came, seen) = extensions.rehearse(draft, meeting, on, reset, held).await?;
+            return Ok(self.ran(writes, &came, seen));
         }
         let started = std::time::Instant::now();
-        let writes = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
-        let call = Call::new(&draft, name, with, extensions.now(), writes);
-        let world = Real::new(extensions, &call, &path, true)
-            .await
-            .map(|world| Real {
-                files: held,
-                ..world
-            });
-        let done = extensions.run(call, path, world, lock).await;
-        if !blank && done.result.is_err() && typed && !had.made_up {
-            // Nothing of a failed call is kept, so nothing typed is there. Read again: the call
-            // may have marked the trial as holding what is private.
-            let mut kept = drafts::trial(&extensions.dirs, id);
-            kept.made_up = had.made_up;
-            drafts::keep_trial(&extensions.dirs, id, &kept)?;
-        }
+        let done = extensions
+            .try_call(&draft, name, &given_args(args), on, reset, held)
+            .await?;
+        self.called(&draft, name, done, started.elapsed())
+    }
+
+    /// What the view or the tool `name` did on trial.
+    fn called(&self, draft: &Running, name: &str, done: Done, took: Duration) -> Said {
+        let extensions = &self.extensions;
         let mut log = cut(&done.trace.join("\n"), 4_000);
         if !done.refused.is_empty() {
             log.push_str(&format!("\nREFUSED: {}", done.refused.join(" | ")));
@@ -789,14 +604,9 @@ impl ExtensionTool {
                 done.withheld.join(" | ")
             ));
         }
-        let approved = extensions
-            .running(id)
-            .map(|running| running.manifest.reach.fetch)
-            .unwrap_or_default();
         let mut value = done.result.map_err(|why| format!("{why}\n{log}"))?;
         let view = draft.manifest.view(name);
-        let data =
-            super::check::page_data(&mut value, view).map_err(|why| format!("{why}\n{log}"))?;
+        let data = page_data(&mut value, view).map_err(|why| format!("{why}\n{log}"))?;
         let page = view.filter(|view| view.html.is_some()).map_or_else(String::new, |_| {
             let data = data.unwrap_or_default().to_string();
             format!(
@@ -805,63 +615,24 @@ impl ExtensionTool {
             )
         });
         let said = match &value {
-            Value::Object(_) => shown(
-                &extensions.pictures(value.clone(), &approved),
-                &draft.manifest,
-            )
-            .map_err(|why| format!("{why}\n{log}"))?
-            .map_or_else(String::new, |display| {
-                as_text(&display, extensions.engine.owner_zone().1)
-            }),
+            Value::Object(_) => extensions
+                .displayed(draft, value.clone())
+                .map_err(|why| format!("{why}\n{log}"))?
+                .map_or_else(String::new, |display| {
+                    as_text(&display, extensions.engine.owner_zone().1)
+                }),
             Value::Null => "None: a card with nothing to say disappears.".to_owned(),
             other => listing(other),
         };
         Ok(format!(
             "{log}\n({:.1} s) It returns:\n{}{page}",
-            started.elapsed().as_secs_f64(),
+            took.as_secs_f64(),
             cut(&said, 6_000)
         ))
     }
 
-    /// One run of a rendez-vous of the draft on the trial's data, under the limits of any trial.
-    async fn rehearse(&self, draft: Running, meeting: Meeting, args: &Value, lock: Draft) -> Said {
-        let extensions = &self.extensions;
-        let (reset, blank) = (args["reset"] == true, args["blank"] == true);
-        let path = if blank {
-            extensions.blank(&draft, reset)?
-        } else {
-            extensions.trial(&draft, reset).await?
-        };
-        let run = extensions.trial_run(draft, meeting, path.clone(), lock);
-        let mut seen = Seen::default();
-        let outcome = run.go(&mut seen).await;
-        let came = match &outcome {
-            Ok(Outcome::Nothing) => {
-                "rien à publier : la collecte n’a rien rendu, aucun modèle n’a été appelé."
-                    .to_owned()
-            }
-            Ok(Outcome::Published) if run.meeting.model.is_some() => {
-                "le modèle a répondu et le résultat a été publié dans les données d’essai."
-                    .to_owned()
-            }
-            Ok(Outcome::Published) => {
-                "le résultat a été publié dans les données d’essai.".to_owned()
-            }
-            Ok(Outcome::Trouble(why)) | Err(why) => why.clone(),
-            Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
-        };
-        // By what the tables hold now, whatever the trial was started with.
-        let id = &run.app.id;
-        let his = drafts::trial_on(&extensions.dirs, id, &path).his;
-        let mut kept = drafts::trial(&extensions.dirs, id);
-        let on = if his { "" } else { ", sans vos données" };
-        let had = kept.rehearsed.entry(run.meeting.name.clone()).or_default();
-        had.runs += 1;
-        had.calls += seen.calls;
-        had.of = drafts::digest_of(&run.app.files);
-        had.came = format!("Dernier essai{on} : {came}");
-        drafts::keep_trial(&extensions.dirs, id, &kept)?;
-        outcome?;
+    /// What one run of a rendez-vous did on trial; `writes` when it may write to the owner.
+    fn ran(&self, writes: bool, came: &str, seen: Seen) -> String {
         let mut said = format!("{}\n{came}", cut(&seen.trace.join("\n"), 4_000));
         if !seen.collected.is_empty() {
             said.push_str(&format!(
@@ -869,17 +640,17 @@ impl ExtensionTool {
                 cut(&Value::Array(seen.collected).to_string(), 3_000)
             ));
         }
-        if run.meeting.writes {
+        if writes {
             let written = seen
                 .published
                 .as_ref()
                 .and_then(|result| rules::message(result).ok().flatten());
+            let reached = reached(&self.extensions);
             said.push_str(&match written {
                 Some((title, text)) => format!(
-                    "\nMessage it would write him (nothing was sent): {title} / {text}. {}",
-                    reached(extensions)
+                    "\nMessage it would write him (nothing was sent): {title} / {text}. {reached}"
                 ),
-                None => format!("\nNo message this time. {}", reached(extensions)),
+                None => format!("\nNo message this time. {reached}"),
             });
         }
         if let Some(answer) = seen.answer {
@@ -894,7 +665,7 @@ impl ExtensionTool {
                 seen.withheld.join(" | ")
             ));
         }
-        Ok(said)
+        said
     }
 
     async fn propose(&self, args: &Value) -> Said {
@@ -1049,6 +820,7 @@ mod tests {
     }
 
     use super::super::tests::{Home, garden};
+    use super::super::trial;
 
     fn tool(home: &Home, name: &'static str) -> ExtensionTool {
         ExtensionTool {
@@ -1124,10 +896,9 @@ mod tests {
             tool(&home, TRY).attempt(&args).await
         };
         let marks = || {
-            let trial = drafts::trial(&home.dirs, "garden");
-            (trial.his, trial.made_up)
+            let record = trial::record(&home.dirs, "garden");
+            (record.his(Tables::Copy), record.made_up)
         };
-        assert_eq!(marks(), (false, false));
         assert!(attempt(json!({"place": "cave"})).await.is_err());
         assert_eq!(marks(), (true, false));
         assert!(attempt(json!({})).await.unwrap().contains("1 de plus"));
@@ -1167,9 +938,9 @@ mod tests {
         files.insert("extension.toml".into(), toml);
         home.draft(&files);
         assert!(says(TRY, run("add")), "nothing is allowed to act yet");
-        let mut trial = drafts::Trial::default();
-        trial.acts.insert("maison__lampe".into(), "l1".into());
-        drafts::keep_trial(&home.dirs, "garden", &trial).unwrap();
+        let mut record = trial::Record::default();
+        record.acts.insert("maison__lampe".into(), "l1".into());
+        trial::keep(&home.dirs, "garden", &record).unwrap();
         assert!(says(TRY, run("add")));
         assert!(says(TRY, run("page")), "a view never acts");
     }

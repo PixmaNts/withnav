@@ -127,7 +127,7 @@ impl Extensions {
 
         let call = Call::new(&app, name, args, self.now(), None);
         let data = self.data(id);
-        let world = Real::new(self, &call, &data, false).await;
+        let world = Real::new(self, &call, None).await;
         let done = self.run(call, data, world, Arc::clone(&file)).await;
         let made = done.result.and_then(|mut value| {
             let data = check::page_data(&mut value, Some(view))?;

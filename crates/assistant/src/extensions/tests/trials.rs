@@ -75,13 +75,10 @@ fn reading(origins: &[&str], url: &str) -> Files {
 
 async fn page(home: &Home, blank: bool) -> Done {
     let draft = home.extensions.draft("garden").unwrap();
-    let path = if blank {
-        home.extensions.blank(&draft, false).unwrap()
-    } else {
-        home.extensions.trial(&draft, false).await.unwrap()
-    };
+    let on = if blank { Tables::Blank } else { Tables::Copy };
+    home.extensions.tables(&draft, on, false).await.unwrap();
     let args = json!({"plant": null});
-    trial_call(home, &draft, "page", args, None, path).await
+    trial_call(home, &draft, "page", args, None, on).await
 }
 
 fn summary(done: &Done) -> &str {
@@ -124,11 +121,11 @@ async fn a_secret_read_is_never_followed_by_a_new_address() {
     home.approve(chained(&[&known.origin], Some(&known.origin), &[&old]))
         .await;
     let both = [known.origin.as_str(), new.origin.as_str()];
-    let mut state = drafts::Trial::default();
+    let mut state = trial::Record::default();
     for origin in both {
-        state.allowed.add(origin, None);
+        state.allowed.insert((origin.to_owned(), None));
     }
-    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+    trial::keep(&home.dirs, "garden", &state).unwrap();
     let keyed = Some(known.origin.as_str());
 
     let redirect = format!("{old}to?{fresh}");
@@ -160,7 +157,10 @@ async fn unreadable_trial_provenance_keeps_private_data_off_new_addresses() {
     home.add("Basilic").await;
     home.draft(&reading(&[&new.origin], &format!("{}/", new.origin)));
     let draft = home.extensions.draft("garden").unwrap();
-    home.extensions.trial(&draft, true).await.unwrap();
+    home.extensions
+        .tables(&draft, Tables::Copy, true)
+        .await
+        .unwrap();
     let record = drafts::dir(&home.dirs, "garden").join("trial.json");
     for contents in ["{", "{}"] {
         std::fs::write(&record, contents).unwrap();
@@ -186,9 +186,12 @@ async fn a_new_address_is_never_tried_with_his_data() {
 
     home.draft(&reading(&both, &format!("{}/", known.origin)));
     let draft = home.extensions.draft("garden").unwrap();
-    home.extensions.trial(&draft, true).await.unwrap();
-    let state = drafts::trial(&home.dirs, "garden");
-    assert!(state.his);
+    home.extensions
+        .tables(&draft, Tables::Copy, true)
+        .await
+        .unwrap();
+    let state = trial::record(&home.dirs, "garden");
+    assert!(state.his(Tables::Copy));
     assert_eq!(summary(&page(&home, false).await), "bonjour");
 
     for url in [
@@ -202,9 +205,9 @@ async fn a_new_address_is_never_tried_with_his_data() {
         assert_eq!(new.hits(), 0, "{url}");
     }
 
-    let mut allowed = drafts::Trial::default();
-    allowed.allowed.add(&new.origin, None);
-    drafts::keep_trial(&home.dirs, "garden", &allowed).unwrap();
+    let mut allowed = trial::Record::default();
+    allowed.allowed.insert((new.origin.clone(), None));
+    trial::keep(&home.dirs, "garden", &allowed).unwrap();
     let done = page(&home, true).await;
     assert_eq!(summary(&done), "bonjour", "{done:?}");
     assert_eq!(done.result.unwrap()["blocks"][0]["items"][0]["value"], 0);
@@ -223,9 +226,9 @@ async fn the_card_shows_his_page_and_a_blank_one_apart() {
     home.add("Basilic").await;
     let both = [known.origin.as_str(), new.origin.as_str()];
     home.draft(&reading(&both, &format!("{}/", new.origin)));
-    let mut state = drafts::Trial::default();
-    state.allowed.add(&new.origin, None);
-    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+    let mut state = trial::Record::default();
+    state.allowed.insert((new.origin.clone(), None));
+    trial::keep(&home.dirs, "garden", &state).unwrap();
     let proposed = home
         .extensions
         .propose_draft(
@@ -356,10 +359,13 @@ async fn a_file_is_only_what_the_owner_gave() {
 /// Runs `add` on the trials of the draft.
 async fn try_add(home: &Home, name: &str) {
     let draft = home.extensions.draft("garden").unwrap();
-    let path = home.extensions.trial(&draft, false).await.unwrap();
+    home.extensions
+        .tables(&draft, Tables::Copy, false)
+        .await
+        .unwrap();
     let args = json!({"name": name, "every": 4, "place": "balcon"});
     let call = Some(Writes::new(format!("try:{name}"), "add", &args));
-    let done = trial_call(home, &draft, "add", args, call, path).await;
+    let done = trial_call(home, &draft, "add", args, call, Tables::Copy).await;
     done.result.unwrap();
 }
 
@@ -537,12 +543,14 @@ async fn what_a_trial_kept_of_a_private_read_never_reaches_a_new_address() {
                 files.insert("extension.toml".into(), toml);
             }
             home.draft(&files);
-            let mut state = drafts::Trial::default();
-            state.allowed.add(&known, Some("cle"));
+            let mut state = trial::Record::default();
+            state
+                .allowed
+                .insert((known.clone(), Some("cle".to_owned())));
             for origin in both {
-                state.allowed.add(origin, None);
+                state.allowed.insert((origin.to_owned(), None));
             }
-            drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+            trial::keep(&home.dirs, "garden", &state).unwrap();
             (home, key)
         }
     };
@@ -576,12 +584,14 @@ async fn what_a_trial_kept_of_a_private_read_never_reaches_a_new_address() {
     let (home, _key) = tried(true).await;
     call(&home, "lire", true, false).await.unwrap();
     std::fs::remove_file(drafts::dir(&home.dirs, "garden").join("trial.json")).unwrap();
-    let mut state = drafts::trial(&home.dirs, "garden");
-    state.allowed.add(both[0], Some("cle"));
+    let mut state = trial::record(&home.dirs, "garden");
+    state
+        .allowed
+        .insert((both[0].to_owned(), Some("cle".to_owned())));
     for origin in both {
-        state.allowed.add(origin, None);
+        state.allowed.insert((origin.to_owned(), None));
     }
-    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+    trial::keep(&home.dirs, "garden", &state).unwrap();
     let before = new.hits();
     let why = call(&home, "envoyer", true, false).await.unwrap_err();
     assert!(why.contains("NOT REACHED"), "{why}");
@@ -594,8 +604,9 @@ async fn what_a_trial_kept_of_a_private_read_never_reaches_a_new_address() {
         let _ = std::fs::remove_file(&stays);
         std::fs::create_dir(&stays).unwrap();
         call(&home, "envoyer", blank, true).await.unwrap_err();
-        let state = drafts::trial(&home.dirs, "garden");
-        assert!(if blank { state.blank_his } else { state.his }, "{name}");
+        let state = trial::record(&home.dirs, "garden");
+        let on = if blank { Tables::Blank } else { Tables::Copy };
+        assert!(state.his(on), "{name}");
         assert_eq!(new.hits(), before);
     }
 }

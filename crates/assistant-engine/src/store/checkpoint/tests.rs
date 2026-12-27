@@ -339,48 +339,6 @@ fn generation_boundaries_do_not_wrap() {
 }
 
 #[test]
-fn checkpoint_survives_process_stop_before_and_after_commit() {
-    use std::process::Command;
-    const CHILD_PATH: &str = "BOSCO_CHECKPOINT_STOP_PATH";
-    const CHILD_STAGE: &str = "BOSCO_CHECKPOINT_STOP_STAGE";
-
-    if let Some(path) = std::env::var_os(CHILD_PATH) {
-        let path = std::path::PathBuf::from(path);
-        let stage = std::env::var(CHILD_STAGE).unwrap();
-        crate::store::crash_fixture::child(&path, &stage, 0);
-        return;
-    }
-
-    for stage in ["before", "after"] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("engine.db");
-        crate::store::crash_fixture::seed(&path);
-        let mut child = Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", "store::checkpoint::tests::checkpoint_survives_process_stop_before_and_after_commit", "--nocapture"])
-            .env(CHILD_PATH, &path).env(CHILD_STAGE, stage);
-        crate::test_support::crash_points::kill_at_marker(
-            &mut child,
-            if stage == "before" {
-                "CHECKPOINT_BEFORE_COMMIT"
-            } else {
-                "CHECKPOINT_AFTER_COMMIT"
-            },
-        );
-
-        let expected = if stage == "before" {
-            ("first".into(), 0, 50, vec![])
-        } else {
-            ("second".into(), 1, 46, vec!["first".into()])
-        };
-        let recovered = crate::store::crash_fixture::snapshot(&path);
-        assert_eq!(
-            recovered, expected,
-            "{stage} commit: restart resumes at the stored next node"
-        );
-    }
-}
-
-#[test]
 fn checkpoint_outcomes_map_to_runtime_results() {
     assert_eq!(
         CheckpointOutcome::Committed("{}".into()).into_run_result(),

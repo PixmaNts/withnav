@@ -59,7 +59,7 @@ impl Dispatching {
     }
 }
 
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+#[cfg(test)]
 impl Dispatching {
     pub(crate) fn fake(effect_key: &str) -> Self {
         Self {

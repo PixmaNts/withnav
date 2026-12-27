@@ -335,6 +335,62 @@ async fn an_answered_ask_survives_a_reopen_without_a_second_card() {
     assert_eq!(step_cards(&reopened), 1);
 }
 
+/// Given a proposal approved and a question answered, each just before the engine stops
+/// When the engine is reopened, the same answers are given again, and the engine drains
+/// Then both cards stay answered, and the run goes on through the chosen branch, once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_given_just_before_a_restart_stays_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = open(&path, &clock);
+    let Proposal::Proposed { card: change, .. } = engine
+        .propose_workflow(serde_json::to_vec(&ask_workflow()).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the ask workflow was refused");
+    };
+    engine
+        .answer_card(&change.id, &change.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    engine.close();
+
+    let engine = open(&path, &clock);
+    let again = engine
+        .answer_card(&change.id, &change.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    assert!(matches!(again, CardAnswered::NotPending(_)), "{again:?}");
+    let NoteSubmitted::Started(first) = engine
+        .run_owner_note("choix", "R-1", "que faire ?", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    let card = pending_card(&engine, &first.run_id).await;
+    engine
+        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    engine.close();
+
+    let engine = open(&path, &clock);
+    let again = engine
+        .answer_card(&card.id, &card.binding, "drop", Surface::Telegram)
+        .await
+        .unwrap();
+    assert!(matches!(again, CardAnswered::NotPending(_)), "{again:?}");
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    assert_eq!(run_state(&engine, &first.run_id), "succeeded");
+    let detail = engine.run(&first.run_id).unwrap().unwrap();
+    assert_eq!(detail.path.last().unwrap().node_id, "kept");
+    assert_eq!(step_cards(&engine), 1);
+}
+
 /// Given an ask step nested in an `if` branch
 /// When the condition routes into it and the owner answers
 /// Then the run waits then succeeds through the answer's branch, like a top-level ask

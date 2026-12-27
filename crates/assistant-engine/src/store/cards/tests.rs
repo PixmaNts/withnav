@@ -1,13 +1,47 @@
 use super::WaitReason;
 use crate::cards::{
-    self, Answer, AnswerOutcome, Answering, CardRules, CardState, CreateOutcome, Subject, Surface,
+    self, Answer, AnswerOutcome, Answering, CardRules, CardState, CreateOutcome, NewCard, Subject,
+    Surface,
 };
-use crate::store::card_fixture::{morning, seed, step_card};
 use crate::store::{Store, open_writer};
 use crate::test_support::clock::ControlledClock;
 use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// One run and one proposed change.
+fn seed(writer: &rusqlite::Connection) {
+    writer
+        .execute_batch(
+            "INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
+             INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
+             INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence, remaining_allowance_ms)
+             VALUES ('run', 'wf', 1, 'waiting', 1, 180000);
+             INSERT INTO definition_change (id, target_kind, target_id, base_version, proposed_version, proposed_hash)
+             VALUES ('change', 'workflow', 'wf', NULL, 1, '0000000000000000000000000000000000000000000000000000000000000000');",
+        )
+        .unwrap();
+}
+
+/// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours.
+fn morning() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_806_800)
+}
+
+fn step_card(id: &str, request: &str) -> NewCard {
+    NewCard {
+        id: id.into(),
+        request_id: request.into(),
+        subject: Subject::Step {
+            run_id: "run".into(),
+            node_id: "confirm".into(),
+            iteration: 0,
+        },
+        request: serde_json::json!({"shown": "Pay EDF 82.00 EUR?"}),
+        options: vec!["pay".into(), "later".into()],
+        urgent: false,
+    }
+}
 
 fn rules() -> CardRules {
     CardRules {

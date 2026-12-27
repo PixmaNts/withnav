@@ -13,7 +13,7 @@ use std::sync::Arc;
 impl Store {
     /// Record a card, bound to what it shows and expiring at `expires_ms`. With `replacing`, the
     /// pending card it names is withdrawn and points to the new one in the same transaction.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(test)]
     pub(crate) async fn create_card(
         &self,
         card: NewCard,
@@ -28,7 +28,7 @@ impl Store {
     /// Record `answering` if the card is still pending, before its deadline and bound to the
     /// submitted binding; otherwise say why not. The deadline is checked against `clock` read
     /// inside the writer transaction, when the answer is processed.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(test)]
     pub(crate) async fn answer_card(
         &self,
         answering: Answering,
@@ -46,7 +46,7 @@ impl Store {
     /// Claim an application alone, committed by itself. Only for tests and fixtures: production
     /// code claims inside the transaction that applies the change or effect (see
     /// `claim_application`), or a crash between the two would lose the approval.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(test)]
     pub(crate) async fn claim_card_application(
         &self,
         card_id: String,
@@ -57,7 +57,7 @@ impl Store {
     }
 
     /// Withdraw a pending card whose run was cancelled.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(test)]
     pub(crate) async fn withdraw_card(&self, card_id: String) -> Result<bool, StoreError> {
         self.withdraw_card_because(card_id, "run_cancelled").await
     }
@@ -432,7 +432,7 @@ type CardRow = (
     Option<String>,
 );
 
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+#[cfg(test)]
 fn answer(
     tx: &Transaction<'_>,
     answering: &Answering,

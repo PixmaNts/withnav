@@ -1019,7 +1019,7 @@ impl Store {
 
     /// Answer a card at the clock's time when the writer processes it; an accepted approval of a
     /// change card activates its version in the same transaction.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(test)]
     pub(crate) async fn answer_activating(
         &self,
         answering: Answering,

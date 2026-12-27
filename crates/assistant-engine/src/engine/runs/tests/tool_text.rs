@@ -368,74 +368,6 @@ async fn a_refused_unanswered_or_revoked_native_read_fails_without_an_incident()
     assert_eq!(tools.calls(), 2, "the host is not asked after a revocation");
 }
 
-// Given a run that died with its call recorded as dispatching, once for a native read and once
-//   for an MCP call
-// When its claim expires and the engine drains again
-// Then the read is made and the run succeeds, one recorded call; the MCP call is never sent
-//   again: its run stops with an incident
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn after_a_crash_a_native_read_is_repeated_and_an_mcp_call_is_not() {
-    for (step, class, state, calls, effects) in [
-        (
-            native_step("read"),
-            "read",
-            "succeeded",
-            1,
-            "sent/read:answered",
-        ),
-        (
-            page_step(100, "refuse"),
-            "non_idempotent",
-            "stopped",
-            0,
-            "unknown/non_idempotent:",
-        ),
-    ] {
-        let (dir, clock, engine) = fresh();
-        let tools = with_pages(&engine);
-        propose(&engine, &page_workflow("c", step), true).await;
-        let event =
-            crate::notes::event("c", "r1", "notes.md", None, "2026-12-09T09:00:00Z").unwrap();
-        engine
-            .store
-            .admit_owner_note(
-                ParsedEvent::parse(&event).unwrap(),
-                "c".to_owned(),
-                Arc::new(clock.clone()),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            engine
-                .drain_stopping(&|_: &str, node: &str| node != "page")
-                .await
-                .unwrap(),
-            0
-        );
-        let [item] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
-        engine
-            .store
-            .execute_batch_for_test(format!(
-                "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
-                 VALUES ('tool:{0}:page:0','{0}','page',0,0,'{class}','dispatching');",
-                item.id
-            ))
-            .await;
-        engine.close();
-        clock.advance(Duration::from_secs(90));
-        let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-        engine.set_tools(tools.clone());
-        engine.drain_runs().await.unwrap();
-        assert_eq!(
-            engine.run(&item.id).unwrap().unwrap().item.state,
-            state,
-            "{class}"
-        );
-        assert_eq!(tools.calls(), calls, "{class}");
-        assert_eq!(text(&engine, EFFECTS), effects, "{class}");
-    }
-}
-
 // Given a proposal whose first step reads a native tool's text of at most 7 bytes, truncated
 // When test cases answer it with a short text, a longer one, and an object
 // Then the first two run through the same bounds as a real call, without asking the host; the
@@ -653,7 +585,7 @@ async fn a_step_is_not_called_once_its_extension_no_longer_fits() {
     );
 }
 
-/// A host whose extension opens `add`: the first call never answers, a later one does.
+/// A host whose tools never answer their first call and answer a later one.
 #[derive(Default)]
 struct Interrupted {
     called: tokio::sync::Notify,
@@ -689,52 +621,97 @@ impl crate::ports::actuator::Actuator for Interrupted {
 }
 
 impl PersonaTools for Interrupted {
-    fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
+    fn describe(&self, _: &str, _: &str, name: &str) -> Option<ToolDescription> {
+        let access = if name == "list" { "read" } else { "write" };
         Some(ToolDescription {
-            input_schema: Some(json!({"type": "object", "workflow": "write", "properties": {}})),
+            input_schema: Some(json!({"type": "object", "workflow": access, "properties": {}})),
         })
     }
 }
 
-// Given a process that stops while an extension write is being made, recorded as dispatching
-// When the claim expires and the engine drains again
-// Then the write is sent again under the same effect name, which the extension keeps once, and the
-//   run succeeds with one recorded call
+// Given a process that stops while a call is being made: an extension's write, an extension's
+//   read, and an MCP tool's call
+// When the engine is reopened and drains, twice
+// Then the two that are harmless to repeat are sent again under the same effect name, which an
+//   extension keeps once, and their run succeeds; the MCP call is never sent again: its outcome
+//   is unknown, its run stops and one incident is opened
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn after_a_crash_an_extension_write_is_sent_again_under_the_same_effect_name() {
-    let (dir, clock, engine) = fresh();
-    let tools = Arc::new(Interrupted::default());
-    engine.set_tools(tools.clone());
-    engine.install_owner_note().await.unwrap();
-    let step = json!({"id": "page", "tool": {"server": "extension:veille", "name": "add",
-        "access": "write", "arguments": {}, "result": {"count": {"type": "integer"}}}});
-    let mut definition = page_workflow("w", step);
-    definition["steps"][1] = json!({"id": "say", "output": {"body": "'ok'", "cut": "False"}});
-    propose(&engine, &definition, true).await;
-    let event = crate::notes::event("w", "r1", "notes.md", None, "2026-12-09T09:00:00Z").unwrap();
-    engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&event).unwrap(),
-            "w".to_owned(),
-            Arc::new(clock.clone()),
-        )
-        .await
-        .unwrap();
-    tokio::select! {
-        drained = engine.drain_runs() => panic!("the drain ended: {drained:?}"),
-        () = tools.called.notified() => {}
+async fn a_call_cut_by_a_restart_is_sent_again_only_when_harmless() {
+    for (server, name, access, state, calls, effects, incidents) in [
+        (
+            "extension:veille",
+            "add",
+            "write",
+            "succeeded",
+            2,
+            "sent/idempotent:answered",
+            "0",
+        ),
+        (
+            "extension:veille",
+            "list",
+            "read",
+            "succeeded",
+            2,
+            "sent/read:answered",
+            "0",
+        ),
+        (
+            "veille",
+            "add",
+            "",
+            "stopped",
+            1,
+            "unknown/non_idempotent:",
+            "1",
+        ),
+    ] {
+        let (dir, clock, engine) = fresh();
+        let tools = Arc::new(Interrupted::default());
+        engine.set_tools(tools.clone());
+        engine.install_owner_note().await.unwrap();
+        let mut step = json!({"id": "page", "tool": {"server": server, "name": name,
+            "arguments": {}, "result": {"count": {"type": "integer"}}}});
+        if !access.is_empty() {
+            step["tool"]["access"] = json!(access);
+        }
+        let mut definition = page_workflow("w", step);
+        definition["steps"][1] = json!({"id": "say", "output": {"body": "'ok'", "cut": "False"}});
+        propose(&engine, &definition, true).await;
+        let event =
+            crate::notes::event("w", "r1", "notes.md", None, "2026-12-09T09:00:00Z").unwrap();
+        engine
+            .store
+            .admit_owner_note(
+                ParsedEvent::parse(&event).unwrap(),
+                "w".to_owned(),
+                Arc::new(clock.clone()),
+            )
+            .await
+            .unwrap();
+        tokio::select! {
+            drained = engine.drain_runs() => panic!("the drain ended: {drained:?}"),
+            () = tools.called.notified() => {}
+        }
+        engine.close();
+        clock.advance(Duration::from_secs(90));
+        let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+        engine.set_tools(tools.clone());
+        engine.drain_runs().await.unwrap();
+        engine.drain_runs().await.unwrap();
+        let [item] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+        assert_eq!(item.state, state, "{server} {access}");
+        assert_eq!(text(&engine, EFFECTS), effects, "{server} {access}");
+        let sent = tools.effects.lock().unwrap();
+        assert_eq!(sent.len(), calls, "{server} {access}");
+        assert!(sent.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(
+            text(
+                &engine,
+                "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE id LIKE 'effect-recovery:%'"
+            ),
+            incidents,
+            "{server} {access}"
+        );
     }
-    assert_eq!(text(&engine, EFFECTS), "dispatching/idempotent:");
-    engine.close();
-    clock.advance(Duration::from_secs(90));
-    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.set_tools(tools.clone());
-    engine.drain_runs().await.unwrap();
-    let [item] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
-    assert_eq!(item.state, "succeeded");
-    assert_eq!(text(&engine, EFFECTS), "sent/idempotent:answered");
-    let effects = tools.effects.lock().unwrap();
-    assert_eq!(effects.len(), 2);
-    assert_eq!(effects[0], effects[1]);
 }

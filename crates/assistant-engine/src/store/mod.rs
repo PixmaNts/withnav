@@ -66,14 +66,10 @@ pub(crate) mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;
 pub(crate) mod cancel;
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-pub(crate) mod card_fixture;
 pub(crate) mod cards;
 pub(crate) mod checkpoint;
 pub(crate) mod claim;
 pub(crate) mod clock;
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-pub(crate) mod crash_fixture;
 pub(crate) mod cron;
 pub(crate) mod definitions;
 mod disk;
@@ -88,8 +84,6 @@ mod grants;
 mod hand_start;
 pub(crate) mod kanban;
 pub(crate) mod limits;
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-pub(crate) mod m1_fixture;
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
@@ -240,7 +234,7 @@ impl Store {
 
     /// The writer over a connection the caller already opened. Test-only: production goes
     /// through [`Self::start_writer_holding`], which takes the cross-process lock first.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(test)]
     fn start_writer(path: PathBuf, connection: Connection, capacity: usize) -> Result<Self> {
         Self::start_writer_holding(path, connection, capacity, None)
     }

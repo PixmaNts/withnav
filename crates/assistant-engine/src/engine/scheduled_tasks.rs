@@ -291,7 +291,7 @@ impl Engine {
             .store
             .next_scheduled_task_due()
             .unwrap_or_else(|error| {
-                tracing::error!(%error, "reading the next scheduled_task failed");
+                tracing::error!(%error, "reading the next scheduled task failed");
                 None
             });
         self.sleep_until_due(next, self.scheduled_tasks.notified())

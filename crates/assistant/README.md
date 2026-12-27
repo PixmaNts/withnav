@@ -1306,9 +1306,7 @@ each role runs on.
   duplicate event or a second send. A run still going, waiting, in doubt or tied to an open task is
   never touched. The same screen changes the duration (1 to 3650 days) or turns it off
   (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
-  A machine whose date jumps (a dead battery, no NTP yet) erases nothing: the purge is suspended
-  until its date has stayed consistent for 24 hours of running, or the owner confirms it there.
-  Backups keep what they held.
+  Ages are counted on the machine's date. Backups keep what they held.
   See [ADR 0035](../../docs/adr/0035-run-retention.md).
 
 ### Droits: what was allowed, and taking it back

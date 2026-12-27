@@ -1178,7 +1178,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("PUT", "/api/v1/admin/timezone", Class::Owner),
         ("GET", "/api/v1/admin/retention", Class::Owner),
         ("PUT", "/api/v1/admin/retention", Class::Owner),
-        ("POST", "/api/v1/admin/retention/resume", Class::Owner),
         ("GET", "/api/v1/admin/acp-agents", Class::Owner),
         ("POST", "/api/v1/admin/acp-agents", Class::Owner),
         ("POST", "/api/v1/admin/acp-agents-test", Class::Owner),

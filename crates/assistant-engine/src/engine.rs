@@ -79,7 +79,7 @@ pub use hand_start::HandStart;
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use restored::{RestoreSettled, RestoredHome, restored_position};
-pub use retention::{ClockConfirmed, RetentionSaved};
+pub use retention::RetentionSaved;
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{NoteRun, NoteSubmitted};
 pub use simulation::{
@@ -212,7 +212,6 @@ pub struct Engine {
     /// Woken when the retention setting is saved, so a shorter duration is applied at once.
     retention: Arc<tokio::sync::Notify>,
     /// The clock as the purge reads it, to erase nothing on a date that cannot be right.
-    clock_watch: Arc<crate::store::retention::ClockWatch>,
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
@@ -278,7 +277,6 @@ impl Engine {
         }
         Ok(Self {
             store,
-            clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
             rules: Arc::new(std::sync::RwLock::new(CardRules {
                 quiet,

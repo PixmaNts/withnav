@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RetentionSection } from "./retention"
 
-const STATE = { revision: 0, enabled: true, days: 30, last_purge: { at: "2026-12-21T03:00:00Z", runs: 12 }, erased_runs: 40, suspended: null }
+const STATE = { revision: 0, enabled: true, days: 30, last_purge: { at: "2026-12-21T03:00:00Z", runs: 12 }, erased_runs: 40 }
 type Put = { revision: number; enabled: boolean; days: number; confirmed_runs: number }
 let puts: Put[] = []
 
@@ -42,7 +42,6 @@ describe("retention of finished runs", () => {
     expect(text).toContain("Un événement reçu par plusieurs exécutions garde son contenu jusqu’à l’effacement de la dernière.")
     expect(text).toContain("Un événement qui n’a lancé aucune exécution garde le sien.")
     expect(text).toContain("n’est effacée qu’une fois son incident clos")
-    expect(document.querySelector("[data-section=retention-suspended]")).toBeNull()
     const last = document.querySelector("[data-retention-last]")!
     expect(last.querySelector("time")!.dateTime).toBe("2026-12-21T03:00:00Z")
     expect(last.textContent).toContain("détail de 12 exécutions effacé")
@@ -96,35 +95,6 @@ describe("retention of finished runs", () => {
     fireEvent.click(button("Appliquer cette durée"))
     await waitFor(() => expect(puts).toHaveLength(2))
     expect(puts[1]).toEqual({ revision: 0, enabled: false, days: 30, confirmed_runs: 0 })
-  })
-
-  it("says since when the purge is suspended with both dates, and confirms the date shown only while it holds", async () => {
-    const suspendedAt = (clock_at: string) => ({ ...STATE, suspended: { since: "2027-12-22T08:00:00Z", trusted_at: "2026-12-21T09:00:00Z", clock_at } })
-    let shown = "2027-12-22T08:30:00Z"
-    const confirmed: string[] = []
-    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
-      if (!path.endsWith("/resume")) return json(200, suspendedAt(shown))
-      const seen = (JSON.parse(String(init!.body)) as { clock_at: string }).clock_at
-      confirmed.push(seen)
-      if (seen === "2026-12-22T09:00:00Z") return json(200, STATE)
-      shown = "2026-12-22T09:00:00Z"
-      return json(409, { code: "clock_moved", errors: [] })
-    }))
-    render(<RetentionSection onSignedOut={() => {}} notify={notify} onDirty={onDirty} />)
-    const banner = () => document.querySelector("[data-section=retention-suspended]")
-    const dates = () => [...banner()!.querySelectorAll("time")].map((time) => time.dateTime)
-    await waitFor(() => expect(banner()).toBeTruthy())
-    expect(dates()).toEqual(["2027-12-22T08:30:00Z", "2026-12-21T09:00:00Z", "2027-12-22T08:00:00Z"])
-    expect(banner()!.textContent).toContain("22 décembre 2027")
-    expect(banner()!.textContent).toContain("Rien n’est effacé.")
-    fireEvent.change(days(), { target: { value: "45" } })
-    fireEvent.click(button("La date est correcte, reprendre"))
-    await waitFor(() => expect(dates()[0]).toBe("2026-12-22T09:00:00Z"))
-    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ tone: "bad" }))
-    fireEvent.click(button("La date est correcte, reprendre"))
-    await waitFor(() => expect(banner()).toBeNull())
-    expect(confirmed).toEqual(["2027-12-22T08:30:00Z", "2026-12-22T09:00:00Z"])
-    expect(days().value).toBe("45")
   })
 
   it("names a read that failed, with a retry", async () => {

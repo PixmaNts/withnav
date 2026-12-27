@@ -7,9 +7,8 @@ use super::callable::callable_definition;
 use super::*;
 use crate::ports::models::{Decision, ModelCall, Usage};
 use crate::test_support::ports::ScriptedModels;
-use crate::{ClockConfirmed, RetentionSaved, WorkflowCall};
+use crate::{RetentionSaved, WorkflowCall};
 use assistant_api::admin::AdminRetentionWrite;
-use assistant_core::time::instant;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -290,72 +289,4 @@ async fn a_duration_out_of_bounds_is_refused() {
     }
     let now = engine.retention().unwrap();
     assert_eq!((now.revision, now.enabled, now.days), (0, true, 30));
-}
-
-// Given a home last used yesterday, with a run of yesterday and one of 40 days ago
-// When it is started by a machine whose date is a year ahead, whose first act is to
-//   admit an event under that date, and the worker runs; then the owner confirms a date the
-//   clock has left, and the right one once corrected
-// Then nothing is erased until the date shown is confirmed, and then only the old run is
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_home_started_with_a_wrong_date_erases_nothing_until_confirmed() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("engine.db");
-    let clock = ControlledClock::new(morning());
-    let now = crate::run::clock_ms(&clock).unwrap();
-    let day = i64::try_from(DAY.as_millis()).unwrap();
-    crate::store::retention::home_with_ended_runs_for_test(
-        &path,
-        now - day,
-        &[("old", now - 40 * day), ("recent", now - day)],
-    );
-    clock.set_wall(morning() + 365 * DAY);
-    let engine = open(&path, &clock);
-    let mut echo = callable_definition("classe", &["coordinator"], &[]);
-    echo["steps"].as_array_mut().unwrap().remove(0);
-    approved(&engine, &echo).await;
-    engine
-        .call_workflow("coordinator", "req", "classe", json!({"reference": "R"}))
-        .await
-        .unwrap();
-    engine.drain_runs().await.unwrap();
-    let worker = tokio::spawn(engine.clone().run_retention());
-    let suspended = || engine.retention().unwrap().suspended;
-    until("the purge is suspended", || suspended().is_some()).await;
-    let shown = suspended().unwrap();
-    assert_eq!(shown.trusted_at, instant::text_or_empty(now - day));
-    assert_eq!(shown.since, shown.clock_at);
-    clock.set_wall(morning());
-    assert_eq!(
-        engine.confirm_clock(&shown.clock_at).await.unwrap(),
-        ClockConfirmed::Moved
-    );
-    assert_eq!(
-        engine.confirm_clock("hier").await.unwrap(),
-        ClockConfirmed::Unreadable
-    );
-    assert_eq!(engine.retention().unwrap().erased_runs, 0);
-    let right = suspended().unwrap().clock_at;
-    let ClockConfirmed::Resumed(state) = engine.confirm_clock(&right).await.unwrap() else {
-        panic!("the right date is refused");
-    };
-    assert_eq!(state.suspended, None);
-    until("the purge after the confirmation", || {
-        engine.retention().unwrap().erased_runs == 1
-    })
-    .await;
-    assert!(
-        engine
-            .run("old")
-            .unwrap()
-            .unwrap()
-            .item
-            .detail_erased_at
-            .is_some()
-    );
-    assert_eq!(
-        engine.run("recent").unwrap().unwrap().item.detail_erased_at,
-        None
-    );
-    worker.abort();
 }

@@ -5,15 +5,12 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Loading, plural } from "../../ui"
 import { EngineError } from "../api"
-import { getRetention, resumeRetention, writeRetention, type AdminRetention } from "../admin-api"
+import { getRetention, writeRetention, type AdminRetention } from "../admin-api"
 import { Banner, FieldError, Group, type Notify } from "./parts"
 import { describe, explain } from "./shared"
-import { ownerZone, momentFr } from "../owner-zone"
+import { momentFr } from "../owner-zone"
 
 const MAX_DAYS = 3650
-/** A date with its year and time: the owner compares it with a clock, and a wrong one is often wrong by a year. */
-const clockFr = (iso: string) => new Date(iso).toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "long", timeStyle: "short" })
-const Clock = ({ at }: { at: string }) => <time dateTime={at}>{clockFr(at)}</time>
 const runs = (n: number) => plural(n, "exécution")
 
 /**
@@ -84,35 +81,6 @@ export function RetentionSection({ onSignedOut, notify, onDirty }: { onSignedOut
     }
   }
 
-  const resume = async (clockAt: string) => {
-    if (busy) return
-    setBusy(true)
-    notify(null)
-    try {
-      const next = await resumeRetention(clockAt)
-      // Only the purge changed: a duration being edited is kept.
-      setRetention((current) => (current ? { ...current, suspended: next.suspended } : next))
-      notify({ tone: "ok", text: "Date confirmée : l’effacement reprend." })
-    } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
-      if (error instanceof EngineError && error.code === "clock_moved") {
-        notify({ tone: "bad", text: "La date de la machine a encore changé : rien n’a repris. Vérifiez la nouvelle date affichée." })
-        try {
-          const next = await getRetention()
-          setRetention((current) => (current ? { ...current, suspended: next.suspended } : next))
-        } catch (failure) {
-          setReadError(describe(failure))
-        }
-      } else notify({ tone: "bad", text: explain(error).text })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const suspended = retention?.suspended ?? null
   return (
     <Group title="Conservation des exécutions" help="Combien de temps garder le détail de ce que vos workflows ont fait." data-section="retention">
       {readError !== null ? (
@@ -122,14 +90,6 @@ export function RetentionSection({ onSignedOut, notify, onDirty }: { onSignedOut
         </div>
       ) : retention === null ? <div className="px-4 py-3"><Loading rows={1} label="Conservation" /></div> : (
         <div className="flex flex-col gap-3 px-4 py-3">
-          {suspended && (
-            <Banner tone="warn" title="Effacement suspendu : la date de la machine n’est pas sûre." data-section="retention-suspended"
-              actions={<Button size="sm" variant="outline" disabled={busy} data-action="retention-resume" onClick={() => void resume(suspended.clock_at)}>La date est correcte, reprendre</Button>}>
-              Date de la machine : <Clock at={suspended.clock_at} />. Dernière date sûre : <Clock at={suspended.trusted_at} />. Suspendu depuis
-              le <Clock at={suspended.since} />, selon la machine. Rien n’est effacé. L’effacement reprendra seul après 24 heures de
-              fonctionnement avec une date stable.
-            </Banner>
-          )}
           <div className="flex flex-wrap items-end gap-2.5">
             <label className="flex items-center gap-2 self-end pb-2 text-sm pointer-coarse:min-h-11">
               <input type="checkbox" data-setting="retention_enabled" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
@@ -175,7 +135,7 @@ export function RetentionSection({ onSignedOut, notify, onDirty }: { onSignedOut
           <DialogHeader>
             <DialogTitle>Effacer le détail d’au moins {runs(asked ?? 0)} ?</DialogTitle>
             <DialogDescription>
-              {asked === 1 ? "Cette exécution est terminée" : "Ces exécutions sont terminées"} depuis plus de {plural(Number(days), "jour")}. {asked === 1 ? "Son" : "Leur"} détail sera effacé {suspended ? "dès que l’effacement reprendra" : "dès maintenant"}, et vous ne pourrez pas le retrouver. La règle continue de s’appliquer : d’autres exécutions peuvent atteindre cette durée d’ici là, puis chaque jour.
+              {asked === 1 ? "Cette exécution est terminée" : "Ces exécutions sont terminées"} depuis plus de {plural(Number(days), "jour")}. {asked === 1 ? "Son" : "Leur"} détail sera effacé dès maintenant, et vous ne pourrez pas le retrouver. La règle continue de s’appliquer : d’autres exécutions peuvent atteindre cette durée d’ici là, puis chaque jour.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

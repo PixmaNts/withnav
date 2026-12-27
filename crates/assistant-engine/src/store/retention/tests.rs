@@ -2,6 +2,7 @@
 //! it keeps, and that it can stop at any point.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
@@ -19,21 +20,9 @@ struct Home {
     dir: tempfile::TempDir,
     store: Store,
     clock: Arc<ControlledClock>,
-    watch: Arc<ClockWatch>,
 }
 
 impl Home {
-    /// The machine shows `wall` from now on, no time having passed.
-    fn jump(&self, wall: i64) {
-        self.clock
-            .set_wall(UNIX_EPOCH + Duration::from_millis(wall as u64));
-    }
-
-    /// The engine restarts: its running time starts again, the database stays.
-    fn restart(&mut self) {
-        self.watch = Arc::new(ClockWatch::new(self.clock.clone()));
-    }
-
     /// `n` days of an engine that keeps running, with its daily purge; the runs erased.
     async fn days(&self, n: i64) -> u64 {
         let mut erased = 0;
@@ -42,10 +31,6 @@ impl Home {
             erased += self.purge().await;
         }
         erased
-    }
-
-    async fn believed(&self) -> bool {
-        self.store.observe_clock(self.watch.clone()).await.unwrap()
     }
 
     fn path(&self) -> PathBuf {
@@ -92,16 +77,14 @@ impl Home {
         self.rows("SELECT run_id FROM run_erasure ORDER BY run_id")
     }
 
+    fn now(&self) -> i64 {
+        crate::run::clock_ms(self.clock.as_ref()).unwrap()
+    }
+
     /// Every batch of one purge.
     async fn purge(&self) -> u64 {
-        let Some(now) = self
-            .store
-            .date_ended_runs(self.watch.clone())
-            .await
-            .unwrap()
-        else {
-            return 0;
-        };
+        let now = self.now();
+        self.store.date_ended_runs(now).await.unwrap();
         let mut erased = 0;
         let mut after = None;
         loop {
@@ -110,17 +93,9 @@ impl Home {
                 break;
             };
             after = Some(last);
-            erased += self
-                .store
-                .erase_runs(batch, self.watch.clone())
-                .await
-                .unwrap()
-                .expect("the clock did not move");
+            erased += self.store.erase_runs(batch, now).await.unwrap();
         }
-        self.store
-            .finish_retention_pass(self.watch.clone())
-            .await
-            .unwrap();
+        self.store.finish_retention_pass(now).await.unwrap();
         erased
     }
 }
@@ -131,13 +106,7 @@ async fn home() -> Home {
     let clock = Arc::new(ControlledClock::new(
         UNIX_EPOCH + Duration::from_millis(day(100) as u64),
     ));
-    let watch = Arc::new(ClockWatch::new(clock.clone()));
-    let home = Home {
-        dir,
-        store,
-        clock,
-        watch,
-    };
+    let home = Home { dir, store, clock };
     home.sql(
         "INSERT INTO definition_version VALUES ('workflow','w',1,'h','{\"steps\":[]}');
          INSERT INTO workflow(id,mode,state,active_version) VALUES ('w','parallel','enabled',1),('w2','parallel','enabled',NULL);
@@ -374,11 +343,8 @@ async fn a_purge_killed_between_two_batches_resumes_where_it_stopped() {
     assert_eq!(batch.len(), BATCH_RUNS);
     let twice = [batch.clone(), batch].concat();
     assert_eq!(
-        home.store
-            .erase_runs(twice, home.watch.clone())
-            .await
-            .unwrap(),
-        Some(BATCH_RUNS as u64)
+        home.store.erase_runs(twice, home.now()).await.unwrap(),
+        BATCH_RUNS as u64
     );
     assert_eq!(home.store.retention().unwrap().last, None);
 
@@ -388,7 +354,6 @@ async fn a_purge_killed_between_two_batches_resumes_where_it_stopped() {
         dir: left,
         store,
         clock: home.clock.clone(),
-        watch: Arc::new(ClockWatch::new(home.clock.clone())),
     };
     for id in resumed.erased() {
         assert_eq!(holding(&resumed, &id), Vec::<String>::new());
@@ -415,13 +380,7 @@ async fn a_batch_is_checked_again_when_it_is_erased() {
     assert_eq!(batch, ["a", "b"]);
     home.sql("UPDATE effect SET state='dispatching' WHERE run_id='a';")
         .await;
-    assert_eq!(
-        home.store
-            .erase_runs(batch, home.watch.clone())
-            .await
-            .unwrap(),
-        Some(1)
-    );
+    assert_eq!(home.store.erase_runs(batch, home.now()).await.unwrap(), 1);
     assert_eq!(home.erased(), ["b"]);
     home.sql("UPDATE effect SET state='sent';").await;
     let batch = home.store.erasable_runs(day(100), None).unwrap();
@@ -431,18 +390,12 @@ async fn a_batch_is_checked_again_when_it_is_erased() {
     };
     assert_eq!(
         home.store
-            .write_retention(0, off, 0, "owner".into(), home.watch.clone())
+            .write_retention(0, off, 0, "owner".into(), home.now())
             .await
             .unwrap(),
         RetentionWrite::Applied
     );
-    assert_eq!(
-        home.store
-            .erase_runs(batch, home.watch.clone())
-            .await
-            .unwrap(),
-        Some(0)
-    );
+    assert_eq!(home.store.erase_runs(batch, home.now()).await.unwrap(), 0);
     assert_eq!(home.purge().await, 0);
     assert_eq!(home.erased(), ["b"]);
     assert_eq!(home.store.retention().unwrap().last, None);
@@ -465,7 +418,7 @@ async fn the_setting_is_checked_against_its_revision_and_a_shorter_one_asks_firs
                 Retention { enabled, days },
                 confirmed,
                 "owner".into(),
-                home.watch.clone(),
+                home.now(),
             )
             .await
             .unwrap()
@@ -505,7 +458,7 @@ async fn the_setting_is_checked_against_its_revision_and_a_shorter_one_asks_firs
     assert!(home.store.erasable_runs(day(100), None).is_err());
     assert!(
         home.store
-            .erase_runs(vec!["forty".into()], home.watch.clone())
+            .erase_runs(vec!["forty".into()], home.now())
             .await
             .is_err()
     );
@@ -530,8 +483,8 @@ async fn a_write_queued_during_a_purge_does_not_wait_for_its_end() {
     let batch = home.store.erasable_runs(day(100), None).unwrap();
     let queued = home.store.enqueued_for_test();
     let store = home.store.clone();
-    let watch = home.watch.clone();
-    let first = tokio::spawn(async move { store.erase_runs(batch, watch).await.unwrap() });
+    let now = home.now();
+    let first = tokio::spawn(async move { store.erase_runs(batch, now).await.unwrap() });
     home.store.wait_enqueued_for_test(queued).await;
     let store = home.store.clone();
     let renewal = tokio::spawn(async move {
@@ -547,188 +500,9 @@ async fn a_write_queued_during_a_purge_does_not_wait_for_its_end() {
     home.store.wait_enqueued_for_test(queued + 1).await;
     release.send(()).unwrap();
     hold.await.unwrap();
-    assert_eq!(first.await.unwrap(), Some(BATCH_RUNS as u64));
+    assert_eq!(first.await.unwrap(), BATCH_RUNS as u64);
     assert_eq!(renewal.await.unwrap(), BATCH_RUNS as i64);
     assert_eq!(home.purge().await, 40);
-}
-
-// Given a run that ended yesterday and a purge that ran today
-// When the machine's clock jumps a year ahead, as after a dead battery and before NTP
-// Then nothing is erased
-#[tokio::test]
-async fn a_sudden_forward_jump_does_not_erase_recent_detail() {
-    let home = home().await;
-    home.run("recent", 1, "succeeded", Some(day(99))).await;
-    assert_eq!(home.purge().await, 0);
-    home.run("no-end", 2, "stopped", None).await;
-    home.jump(day(465));
-    assert_eq!(home.purge().await, 0);
-    assert_eq!(home.erased(), Vec::<String>::new());
-    assert_eq!(
-        home.rows("SELECT run_id FROM run_end_seen"),
-        Vec::<String>::new(),
-        "a run without an end was dated with a wrong date"
-    );
-    let record = home.store.retention().unwrap();
-    assert_eq!(record.last, Some((day(100), 0)), "no purge is recorded");
-    assert_eq!(
-        record.suspension,
-        Some(Suspension {
-            since: day(465),
-            trusted_at: day(100)
-        })
-    );
-}
-
-// Given a batch chosen while the date was right
-// When the clock jumps before the batch is erased
-// Then the transaction that would erase it refuses
-#[tokio::test]
-async fn a_jump_between_the_choice_and_the_transaction_erases_nothing() {
-    let home = home().await;
-    home.run("old", 1, "succeeded", Some(day(1))).await;
-    assert!(home.believed().await);
-    let batch = home.store.erasable_runs(day(100), None).unwrap();
-    assert_eq!(batch, ["old"]);
-    home.jump(day(465));
-    assert_eq!(
-        home.store
-            .erase_runs(batch, home.watch.clone())
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(home.erased(), Vec::<String>::new());
-}
-
-// Given an engine whose last trusted date is day 100
-// When it starts again 3 days later, a millisecond more, an hour back, a millisecond more, or
-//   when it never stopped and 10 days passed between two readings
-// Then the date is believed exactly within three days off, an hour back, and the running time
-#[tokio::test]
-async fn the_date_is_believed_within_the_time_that_can_have_passed() {
-    for (wall, expected) in [
-        (day(103), true),
-        (day(103) + 1, false),
-        (day(100) - 3_600_000, true),
-        (day(100) - 3_600_001, false),
-    ] {
-        let mut home = home().await;
-        assert!(home.believed().await);
-        home.restart();
-        home.jump(wall);
-        assert_eq!(home.believed().await, expected, "{wall}");
-    }
-    let home = home().await;
-    assert!(home.believed().await);
-    home.clock.advance(Duration::from_millis(day(10) as u64));
-    assert!(home.believed().await);
-}
-
-// Given a purge suspended by a jump
-// When the engine runs 23 hours in three starts with a night off between them, the clock moves
-//   again, and it then runs 24 hours in two starts
-// Then only 24 hours of running on a date that stayed put resume it, and it erases again
-#[tokio::test]
-async fn a_date_that_stays_consistent_for_a_day_of_running_is_believed_again() {
-    let mut home = home().await;
-    home.run("old", 1, "succeeded", Some(day(1))).await;
-    assert!(home.believed().await);
-    let hours = async |home: &Home, n: usize| {
-        let mut believed = false;
-        for _ in 0..n {
-            home.clock.advance(Duration::from_secs(3600));
-            believed = home.believed().await;
-        }
-        believed
-    };
-    home.jump(day(465));
-    assert!(!home.believed().await);
-    for n in [10, 10, 3] {
-        assert!(!hours(&home, n).await);
-        home.restart();
-        // Off, its clock going on: time that is not running time.
-        home.clock.advance(Duration::from_secs(12 * 3600));
-        assert!(!home.believed().await);
-    }
-    home.jump(day(200));
-    assert!(
-        !hours(&home, 1).await,
-        "the clock moved: the count starts again"
-    );
-    assert!(!hours(&home, 12).await);
-    home.restart();
-    assert!(!home.believed().await);
-    assert!(!hours(&home, 11).await);
-    assert_eq!(home.purge().await, 0);
-    assert!(hours(&home, 1).await);
-    assert_eq!(home.store.retention().unwrap().suspension, None);
-    assert_eq!(home.purge().await, 1);
-}
-
-// Given a purge suspended by a jump to day 465
-// When the owner confirms another date, then the one shown after the clock was corrected, then
-//   the one shown while the clock is there
-// Then only the last is taken, and the purge goes on
-#[tokio::test]
-async fn the_owner_confirms_the_date_he_saw_and_only_that_one() {
-    let home = home().await;
-    home.run("old", 1, "succeeded", Some(day(1))).await;
-    assert!(home.believed().await);
-    home.jump(day(465));
-    assert!(!home.believed().await);
-    let confirm = async |seen: i64| {
-        home.store
-            .confirm_clock(seen, home.watch.clone())
-            .await
-            .unwrap()
-    };
-    assert!(!confirm(day(464)).await);
-    home.jump(day(110));
-    assert!(!confirm(day(465)).await, "the clock left the date shown");
-    assert_eq!(home.purge().await, 0);
-    home.clock.advance(Duration::from_secs(60));
-    assert!(confirm(day(110)).await);
-    assert_eq!(home.purge().await, 1);
-    assert_eq!(home.store.retention().unwrap().suspension, None);
-}
-
-// Given a machine that boots with a date 40 days behind, runs a workflow, and is corrected:
-//   before the clock was read again, or after the purge was suspended
-// When the date is believed again
-// Then the run it dated in the past counts from now, and is not erased as an old one
-#[tokio::test]
-async fn a_run_ended_while_the_clock_was_behind_is_not_taken_for_an_old_one() {
-    for suspended in [false, true] {
-        let home = home().await;
-        assert!(home.believed().await);
-        home.run("before", 1, "succeeded", Some(day(100))).await;
-        home.sql("UPDATE run SET finished_sequence=1 WHERE id='before';")
-            .await;
-        assert!(home.believed().await);
-        home.run("wrong", 2, "succeeded", Some(day(60))).await;
-        home.sql("UPDATE run SET finished_sequence=2 WHERE id='wrong';")
-            .await;
-        if suspended {
-            home.jump(day(60));
-            assert!(!home.believed().await);
-            home.jump(day(100));
-            assert!(
-                home.store
-                    .confirm_clock(day(100), home.watch.clone())
-                    .await
-                    .unwrap()
-            );
-        }
-        assert_eq!(home.purge().await, 0, "suspended: {suspended}");
-        assert_eq!(
-            home.rows("SELECT run_id FROM run_end_seen"),
-            ["wrong"],
-            "suspended: {suspended}"
-        );
-        assert_eq!(home.days(30).await, 0);
-        assert_eq!(home.days(1).await, 2);
-    }
 }
 
 // Given old runs, a purge that chose its batch, and a run stored on the first one's event just
@@ -756,13 +530,13 @@ async fn a_run_stored_on_the_same_event_during_a_batch_keeps_its_payload() {
             .await;
     });
     home.store.wait_enqueued_for_test(queued).await;
-    let (store, watch) = (home.store.clone(), home.watch.clone());
-    let erasing = tokio::spawn(async move { store.erase_runs(batch, watch).await.unwrap() });
+    let (store, now) = (home.store.clone(), home.now());
+    let erasing = tokio::spawn(async move { store.erase_runs(batch, now).await.unwrap() });
     home.store.wait_enqueued_for_test(queued + 1).await;
     release.send(()).unwrap();
     hold.await.unwrap();
     admission.await.unwrap();
-    assert_eq!(erasing.await.unwrap(), Some(1));
+    assert_eq!(erasing.await.unwrap(), 1);
     assert_eq!(holding(&home, "a"), ["event", "conflict"]);
 }
 
@@ -782,7 +556,7 @@ async fn a_daily_purge_and_a_save_at_the_same_time_count_each_run_once() {
     };
     let save = home
         .store
-        .write_retention(0, shorter, 60, "owner".into(), home.watch.clone());
+        .write_retention(0, shorter, 60, "owner".into(), home.now());
     let (daily, saved, again) = tokio::join!(home.purge(), save, home.purge());
     assert_eq!(saved.unwrap(), RetentionWrite::Applied);
     assert_eq!(daily + again, 60);

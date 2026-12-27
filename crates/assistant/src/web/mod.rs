@@ -180,7 +180,6 @@ const ADMIN_PUBLIC_ACCESS: &str = "/api/v1/admin/public-access";
 const ADMIN_RESTART: &str = "/api/v1/admin/restart";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
-const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
 const ADMIN_ACP: &str = "/api/v1/admin/acp-agents";
 const ADMIN_ACP_AGENT: &str = "/api/v1/admin/acp-agents/{id}";
 const ADMIN_ACP_TEST: &str = "/api/v1/admin/acp-agents-test";
@@ -331,7 +330,6 @@ pub const ROUTES: &[Route] = &[
     route("PUT", ADMIN_TIMEZONE, Class::Owner),
     route("GET", ADMIN_RETENTION, Class::Owner),
     route("PUT", ADMIN_RETENTION, Class::Owner),
-    route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
     route("GET", ADMIN_ACP, Class::Owner),
     route("POST", ADMIN_ACP, Class::Owner),
     route("POST", ADMIN_ACP_TEST, Class::Owner),
@@ -849,7 +847,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", ADMIN_TIMEZONE) => put(settings::put_time_zone),
         ("GET", ADMIN_RETENTION) => get(settings::get_retention),
         ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
-        ("POST", ADMIN_RETENTION_RESUME) => post(settings::resume_retention),
         ("GET", ADMIN_TELEGRAM) => get(telegram::get),
         ("PUT", ADMIN_TELEGRAM) => put(telegram::put),
         ("PUT", ADMIN_TELEGRAM_TOKEN) => put(telegram::put_token),

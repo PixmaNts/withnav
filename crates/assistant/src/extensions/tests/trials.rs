@@ -153,6 +153,10 @@ async fn an_address_is_accepted_with_the_secret_it_is_shown() {
     allow(&home, &site.origin, None).await;
     let done = page(&home).await;
     assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
+    assert!(
+        summary(&done).contains("avec le secret « cle »"),
+        "{done:?}"
+    );
     assert_eq!(site.hits(), 0);
     allow(&home, &site.origin, Some("cle")).await;
     assert_eq!(summary(&page(&home).await), "bonjour");

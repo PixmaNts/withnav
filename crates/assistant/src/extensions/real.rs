@@ -369,7 +369,7 @@ impl Real {
             Some(_) if assistant_core::extension::within(&self.grants.origins, url) => {
                 self.grants.origins.clone()
             }
-            Some(_) => return self.withhold(site(url).to_owned()),
+            Some(_) => return self.withhold_site(url),
         };
         let headers = match self.headers.get(from) {
             None => Vec::new(),
@@ -400,7 +400,7 @@ impl Real {
                 if self.grants.trial.is_some()
                     && assistant_core::extension::within(&self.reach, &to) =>
             {
-                self.withhold(self.veil.text(site(&to)))
+                self.withhold_site(&to)
             }
             Err(Failed::Elsewhere(to)) => Err((Raise::Permission, elsewhere(url, &to))),
             Err(Failed::Home(origin)) => Err((
@@ -410,6 +410,19 @@ impl Real {
                 ),
             )),
         }
+    }
+
+    fn withhold_site(&mut self, url: &str) -> Outside {
+        let mut what = site(url).to_owned();
+        let from = assistant_core::extension::origin(url).unwrap_or(url);
+        if let Some(headers) = self.secrets.get(from) {
+            let names: std::collections::BTreeSet<_> =
+                headers.iter().map(|header| &header.secret).collect();
+            for name in names {
+                what.push_str(&format!(" avec le secret « {name} »"));
+            }
+        }
+        self.withhold(self.veil.text(&what))
     }
 
     /// Said on the page the card shows, so in the owner's words.

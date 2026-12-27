@@ -13,7 +13,7 @@ What may surprise you in version 0.16.0, and what to do instead.
 **A workflow cannot give a task a due date.**\
 → Have the date written in the task, then add the due date yourself with **« Modifier »** (edit). In a conversation, the Coordinator can create a task with a due date.
 
-**A workflow step with a fixed address reads almost no web page.** Each address must be allowed by a written rule, and no screen or command of Bosco lets you write it.\
+**A workflow step with a fixed address reads only the sites written in the workflow.** Accepting the workflow allows those sites, shown among its rights. A site computed from data, or an address of your network, is refused.\
 → For a research, give the persona’s step `fetch`: once you approve the card, it reads any public page. For public JSON data, use an [HTTP source](triggers.md#a-public-feed).
 
 **A workflow step that calls an MCP tool directly fails without a saved rule.** Nobody can answer a permission request during a run.\

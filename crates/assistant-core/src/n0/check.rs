@@ -256,6 +256,10 @@ impl Checker {
             Kind::Not(operand) => self.boolean(operand, facts)?,
             Kind::Binary(op, a, b) => {
                 let (ta, tb) = (self.value(a, facts)?, self.value(b, facts)?);
+                // Text joins text, as in Python: a url is its site written in plain, then data.
+                if *op == super::syntax::BinOp::Add && text(&ta) && text(&tb) {
+                    return Ok(Type::Str);
+                }
                 for (operand, ty) in [(a, &ta), (b, &tb)] {
                     if !numeric(ty) {
                         return Err(mismatch(operand.span, "arithmetic needs numbers", ty));
@@ -696,7 +700,8 @@ mod tests {
                 Code::Type,
                 "arithmetic needs numbers, not bool",
             ),
-            ("'a' + 'b' == 'ab'", Code::Type, "arithmetic needs numbers"),
+            ("'a' + 1 == 'a1'", Code::Type, "arithmetic needs numbers"),
+            ("'a' - 'b' == 'a'", Code::Type, "arithmetic needs numbers"),
             ("not 1", Code::Type, "need a bool, not int"),
             (
                 "len(fields.items)",

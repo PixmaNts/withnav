@@ -13,7 +13,7 @@ Ce qui peut surprendre dans la version 0.16.0, et quoi faire à la place.
 **Un workflow ne peut pas donner d’échéance à une tâche.**\
 → Faites écrire la date dans la tâche, puis ajoutez l’échéance vous-même avec « Modifier ». Dans une conversation, le Coordinateur peut créer une tâche avec une échéance.
 
-**Une étape de workflow à adresse fixe ne lit presque aucune page web.** Chaque adresse doit être autorisée par une règle écrite, et aucun écran ni aucune commande de Bosco ne permet de l’écrire.\
+**Une étape de workflow à adresse fixe ne lit que les sites écrits dans le workflow.** Accepter le workflow autorise ces sites, montrés parmi ses droits. Un site calculé à partir d’une donnée, ou une adresse de votre réseau, est refusé.\
 → Pour une recherche, donnez `fetch` à l’étape du persona : la carte approuvée, il lit n’importe quelle page publique. Pour des données publiques en JSON, utilisez une [source HTTP](triggers.md#un-flux-public).
 
 **Une étape de workflow qui appelle directement un outil MCP échoue sans règle enregistrée.** Personne ne peut répondre à une demande d’autorisation pendant une exécution.\

@@ -585,7 +585,7 @@ pub struct DefinitionChange {
     pub proposed_hash: String,
     /// `{"added": [..], "removed": [..]}`: the rights an approval grants or takes away: declared
     /// inputs, `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never holds
-    /// `/`), `native:<tool>` for each native one, and `execute:<persona>` for each persona a callable contract allows to execute it.
+    /// `/`), `native:<tool>` for each native one, `net:<origin>` for each site a `fetch` step writes, and `execute:<persona>` for each persona a callable contract allows to execute it.
     pub rights_delta: Value,
     /// For a pending workflow change, the rights it asks for that the owner had withdrawn, as
     /// they stand when the card is read: approving gives them back to this version.

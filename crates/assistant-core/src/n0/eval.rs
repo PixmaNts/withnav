@@ -225,10 +225,10 @@ impl Evaluator<'_> {
                 _ => return Err(unchecked(span, "`-` of a non-number")),
             },
             Kind::Not(operand) => Value::Bool(!self.boolean(operand)?),
-            Kind::Binary(op, a, b) => {
-                let (a, b) = (self.eval(a)?, self.eval(b)?);
-                arithmetic(*op, a, b, span)?
-            }
+            Kind::Binary(op, a, b) => match (self.eval(a)?, self.eval(b)?) {
+                (Value::Str(a), Value::Str(b)) if *op == BinOp::Add => self.string(a + &b, span)?,
+                (a, b) => arithmetic(*op, a, b, span)?,
+            },
             Kind::Logic(op, a, b) => {
                 let left = self.boolean(a)?;
                 let short = match op {

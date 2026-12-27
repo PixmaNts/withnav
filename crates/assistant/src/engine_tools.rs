@@ -31,6 +31,7 @@ use assistant_api::web::{
     CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, ProposalItem, RunQuery, TaskQuery,
     WorkflowQuery,
 };
+use assistant_core::definitions::rights::fetched_sites;
 use assistant_engine::HandStart;
 use assistant_engine::{
     CancelTimer, Engine, EngineError, NewTask, NewTimer, Proposal, TestCasesOutcome, TimerCreator,
@@ -783,6 +784,15 @@ impl EngineTool {
                     .map(|change| change.withdrawn_rights.as_slice())
                     .unwrap_or_default();
                 let mut next = "the owner reviews and activates it, under this message or in Aujourd'hui; it is not active yet".to_owned();
+                let computed = offered.as_ref().is_some_and(|change| {
+                    serde_json::from_str::<Value>(&change.definition)
+                        .is_ok_and(|definition| fetched_sites(&definition["steps"]).contains(&None))
+                });
+                if computed {
+                    next.push_str(
+                        ". A fetch step takes its site from data: activating does not let it read, so it will fail. Write the scheme and host in its url ('https://example.org/' + …) and propose again",
+                    );
+                }
                 if !withdrawn.is_empty() {
                     next.push_str(
                         ". The owner withdrew the rights in withdrawn_rights from this workflow and activating this version would give them back: tell the owner, and do not ask for them again unless they want them",

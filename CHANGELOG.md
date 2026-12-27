@@ -87,6 +87,9 @@ requests land in `develop`.
 
 ### Fixed
 
+- Bosco: a workflow step could never read a web page, as it waited for a rule nothing writes.
+  Accepting the workflow now lets it read the public sites its `url` writes in plain, shown among
+  its rights; `+` joins two texts, so a path or a query can come from data.
 - nav and Bosco: a long conversation can be compacted even when one round of tool results is
   larger than a summary chunk, the estimate counts what is really sent, and a subagent's report no
   longer reads as your own message in the summary.

@@ -1018,21 +1018,18 @@ async fn a_save_keeps_the_model_fields_the_screen_does_not_edit() {
 
 // Given a home whose files cannot be written
 // When a catalogue is accepted
-// Then it is saved, the owner is told the files were not written, and they read as out of sync
+// Then it is saved and answered as applied, and the files read as out of sync
 #[tokio::test]
-async fn a_save_whose_files_cannot_be_written_is_kept_and_reported() {
+async fn a_save_whose_files_cannot_be_written_is_kept_and_shown_out_of_sync() {
     let (_dir, engine, admin) = engine();
     admin.refusing_writes("/nowhere/models.json cannot be written: permission denied");
-    let AdminWrite::Refused(errors) = engine
+    let AdminWrite::Applied(state) = engine
         .write_catalogue(0, catalogue(), CatalogueConsent::default())
         .await
         .unwrap()
     else {
-        panic!("the failure was not reported");
+        panic!("the saved catalogue was not answered as applied");
     };
-    assert_eq!(errors[0].code, "files");
-    assert!(errors[0].message.contains("permission denied"));
-    let state = engine.admin_state().unwrap();
     assert_eq!(state.revision, 1);
     assert!(!state.files_in_sync);
 }

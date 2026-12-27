@@ -583,12 +583,9 @@ impl Engine {
         let written = environment
             .install_documents(&materialised.0, &materialised.1)
             .and_then(|()| personas.map_or(Ok(()), |batch| batch.publish()));
+        // It is saved: the state says the files are out of date, and the next start writes them.
         if let Err(error) = written {
-            return Ok(AdminWrite::Refused(vec![diagnostic(
-                "files",
-                "",
-                format!("saved, but the files could not all be written: {error}"),
-            )]));
+            tracing::error!(%error, "saved, but the files could not all be written");
         }
         Ok(AdminWrite::Applied(Box::new(self.admin_state()?)))
     }

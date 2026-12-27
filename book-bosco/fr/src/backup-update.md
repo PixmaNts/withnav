@@ -1,10 +1,14 @@
 # Sauvegarder, restaurer, mettre à jour
 
+Des copies chaque nuit, un retour en arrière possible, des mises à jour que vous déclenchez.
+
+**Avant la version 1.0.0, les données d’un format ne passent pas à un autre.** Une sauvegarde ne se restaure qu’avec une version du même format.
+
 ## Sauvegarder
 
 Bosco se sauvegarde seul chaque nuit à 3 h et garde les 7 dernières copies. Si la machine était éteinte, il le fait environ une minute après son retour. Tout est dans « Administration », « Réglages », « Sauvegardes ».
 
-« Sauvegarder maintenant » en fait une tout de suite. Seules les copies automatiques sont effacées avec le temps.
+« Sauvegarder maintenant » en fait une tout de suite. Seules les copies automatiques sont effacées avec le temps. L’heure et le nombre gardé se règlent au même endroit.
 
 **Ces copies sont sur le même disque que Bosco.** Copiez-les ailleurs vous-même, par exemple :
 
@@ -19,6 +23,8 @@ Gardez trois choses en tête :
 - Elle ne contient pas la clé du coffre, `~/.config/bosco/vault.key`. Gardez ce fichier à part. Sans lui, vos secrets sont illisibles.
 
 ## Restaurer sur la même machine
+
+Une copie marquée « faite par une autre version, ne se restaure qu’avec elle » demande cette version-là.
 
 1. Arrêtez Bosco et mettez le dossier actuel de côté :
 
@@ -97,7 +103,7 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
    ```
 
 5. Avant l’étape 7, qui démarre Bosco, débranchez les serveurs MCP comme à l’étape 4 [ci-dessus](#restaurer-sur-la-même-machine).
-6. Finissez l’installation, puis [appairez votre navigateur](devices.md#le-premier-navigateur) : la restauration a déconnecté tous les appareils.
+6. Finissez l’installation, puis [appairez votre navigateur](first-start.md#1-ouvrir-la-page) : la restauration a déconnecté tous les appareils.
 7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 6 et 7 ci-dessus.
 
 ## Mettre à jour
@@ -109,6 +115,8 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
 Bosco vérifie la signature, redémarre et recharge la page. Si la nouvelle version ne répond pas, il remet l’ancienne.
 
+**Si la nouvelle version garde ses données autrement**, Bosco ne l’installe pas et le dit, en anglais (`another format`). Elle demande une installation neuve, avec un dossier et une configuration neufs : suivez [Installer Bosco](install.md) avec un autre nom que `~/bosco-home`, et gardez l’ancien dossier. Rien n’y est converti ni effacé.
+
 Si la machine a perdu le courant pendant l’installation et que Bosco ne démarre plus, remettez l’ancienne version vous-même. `ls ~/bosco-home/bin` donne les versions présentes. Remplacez `ANCIENNE_VERSION` par la précédente :
 
 ```sh
@@ -117,4 +125,4 @@ ln -sfn ANCIENNE_VERSION ~/bosco-home/bin/current && systemctl --user restart bo
 
 La page cherche une nouvelle version une fois par jour et n’installe jamais rien sans vous. Les mises à jour ne sont proposées que si Bosco tourne comme [service](install.md#4-préparer-le-service).
 
-Suite : [limites connues](known-limits.md).
+Suite : [dépannage et limites](troubleshooting.md).

@@ -22,3 +22,8 @@
 - [Personas, droits et secrets](personas.md)
 - [Agents extérieurs et serveurs MCP](outside-agents.md)
 - [Accès, mot de passe, proxy](sign-in.md)
+
+# Entretenir
+
+- [Sauvegarder, restaurer, mettre à jour](backup-update.md)
+- [Dépannage et limites](troubleshooting.md)

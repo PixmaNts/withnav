@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use withnav_harness::mcp::DirectOutcome;
 
 use super::MAX_BINARY;
-use super::real::{answered, tool_words};
+use super::real::{answered, tool_words_starting};
 
 /// How every reference begins.
 pub(super) const HANDLE: &str = "bosco-file:";
@@ -68,7 +68,7 @@ pub(super) fn whole(args: &Map<String, Value>) -> bool {
 
 fn sentence(name: &str, rest: &str) -> String {
     // « L’outil … » at the start of a sentence.
-    format!("{} {rest}", tool_words(name).replacen('l', "L", 1))
+    format!("{} {rest}", tool_words_starting(name))
 }
 
 pub(super) fn silent(name: &str) -> String {

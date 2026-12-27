@@ -34,7 +34,7 @@ fn fixture() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    db.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms,next_node) VALUES ('r1','wf',1,'queued',1,100,'first'),('r2','wf',1,'queued',2,100,'first'),('r3','wf',1,'queued',3,100,'first');").unwrap();
+    db.execute_batch("INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms,next_node) VALUES ('r1','wf',1,'queued',1,100,'first'),('r2','wf',1,'queued',2,100,'first'),('r3','wf',1,'queued',3,100,'first');").unwrap();
     let store = Store::start_writer(path, db, 8).unwrap();
     (dir, store)
 }
@@ -168,7 +168,7 @@ async fn a_run_with_no_limit_is_skipped() {
     }
     let (_dir, store) = fixture();
     store.write(|tx| {
-        tx.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf2',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf2','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES ('other','wf2',1,'queued',4,100);")?;
+        tx.execute_batch("INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf2',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf2','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES ('other','wf2',1,'queued',4,100);")?;
         Ok(())
     }).await.unwrap();
     let clock = Arc::new(Time(AtomicI64::new(10)));
@@ -271,7 +271,7 @@ async fn a_source_scoped_claim_takes_only_its_runs_and_binds_their_entry() {
     store.write(|tx| {
         tx.execute_batch(r#"
             UPDATE run SET state='cancelled' WHERE id IN ('r1','r2','r3');
-            INSERT INTO definition_version VALUES ('workflow','steps',1,'fixture','{"steps":[{"id":"entry"},{"id":"later"}]}');
+            INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','steps',1,'fixture','{"steps":[{"id":"entry"},{"id":"later"}]}');
             INSERT INTO workflow(id,mode,state,active_version) VALUES ('steps','parallel','enabled',1);
             INSERT INTO source(id,kind) VALUES ('demo','demo'),('mail','mail');
             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
@@ -361,7 +361,7 @@ async fn the_pause_barrier_holds_every_run_of_a_paused_workflow() {
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
     db.execute_batch(r#"
-        INSERT INTO definition_version VALUES ('workflow','busy',1,'fixture','{}'),('workflow','free',1,'fixture','{}');
+        INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','busy',1,'fixture','{}'),('workflow','free',1,'fixture','{}');
         INSERT INTO workflow(id,mode,state,active_version) VALUES ('busy','parallel','enabled',1);
         INSERT INTO workflow(id,mode,state,active_version,paused) VALUES ('free','parallel','enabled',1,1);
         INSERT INTO source(id,kind) VALUES ('webhook','webhook'),('mail','mail');

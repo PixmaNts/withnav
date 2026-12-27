@@ -1417,6 +1417,16 @@ fn answer(
     if !claim_application(tx, &answering.card_id, now_ms)? {
         return Err(abort("an approved change card was already applied"));
     }
+    tx.execute(
+        "UPDATE definition_version SET approved_at=?4
+         WHERE target_kind=?1 AND target_id=?2 AND version=?3",
+        params![
+            change.target_kind,
+            change.target_id,
+            change.proposed_version,
+            now_ms
+        ],
+    )?;
     match checked.target_kind {
         TARGET => {
             activate(tx, &change, definition, &withdrawn)?;
@@ -1634,7 +1644,7 @@ mod tests {
             store
                 .write(move |tx| {
                     tx.execute(
-                        "INSERT INTO definition_version VALUES ('workflow','w',?1,?2,'{}')",
+                        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','w',?1,?2,'{}')",
                         params![version, format!("hash-{version}")],
                     )?;
                     let change = ChangeRow {

@@ -479,7 +479,7 @@ fn run_items_and_details_mark_only_stalled_runs() {
     let engine = Engine::open_with_clock(&path, Arc::new(clock)).unwrap();
     let now = 1_796_806_800_000_i64;
     runtime().block_on(engine.store.execute_batch_for_test(format!(
-        "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{{}}');
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf',1,'fixture','{{}}');
          INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);
          INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
            VALUES

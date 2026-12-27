@@ -23,12 +23,12 @@ fn fixture() -> (tempfile::TempDir, Store, Connection, Connection) {
     .unwrap();
     let definition = serde_json::json!({"id":"relance", "subscribe":[{"event":"webhook.wake@1", "source":"webhook", "generation":1}], "limits":{"allowance_s":60}}).to_string();
     db.execute(
-        "INSERT INTO definition_version VALUES ('workflow','relance',1,'hash',?1)",
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','relance',1,'hash',?1)",
         [definition],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO definition_version VALUES ('event_kind',?1,1,'hash','{}')",
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('event_kind',?1,1,'hash','{}')",
         [KIND],
     )
     .unwrap();

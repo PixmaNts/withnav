@@ -11,6 +11,8 @@ CREATE TABLE definition_version (
     version INTEGER NOT NULL CHECK (version > 0),
     content_hash TEXT NOT NULL CHECK (length(content_hash) > 0),
     definition TEXT NOT NULL,
+    -- When the owner accepted this version of a workflow or a source: its schedule starts there.
+    approved_at INTEGER,
     PRIMARY KEY (target_kind, target_id, version)
 ) STRICT;
 

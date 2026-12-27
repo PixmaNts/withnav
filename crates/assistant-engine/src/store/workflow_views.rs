@@ -73,7 +73,7 @@ pub(crate) struct WorkflowRow {
     pub(crate) cron_last_event: Option<String>,
     /// The run of that occurrence, with its state.
     pub(crate) cron_last_run: Option<(String, String)>,
-    /// When the approving card of the active version was applied, in Unix milliseconds.
+    /// When the owner accepted the active version, in Unix milliseconds.
     pub(crate) cron_activated_ms: Option<i64>,
     /// Whether the workflow's persona is paused, which holds the workflow's occurrences.
     pub(crate) persona_paused: bool,
@@ -167,8 +167,7 @@ const WORKFLOW_COLUMNS: &str = concat!(
        WHERE e.source_id='cron' AND e.event_id=",
     cron_last_event!(),
     "),
-    (SELECT MAX(c.applied_at) FROM card c JOIN definition_change ch ON ch.id=c.change_id
-       WHERE ch.target_kind='workflow' AND ch.target_id=w.id AND ch.proposed_hash=v.content_hash AND c.state='approved'),
+    v.approved_at,
     COALESCE((SELECT p.state='paused' FROM persona p WHERE p.id=w.persona_id), 0),
     (SELECT CAST(k.value AS INTEGER) FROM kv_entry k WHERE k.owner_kind='cron.skip'
        AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT)),

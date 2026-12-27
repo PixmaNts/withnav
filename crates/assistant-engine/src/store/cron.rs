@@ -30,11 +30,7 @@ pub(crate) fn pending_cron_in(
     workflow: Option<&str>,
 ) -> rusqlite::Result<Vec<PendingCron>> {
     tx.prepare(
-        concat!("SELECT w.id, w.active_version, v.definition,
-            (SELECT MAX(c.applied_at) FROM card c
-               JOIN definition_change ch ON ch.id=c.change_id
-              WHERE ch.target_kind='workflow' AND ch.target_id=w.id
-                AND ch.proposed_hash=v.content_hash AND c.state='approved'),
+        concat!("SELECT w.id, w.active_version, v.definition, v.approved_at,
             (SELECT MAX(e.event_id) FROM event e WHERE e.source_id=?3
                AND ", sql_cron_occurrence!("e.event_id", "w.id", "w.active_version"), "),
             CAST(k.value AS INTEGER)
@@ -66,7 +62,7 @@ pub(crate) struct PendingCron {
     pub(crate) version: i64,
     /// The stored canonical definition text.
     pub(crate) definition: String,
-    /// When the approving card was applied, in Unix milliseconds: the schedule starts there.
+    /// When the owner accepted this version, in Unix milliseconds: the schedule starts there.
     pub(crate) activated_ms: Option<i64>,
     /// The id of the last occurrence admitted for this version.
     pub(crate) last_event: Option<String>,

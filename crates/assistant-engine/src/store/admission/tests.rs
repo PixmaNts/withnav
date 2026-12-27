@@ -494,7 +494,7 @@ async fn admission_fans_out_and_holds_what_it_cannot_admit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO definition_version VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','active',1,'fixture','{}'),('workflow','disabled',1,'fixture','{}'),('workflow','paused',1,'fixture','{}'); INSERT INTO persona(id,state) VALUES ('p','paused'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('active','parallel','enabled',1),('disabled','parallel','invalid',1); INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('paused','p','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'active'),('mail.received',1,'disabled'),('mail.received',1,'paused');").unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','active',1,'fixture','{}'),('workflow','disabled',1,'fixture','{}'),('workflow','paused',1,'fixture','{}'); INSERT INTO persona(id,state) VALUES ('p','paused'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('active','parallel','enabled',1),('disabled','parallel','invalid',1); INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('paused','p','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'active'),('mail.received',1,'disabled'),('mail.received',1,'paused');").unwrap();
     let store = Store::start_writer(path, db, 4).unwrap();
     let ack = Arc::new(std::sync::Mutex::new(Vec::new()));
     let result = ack.clone();
@@ -591,7 +591,7 @@ async fn failed_batch_rolls_back_events_and_skips_callback() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    db.execute_batch("INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO definition_version VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'wf');").unwrap();
+    db.execute_batch("INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'wf');").unwrap();
     let store = Store::start_writer(path, db, 4).unwrap();
     let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = called.clone();
@@ -679,7 +679,7 @@ async fn batch_rolls_back_prior_event_when_later_run_insert_fails() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO definition_version VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'wf'); CREATE TRIGGER fail_second_run BEFORE INSERT ON run WHEN NEW.event_admission_id=2 BEGIN SELECT RAISE(ABORT, 'injected late run failure'); END;").unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'wf'); CREATE TRIGGER fail_second_run BEFORE INSERT ON run WHEN NEW.event_admission_id=2 BEGIN SELECT RAISE(ABORT, 'injected late run failure'); END;").unwrap();
     let store = Store::start_writer(path.clone(), db, 4).unwrap();
     let later = br#"{"id":"later","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{}}"#;
     let called = Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -35,7 +35,7 @@ fn home() -> Home {
     engine.set_personas(["coordinator", "budget"]);
     let rt = runtime();
     rt.block_on(engine.store.execute_batch_for_test(
-        "INSERT INTO definition_version VALUES ('event_kind','demo.reading',1,'kind','{}');".into(),
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('event_kind','demo.reading',1,'kind','{}');".into(),
     ));
     Home {
         _dir: dir,
@@ -277,7 +277,7 @@ fn a_moved_workflow_base_withdraws_a_modification_card() {
     let (pending, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 11")));
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
-            "INSERT INTO definition_version VALUES ('workflow','matin',3,'h3','{}');
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','matin',3,'h3','{}');
          UPDATE workflow SET active_version=3 WHERE id='matin';"
                 .into(),
         ),
@@ -335,7 +335,7 @@ fn a_modification_lists_the_tools_it_removes_from_the_base() {
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     home.rt.block_on(home.engine.store.execute_batch_for_test(format!(
-        "INSERT INTO definition_version VALUES ('workflow','outil',1,'{hash}','{{}}');
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','outil',1,'{hash}','{{}}');
          INSERT INTO persona(id,state) VALUES ('budget','enabled');
          INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('outil','budget','parallel','enabled',1);
          INSERT INTO subscription(workflow_id,kind,kind_version) VALUES ('outil','demo.reading',1);
@@ -395,7 +395,7 @@ fn a_valid_proposal_is_one_version_and_one_bound_card() {
     };
     assert_eq!(
         broken(
-            "INSERT INTO definition_version VALUES ('workflow','casse',1,'h','{}');
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','casse',1,'h','{}');
              INSERT INTO workflow(id,mode,state,active_version) VALUES ('casse','parallel','enabled',1);"
         ),
         None
@@ -1008,7 +1008,7 @@ fn a_rollback_card_goes_stale_when_another_version_activates() {
     assert_eq!(version, 3);
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
-            "INSERT INTO definition_version VALUES ('workflow','matin',4,'h4','{}');
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','matin',4,'h4','{}');
              UPDATE workflow SET active_version=4 WHERE id='matin';"
                 .into(),
         ),
@@ -1978,7 +1978,7 @@ fn a_callable_card_is_withdrawn_when_its_base_moves_or_its_stored_version_is_alt
     assert_eq!(version, 2);
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
-            "INSERT INTO definition_version VALUES ('workflow','classeur',9,'h9','{}');
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','classeur',9,'h9','{}');
          UPDATE workflow SET active_version=9 WHERE id='classeur';"
                 .into(),
         ),

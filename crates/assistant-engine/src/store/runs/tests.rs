@@ -11,7 +11,7 @@ async fn terminal_failures_invalidate_once_in_finish_order() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runs.db");
     let writer = open_writer(&path).unwrap();
-    writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('a','wf',1,'running',1,'w',1,100,'done',50),('b','wf',1,'running',2,'w',1,100,'done',50),('c','wf',1,'running',3,'w',1,100,'done',50),('d','wf',1,'running',4,'w',1,100,'done',50);").unwrap();
+    writer.execute_batch("INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('a','wf',1,'running',1,'w',1,100,'done',50),('b','wf',1,'running',2,'w',1,100,'done',50),('c','wf',1,'running',3,'w',1,100,'done',50),('d','wf',1,'running',4,'w',1,100,'done',50);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
     let finish = |id: &str, outcome| {
@@ -62,7 +62,7 @@ async fn terminal_refusals_leave_the_run_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fence.db");
     let writer = open_writer(&path).unwrap();
-    writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('r','wf',1,'running',1,'w',2,100,'done',50);").unwrap();
+    writer.execute_batch("INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('r','wf',1,'running',1,'w',2,100,'done',50);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
     for (owner, generation, node, iteration, expected) in [

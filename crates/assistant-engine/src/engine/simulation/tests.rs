@@ -55,7 +55,7 @@ fn home() -> Home {
     rt.block_on(
         engine.store.execute_batch_for_test(
             "INSERT INTO source(id,kind) VALUES ('test','test');
-         INSERT INTO definition_version VALUES
+         INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES
            ('event_kind','demo.reading',1,'kind','{}'),
            ('event_kind','demo.other',1,'kind','{}');"
                 .into(),
@@ -579,7 +579,7 @@ fn simulation_snapshot_refuses_a_moved_base_without_changing_cards_or_runs() {
         &[("matin", 1)],
     );
     home.execute(
-        "INSERT INTO definition_version VALUES ('workflow','matin',3,'h3','{}');
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','matin',3,'h3','{}');
          UPDATE workflow SET active_version=3 WHERE id='matin';"
             .into(),
     );

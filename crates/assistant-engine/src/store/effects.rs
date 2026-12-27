@@ -423,7 +423,7 @@ mod tests {
         let writer = rusqlite::Connection::open(&path).unwrap();
         writer
         .execute_batch(
-            "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}');
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf',1,'fixture','{}');
              INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);",
         )
         .unwrap();

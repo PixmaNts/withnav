@@ -136,9 +136,9 @@ fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
                AND h.right_name=g.right_name AND h.provenance='definition'
                AND h.definition_kind='workflow' AND h.definition_id=?1
              ORDER BY h.definition_version DESC LIMIT 1) AS withdrawn_at,
-            MIN((SELECT c.answered_at FROM definition_change d JOIN card c ON c.change_id=d.id
-                 WHERE d.target_kind='workflow' AND d.target_id=g.definition_id
-                   AND d.proposed_version=g.definition_version AND c.state='approved'))
+            MIN((SELECT v.approved_at FROM definition_version v
+                 WHERE v.target_kind='workflow' AND v.target_id=g.definition_id
+                   AND v.version=g.definition_version))
          FROM grant_right g
          WHERE g.provenance='definition' AND g.definition_kind='workflow' AND g.definition_id=?1
            AND ((g.target_kind IN (?2,?4) AND g.right_name=?3 AND g.holder_kind='workflow')
@@ -331,12 +331,13 @@ fn approved_at(
     version: i64,
 ) -> rusqlite::Result<Option<i64>> {
     tx.query_row(
-        "SELECT MIN(c.answered_at) FROM definition_change d JOIN card c ON c.change_id=d.id
-         WHERE d.target_kind='workflow' AND d.target_id=?1 AND d.proposed_version=?2
-           AND c.state='approved'",
+        "SELECT approved_at FROM definition_version
+         WHERE target_kind='workflow' AND target_id=?1 AND version=?2",
         params![workflow, version],
         |row| row.get(0),
     )
+    .optional()
+    .map(Option::flatten)
 }
 
 /// The step `run` failed at because the right it needed had been withdrawn when it ended: its

@@ -72,7 +72,7 @@ fn snapshot(conn: &Connection) -> (String, i64, i64, Vec<String>) {
 fn seeded_database(path: &std::path::Path) -> Connection {
     let writer = open_writer(path).unwrap();
     writer.execute_batch(r#"
-        INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
+        INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow', 'wf', 1, 'fixture', '{}');
         INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
         INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence,
                          claim_owner, claim_generation, claim_expiry, next_node, iteration, remaining_allowance_ms)
@@ -245,7 +245,7 @@ async fn claimed_store(path: &std::path::Path) -> Store {
     let store = Store::open(path).unwrap();
     store
         .execute_batch_for_test(
-            "INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow', 'wf', 1, 'fixture', '{}');
              INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
              INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence,
                               claim_owner, claim_generation, claim_expiry, next_node, iteration, remaining_allowance_ms)

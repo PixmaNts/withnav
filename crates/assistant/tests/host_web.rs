@@ -4736,7 +4736,7 @@ async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
     let moved = propose_engine_workflow(&host, &definition("moved", "False")).await;
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
-        "INSERT INTO definition_version VALUES ('workflow','moved',3,'h3','{}');
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','moved',3,'h3','{}');
          UPDATE workflow SET active_version=3 WHERE id='moved';",
     )
     .unwrap();

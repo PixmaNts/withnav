@@ -738,7 +738,7 @@ async fn the_usage_of_a_model_names_every_consumer() {
         .store
         .execute_batch_for_test(
             "INSERT INTO persona(id,state) VALUES ('budget','enabled');
-             INSERT INTO definition_version VALUES ('workflow','tri',1,'h','{}');
+             INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','tri',1,'h','{}');
              INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('tri','budget','parallel','enabled',1);"
                 .into(),
         )
@@ -769,7 +769,7 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
         .store
         .execute_batch_for_test(
             r#"INSERT INTO persona(id,state) VALUES ('budget','enabled');
-             INSERT INTO definition_version VALUES ('workflow','tri',1,'h',
+             INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','tri',1,'h',
                '{"steps":[{"id":"choose","model":"omniroute/openrouter/typesafe/jev-1.14","decide":{"question":"q","answers":{"a":[],"unsure":[]}}}]}');
              INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('tri','budget','parallel','enabled',1);"#
                 .into(),

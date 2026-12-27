@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 fn seed(writer: &rusqlite::Connection) {
     writer
         .execute_batch(
-            "INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow', 'wf', 1, 'fixture', '{}');
              INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
              INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence, remaining_allowance_ms)
              VALUES ('run', 'wf', 1, 'waiting', 1, 180000);

@@ -287,7 +287,7 @@ async fn an_unsupported_branch_is_refused_before_any_card() {
     engine
         .store
         .execute_batch_for_test(
-            "INSERT INTO definition_version VALUES ('event_kind','demo.reading',1,'kind','{}');"
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('event_kind','demo.reading',1,'kind','{}');"
                 .into(),
         )
         .await;

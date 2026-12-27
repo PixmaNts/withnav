@@ -107,7 +107,7 @@ async fn home() -> Home {
     ));
     let home = Home { dir, store, clock };
     home.sql(
-        "INSERT INTO definition_version VALUES ('workflow','w',1,'h','{\"steps\":[]}');
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','w',1,'h','{\"steps\":[]}');
          INSERT INTO workflow(id,mode,state,active_version) VALUES ('w','parallel','enabled',1),('w2','parallel','enabled',NULL);
          INSERT INTO source(id,kind) VALUES ('src','test');",
     )

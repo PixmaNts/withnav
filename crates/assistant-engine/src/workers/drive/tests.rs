@@ -323,7 +323,7 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
     for index in 0..rows.len() {
         store
             .execute_batch_for_test(format!(
-                "INSERT INTO definition_version VALUES ('workflow','w{index}',1,'fixture','{{}}');
+                "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','w{index}',1,'fixture','{{}}');
                  INSERT INTO workflow(id,mode,state,active_version) VALUES ('w{index}','parallel','enabled',1);
                  INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,
                      claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms)

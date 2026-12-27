@@ -194,7 +194,7 @@ Bosco must know two things:
 - its **public address**, the one you type in the browser. It accepts changes only from there;
 - the address of its **trusted proxy**. It believes what this proxy says about the browser, and nobody else.
 
-The proxy does not replace the connection: a browser still goes through [a link](first-start.md#1-open-the-page), [the password](#turn-on-a-password) or [your identity provider](#sign-in-with-authelia-or-another-provider). Even so, a proxy open to the Internet shows that screen to everyone. A private network remains safer.
+The proxy does not replace signing in: a browser still goes through [a link](first-start.md#1-open-the-page), [the password](#turn-on-a-password) or [your identity provider](#sign-in-with-authelia-or-another-provider). Even so, a proxy open to the Internet shows that screen to everyone. A private network remains safer.
 
 ### Set up the proxy
 

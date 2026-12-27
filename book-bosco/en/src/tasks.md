@@ -55,7 +55,7 @@ Each run is a task, with its answer: **« voir la tâche »** (see the task) ope
 - **A scheduled task does not act outside.** During the run, no command and no web page read, and no question: what would need your agreement is refused.
 - **« Arrêter les prochains »** (stop the next ones) ends a repeated task. **« Annuler »** (cancel) removes a single one.
 - A kept answer **« Redemandée »** (asked again) appears in the same list.
-- It only starts if Bosco runs. Missed runs make only one.
+- It only starts if Bosco runs. Missed runs are caught up as a single one.
 
 For precise steps, the same every time, prefer a [workflow](workflows.md).
 

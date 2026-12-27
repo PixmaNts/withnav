@@ -24,7 +24,9 @@ const MAX_COMMAND: usize = 200;
 /// The most characters of one command in a blocked task's reason.
 const MAX_SHOWN: usize = 80;
 
-// Fetch reaches external servers even with GET; only established local reads are safe.
+// The calls that, cut short, are known to have changed nothing: local reads only, since fetch
+// reaches a server even with GET. `Tool::approval` cannot say it: the gate sees a name, the
+// harness's own readers are `Decided`, and a proposal, which writes, is `Unasked`.
 const READ_ONLY: &[&str] = &[
     "read",
     "grep",

@@ -40,6 +40,7 @@ use withnav_harness::provider::openai::{ChatMessage, UserProvenance};
 use withnav_harness::session::{SessionId, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
+use crate::grants::Opening;
 use crate::host::HostError;
 use crate::introspection::HostCell;
 use crate::persona_host::HostCore;
@@ -208,7 +209,11 @@ async fn delegate(
             captain,
             wording: Some(goal.to_owned()),
         });
-    let turn = match open_turn(host, &target, request).await {
+    let opening = Opening {
+        request,
+        scheduled: false,
+    };
+    let turn = match open_turn(host, &target, opening).await {
         Ok(turn) => turn,
         Err((code, message)) => return refused(code, message),
     };
@@ -386,11 +391,11 @@ pub(crate) struct Turn {
 
 /// Opens a new conversation of `target` in its own service, as a conversation the owner starts
 /// (its root, model, definition), and registers it as a task turn before its first prompt, with
-/// the `request` its calls are judged against. The error is a stable code and the reason.
+/// what it is opened with. The error is a stable code and the reason.
 pub(crate) async fn open_turn(
     host: &HostCore,
     target: &Persona,
-    request: Option<SuppliedRequest>,
+    opening: Opening,
 ) -> Result<Turn, (&'static str, String)> {
     let (Some(service), Some(root), Some(files)) =
         (host.service(target), host.root(target), host.files(target))
@@ -404,7 +409,7 @@ pub(crate) async fn open_turn(
         .create_session_as(&root, host.model.as_deref(), false, Some(target.id()))
         .await
         .map_err(|error| ("unavailable", format!("{}: {error}", target.id())))?;
-    files.open_task(&id.to_string(), request);
+    files.open_task(&id.to_string(), opening);
     Ok(Turn {
         service,
         id,
@@ -431,7 +436,7 @@ pub(crate) enum OpenTaskError {
 pub(crate) async fn open_task_turn(
     host: &Arc<HostCore>,
     target: &Persona,
-    request: Option<SuppliedRequest>,
+    opening: Opening,
     cancel: &CancellationToken,
 ) -> Result<Turn, OpenTaskError> {
     if cancel.is_cancelled() {
@@ -439,12 +444,12 @@ pub(crate) async fn open_task_turn(
     }
     let opening_host = host.clone();
     let opening_target = target.clone();
-    let mut opening = tokio::spawn(async move {
-        open_turn(&opening_host, &opening_target, request)
+    let mut pending = tokio::spawn(async move {
+        open_turn(&opening_host, &opening_target, opening)
             .await
             .map(|turn| (turn.service.clone(), turn.id))
     });
-    match tokio::time::timeout(LEASE_MARGIN, &mut opening).await {
+    match tokio::time::timeout(LEASE_MARGIN, &mut pending).await {
         Ok(Ok(Ok((service, id)))) => Ok(Turn {
             service,
             id,
@@ -457,7 +462,7 @@ pub(crate) async fn open_task_turn(
         )),
         Err(_) => {
             tokio::spawn(async move {
-                if let Ok(Ok((service, id))) = opening.await
+                if let Ok(Ok((service, id))) = pending.await
                     && let Err(error) = service.close_session(id).await
                 {
                     tracing::warn!(%error, conversation = %id, "closing a late task conversation");
@@ -539,7 +544,11 @@ pub(crate) async fn run_owner_task(
                 wording: None,
             }
         });
-    let end = match open_task_turn(&host, &target, request, cancel).await {
+    let opening = Opening {
+        request,
+        scheduled: false,
+    };
+    let end = match open_task_turn(&host, &target, opening, cancel).await {
         Ok(turn) => {
             if track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await {
                 let prompt = task_instruction(&started.task, start);

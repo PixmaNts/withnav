@@ -24,7 +24,7 @@ At the set time, it appears in **« Aujourd’hui »** (today). Click **« Lu »
 4. In **« Quand »**, choose once or at regular intervals.
 5. Click **« Programmer la mission »** (schedule the mission).
 
-On each run, a task keeps the answer. **« voir la tâche »** (see the task) opens it. During a mission, the persona cannot ask you a question, read the web or run a command.
+On each run, a task keeps the answer. **« voir la tâche »** (see the task) opens it. During a mission, the persona cannot ask you a question, run a command or open a page with `fetch`. What would need your agreement is refused to it; it tries another way, and the task is blocked if it cannot finish.
 
 **« Arrêter les prochains »** (stop the next ones) ends a repeated mission. **« Annuler »** (cancel) removes a single mission.
 

@@ -522,9 +522,10 @@ firing spends a model turn. While `bosco serve` runs, browser open or not, each 
 claims the firing and creates its task in one `engine.db` transaction, before any model is
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
 service, its model, definition, grants read live and folder; the goal comes as the
-owner's schedule (`schedule:owner`), never in a Coordinator conversation. He accepted the goal
-when he scheduled it, so the permission flow takes it as his request; the rest is as for a
-delegation, refusals included. The task is the owner's, assigned to the persona,
+owner's schedule (`schedule:owner`), never in a Coordinator conversation. It is a task turn as a
+delegation is, refusals included, but he has not agreed that one acts outside while he is away: no
+`bash`, no `fetch`, and the goal is not taken as his request, so a call that acts needs a written
+rule. The task is the owner's, assigned to the persona,
 category `mission`, `data: {"mission_id"}`, its outcome in `result`/`block_reason` and its
 `evidence` `mission:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a

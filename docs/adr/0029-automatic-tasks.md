@@ -65,8 +65,9 @@ delegation created its task in one write and started it in a second one.
 - The owner asks the Coordinator to hand a job to a persona; the Coordinator creates the task; with
   the persona's switch on, the persona works on it and its answer lands on the task, without the
   owner starting anything.
-- An unattended session keeps its restrictions: no shell, no fetch, no engine write, no question to
-  the owner; a call that needs the owner's approval ends the task `blocked`. Granted MCP tools run
+- An unattended session keeps its restrictions: no engine write, no question to the owner. A call
+  that needs his approval is refused to the model, which goes on. A delegation and a board task hold
+  the `bash` and `fetch` their persona is granted; a scheduled task does not. Granted MCP tools run
   under the ordinary permission flow.
 - A producer can create tasks faster than the bounds start them (a cron workflow every five minutes
   creates twelve an hour against six starts): the backlog grows, the spend does not.

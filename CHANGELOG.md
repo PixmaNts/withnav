@@ -37,6 +37,11 @@ requests land in `develop`.
   day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
 - Bosco: a permission or choice card has « Ignorer »: neither a yes nor a no, nothing runs and the
   conversation goes on. A page opened before the update has to be reloaded to answer a card.
+- Bosco: a written « ask » or « deny » rule now also stops a workflow's persona step and an app in
+  service. A persona step's command that names a credential is refused.
+- Bosco: in a scheduled task, a call that would need your agreement no longer stops the turn: it is
+  refused to the persona, which goes on. A scheduled task still has no `bash` nor `fetch`. A task
+  does not send again a call whose answer never came.
 
 ### Changed
 

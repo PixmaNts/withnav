@@ -218,7 +218,7 @@ impl Home {
             .await
             .unwrap();
         let files = self.host.core().files(&persona).unwrap();
-        files.open_task(&id.to_string(), None);
+        files.open_task(&id.to_string(), Default::default());
         id
     }
 

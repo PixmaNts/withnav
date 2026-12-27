@@ -73,7 +73,7 @@ pub(crate) fn prepare(host: &Arc<HostCore>, mut args: Value) -> Result<Prepared,
             Line::new("Quand", when(&mission, host)),
         ],
         warnings: vec![format!(
-            "À chaque échéance, un vrai tour de {name} tourne en arrière-plan, avec ses droits : il peut consommer des jetons, et ce qui demande votre accord le bloque."
+            "À chaque échéance, un vrai tour de {name} tourne en arrière-plan, avec ses droits sauf le shell et fetch : il peut consommer des jetons, et ce qui demanderait votre accord lui est refusé."
         )],
         link: Some("#taches".to_owned()),
         edit: Some(json!(mission)),

@@ -1,7 +1,8 @@
 //! The owner's scheduled missions, run by the serving host: at each deadline, one unattended
 //! turn of the mission's persona, the same turn as a delegation ([`crate::delegation`]): its own
-//! service, model, definition, grants read live, memory and folder, with the goal he accepted as
-//! his request.
+//! service, model, definition, grants read live, memory and folder; but no shell nor fetch, and
+//! its goal is not taken as the owner's request: he has not agreed that one acts outside while he
+//! is away.
 //!
 //! The engine claims each firing with its task before any model is called
 //! ([`assistant_engine::Engine::claim_due_mission`]): no firing overlaps the previous one's
@@ -18,6 +19,8 @@ use std::sync::{Arc, Weak};
 use assistant_engine::{ClaimedMission, DelegationEnd, Engine};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::host::SuppliedRequest;
+
+use crate::grants::Opening;
 
 use crate::delegation::{
     LEASE_MARGIN, OpenTaskError, TURN_TIMEOUT, attempt_open_failed, open_task_turn, run_turn,
@@ -92,17 +95,7 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
             reason: format!("no persona {} runs in Bosco", mission.persona),
             evidence,
         },
-        // He accepted the goal when he scheduled it: it is his request.
-        Some(target) => match open_task_turn(
-            &host,
-            &target,
-            Some(SuppliedRequest {
-                captain: mission.goal.clone(),
-                wording: None,
-            }),
-            &cancel,
-        )
-        .await
+        Some(target) => match open_task_turn(&host, &target, opening(&mission.goal), &cancel).await
         {
             Ok(turn) => {
                 if track_attempt(
@@ -133,6 +126,17 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
         },
     };
     close(&engine, &claimed, end).await;
+}
+
+/// He accepted the goal when he scheduled it; [`Opening::scheduled`] says what that is worth.
+fn opening(goal: &str) -> Opening {
+    Opening {
+        request: Some(SuppliedRequest {
+            captain: goal.to_owned(),
+            wording: None,
+        }),
+        scheduled: true,
+    }
 }
 
 async fn close(engine: &Engine, claimed: &ClaimedMission, end: DelegationEnd) {

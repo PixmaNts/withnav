@@ -702,7 +702,9 @@ describe("engine host", () => {
     it("refuses it and says nothing changed", async () => {
       serve(proposalHost())
       const card = await openCard()
-      fireEvent.click(await card.findByRole("button", { name: "Refuser", hidden: true }))
+      // « Refuser » is also offered while the card is read, on a button the read replaces.
+      await card.findByRole("button", { name: "Approuver", hidden: true })
+      fireEvent.click(card.getByRole("button", { name: "Refuser", hidden: true }))
       await settle()
       expect((await card.findByRole("status", { hidden: true })).textContent).toBe("Refusée : rien n’a changé.")
       expect(card.queryByRole("link", { name: "Ouvrir sa page", hidden: true })).toBeNull()
@@ -949,7 +951,8 @@ describe("engine host", () => {
       await open("aujourdhui")
       const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/cards?")).length
       const before = reads()
-      fireEvent.click(await screen.findByRole("button", { name: button }))
+      await screen.findByRole("button", { name: "Approuver" })
+      fireEvent.click(screen.getByRole("button", { name: button }))
       expect(await screen.findByText(notice)).toBeTruthy()
       const posts = calls.filter((c) => c.method === "POST")
       expect(posts.map((c) => c.path)).toEqual(["/api/v1/cards/card-1/answer"])

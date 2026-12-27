@@ -44,7 +44,7 @@ Open the link in your browser within 5 minutes. It works once. If you set the pu
 
 ## The vault
 
-Without a key, the [secrets vault](first-start.md) stays locked: the page can keep no secret, and you cannot set up an identity provider.
+Without a key, the [secrets vault](install.md#6-create-the-secrets-vault) stays locked: the page can keep no secret, and you cannot set up an identity provider.
 
 1. Make the key, once:
 
@@ -188,7 +188,7 @@ If you already have Authelia, add only the client. The page [Sign in](sign-in.md
 Then:
 
 1. Run `sudo bosco pair`: the link is at your public address. Open it.
-2. In **« Administration »**, **« Connexion »** (sign-in), set up Authelia with the client’s secret and link your identity.
+2. In « Administration », « Connexion » (sign-in), set up Authelia with the client’s secret and link your identity.
 
 Bosco must reach `https://auth.example.com` from the server. If your certificates come from an authority of your own, add it to `security.pki.certificateFiles`.
 
@@ -317,4 +317,4 @@ Restore the `backup-…-before-…` backup, as above. What happened since is los
 | `dangerouslyDisableAuthentication` | `false` | no sign-in at all |
 | `package` | the flake’s | the program |
 
-Next: [connect a model](first-start.md).
+Next: [open the page and connect a model](first-start.md).

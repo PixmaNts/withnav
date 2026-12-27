@@ -37,7 +37,7 @@ Your apps are in the « Apps » bar, apart from the views, or under the « Apps 
 - **Touch** a month, a bar or a coloured line to see the detail.
 - **Drop** a file on the page if it reads one: 3 MB for a CSV or a text, 10 MB for a PDF or a spreadsheet, which an MCP tool must know how to read.
 - **A button** asks for what is missing. « Ajouter à mes tâches » (add to my tasks) shows the title and the due date before creating the task.
-- **A button that acts outside** first shows [« Envoyer ? »](answering.md#answer-envoyer-). If the answer is lost, Bosco shows « Résultat inconnu » (result unknown) and never sends again alone: check at the destination.
+- **A button that acts outside** first shows [« Envoyer ? »](answering.md#answer--envoyer--). If the answer is lost, Bosco shows « Résultat inconnu » (result unknown) and never sends again alone: check at the destination.
 
 « Organiser » (organise) arranges the bar: folders, order, icons, colours.
 

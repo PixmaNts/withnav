@@ -6,9 +6,9 @@ Copies every night, a way back, updates you start yourself.
 
 ## Back up
 
-Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in « Administration », « Réglages », « Sauvegardes » (backups).
+Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in « Administration », « Réglages », **« Sauvegardes »** (backups).
 
-« Sauvegarder maintenant » (back up now) makes one right away. Only the automatic copies are erased over time. The time and the number kept are set in the same place.
+**« Sauvegarder maintenant »** (back up now) makes one right away. Only the automatic copies are erased over time. The time and the number kept are set in the same place.
 
 **These copies are on the same disk as Bosco.** Copy them elsewhere yourself, for example:
 
@@ -24,7 +24,7 @@ Keep three things in mind:
 
 ## Restore on the same machine
 
-A copy marked « faite par une autre version, ne se restaure qu’avec elle » (made by another version, restores only with it) asks for that version.
+A copy marked **« faite par une autre version, ne se restaure qu’avec elle »** (made by another version, restores only with it) asks for that version.
 
 1. Stop Bosco and set the current folder aside:
 
@@ -108,10 +108,10 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
 ## Update
 
-1. Open « Administration », then « Mises à jour » (updates).
+1. Open « Administration », then **« Mises à jour »** (updates).
 2. Read what is new.
 3. Make a [backup](#back-up).
-4. Click the « Installer » (install) button followed by the version number.
+4. Click the **« Installer »** (install) button followed by the version number.
 
 Bosco checks the signature, restarts and reloads the page. If the new version does not answer, it puts the old one back.
 

@@ -27,8 +27,8 @@ The phone must reach the machine through a private network, for example Tailscal
    ~/bosco-home/bin/current/bosco --home ~/bosco-home pair --url http://100.64.0.10:8711
    ```
 
-3. In the page, open « Administration », then « Appareils » (devices).
-4. Click « Ajouter un appareil » (add a device). A QR code appears.
+3. In the page, open « Administration », then **« Appareils »** (devices).
+4. Click **« Ajouter un appareil »** (add a device). A QR code appears.
 5. Scan it with the phone, within five minutes.
 
 Write the exact address, not `0.0.0.0`: the page would refuse your actions. Never open this port to the Internet. At this address, Bosco no longer receives [webhook calls](workflows.md#a-program-on-the-machine).
@@ -38,9 +38,9 @@ From now on, add `--url http://100.64.0.10:8711` to every `pair` command in this
 ## Disconnect a device
 
 1. Open « Administration », then « Appareils ».
-2. Next to the device, click « Déconnecter » (disconnect), then « Oui, déconnecter » (yes, disconnect).
+2. Next to the device, click **« Déconnecter »** (disconnect), then **« Oui, déconnecter »** (yes, disconnect).
 
-« Déconnecter tous les autres » (disconnect all the others) keeps only the one you are using. If you have no connected browser left, do it from the terminal:
+**« Déconnecter tous les autres »** (disconnect all the others) keeps only the one you are using. If you have no connected browser left, do it from the terminal:
 
 ```sh
 ~/bosco-home/bin/current/bosco --home ~/bosco-home pair --revoke-all
@@ -50,13 +50,13 @@ From now on, add `--url http://100.64.0.10:8711` to every `pair` command in this
 
 This is optional. Links always work.
 
-1. In a browser that is already connected, open « Administration », then « Connexion » (sign-in).
+1. In a browser that is already connected, open « Administration », then **« Connexion »** (sign-in).
 2. Type your e-mail and a password of at least 12 characters. A sentence is fine, spaces included.
-3. Click « Activer » (turn on).
+3. Click **« Activer »** (turn on).
 
-The other browsers see the « Se connecter » (sign in) screen. The e-mail is only an identifier: Bosco sends nothing to it.
+The other browsers see the **« Se connecter »** (sign in) screen. The e-mail is only an identifier: Bosco sends nothing to it.
 
-If you read « Impossible à cette adresse » (not possible at this address), the page says why:
+If you read **« Impossible à cette adresse »** (not possible at this address), the page says why:
 
 - It is open over plain `http`, at a public address or under a domain name: the password would travel in clear. Use an [HTTPS proxy](#put-bosco-behind-an-https-proxy), or a private or Tailscale address.
 - It is not open at Bosco’s declared address. Open it at that address. A proxy must send the `Host` and `X-Forwarded-Proto` headers, as [in the guide](#another-proxy).
@@ -74,7 +74,7 @@ After a mistake, the next try takes a little longer, up to four seconds. The acc
 
 1. Open « Administration », then « Connexion ».
 2. Type the current password, then the new one.
-3. Click « Changer le mot de passe » (change the password).
+3. Click **« Changer le mot de passe »** (change the password).
 
 The other browsers are disconnected and the pending links are cancelled.
 
@@ -98,8 +98,8 @@ Are the ten minutes over? Ask for another link. It must be a link from the termi
 ### Turn the password off
 
 1. Open « Administration », then « Connexion ».
-2. Click « Désactiver » (turn off).
-3. Type the current password if it is asked for, then click « Oui, désactiver » (yes, turn off).
+2. Click **« Désactiver »** (turn off).
+3. Type the current password if it is asked for, then click **« Oui, désactiver »** (yes, turn off).
 
 The e-mail and the password are erased. Connected browsers stay connected; to add one, you need a link again, or your identity provider if it is on.
 
@@ -111,7 +111,7 @@ Bosco must be open at an address where a password would be accepted, and the pro
 
 ### Declare Bosco in Authelia
 
-1. In Bosco, open « Administration », then « Connexion ». Copy the « Adresse de retour à déclarer chez le fournisseur » (callback address to register at the provider).
+1. In Bosco, open « Administration », then « Connexion ». Copy the **« Adresse de retour à déclarer chez le fournisseur »** (callback address to register at the provider).
 2. Make a secret. Keep the « Random Password » for Bosco, and the « Digest » for Authelia:
 
    ```sh
@@ -145,12 +145,12 @@ If Authelia has no client yet, it first needs a key and an `hmac_secret`: see [i
 
 ### Set it up in Bosco
 
-1. In « Connexion », type Authelia’s address, for example `https://auth.example.com`, without a slash at the end. Click « Vérifier » (check).
+1. In « Connexion », type Authelia’s address, for example `https://auth.example.com`, without a slash at the end. Click **« Vérifier »** (check).
 2. Type the client identifier, `bosco`, and the « Random Password ». It goes to the [secrets vault](install.md#6-create-the-secrets-vault) and is never shown again. Paste it alone, without a space: if your terminal showed it followed by a `%`, that sign is not part of it.
 3. Give a name for the button, for example « Authelia », then click « Enregistrer ».
-4. Click « Lier mon identité » (link my identity). Sign in at Authelia and accept.
+4. Click **« Lier mon identité »** (link my identity). Sign in at Authelia and accept.
 
-Back in Bosco, you read « Identité liée » (identity linked). The sign-in screen now offers « Se connecter avec Authelia » (sign in with Authelia). Someone else who has an account at Authelia does not get in.
+Back in Bosco, you read **« Identité liée »** (identity linked). The sign-in screen now offers **« Se connecter avec Authelia »** (sign in with Authelia). Someone else who has an account at Authelia does not get in.
 
 If a password is on, it is asked for to link, to change a provider already linked and to turn it off.
 
@@ -172,12 +172,12 @@ The provider’s address is the one it calls “issuer”. It often has a path, 
 
 | You read | What to do |
 |---|---|
-| « Le fournisseur ne répond pas » (the provider does not answer) | Enter with a link or the password. Check that Bosco’s machine reaches this address. If it has only just stopped, you may see the browser’s error page instead. |
-| « ne reconnaît pas le certificat » (does not recognise the certificate) | Add your certificate authority to those of that machine’s system. |
-| « se présente sous une autre adresse » (calls itself by another address) | Copy the address given in the detail, final slash included. |
-| « ne reconnaît pas Bosco » (does not recognise Bosco) | The identifier or the secret differs. Bosco takes the secret in clear, Authelia its digest. Check too that no `%` was copied at the end: zsh shows one after a text without a line break. Paste the secret again, save, then try again. |
-| « Cette identité n’est pas celle liée » (this identity is not the one linked) | Sign out at the provider, then try again with your account. |
-| « En panne » (down) in « Connexion » | The secret cannot be read in the vault: the page says why. |
+| **« Le fournisseur ne répond pas »** (the provider does not answer) | Enter with a link or the password. Check that Bosco’s machine reaches this address. If it has only just stopped, you may see the browser’s error page instead. |
+| **« ne reconnaît pas le certificat »** (does not recognise the certificate) | Add your certificate authority to those of that machine’s system. |
+| **« se présente sous une autre adresse »** (calls itself by another address) | Copy the address given in the detail, final slash included. |
+| **« ne reconnaît pas Bosco »** (does not recognise Bosco) | The identifier or the secret differs. Bosco takes the secret in clear, Authelia its digest. Check too that no `%` was copied at the end: zsh shows one after a text without a line break. Paste the secret again, save, then try again. |
+| **« Cette identité n’est pas celle liée »** (this identity is not the one linked) | Sign out at the provider, then try again with your account. |
+| **« En panne »** (down) in « Connexion » | The secret cannot be read in the vault: the page says why. |
 
 An error shown by Authelia about the callback address (`redirect_uri`) means that the one in its configuration is not exactly the one « Connexion » shows.
 
@@ -299,7 +299,7 @@ An update keeps these options and the listening address, and so does `install-se
 
 #### From the page
 
-« Administration », « Réglages », « Adresse publique » (public address) sets the same thing. The page then offers « Redémarrer Bosco » (restart Bosco). What is written in the service wins over the page. To let the page decide again:
+« Administration », « Réglages », **« Adresse publique »** (public address) sets the same thing. The page then offers **« Redémarrer Bosco »** (restart Bosco). What is written in the service wins over the page. To let the page decide again:
 
 ```sh
 ~/bosco-home/bin/current/bosco --home ~/bosco-home install-service --from-settings --force

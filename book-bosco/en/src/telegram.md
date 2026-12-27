@@ -8,14 +8,14 @@ The secrets vault must exist: [step 6 of the installation](install.md#6-create-t
 
 1. In Telegram, write to `@BotFather`, send `/newbot` and choose a name: it gives you a token. Keep this bot for Bosco alone.
 2. In the page, open « Administration », « Réglages », « Telegram ».
-3. Paste the token in « Jeton du bot » (bot token), click « Enregistrer le jeton » (save the token), then « Tester la connexion » (test the connection).
+3. Paste the token in **« Jeton du bot »** (bot token), click **« Enregistrer le jeton »** (save the token), then **« Tester la connexion »** (test the connection).
 4. The page shows a code. Send that code, alone, to your bot.
-5. Click « Détecter » (detect). Find « Cette conversation a envoyé votre code. » (this conversation sent your code), then click « C’est moi » (it’s me).
-6. Tick « Telegram activé » (Telegram enabled), then click « Enregistrer Telegram » (save Telegram). It starts at once.
+5. Click **« Détecter »** (detect). Find **« Cette conversation a envoyé votre code. »** (this conversation sent your code), then click **« C’est moi »** (it’s me).
+6. Tick **« Telegram activé »** (Telegram enabled), then click **« Enregistrer Telegram »** (save Telegram). It starts at once.
 
 Anyone can write to a bot and give any name: trust the code.
 
-For the bot’s messages to lead to the page, give its address in « Réglages », « Lien dans Telegram » (link in Telegram).
+For the bot’s messages to lead to the page, give its address in « Réglages », **« Lien dans Telegram »** (link in Telegram).
 
 ## What you can do
 
@@ -23,7 +23,7 @@ For the bot’s messages to lead to the page, give its address in « Réglages �
 - Read a display: it arrives as text, with the same figures.
 - Send `/new` for a new conversation.
 - [Answer](answering.md) questions and permissions.
-- Talk to the other personas: create a group with topics, add the bot to it as an administrator, then link each topic to a persona with « Ajouter un sujet » (add a topic).
+- Talk to the other personas: create a group with topics, add the bot to it as an administrator, then link each topic to a persona with **« Ajouter un sujet »** (add a topic).
 
 Of a conversation, Telegram shows what concerns you: questions, permissions, displays and the last text of the turn.
 
@@ -54,7 +54,7 @@ Send a photo, with or without a caption. The caption is your message.
 
 ## What may surprise you
 
-- « Pas reçu : … » (not received): your message was not handled; what follows says why.
+- **« Pas reçu : … »** (not received): your message was not handled; what follows says why.
 - A finished task with no answer to show is announced in English: `budget finished: … (…)`.
 - If Bosco restarts while it receives an image, send it again.
 

@@ -36,25 +36,25 @@ A single run, when you finish that task. If you change the task in the meantime,
 A **source** is a web address read again at regular intervals. Each new item starts the workflow.
 
 1. Give Bosco the address and the frequency.
-2. Accept the source: « Ce qu’elle peut faire » (what it can do) shows the exact address.
+2. Accept the source: **« Ce qu’elle peut faire »** (what it can do) shows the exact address.
 3. Ask for the workflow that reacts to this source, then accept it.
 
-The address starts with `https://`, answers in JSON and asks for no key. « Sources HTTP » (HTTP sources), in « Workflows », says whether the last read succeeded and stops the source.
+The address starts with `https://`, answers in JSON and asks for no key. **« Sources HTTP »** (HTTP sources), in « Workflows », says whether the last read succeeded and stops the source.
 
 ### A note from you
 
-Bosco does not have that right at the start. In « Personas », open Bosco, then in « Droits (outils) » (rights, tools), « Notes vers un workflow » (notes to a workflow), tick `workflow_run_note` and save. Then write your note and say which workflow to send it to.
+Bosco does not have that right at the start. In « Personas », open Bosco, then in **« Droits (outils) »** (rights, tools), **« Notes vers un workflow »** (notes to a workflow), tick `workflow_run_note` and save. Then write your note and say which workflow to send it to.
 
 ### A program on the machine
 
 A **webhook source** lets a program of the same machine give the signal, with no data. There is only one at a time.
 
-1. Open « Administration », « Réglages », « Source webhook » (webhook source).
-2. In « Identifiant du nouveau workflow » (identifier of the new workflow), write a name that does not exist yet, then « Créer la source » (create the source).
+1. Open « Administration », « Réglages », **« Source webhook »** (webhook source).
+2. In **« Identifiant du nouveau workflow »** (identifier of the new workflow), write a name that does not exist yet, then **« Créer la source »** (create the source).
 3. Copy the token. It will not be shown again.
 4. Ask Bosco for the workflow under that name, and accept it.
 
-« Comment l’appeler » (how to call it) gives the command to put in your program. An `id` already received starts nothing.
+**« Comment l’appeler »** (how to call it) gives the command to put in your program. An `id` already received starts nothing.
 
 This trigger works only if Bosco listens on `127.0.0.1`, with no public address.
 
@@ -75,11 +75,11 @@ Everything is on its page, in « Workflows ».
 
 | You want to | Command |
 |---|---|
-| Start it right away | « Lancer maintenant » (run now), for a scheduled workflow. The next start does not change |
-| Suspend it | « Mettre en pause » (pause), then « Reprendre » (resume) |
-| Stop using it | « Retirer ce workflow… » (retire this workflow…), then « Remettre en service… » (put back in service…) |
-| Stop a run | « Exécutions », open the line, « Annuler cette exécution… » (cancel this run…) |
-| Find a version again | « Versions », « Revenir à cette version » (go back to this version), then accept the proposal |
+| Start it right away | **« Lancer maintenant »** (run now), for a scheduled workflow. The next start does not change |
+| Suspend it | **« Mettre en pause »** (pause), then **« Reprendre »** (resume) |
+| Stop using it | **« Retirer ce workflow… »** (retire this workflow…), then **« Remettre en service… »** (put back in service…) |
+| Stop a run | « Exécutions », open the line, **« Annuler cette exécution… »** (cancel this run…) |
+| Find a version again | « Versions », **« Revenir à cette version »** (go back to this version), then accept the proposal |
 | Change it | « Modifier avec Bosco » |
 
 - A pause does not stop what has begun. The page says which missed starts will go at the resume.
@@ -90,11 +90,11 @@ Everything is on its page, in « Workflows ».
 
 ## Understand a failure
 
-Open « Exécutions », then the « Échouée » line: the last step of the « Chemin » (path) gives the reason. There is no new try: the workflow starts again at its next start.
+Open « Exécutions », then the « Échouée » line: the last step of the **« Chemin »** (path) gives the reason. There is no new try: the workflow starts again at its next start.
 
-**A service that is down** (address not found, answer too slow, MCP server not connected) stops the run without counting against the workflow. « En panne » (down), in « Aujourd’hui », points to it.
+**A service that is down** (address not found, answer too slow, MCP server not connected) stops the run without counting against the workflow. **« En panne »** (down), in « Aujourd’hui », points to it.
 
-**After three failures in a row**, the workflow becomes « Invalide » (invalid) and no longer starts:
+**After three failures in a row**, the workflow becomes **« Invalide »** (invalid) and no longer starts:
 
 1. Correct the cause: a page moved, a key expired.
 2. Click « Modifier avec Bosco » and ask for a corrected version.
@@ -103,6 +103,6 @@ Open « Exécutions », then the « Échouée » line: the last step of the « C
 ## Limit and keep
 
 - Ask Bosco: `limit this workflow to 5 runs per day`. After that, starts are ignored until midnight.
-- The detail of a run is erased 30 days after its end; the line stays. « Administration », « Réglages », « Conservation » (retention).
+- The detail of a run is erased 30 days after its end; the line stays. « Administration », « Réglages », **« Conservation »** (retention).
 
 Next: [apps](apps.md).

@@ -1,6 +1,6 @@
 # Tasks, scheduled tasks and reminders
 
-Three ways to have work done, all in « Travail » (work).
+Three ways to have work done, all in **« Travail »** (work).
 
 | You want to | Create | Does a model work? |
 |---|---|---|
@@ -12,20 +12,20 @@ You can also ask Bosco for it in a conversation.
 
 ## Add a task
 
-1. In « Travail », click « Ajouter une tâche » (add a task).
-2. Fill in « Titre » (title) and « Catégorie » (category).
-3. In « Pour » (for), choose yourself or a persona.
-4. If needed, add a due date, or the tasks to finish before in « Attend (facultatif) » (waits for, optional).
-5. Click « Ajouter » (add).
+1. In « Travail », click **« Ajouter une tâche »** (add a task).
+2. Fill in **« Titre »** (title) and **« Catégorie »** (category).
+3. In **« Pour »** (for), choose yourself or a persona.
+4. If needed, add a due date, or the tasks to finish before in **« Attend (facultatif) »** (waits for, optional).
+5. Click **« Ajouter »** (add).
 
-Your tasks also appear in « Aujourd’hui », with « Terminer » (finish).
+Your tasks also appear in « Aujourd’hui », with **« Terminer »** (finish).
 
-**Giving a task to a persona does not start it.** Open it, click « Lancer » (launch) and confirm. It works alone, in its own conversation, and its answer shows on the task. « Arrêter » (stop) interrupts the work, without undoing what is done. « Relancer » (launch again) retries a failed task.
+**Giving a task to a persona does not start it.** Open it, click **« Lancer »** (launch) and confirm. It works alone, in its own conversation, and its answer shows on the task. **« Arrêter »** (stop) interrupts the work, without undoing what is done. **« Relancer »** (launch again) retries a failed task.
 
 ## Let a persona take its tasks
 
 1. Open « Personas » and choose the persona.
-2. Turn on « Tâches automatiques activées » (automatic tasks enabled), then save.
+2. Turn on **« Tâches automatiques activées »** (automatic tasks enabled), then save.
 
 Each task is a call to the model, which may be billed. At the start: one task at a time per persona, four in total, six per hour per persona. These limits are changed in « Administration », « Réglages », « Tâches automatiques ».
 
@@ -33,39 +33,39 @@ Each task is a call to the model, which may be billed. At the start: one task at
 
 | State | Meaning | What to do |
 |---|---|---|
-| « À faire » (to do) | Waits for the one it is given to | « Terminer », or « Lancer » |
-| « En cours » (in progress) | A persona is working | Nothing |
-| « En attente » (waiting) | Set aside by you, or waiting for an event | Nothing |
-| « Bloquée » (blocked) | An agreement or a piece of information is missing | Read « Bloquée parce que » (blocked because) |
-| « Échouée » (failed) | Did not succeed | « Relancer » |
-| « Terminée » (finished), « Annulée » (cancelled) | Over | Reopen it if needed |
+| **« À faire »** (to do) | Waits for the one it is given to | « Terminer », or « Lancer » |
+| **« En cours »** (in progress) | A persona is working | Nothing |
+| **« En attente »** (waiting) | Set aside by you, or waiting for an event | Nothing |
+| **« Bloquée »** (blocked) | An agreement or a piece of information is missing | Read **« Bloquée parce que »** (blocked because) |
+| **« Échouée »** (failed) | Did not succeed | « Relancer » |
+| **« Terminée »** (finished), **« Annulée »** (cancelled) | Over | Reopen it if needed |
 
-« Tableau » (board) shows columns, and « Déplacer… » (move) changes the state. « Liste » (list) adds filters.
+**« Tableau »** (board) shows columns, and **« Déplacer… »** (move) changes the state. **« Liste »** (list) adds filters.
 
 ## Schedule a task
 
-1. Under « Tâches programmées » (scheduled tasks), click « Nouvelle tâche programmée » (new scheduled task).
+1. Under **« Tâches programmées »** (scheduled tasks), click **« Nouvelle tâche programmée »** (new scheduled task).
 2. Choose the persona.
-3. Write the « But » (goal), as in a conversation.
-4. In « Quand » (when), choose « Une fois, dans… » (once, in…), « Toutes les… » (every…) or « Une fois, le… » (once, on…).
-5. Click « Programmer la tâche » (schedule the task).
+3. Write the **« But »** (goal), as in a conversation.
+4. In **« Quand »** (when), choose **« Une fois, dans… »** (once, in…), **« Toutes les… »** (every…) or **« Une fois, le… »** (once, on…).
+5. Click **« Programmer la tâche »** (schedule the task).
 
-Each run is a task, with its answer: « voir la tâche » (see the task) opens it.
+Each run is a task, with its answer: **« voir la tâche »** (see the task) opens it.
 
 - **A scheduled task does not act outside.** During the run, no command and no web page read, and no question: what would need your agreement is refused.
-- « Arrêter les prochains » (stop the next ones) ends a repeated task. « Annuler » (cancel) removes a single one.
-- A kept answer « Redemandée » (asked again) appears in the same list.
+- **« Arrêter les prochains »** (stop the next ones) ends a repeated task. **« Annuler »** (cancel) removes a single one.
+- A kept answer **« Redemandée »** (asked again) appears in the same list.
 - It only starts if Bosco runs. Missed runs make only one.
 
 For precise steps, the same every time, prefer a [workflow](workflows.md).
 
 ## Set a reminder
 
-1. Under « Rappels » (reminders), click « Nouveau rappel » (new reminder).
+1. Under **« Rappels »** (reminders), click **« Nouveau rappel »** (new reminder).
 2. Write the text, for example `Take out the bins`.
-3. Choose « Quand », then click « Poser le rappel » (set the reminder).
+3. Choose « Quand », then click **« Poser le rappel »** (set the reminder).
 
-At the set time, it shows in « Aujourd’hui ». Click « Lu » (read) to remove it.
+At the set time, it shows in « Aujourd’hui ». Click **« Lu »** (read) to remove it.
 
 **A reminder goes nowhere else**: neither Telegram, nor a browser notification. To be told on your phone, ask Bosco for a workflow at the same time, which [sends you the result of a task](telegram.md#what-bosco-sends-you).
 

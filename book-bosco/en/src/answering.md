@@ -15,16 +15,16 @@ Bosco asks you something in four ways. This page says where to see it, what each
 
 | Request | Where to answer | On Telegram |
 |---|---|---|
-| A question, a permission or a secret of a conversation | In the conversation. « Aujourd’hui » leads there with « Ouvrir la conversation » (open the conversation) | If the conversation takes place there. A secret is always typed in the page |
-| A workflow’s question | « Aujourd’hui », « Voir la demande » (see the request) | If the workflow has the right, shown when you accepted it |
+| A question, a permission or a secret of a conversation | In the conversation. « Aujourd’hui » leads there with **« Ouvrir la conversation »** (open the conversation) | If the conversation takes place there. A secret is always typed in the page |
+| A workflow’s question | « Aujourd’hui », **« Voir la demande »** (see the request) | If the workflow has the right, shown when you accepted it |
 | A permission of an [outside agent](outside-agents.md) | « Aujourd’hui » or the task | Yes, in your private conversation with the bot |
-| An app’s « Envoyer ? » (send?) | The app’s page or « Aujourd’hui » | No |
+| An app’s **« Envoyer ? »** (send?) | The app’s page or « Aujourd’hui » | No |
 | A proposal | Under the message that prepared it, or in « Aujourd’hui » | No. A proposed app is only announced there, with a link |
 
 ## Answer a question
 
-- Click a choice, or type your answer then « Envoyer » (send).
-- « Ignorer » (ignore) means « not now »: neither yes nor no. Bosco knows he has no answer and may ask again.
+- Click a choice, or type your answer then **« Envoyer »** (send).
+- **« Ignorer »** (ignore) means « not now »: neither yes nor no. Bosco knows he has no answer and may ask again.
 - A message written in the conversation answers its question. On Telegram, that is how you answer.
 
 ## Answer a permission
@@ -33,32 +33,32 @@ Read what the persona wants to do, then choose.
 
 | Button | Effect |
 |---|---|
-| « Une fois » (once) | This call goes. Next time, Bosco asks again. |
-| « Toujours autoriser » (always allow) | It goes, and Bosco saves a **rule**: he will not ask again for this case. The button says which. It is not always offered. |
-| « Refuser » (refuse) | Nothing goes. You can write why; the persona looks for another way. |
+| **« Une fois »** (once) | This call goes. Next time, Bosco asks again. |
+| **« Toujours autoriser »** (always allow) | It goes, and Bosco saves a **rule**: he will not ask again for this case. The button says which. It is not always offered. |
+| **« Refuser »** (refuse) | Nothing goes. You can write why; the persona looks for another way. |
 | « Ignorer » | Nothing goes, without it being a refusal. |
 
 - Writing « oui » allows nothing. A message sent while a permission waits sets it aside: the call does not go.
 - To take back an « always »: [remove a right](personas.md#remove-a-right-you-gave).
 - Bosco asks nothing for what stays with him: reading your tasks, showing an answer, asking a question, preparing a proposal.
-- If you set a model for « Décision » (decision) or « Réflexion d’arrière-plan » (background thinking) (« Administration », « Rôles »), Bosco may decide in your place. « Me laisser décider » (let me decide) gives the hand back to you.
+- If you set a model for **« Décision »** (decision) or **« Réflexion d’arrière-plan »** (background thinking) (« Administration », « Rôles »), Bosco may decide in your place. **« Me laisser décider »** (let me decide) gives the hand back to you.
 
-On Telegram, the buttons are « Autoriser une fois » (allow once), « Toujours » (always) and « Refuser ». A call too long for one message, or one that holds hidden characters, can only be refused from there: allow it in the page.
+On Telegram, the buttons are **« Autoriser une fois »** (allow once), **« Toujours »** (always) and « Refuser ». A call too long for one message, or one that holds hidden characters, can only be refused from there: allow it in the page.
 
 ## Answer a workflow
 
 In « Aujourd’hui », click « Voir la demande ».
 
-1. Read the « Données de l’exécution » (data of the run). They come from the workflow, sometimes from a message received: it is not Bosco speaking. « Les données exactes » (the exact data) shows them as they are.
+1. Read the **« Données de l’exécution »** (data of the run). They come from the workflow, sometimes from a message received: it is not Bosco speaking. **« Les données exactes »** (the exact data) shows them as they are.
 2. Click the answer you want.
 
-When the workflow makes you choose in a list (three quotes, five ads), each item has its own « Choisir » (choose) button.
+When the workflow makes you choose in a list (three quotes, five ads), each item has its own **« Choisir »** (choose) button.
 
 | Your gesture | What follows |
 |---|---|
 | An answer, or « Choisir » | The workflow goes on with what you saw |
-| « Refuser », or « Aucun » (none) for a list | It follows the path planned for a refusal |
-| « Ignorer », or nothing for 24 hours | It follows the « no agreement » path; the run shows « Sans réponse » (no answer) |
+| « Refuser », or **« Aucun »** (none) for a list | It follows the path planned for a refusal |
+| « Ignorer », or nothing for 24 hours | It follows the « no agreement » path; the run shows **« Sans réponse »** (no answer) |
 
 Closing the window answers nothing.
 
@@ -67,21 +67,21 @@ Closing the window answers nothing.
 An app that wants to send something shows the destination and the whole content first.
 
 - « Envoyer » (send) sends what you read. If the content changed in the meantime, nothing goes and Bosco asks again.
-- « Ne pas envoyer » (do not send) leaves everything as it was.
-- « Ne plus demander » (do not ask again), ticked with « Envoyer », then lets this button go without showing anything. Take it back in « Administration », « Droits » (rights).
+- **« Ne pas envoyer »** (do not send) leaves everything as it was.
+- **« Ne plus demander »** (do not ask again), ticked with « Envoyer », then lets this button go without showing anything. Take it back in « Administration », **« Droits »** (rights).
 
 ## Give a secret
 
-**Never paste a password in a message.** Use the « Secret demandé » (secret requested) field: type the value, then « Enregistrer dans le coffre » (save to the vault), or « Ignorer ». The model only learns that the secret is saved, and under which name.
+**Never paste a password in a message.** Use the **« Secret demandé »** (secret requested) field: type the value, then **« Enregistrer dans le coffre »** (save to the vault), or « Ignorer ». The model only learns that the secret is saved, and under which name.
 
 ## Answer a proposal
 
-A proposal shows with the mention « Proposition ». Read it, then click its button: « Activer » (activate), « Programmer » (schedule), « Enregistrer » (save), « Approuver » (approve)… « Écarter » (dismiss) refuses it. For a scheduled task or an outside agent, « Corriger » (correct) changes one detail before you accept. Otherwise, ask Bosco for the correction.
+A proposal shows with the mention « Proposition ». Read it, then click its button: **« Activer »** (activate), **« Programmer »** (schedule), **« Enregistrer »** (save), **« Approuver »** (approve)… **« Écarter »** (dismiss) refuses it. For a scheduled task or an outside agent, **« Corriger »** (correct) changes one detail before you accept. Otherwise, ask Bosco for the correction.
 
 - Nothing is saved before your click. A message in the conversation is not an agreement.
 - You answer what you read. If it changed in the meantime, Bosco shows it again.
 - A more recent proposal on the same thing replaces the older one.
-- « Ne peut plus être acceptée » (can no longer be accepted) is followed by the reason, for example a past date. Dismiss it and ask again.
+- **« Ne peut plus être acceptée »** (can no longer be accepted) is followed by the reason, for example a past date. Dismiss it and ask again.
 
 ## If you do not answer
 
@@ -95,7 +95,7 @@ A proposal shows with the mention « Proposition ». Read it, then click its but
 
 The deadline is written on the request when there is one.
 
-**When nobody is there**, a persona working alone (a task, a scheduled task) asks no question. What would need your agreement is refused, and the task becomes « Bloquée » (blocked) if it cannot finish.
+**When nobody is there**, a persona working alone (a task, a scheduled task) asks no question. What would need your agreement is refused, and the task becomes **« Bloquée »** (blocked) if it cannot finish.
 
 ## After a restart
 

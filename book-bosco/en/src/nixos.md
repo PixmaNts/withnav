@@ -188,7 +188,7 @@ If you already have Authelia, add only the client. The page [Sign in](sign-in.md
 Then:
 
 1. Run `sudo bosco pair`: the link is at your public address. Open it.
-2. In « Administration », « Connexion » (sign-in), set up Authelia with the client’s secret and link your identity.
+2. In « Administration », **« Connexion »** (sign-in), set up Authelia with the client’s secret and link your identity.
 
 Bosco must reach `https://auth.example.com` from the server. If your certificates come from an authority of your own, add it to `security.pki.certificateFiles`.
 
@@ -279,7 +279,7 @@ nix flake update withnav
 sudo nixos-rebuild switch --flake .#server
 ```
 
-The page offers no update here: it says the installed version and « Installé par NixOS » (installed by NixOS).
+The page offers no update here: it says the installed version and **« Installé par NixOS »** (installed by NixOS).
 
 Before a new version starts for the first time, a backup is written. If it fails, for want of space for example, Bosco starts all the same and the journal says so: `journalctl -u bosco`. It is named `backup-…-before-…`, and you delete it yourself in the page.
 

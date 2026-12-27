@@ -27,26 +27,26 @@ journalctl --user -u bosco -n 50
 
 | You see | What to do |
 |---|---|
-| « Appairer ce navigateur » (pair this browser) | [Ask for a link](first-start.md#1-open-the-page) |
-| « E-mail ou mot de passe incorrect. » (wrong e-mail or password) | [Replace the password](sign-in.md#forgotten-password) |
-| « Lecture échouée » (read failed) | Bosco does not answer: see whether it is running |
+| **« Appairer ce navigateur »** (pair this browser) | [Ask for a link](first-start.md#1-open-the-page) |
+| **« E-mail ou mot de passe incorrect. »** (wrong e-mail or password) | [Replace the password](sign-in.md#forgotten-password) |
+| **« Lecture échouée »** (read failed) | Bosco does not answer: see whether it is running |
 | The first-start screen comes back | Check « Fournisseurs », then « Rôles » |
-| « Coffre verrouillé : clé absente. » (vault locked: key missing) | Put `~/.config/bosco/vault.key` back |
-| « Quota du fournisseur épuisé. » (provider quota used up) | Change the model, or wait |
-| « Authentification refusée par le fournisseur. » (authentication refused by the provider) | Replace the key in « Fournisseurs » |
-| « La taille du contexte de … est inconnue » (the size of the context is unknown) or « trop petite » (too small) | « Indiquer cette taille » (give this size), « Contexte » field |
-| « Réponse interrompue avant la fin. » (reply cut before its end) | Send another message: what was received is kept |
+| **« Coffre verrouillé : clé absente. »** (vault locked: key missing) | Put `~/.config/bosco/vault.key` back |
+| **« Quota du fournisseur épuisé. »** (provider quota used up) | Change the model, or wait |
+| **« Authentification refusée par le fournisseur. »** (authentication refused by the provider) | Replace the key in « Fournisseurs » |
+| **« La taille du contexte de … est inconnue »** (the size of the context is unknown) or **« trop petite »** (too small) | **« Indiquer cette taille »** (give this size), « Contexte » field |
+| **« Réponse interrompue avant la fin. »** (reply cut before its end) | Send another message: what was received is kept |
 
 ## A workflow did not start
 
 1. Open « Aujourd’hui »: its proposal may still be waiting.
-2. On its page, check that it is « Actif » (active), and neither paused nor « Retiré » (retired).
+2. On its page, check that it is **« Actif »** (active), and neither paused nor **« Retiré »** (retired).
 3. Check that its persona is not paused.
-4. Read « Prochaine occurrence » (next occurrence) and its time zone.
+4. Read **« Prochaine occurrence »** (next occurrence) and its time zone.
 
 ## A persona does not do a task
 
-Open the task: « Lancement automatique » (automatic launch) says why it does not start alone, « Bloquée parce que » what stopped it.
+Open the task: **« Lancement automatique »** (automatic launch) says why it does not start alone, « Bloquée parce que » what stopped it.
 
 ## Restart
 
@@ -71,7 +71,7 @@ What was planned goes on, and the [questions still wait](answering.md#after-a-re
 | Limit | Instead |
 |---|---|
 | A workflow does not go on after a step fails | Split what must not stop together |
-| A workflow does not give a task a due date | Add it with « Modifier » (edit) |
+| A workflow does not give a task a due date | Add it with **« Modifier »** (edit) |
 | Only a scheduled workflow has « Lancer maintenant » | Give it a schedule, or start it with a [note](workflows.md#a-note-from-you) |
 | A decision step needs a « Décision » model | Without it, ask for a simple condition |
 | An app watches nothing as it changes | Use a workflow with a [source](workflows.md#a-source) |

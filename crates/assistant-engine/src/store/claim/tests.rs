@@ -34,14 +34,6 @@ fn fixture() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/workflow_pause_control.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-    ] {
-        db.execute_batch(sql).unwrap();
-    }
     db.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms,next_node) VALUES ('r1','wf',1,'queued',1,100,'first'),('r2','wf',1,'queued',2,100,'first'),('r3','wf',1,'queued',3,100,'first');").unwrap();
     let store = Store::start_writer(path, db, 8).unwrap();
     (dir, store)
@@ -483,14 +475,6 @@ async fn the_pause_barrier_holds_every_run_of_a_controlled_workflow() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/workflow_pause_control.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-    ] {
-        db.execute_batch(sql).unwrap();
-    }
     // A dangling persona id cannot be written with foreign keys on; it stands for a row the
     // engine did not write.
     db.execute_batch(r#"

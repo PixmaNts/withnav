@@ -200,9 +200,6 @@ impl std::fmt::Debug for ReviewStarterCell {
     }
 }
 
-/// What the runtime shares with the session service about its actor, so the
-/// service can decide whether a session command may run without reaching
-/// into the actor.
 /// A model the owner accepted as another reader of one conversation.
 #[derive(Debug, Clone)]
 pub struct ConfirmedReader {
@@ -649,22 +646,6 @@ impl RuntimeStatus {
             interrupt: false,
         })
     }
-    pub fn flow_note(&self, text: String, flow: String, run_id: String) -> bool {
-        self.queue_flow_note(text, flow, run_id, true)
-    }
-    pub fn queue_flow_note(
-        &self,
-        mut text: String,
-        flow: String,
-        run_id: String,
-        wake: bool,
-    ) -> bool {
-        self.redact_in_place(&mut text);
-        if !self.steering.admit_flow(text, flow, run_id, wake) {
-            return false;
-        }
-        !wake || self.controls.tx.send(Control::Steer).is_ok()
-    }
     pub fn continue_budget(&self) -> bool {
         let _gate = self
             .budget_topup_gate
@@ -975,8 +956,7 @@ impl RuntimeStatus {
             .filter(|waiting| slot.id == Some(waiting.request_id) && !slot.claimed)
     }
 
-    /// Supplies how this session starts the parallel review of its requests.
-    /// No parallel review from now on.
+    /// No parallel review from now on: a request raised from here waits for the Captain.
     pub fn clear_review_starter(&self) {
         *self
             .review_starter
@@ -984,6 +964,7 @@ impl RuntimeStatus {
             .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// Supplies how this session starts the parallel review of its requests.
     pub fn install_review_starter(&self, starter: ReviewStarter) {
         *self
             .review_starter
@@ -1216,14 +1197,6 @@ impl RuntimeStatus {
     /// Installs the context tracker of a new model selection.
     fn replace_context(&self, tracker: ContextTracker) {
         *self.lock_context() = Some(tracker);
-    }
-
-    /// The variant name that is selected: the pending one when a change is
-    /// waiting for the running turn to end, else the active one.
-    pub fn selected_variant(&self) -> Option<String> {
-        let slot = self.slot();
-        let chosen = slot.pending.as_ref().unwrap_or(&slot.active);
-        chosen.as_ref().map(|(name, _)| name.clone())
     }
 
     /// Selects `variant` (`None` clears it). Returns `true` when it takes
@@ -2935,9 +2908,6 @@ fn bounded(message: &str, cap: usize) -> String {
 /// Coarse typed error-code vocabulary for `turn.end{error}` payloads.
 fn error_code(err: &AgentError) -> String {
     match err {
-        AgentError::Provider(crate::provider::error::ProviderError::StreamLimitExceeded) => {
-            "provider_stream_limit".to_string()
-        }
         AgentError::Provider(_) => "provider".to_string(),
         AgentError::Tool(_) => "tool".to_string(),
         AgentError::Config(_) => "config".to_string(),
@@ -3128,31 +3098,44 @@ mod tests {
             e.kind == "agent.state" && e.payload["to"] == "idle"
         })
         .await;
-        assert!(status.queue_flow_note(
-            "next boundary".into(),
-            "review".into(),
-            "note".into(),
-            false
-        ));
+        assert!(
+            status
+                .queue_flow_note_report(
+                    "next boundary".into(),
+                    "review".into(),
+                    "note".into(),
+                    false,
+                    false
+                )
+                .is_ok()
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), live.recv())
                 .await
                 .is_err()
         );
         assert_eq!(server.requests.lock().unwrap().len(), 1);
-        assert!(status.queue_flow_note("wake".into(), "review".into(), "wake".into(), true));
+        assert!(
+            status
+                .queue_flow_note_report("wake".into(), "review".into(), "wake".into(), true, false)
+                .is_ok()
+        );
         let events = drain_until(&mut live, |e| {
             e.kind == "agent.state" && e.payload["to"] == "idle"
         })
         .await;
         assert_eq!(events.iter().filter(|e| e.kind == "turn.start").count(), 1);
         assert!(!events.iter().any(|e| e.kind == "message.received"));
-        assert!(status.queue_flow_note(
-            "recursive wake".into(),
-            "review".into(),
-            "again".into(),
-            true
-        ));
+        assert_eq!(
+            status.queue_flow_note_report(
+                "recursive wake".into(),
+                "review".into(),
+                "again".into(),
+                true,
+                false
+            ),
+            Err("wake cooldown".into())
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), live.recv())
                 .await
@@ -3208,12 +3191,17 @@ mod tests {
         })
         .await;
         let permission = status.pending_permission().expect("permission pending");
-        assert!(status.queue_flow_note(
-            "allow once".into(),
-            "review".into(),
-            "capture".into(),
-            true
-        ));
+        assert!(
+            status
+                .queue_flow_note_report(
+                    "allow once".into(),
+                    "review".into(),
+                    "capture".into(),
+                    true,
+                    false
+                )
+                .is_ok()
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), live.recv())
                 .await
@@ -4259,7 +4247,7 @@ mod tests {
         }
 
         async fn take_actor(self) -> AgentActor {
-            // Drop the senders FIRST: the runtime exits its next_batch wait
+            // Drop the senders FIRST: the runtime exits its next_inbound wait
             // only when they are gone (or the session token fires).
             drop(self.inbox_tx);
             drop(self.session_cancel);
@@ -5124,12 +5112,17 @@ mod tests {
                 false,
             )
             .unwrap();
-        assert!(status.queue_flow_note(
-            format!("note {SECRET}"),
-            "review".into(),
-            "n".into(),
-            false
-        ));
+        assert!(
+            status
+                .queue_flow_note_report(
+                    format!("note {SECRET}"),
+                    "review".into(),
+                    "n".into(),
+                    false,
+                    false
+                )
+                .is_ok()
+        );
         // A steer is queued whether or not the runtime is there to be woken.
         let _ = status.steer(format!("steer {SECRET}"), false);
         let _ = status.steer(format!("interrupt {SECRET}"), true);

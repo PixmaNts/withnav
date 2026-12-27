@@ -1100,7 +1100,6 @@ function navNote(text: string): HTMLElement {
   const details = el("div", "note-details");
   details.id = `note-${++noteCount}`;
   details.hidden = true;
-  if (wake.lead) details.append(el("p", "note-lead", wake.lead));
   if (wake.diff) details.append(diffBlock(wake.diff));
   if (wake.intent) {
     const intent = el("section", "note-intent");

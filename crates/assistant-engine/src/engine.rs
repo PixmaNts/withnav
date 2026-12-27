@@ -120,7 +120,7 @@ pub enum EngineError {
     /// Demonstration data goes only into a home marked as a demo home.
     #[error("{0} is not a demo home: its demo marker is missing")]
     NotDemo(String),
-    /// The database could not be opened, upgraded or read. The text names the cause, never data.
+    /// The database could not be opened or read. The text names the cause, never data.
     #[error("engine store: {0}")]
     Store(String),
     /// A query parameter is not acceptable; one diagnostic per parameter.

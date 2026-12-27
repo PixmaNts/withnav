@@ -3,9 +3,8 @@
 //! Every SQLite database is copied with `VACUUM INTO` through a read-only connection (those of
 //! the extensions page by page, so that their rows keep their identity), so a
 //! backup taken while `serve` runs is transaction-consistent and never a raw copy of a live
-//! database. Everything else is copied as a file, skipping locks, migration markers and the
-//! engine's pre-migration and safety copies. The destination is a new directory; an existing
-//! path is refused.
+//! database. Everything else is copied as a file, skipping locks. The destination is a new
+//! directory; an existing path is refused.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -773,9 +772,6 @@ fn is_skipped(name: &str) -> bool {
     name == "vault.key"
         || name == "vault-key"
         || name.ends_with(".lock")
-        || name.ends_with(".migration-in-progress")
-        || (name.ends_with(".db")
-            && (name.contains(".pre-migration-") || name.contains(".safety-before-")))
         || name.ends_with("-wal")
         || name.ends_with("-shm")
         || name.ends_with("-journal")

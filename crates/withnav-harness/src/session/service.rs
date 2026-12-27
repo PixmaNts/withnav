@@ -56,7 +56,6 @@ use crate::agent::skills::Skills;
 use crate::bus::SessionBus;
 use crate::bus::command::Command;
 use crate::bus::event::EventKind;
-use crate::bus::event::ROOT_ACTOR_ID;
 use crate::bus::inbox::ActorInbox;
 use crate::bus::runtime;
 use crate::bus::sequencer::Candidate;
@@ -97,8 +96,6 @@ pub struct SessionHandle {
     /// fence. Shared so the registry's handle clones stay
     /// `Clone`; the fence races to take the same `Option`.
     pub runtime_task: Arc<Mutex<Option<tokio::task::JoinHandle<AgentActor>>>>,
-    /// Always `agent:main` this slice (the single root actor).
-    pub actor_id: String,
     pub lifecycle: Lifecycle,
     pub workspace: PathBuf,
     /// The alias and saved resolution the session talks to now: they change
@@ -229,11 +226,6 @@ impl SessionHandle {
         self.lock_selected().clone()
     }
 
-    /// The alias the session talks to now.
-    pub fn model(&self) -> String {
-        self.selected().alias
-    }
-
     /// What the actor reports as doing in summaries and message acks:
     /// `"stopped"` once stopping has begun (new commands and subscriptions
     /// are rejected from there on), otherwise the runtime's live view of
@@ -260,11 +252,10 @@ impl std::fmt::Debug for SessionHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionHandle")
             .field("incarnation", &self.incarnation)
-            .field("actor_id", &self.actor_id)
             .field("lifecycle", &self.lifecycle)
             .field("actor_state", &self.actor_state())
             .field("workspace", &self.workspace)
-            .field("model", &self.model())
+            .field("model", &self.selected().alias)
             .finish_non_exhaustive()
     }
 }
@@ -827,25 +818,6 @@ impl Service {
         scope: crate::mcp::config::ToolScope,
     ) -> Result<Self, ServerError> {
         Self::start_composed(config, hooks, host, client_cache, Some(scope), None)
-    }
-
-    /// Construct an isolated service from a fixed settings and catalog snapshot. This service
-    /// never starts MCP servers from the live settings file. The caller owns transport policy.
-    pub fn with_pinned_composition(
-        config: SessionConfig,
-        hooks: Arc<dyn SessionHooks>,
-        host: Arc<crate::agent::host::HostComposition>,
-        client_cache: Arc<crate::provider::openai::ClientCache>,
-        settings: crate::settings::Settings,
-        catalog: crate::provider::config::ModelsConfig,
-    ) -> Result<Self, ServerError> {
-        let path = config.models_path.clone().unwrap_or_default();
-        let snapshot = resolve::PreparationConfig {
-            settings,
-            catalog,
-            path,
-        };
-        Self::start_composed(config, hooks, host, client_cache, None, Some(snapshot))
     }
 
     fn start_composed(
@@ -1881,7 +1853,7 @@ impl Service {
         if handle.parent_session_id.is_some() {
             return Err(ServerError::ChildReadOnly);
         }
-        // Claimed at admission: a second answer for the same request is
+        // A request of a child session is answered through the parent.
         let (owned, foreign) = {
             let sessions = self.lock_sessions();
             let mut owned = None;
@@ -1942,7 +1914,8 @@ impl Service {
             }
             CaptainAnswer::Decide(decision) => decision,
         };
-        // refused at once, not after the resumed turn.
+        // Claimed at admission: a second answer for the same request is refused at once,
+        // not after the resumed turn.
         if !handle.status.claim_permission(request_id) {
             return match handle.status.permission_claimed_by(request_id) {
                 Some(crate::agent::permissions::PermissionOrigin::Metacognition) => {
@@ -2004,22 +1977,10 @@ impl Service {
             .await
     }
 
-    /// [`create_session`] with the variant to start on: the alias default,
-    /// none, or a variant the alias offers (anything else is an error). The
-    /// variant is saved with the session.
-    pub async fn create_session_with_variant(
-        &self,
-        workspace: &Path,
-        model: Option<&str>,
-        editor: bool,
-        variant: VariantChoice,
-    ) -> Result<SessionId, ServerError> {
-        self.create_session_with(workspace, model, editor, variant, None)
-            .await
-    }
-
-    /// [`create_session_with_variant`](Self::create_session_with_variant)
-    /// running as the primary agent `agent` (`build` when `None`).
+    /// [`create_session`] with the variant to start on — the alias default,
+    /// none, or a variant the alias offers (anything else is an error), saved
+    /// with the session — running as the primary agent `agent` (`build` when
+    /// `None`).
     pub async fn create_session_with(
         &self,
         workspace: &Path,
@@ -2610,12 +2571,6 @@ impl Service {
             .into_iter()
             .filter(|(_, m)| m.api == ApiKind::Chat && m.supports_tools)
             .collect())
-    }
-
-    // The legacy catalog response still asks for a host default. Editor hooks
-    // no longer choose models (October 2026); agent assignments are authoritative.
-    pub fn default_model(&self, _unused: Option<&str>) -> Option<&str> {
-        None
     }
 
     /// Reads the session's local instructions once and logs what became of
@@ -3957,7 +3912,6 @@ impl Service {
             sequencer,
             session_cancel,
             runtime_task,
-            actor_id: ROOT_ACTOR_ID.to_string(),
             lifecycle: Lifecycle::Active,
             workspace: workspace.clone(),
             selected: selected_model,
@@ -3965,7 +3919,7 @@ impl Service {
             parent_session_id: child_parent,
             mcp_tools,
         };
-        let sender = SessionSender::new(session_id, handle.clone());
+        let sender = SessionSender::new(handle.clone());
         super::flows::settled(handle.clone(), session_id.to_string()).await;
         // Children never hold a goal, so only a root gets the completion-check watcher.
         if child_parent.is_none() && self.preparation_snapshot.is_none() {

@@ -86,12 +86,11 @@ async fn verbose_logging_cannot_expose_init_notification_or_response_secrets() {
         .unwrap();
     assert_eq!(result.error.unwrap().code, "mcp_tool_error");
     // The app bridge logs the server's error text: the log must carry it redacted.
+    let arguments: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(json!({"rpc_error": true})).unwrap();
+    let tool = manager.ui_tool("fake", "secret", &arguments).unwrap();
     let error = manager
-        .call_ui_tool(
-            "fake",
-            "secret",
-            serde_json::from_value(json!({"rpc_error": true})).unwrap(),
-        )
+        .call_admitted_ui_tool(&tool, arguments)
         .await
         .unwrap_err();
     assert!(!error.to_string().contains(sentinel), "{error}");

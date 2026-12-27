@@ -62,7 +62,7 @@ pub struct Run {
     state: RunState,
     generation: u64,
     claim: Option<Claim>,
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// Where the run waits after its last step; read and taken by the checkpoint worker.
     position: Option<RunPosition>,
 }
 
@@ -119,7 +119,7 @@ impl Run {
         self.state
     }
 
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// The run as the checkpoint worker resumes it.
     pub(crate) fn from_claim(token: &ClaimToken, expires_at: i64, position: RunPosition) -> Self {
         Self {
             id: token.run_id.clone(),
@@ -134,12 +134,12 @@ impl Run {
         }
     }
 
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// Where the run waits, once its last step was acknowledged.
     pub(crate) fn position(&self) -> Option<&RunPosition> {
         self.position.as_ref()
     }
 
-    #[allow(dead_code)] // The execution driver is not connected yet.
+    /// Takes the position the checkpoint worker is about to commit.
     pub(crate) fn take_checkpoint_position(
         &mut self,
         token: &ClaimToken,
@@ -158,7 +158,6 @@ impl Run {
     }
 
     /// Apply only a position acknowledged by the store; the transaction owns the fence check.
-    #[allow(dead_code)] // The execution driver is not connected yet.
     pub(crate) fn checkpoint_committed(
         &mut self,
         token: &ClaimToken,
@@ -200,18 +199,6 @@ impl Run {
         self.generation = generation;
         self.state = next;
         Ok(token)
-    }
-
-    /// Renew only a live claim, without changing its generation.
-    pub fn renew(&mut self, token: &ClaimToken, now: i64, lease_ms: i64) -> Result<i64, RunError> {
-        if lease_ms <= 0 {
-            return Err(RunError::InvalidExpiry);
-        }
-        let expires_at = now.checked_add(lease_ms).ok_or(RunError::InvalidExpiry)?;
-        self.check_claim(token, now)?;
-        let claim = self.claim.as_mut().ok_or(RunError::StaleClaim)?;
-        claim.expires_at = claim.expires_at.max(expires_at);
-        Ok(claim.expires_at)
     }
 
     /// Return an expired running claim to the queue; effects are not modeled here.
@@ -352,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_resume_restore_and_renew_keep_fences() {
+    fn wait_resume_and_restore_keep_fences() {
         let mut run = Run::new("one".into(), true);
         assert_eq!(
             run.claim("w".into(), 0, 10),
@@ -360,10 +347,9 @@ mod tests {
         );
         run.transition(RunEvent::Release).unwrap();
         let first = run.claim("w".into(), 0, 10).unwrap();
-        assert_eq!(run.renew(&first, 9, 1), Ok(10));
-        assert_eq!(run.renew(&first, 9, 11), Ok(20));
-        assert_eq!(run.reclaim_expired(10), Err(RunError::InvalidTransition));
-        run.advance(&first, 10, RunEvent::Wait).unwrap();
+        // The claim lives until its expiry, so a reclaim before it is refused.
+        assert_eq!(run.reclaim_expired(9), Err(RunError::InvalidTransition));
+        run.advance(&first, 9, RunEvent::Wait).unwrap();
         assert_eq!(
             run.advance(&first, 10, RunEvent::Checkpoint),
             Err(RunError::StaleClaim)
@@ -505,25 +491,5 @@ mod tests {
             assert_eq!(run.state(), RunState::Running);
         }
         assert_eq!(run.advance(&token, 1, RunEvent::Checkpoint), Ok(()));
-    }
-
-    #[test]
-    fn renew_rejects_expired_superseded_and_foreign_tokens() {
-        let mut run = Run::new("one".into(), false);
-        let old = run.claim("w".into(), 0, 10).unwrap();
-        assert_eq!(run.renew(&old, 10, 20), Err(RunError::StaleClaim));
-        run.reclaim_expired(10).unwrap();
-        let current = run.claim("w".into(), 10, 20).unwrap();
-        assert_eq!(run.renew(&old, 11, 30), Err(RunError::StaleClaim));
-        let mut other = Run::new("two".into(), false);
-        let foreign = other.claim("w".into(), 10, 20).unwrap();
-        assert_eq!(run.renew(&foreign, 11, 30), Err(RunError::StaleClaim));
-        let wrong_owner = ClaimToken {
-            run_id: "one".into(),
-            owner: "other".into(),
-            generation: current.generation,
-        };
-        assert_eq!(run.renew(&wrong_owner, 11, 30), Err(RunError::StaleClaim));
-        assert_eq!(run.renew(&current, 11, 30), Ok(41));
     }
 }

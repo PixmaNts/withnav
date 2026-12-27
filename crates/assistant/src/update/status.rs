@@ -41,8 +41,6 @@ impl Step {
 pub struct Restored {
     /// `bin/current` points at the previous release again.
     pub pointer: bool,
-    /// engine.db was put back from the copy taken before the new release migrated it.
-    pub database: bool,
     /// The previous release answered its health check after the rollback.
     pub previous_running: bool,
 }

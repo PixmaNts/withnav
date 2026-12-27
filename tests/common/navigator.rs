@@ -15,7 +15,6 @@ use tokio_util::sync::CancellationToken;
 
 use withnav::bus::event::{EventEnvelope, EventKind};
 use withnav::error::ProviderError;
-use withnav::navigator::conversation::SessionPost;
 use withnav::navigator::metacognition::RemarkContext;
 use withnav::navigator::ports::{
     Answer, Answers, FimAnswer, FimModel, FimRequest, Metacognition, ModelError, Question,
@@ -959,32 +958,18 @@ pub fn captain_message(session_id: ulid::Ulid, seq: u64, content: &str) -> Event
     )
 }
 
-/// A feed with one active session (one captain message observed) whose poster
-/// records every text and answers `post_result`.
-pub async fn feed_with_session(
-    post_result: Result<(), String>,
-) -> (
-    navigator::ConversationFeed,
-    Arc<Mutex<Vec<String>>>,
-    ulid::Ulid,
-) {
+/// A feed with one active session (one captain message observed).
+pub async fn feed_with_session() -> (navigator::ConversationFeed, ulid::Ulid) {
     let feed = navigator::ConversationFeed::new();
-    let posted = Arc::new(Mutex::new(Vec::new()));
-    let sink = posted.clone();
-    let post: SessionPost = Arc::new(move |text| {
-        sink.lock().unwrap().push(text);
-        let result = post_result.clone();
-        Box::pin(async move { result })
-    });
     let session_id = ulid::Ulid::generate();
-    feed.register_session(session_id, post);
+    feed.register_session(session_id);
     feed.observe(&captain_message(
         session_id,
         1,
         "add an auth remove command",
     ))
     .await;
-    (feed, posted, session_id)
+    (feed, session_id)
 }
 
 /// Test-only wiring of scripted decisions through the editor flow runtime.

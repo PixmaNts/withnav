@@ -11,14 +11,13 @@
 //! 4. **restart**: `systemctl --user restart` of the assistant's unit;
 //! 5. **health**: for up to 60 s, the host must answer its health route from the new binary.
 //!
-//! A failure after the pointer switched rolls back: the unit is stopped, the pointer put back,
-//! engine.db restored from the copy the new release took before migrating it (only when it did
-//! migrate, since the old release cannot open a newer schema), and the previous release started
-//! again. Every previous release folder is kept.
+//! A release that reads another database schema than this one is refused after the install: it
+//! could not open the home, so it needs a new data directory. A failure after the pointer
+//! switched rolls back: the pointer is put back and the unit restarted. Every previous release
+//! folder is kept.
 
-use assistant_engine::{migration_marker, pre_migration_copies};
+use assistant_engine::SCHEMA_VERSION;
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -56,8 +55,6 @@ pub struct Plan {
 pub struct Layout {
     /// `<home>/bin`: the release folders and the `current` pointer.
     pub bin_dir: PathBuf,
-    /// The engine database the new release may migrate.
-    pub engine_db: PathBuf,
     /// The status file the host serves.
     pub status_path: PathBuf,
 }
@@ -71,23 +68,19 @@ impl Layout {
         let dirs = crate::AssistantDirs::under(home)?.configured()?;
         Ok(Self {
             bin_dir: home.join("bin"),
-            engine_db: dirs.engine_db(),
             status_path: status::path(&dirs.data_dir),
         })
     }
 }
 
-/// What the helper does to the outside world: downloads, the service manager and the health
-/// probe. Tests replace it; [`SystemOperations`] is the real one.
+/// What the helper does to the outside world: downloads, the new binary, the service manager and
+/// the health probe. Tests replace it; [`SystemOperations`] is the real one.
 pub(crate) trait Operations {
     /// The bytes at `url`, refused beyond `limit` bytes.
     async fn download(&mut self, url: &str, limit: u64) -> Result<Vec<u8>, String>;
     fn restart(&mut self) -> Result<(), String>;
-    fn stop(&mut self) -> Result<(), String>;
-    fn start(&mut self) -> Result<(), String>;
-    /// Whether the assistant's unit is confirmed stopped: engine.db is replaced only then, never
-    /// under a process that may still write it.
-    fn inactive(&mut self) -> bool;
+    /// The database schema the release in `release_dir` reads.
+    fn schema_version(&mut self, release_dir: &Path) -> Result<i64, String>;
     /// Whether the host answers its health route from the binary in `release_dir`, within the
     /// deadline.
     async fn healthy(&mut self, release_dir: &Path) -> bool;
@@ -185,7 +178,10 @@ async fn steps(
     if let Err(reason) = install(&archive, plan, &layout.bin_dir, &release_dir) {
         return fail(Step::Install, reason, Restored::default());
     }
-    let sidecars_before = pre_migration_copies(&layout.engine_db);
+    if let Err(reason) = same_schema(ops, &release_dir) {
+        set_aside(layout, &plan.version);
+        return fail(Step::Install, reason, Restored::default());
+    }
     if let Err(error) = switch_pointer(&layout.bin_dir, Path::new(&plan.version)) {
         return fail(
             Step::Install,
@@ -220,62 +216,45 @@ async fn steps(
         record(layout, &done);
         return done;
     };
-    let restored = roll_back(plan, layout, &previous, &sidecars_before, ops).await;
-    // Kept for inspection, out of the way: the same version can be installed again later. Only
-    // once the pointer no longer names it, or the unit would start a missing folder.
-    if !restored.pointer {
-        return fail(step, reason, restored);
-    }
-    let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
-    let failed_dir = layout
-        .bin_dir
-        .join(format!("{}.failed-{stamp}", plan.version));
-    if let Err(error) =
-        fs::rename(&release_dir, &failed_dir).and_then(|()| sync_dir(&layout.bin_dir))
-    {
-        tracing::warn!(%error, "moving the failed release folder aside failed");
+    let restored = roll_back(layout, &previous, ops).await;
+    // Only once the pointer no longer names it, or the unit would start a missing folder.
+    if restored.pointer {
+        set_aside(layout, &plan.version);
     }
     fail(step, reason, restored)
 }
 
+/// Keeps a release that will not run for inspection, out of the way: the same version can be
+/// installed again later.
+fn set_aside(layout: &Layout, version: &str) {
+    let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+    let failed_dir = layout.bin_dir.join(format!("{version}.failed-{stamp}"));
+    if let Err(error) = fs::rename(layout.bin_dir.join(version), &failed_dir)
+        .and_then(|()| sync_dir(&layout.bin_dir))
+    {
+        tracing::warn!(%error, "moving the failed release folder aside failed");
+    }
+}
+
+fn same_schema(ops: &mut impl Operations, release_dir: &Path) -> Result<(), String> {
+    match ops.schema_version(release_dir)? {
+        SCHEMA_VERSION => Ok(()),
+        found => Err(format!(
+            "this release keeps its data in another format (schema {found}, this one \
+             {SCHEMA_VERSION}): it needs a new data directory, so install it by hand"
+        )),
+    }
+}
+
 /// Puts the previous release back after a restart that never became healthy.
-async fn roll_back(
-    plan: &Plan,
-    layout: &Layout,
-    previous: &Path,
-    sidecars_before: &BTreeSet<OsString>,
-    ops: &mut impl Operations,
-) -> Restored {
+async fn roll_back(layout: &Layout, previous: &Path, ops: &mut impl Operations) -> Restored {
     let mut restored = Restored::default();
-    let stopped = match ops.stop() {
-        Ok(()) => ops.inactive(),
-        Err(error) => {
-            tracing::warn!(%error, "stopping the service before the rollback failed");
-            false
-        }
-    };
     match switch_pointer(&layout.bin_dir, previous) {
         Ok(()) => restored.pointer = true,
         Err(error) => tracing::error!(%error, "restoring the launch pointer failed"),
     }
-    let after = pre_migration_copies(&layout.engine_db);
-    if let Some(backup) = after.difference(sidecars_before).next()
-        && stopped
-    {
-        let backup = layout
-            .engine_db
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(backup);
-        match restore_database(&layout.engine_db, &backup, &plan.version) {
-            Ok(()) => restored.database = true,
-            Err(error) => {
-                tracing::error!(%error, "restoring engine.db before the migration failed")
-            }
-        }
-    }
-    if let Err(error) = ops.start() {
-        tracing::error!(%error, "starting the previous release failed");
+    if let Err(error) = ops.restart() {
+        tracing::error!(%error, "restarting the previous release failed");
     }
     let previous_dir = if previous.is_absolute() {
         previous.to_path_buf()
@@ -505,85 +484,6 @@ fn link_pointer(_target: &Path, _link: &Path) -> io::Result<()> {
     Err(io::Error::other("the launch pointer needs a Unix symlink"))
 }
 
-/// Puts the pre-migration backup back as engine.db, which exists at every instant: the engine
-/// starts an empty database when it finds none. The backup is copied beside it
-/// (`engine.db.restoring`, synced), the migrated database takes its WAL in and is kept under a
-/// second name, its WAL and shared memory are moved aside, and the copy is renamed over it. A
-/// failure leaves the migrated database where it was. The migration marker goes last, so it still
-/// refuses a start until the copy is in. The backup is renamed so the next migration can take a new
-/// one. Nothing is deleted.
-fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Result<()> {
-    let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
-    let with = |path: &Path, suffix: &str| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
-    let failed = |path: &Path| with(path, &format!(".failed-update-{version}-{stamp}"));
-    let restoring = with(engine_db, ".restoring");
-    if let Err(error) =
-        fs::copy(backup, &restoring).and_then(|_| fs::File::open(&restoring)?.sync_all())
-    {
-        if fs::symlink_metadata(&restoring).is_ok() {
-            // Only the copy this function just started; the backup itself is untouched.
-            let _ = fs::remove_file(&restoring);
-        }
-        return Err(error);
-    }
-    // Without it, a cut once the WAL is aside would start the previous release on a database that
-    // misses its last writes, without a word.
-    if let Err(error) = fold_log(engine_db) {
-        tracing::warn!(%error, "engine.db could not take its log in; both are moved aside as they are");
-    }
-    if fs::symlink_metadata(engine_db).is_ok() {
-        fs::hard_link(engine_db, failed(engine_db))?;
-    }
-    let mut aside = Vec::new();
-    let replaced = ["-wal", "-shm"]
-        .into_iter()
-        .map(|suffix| with(engine_db, suffix))
-        .filter(|file| fs::symlink_metadata(file).is_ok())
-        .try_for_each(|file| {
-            fs::rename(&file, failed(&file))?;
-            aside.push(file);
-            Ok::<_, io::Error>(())
-        })
-        .and_then(|()| fs::rename(&restoring, engine_db));
-    if let Err(error) = replaced {
-        // The migrated database stays in use: give it its log back.
-        for file in aside {
-            if let Err(error) = fs::rename(failed(&file), &file) {
-                tracing::error!(%error, file = %file.display(), "putting a database file back failed");
-            }
-        }
-        // It keeps one name: SQLite looks for another log under the second one, and a backup the
-        // running host takes then fails on it.
-        let _ = fs::remove_file(failed(engine_db));
-        return Err(error);
-    }
-    let marker = migration_marker(engine_db);
-    if fs::symlink_metadata(&marker).is_ok() {
-        fs::rename(&marker, failed(&marker))?;
-    }
-    fs::rename(backup, with(backup, ".restored"))?;
-    match engine_db.parent() {
-        Some(parent) => sync_dir(parent),
-        None => Ok(()),
-    }
-}
-
-/// Copies the write-ahead log of the stopped database at `path` into it, so that the file alone
-/// holds everything.
-fn fold_log(path: &Path) -> rusqlite::Result<()> {
-    use rusqlite::{Connection, OpenFlags, config::DbConfig};
-    let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    // Alone on it, SQLite lays down no shared memory; and closing it must not delete a log it
-    // could not read.
-    database.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-    database.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    database.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-}
-
 /// The real world: HTTP downloads, `systemctl --user` on the assistant's unit, and the health
 /// route checked against the unit's main process.
 pub struct SystemOperations {
@@ -665,25 +565,15 @@ impl Operations for SystemOperations {
         Self::systemctl("restart")
     }
 
-    fn stop(&mut self) -> Result<(), String> {
-        Self::systemctl("stop")
-    }
-
-    fn start(&mut self) -> Result<(), String> {
-        Self::systemctl("start")
-    }
-
-    fn inactive(&mut self) -> bool {
-        // Only a state systemd names: a systemctl that could not answer is not "stopped".
-        std::process::Command::new("systemctl")
-            .args(["--user", "is-active", crate::service::UNIT_NAME])
+    fn schema_version(&mut self, release_dir: &Path) -> Result<i64, String> {
+        let output = std::process::Command::new(release_dir.join("bosco"))
+            .arg("schema-version")
             .output()
-            .is_ok_and(|output| {
-                matches!(
-                    String::from_utf8_lossy(&output.stdout).trim(),
-                    "inactive" | "failed"
-                )
-            })
+            .map_err(|error| format!("the new release could not run: {error}"))?;
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .map_err(|_| "the new release did not say which data format it reads".to_owned())
     }
 
     async fn healthy(&mut self, release_dir: &Path) -> bool {

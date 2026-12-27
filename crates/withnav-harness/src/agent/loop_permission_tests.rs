@@ -878,7 +878,11 @@ impl ToolCallFlows for RuntimeFlows {
         ctx: PermissionCallContext,
         cancel: &'a CancellationToken,
     ) -> futures::future::BoxFuture<'a, ProtectedCheck> {
-        Box::pin(self.0.permission_protected_check(ctx, cancel.clone()))
+        Box::pin(self.0.permission_protected_check_with_effects(
+            ctx,
+            cancel.clone(),
+            self.0.effects(),
+        ))
     }
     fn protected_check_traced<'a>(
         &'a self,
@@ -886,10 +890,11 @@ impl ToolCallFlows for RuntimeFlows {
         cancel: &'a CancellationToken,
     ) -> futures::future::BoxFuture<'a, (ProtectedCheck, Option<crate::agent::flow_hook::RunScores>)>
     {
-        Box::pin(
-            self.0
-                .permission_protected_check_traced(ctx, cancel.clone()),
-        )
+        Box::pin(self.0.permission_protected_check_traced_with_effects(
+            ctx,
+            cancel.clone(),
+            self.0.effects(),
+        ))
     }
 }
 

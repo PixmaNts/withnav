@@ -1022,14 +1022,14 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A button that acts outside: `press.rs` is one press, `acting.rs` the gate every request that acts
   goes through (`Act::leave`: one per press, the owner's agreement to the exact content or his standing
   word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record
-  and the standing words are the engine's (`store/extension_actions.rs`, migration 36), outside the
+  and the standing words are the engine's (`store/extension_actions.rs`), outside the
   extension's data, which is in one transaction during the call and can be brought back to an earlier
   day. Questions are held in memory. An approval of a version and a restored home forget the standing
   words. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
 - Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
   functions, the model step and its closed form). The clock is the missions': the transaction that records
-  an approval writes one mission per rendez-vous (`mission_meeting`, migration 35), so claim, coalescing of
+  an approval writes one mission per rendez-vous (`mission_meeting`), so claim, coalescing of
   missed hours, pause and the task of each firing are not written twice. A run is
   `extensions/meetings.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
   same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
@@ -1044,7 +1044,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): kept in the
   extension's file (`_bosco_message`; `_bosco_said`, the identities: words and collections published) in
   the publication's transaction, both Bosco's records that data brought back does not roll back, then handed to
-  `engine.db` (`extension_message`, migration 37) under its key, again after a stop. The page reads it with
+  `engine.db` (`extension_message`) under its key, again after a stop. The page reads it with
   the reminders' notices; `telegram/messages.rs` sends it, marked before it leaves, within the hourly budget
   of the automatic messages (never its last place) and 2 per extension, outside the quiet hours; the claim
   checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
@@ -1163,22 +1163,21 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - `agent_delegate` (`crates/assistant/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
   outside agent: no group grants it, the Coordinator's header `agents: [id]` does, read live
   (`persona_host::LiveRoster`). `Engine::start_agent_task` writes the task, its lock and its
-  `task_agent` row (migration 40) in one transaction, one running work per agent; the run renews
+  `task_agent` row in one transaction, one running work per agent; the run renews
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
   starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
   memory with the run (`agent_asks.rs`) and take one answer, from `web/agent_asks.rs` or from the
   card of `telegram/approvals.rs`, both showing the call as `shown_call` writes it.
 
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
-  cancellation, firing and acknowledgement; migration 14 `timer.sql`), `engine/timers.rs`
+  cancellation, firing and acknowledgement), `engine/timers.rs`
   (`Engine::create_timer`, `fire_due_timers`, and `run_timers`, the worker `web/serve.rs` spawns
   on the engine's clock). Owner routes are `crates/assistant/src/web/timers.rs`; the persona tools
   are engine tools (`timers_read`, `timer_create`, `timer_cancel`) whose creator and conversation
   come from the session's hook. A firing writes a notice only: no command, no model call, no event
   in a conversation.
 
-- Scheduled missions: `assistant-engine` stores them (migration 15 `mission.sql`,
-  `store/missions.rs`, `engine/missions.rs`; timing shared with timers through
+- Scheduled missions: `assistant-engine` stores them (`store/missions.rs`, `engine/missions.rs`; timing shared with timers through
   `engine::timers::schedule`). `Engine::claim_due_mission` advances a due mission and creates its
   task (the owner's, category `mission`) already running under a `mission:<task>` delegation
   lock, in one transaction; `crates/assistant/src/missions.rs` runs the turn with the delegation's

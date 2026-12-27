@@ -241,17 +241,17 @@ async fn real_socket_serve_answers_health_create_and_get() {
         .await
         .expect("ephemeral bind");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    let bound = withnav::server::routes::serve_on(
+    let state = withnav::server::AppState::new(
         ServerConfig {
             bearer_token: None,
             bind: addr,
             ..config
         },
-        listener,
         clients(),
-    );
+    )
+    .expect("state");
 
-    let server = tokio::spawn(bound);
+    let server = tokio::spawn(withnav::server::routes::serve_state_on(state, listener));
     common::server::wait_until_healthy(addr).await;
     let base = format!("http://{addr}");
 

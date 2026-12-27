@@ -1,5 +1,4 @@
 //! Sender-owned identity; authentication and authorization are separate checks.
-#![allow(dead_code)] // The transport and admission fan-out are not wired yet.
 
 use assistant_api::input::Envelope;
 use serde_json::Value;

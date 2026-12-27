@@ -1,11 +1,7 @@
-use crate::engine::simulation::{
-    ReplayEventOutcome, ReplayInputUnavailable as ReplayOutcomeInputUnavailable, ReplayOutcome,
-    ReplayPartialReason, ReplayReport, ReplayTaskEffectKind,
-};
+use crate::engine::simulation::ReplayOutcome;
 use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
-use crate::store::seen::SeenMode;
 use crate::store::simulation::{
     MAX_REPLAY_INPUTS, ReplayInputSnapshot, ReplayInputUnavailable, ReplaySnapshotOutcome,
 };
@@ -16,8 +12,11 @@ use crate::{
     WebhookProvisioned,
 };
 use assistant_api::web::{
-    DefinitionChange, Diagnostic, ProposalItem, RunItem, RunQuery, TaskItem, TaskQuery,
+    DefinitionChange, Diagnostic, ProposalItem, ProposalPreview, ProposalPreviewOutcome,
+    ProposalPreviewOutput, ProposalPreviewPartialReason, ProposalPreviewSeenEffect,
+    ProposalPreviewSeenMode, ProposalPreviewTaskAction, RunItem, RunQuery, TaskItem, TaskQuery,
 };
+use assistant_core::time::instant;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -734,7 +733,12 @@ fn note_workflow(id: &str, outputs: Value, steps: Value) -> Value {
     workflow_with(id, json!([{"event": "owner.note@1"}]), outputs, steps)
 }
 
-fn preview(outcome: ReplayOutcome) -> ReplayReport {
+/// Whether `outcome` previewed the candidate over no retained input.
+fn empty_preview(outcome: &ReplayOutcome) -> bool {
+    matches!(outcome, ReplayOutcome::Preview(report) if report.events.is_empty())
+}
+
+fn preview(outcome: ReplayOutcome) -> ProposalPreview {
     match outcome {
         ReplayOutcome::Preview(report) => *report,
         other => panic!("not a preview: {other:?}"),
@@ -799,11 +803,11 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
 
     let report = preview(home.replay(&card, 10));
     assert_eq!(report.proposal, card.id);
-    assert_eq!(report.workflow_id, "matin");
+    assert_eq!(report.workflow, "matin");
     assert_eq!((report.base_version, report.proposed_version), (1, 2));
     assert_eq!(
-        report.snapshot_ms,
-        morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 + 60_000
+        report.snapshot_at,
+        instant::text_or_empty(MORNING_MS + 60_000)
     );
     assert_eq!(report.events.len(), 2);
     assert!(!report.partial);
@@ -812,35 +816,25 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
         report
             .events
             .iter()
-            .map(|event| (
-                event.admission_id,
-                event.kind.as_str(),
-                event.kind_version,
-                event.occurred.as_str(),
-                &event.outcome,
-            ))
+            .map(|event| (event.kind.as_str(), event.occurred.as_str(), &event.outcome,))
             .collect::<Vec<_>>(),
         [
             (
-                first_live.admission_id,
                 "owner.note",
-                1,
                 "2026-12-09T09:00:00Z",
-                &ReplayEventOutcome::Completed
+                &ProposalPreviewOutcome::Completed
             ),
             (
-                second_live.admission_id,
                 "owner.note",
-                1,
                 "2026-12-09T09:01:00Z",
-                &ReplayEventOutcome::Completed
+                &ProposalPreviewOutcome::Completed
             ),
         ]
     );
     let first_created = report.events[0]
         .tasks
         .iter()
-        .find(|effect| effect.action == ReplayTaskEffectKind::Created)
+        .find(|effect| effect.action == ProposalPreviewTaskAction::Created)
         .expect("the first event creates the waiting task")
         .clone();
     assert_eq!(first_created.state, "waiting");
@@ -853,7 +847,7 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
     let closed = report.events[1]
         .tasks
         .iter()
-        .find(|effect| effect.action == ReplayTaskEffectKind::Updated)
+        .find(|effect| effect.action == ProposalPreviewTaskAction::Updated)
         .expect("the second event closes the first event's task")
         .clone();
     assert_eq!(
@@ -869,7 +863,7 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
     assert!(!format!("{report:?}").contains("invoice-1"));
     let recent = preview(home.replay(&card, 1));
     assert_eq!(recent.events.len(), 1);
-    assert_eq!(recent.events[0].admission_id, second_live.admission_id);
+    assert_eq!(recent.events[0].occurred, "2026-12-09T09:01:00Z");
     assert!(recent.history_truncated);
     assert!(!recent.truncated);
     assert_eq!(home.live("matin"), before);
@@ -935,26 +929,30 @@ fn simulation_replay_uses_isolated_pre_existing_state() {
     let report = preview(home.replay(&card, 10));
     assert_eq!(report.events.len(), 1);
     let event = &report.events[0];
-    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
         event
             .tasks
             .iter()
             .map(|task| (task.id.as_str(), task.action, task.state.as_str()))
             .collect::<Vec<_>>(),
-        [(live_task_id.as_str(), ReplayTaskEffectKind::Updated, "done")]
+        [(
+            live_task_id.as_str(),
+            ProposalPreviewTaskAction::Updated,
+            "done"
+        )]
     );
     assert_eq!(
         event.seen,
-        [crate::engine::simulation::ReplaySeenEffect {
+        [ProposalPreviewSeenEffect {
             set: "receipts".into(),
-            mode: SeenMode::Check,
+            mode: ProposalPreviewSeenMode::Check,
             result: true,
         }]
     );
     assert_eq!(
         event.outputs,
-        [crate::engine::simulation::ReplayOutputEffect {
+        [ProposalPreviewOutput {
             name: "seen".into(),
             value: Some(json!(true)),
         }]
@@ -1060,7 +1058,7 @@ fn create_step() -> Value {
 #[test]
 fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
     let secret = "secret-token-99";
-    type Check = fn(&ReplayReport, &str);
+    type Check = fn(&ProposalPreview, &str);
     type Case = (&'static str, fn() -> (Value, Value, Check));
     let cases: Vec<Case> = vec![
         ("tool", || {
@@ -1077,14 +1075,14 @@ fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
                 |report, secret| {
                     assert_eq!(
                         report.events[0].outcome,
-                        ReplayEventOutcome::Partial {
-                            step_id: "call".into(),
-                            reason: ReplayPartialReason::Tool,
+                        ProposalPreviewOutcome::Partial {
+                            step: "call".into(),
+                            reason: ProposalPreviewPartialReason::Tool,
                         }
                     );
                     assert_eq!(
                         report.events[0].tasks[0].action,
-                        ReplayTaskEffectKind::Created
+                        ProposalPreviewTaskAction::Created
                     );
                     assert!(report.partial);
                     assert!(!format!("{report:?}").contains(secret));
@@ -1108,14 +1106,14 @@ fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
                 |report, _| {
                     assert_eq!(
                         report.events[0].outcome,
-                        ReplayEventOutcome::Partial {
-                            step_id: "triage".into(),
-                            reason: ReplayPartialReason::Model,
+                        ProposalPreviewOutcome::Partial {
+                            step: "triage".into(),
+                            reason: ProposalPreviewPartialReason::Model,
                         }
                     );
                     assert_eq!(
                         report.events[0].tasks[0].action,
-                        ReplayTaskEffectKind::Created
+                        ProposalPreviewTaskAction::Created
                     );
                     assert!(report.partial);
                 },
@@ -1136,14 +1134,14 @@ fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
                 |report, _| {
                     assert_eq!(
                         report.events[0].outcome,
-                        ReplayEventOutcome::Partial {
-                            step_id: "classify".into(),
-                            reason: ReplayPartialReason::Persona,
+                        ProposalPreviewOutcome::Partial {
+                            step: "classify".into(),
+                            reason: ProposalPreviewPartialReason::Persona,
                         }
                     );
                     assert_eq!(
                         report.events[0].tasks[0].action,
-                        ReplayTaskEffectKind::Created
+                        ProposalPreviewTaskAction::Created
                     );
                     assert!(report.partial);
                 },
@@ -1163,9 +1161,9 @@ fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
                 |report, _| {
                     assert_eq!(
                         report.events[0].outcome,
-                        ReplayEventOutcome::Partial {
-                            step_id: "shape".into(),
-                            reason: ReplayPartialReason::Transform,
+                        ProposalPreviewOutcome::Partial {
+                            step: "shape".into(),
+                            reason: ProposalPreviewPartialReason::Transform,
                         }
                     );
                     assert!(report.partial);
@@ -1190,14 +1188,14 @@ fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
                 |report, secret| {
                     assert_eq!(
                         report.events[0].outcome,
-                        ReplayEventOutcome::WouldAsk {
-                            step_id: "confirm".into(),
+                        ProposalPreviewOutcome::WouldAsk {
+                            step: "confirm".into(),
                             options: vec!["yes".into(), "no".into()],
                         }
                     );
                     assert_eq!(
                         report.events[0].tasks[0].action,
-                        ReplayTaskEffectKind::Created
+                        ProposalPreviewTaskAction::Created
                     );
                     assert!(report.partial);
                     assert!(!format!("{report:?}").contains(secret));
@@ -1246,7 +1244,7 @@ fn simulation_preview_leaves_real_execution_unchanged() {
     let card = home.proposed(&ticket);
     let report = preview(home.replay(&card, 10));
     assert_eq!(report.events.len(), 1);
-    assert_eq!(report.events[0].outcome, ReplayEventOutcome::Completed);
+    assert_eq!(report.events[0].outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(report.events[0].tasks.len(), 1);
     assert!(home.tasks().is_empty());
     let active_hash = home
@@ -1282,25 +1280,25 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
     empty.activate(&note_echo("matin"));
     let card = empty.proposed(&note_close_workflow("matin"));
 
+    let nothing = preview(empty.replay(&card, 10));
     assert_eq!(
-        empty.replay(&card, 10),
-        ReplayOutcome::NoHistory {
-            proposal: card.id.clone(),
-            workflow_id: "matin".into(),
-            base_version: 1,
-            proposed_version: 2,
-            snapshot_ms: morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64,
-        }
+        (
+            nothing.workflow.as_str(),
+            nothing.events.len(),
+            nothing.partial
+        ),
+        ("matin", 0, false)
     );
+    assert_eq!(nothing.snapshot_at, instant::text_or_empty(MORNING_MS));
 
     for (mutation, reason) in [
         (
             "UPDATE event SET payload=NULL WHERE admission_id=",
-            ReplayOutcomeInputUnavailable::MissingPayload,
+            ReplayInputUnavailable::MissingPayload,
         ),
         (
             "UPDATE event SET payload='{\"tampered\":true}' WHERE admission_id=",
-            ReplayOutcomeInputUnavailable::ChangedContent,
+            ReplayInputUnavailable::ChangedContent,
         ),
     ] {
         let home = home();
@@ -1354,18 +1352,17 @@ fn simulation_replay_preserves_event_time_for_clock_triggers() {
         (event.kind.as_str(), event.occurred.as_str()),
         ("clock.once", "2026-12-09T11:00:00+01:00")
     );
-    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
         event.outputs,
-        [crate::engine::simulation::ReplayOutputEffect {
+        [ProposalPreviewOutput {
             name: "hour".into(),
             value: Some(json!(11)),
         }]
     );
     assert_eq!(
-        report.snapshot_ms,
-        morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
-            + 3 * HOUR.as_millis() as i64
+        report.snapshot_at,
+        instant::text_or_empty(MORNING_MS + 3 * HOUR.as_millis() as i64)
     );
     assert_eq!(home.live("batch"), before);
 }
@@ -1397,8 +1394,8 @@ fn simulation_replay_records_a_deterministic_failure_by_its_closed_code() {
     let event = &report.events[0];
     assert_eq!(
         event.outcome,
-        ReplayEventOutcome::Failed {
-            step_id: Some("found".into()),
+        ProposalPreviewOutcome::Failed {
+            step: Some("found".into()),
             code: Some("task_not_found".into()),
         }
     );
@@ -1433,8 +1430,8 @@ fn simulation_replay_attributes_failure_to_the_failing_step_not_an_output_error_
     assert_eq!(report.events.len(), 1);
     assert_eq!(
         report.events[0].outcome,
-        ReplayEventOutcome::Failed {
-            step_id: Some("broken".into()),
+        ProposalPreviewOutcome::Failed {
+            step: Some("broken".into()),
             code: None,
         }
     );
@@ -1481,9 +1478,9 @@ fn simulation_replay_validation_calls_no_host_port_metadata() {
     assert!(report.partial);
     assert_eq!(
         report.events[0].outcome,
-        ReplayEventOutcome::Partial {
-            step_id: "shape".into(),
-            reason: ReplayPartialReason::Transform,
+        ProposalPreviewOutcome::Partial {
+            step: "shape".into(),
+            reason: ProposalPreviewPartialReason::Transform,
         }
     );
     assert_eq!(recorder.0.load(Ordering::SeqCst), 0);
@@ -1557,7 +1554,7 @@ fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
         home.replay(&card, 2),
         ReplayOutcome::InputUnavailable {
             admission_id: early.unwrap(),
-            reason: ReplayOutcomeInputUnavailable::InvalidEventTime,
+            reason: ReplayInputUnavailable::InvalidEventTime,
         }
     );
     // Refusing the older input leaves the recent preview reproducibly intact.
@@ -1590,10 +1587,7 @@ fn simulation_replay_owner_done_matches_exact_task_revision_binding() {
     assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 1);
     let card = home.proposed(&definition(&b));
     let before = home.replay(&card, 10);
-    assert!(
-        matches!(before, ReplayOutcome::NoHistory { .. }),
-        "{before:?}"
-    );
+    assert!(empty_preview(&before), "{before:?}");
     home.rt
         .block_on(home.engine.finish_task_as_owner(&b, 0))
         .unwrap();
@@ -1630,7 +1624,7 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
     ));
     let report = preview(summary.replay(&card, 1));
     let event = &report.events[0];
-    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!((event.seen.len(), event.outputs.len()), (31, 1));
     assert!(!event.truncated && !report.truncated);
 
@@ -1659,7 +1653,7 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
     let card = loop_home.proposed(&candidate);
     let report = preview(loop_home.replay(&card, 1));
     let event = &report.events[0];
-    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
         (event.tasks.len(), event.seen.len(), event.outputs.len()),
         (16, 16, 0)
@@ -1670,7 +1664,7 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
     loop_home.run_note_items("loopcap", "r17", "order", Some(items17));
     let report = preview(loop_home.replay(&card, 1));
     let event = &report.events[0];
-    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
         event.tasks.len() + event.seen.len() + event.outputs.len(),
         32
@@ -1752,7 +1746,7 @@ fn simulation_replay_truncates_each_event_independently() {
             .iter()
             .zip([(31, false), (32, true), (32, true)])
     {
-        assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+        assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
         assert_eq!(
             (
                 event.outputs.len() + event.seen.len() + event.tasks.len(),
@@ -1810,10 +1804,7 @@ fn simulation_snapshot_state_row_bound_is_exact_and_unused_tasks_are_skipped() {
                 && snapshot.seen_keys.is_empty()
         );
     }
-    assert!(matches!(
-        home.replay(&empty, 1),
-        ReplayOutcome::NoHistory { .. }
-    ));
+    assert!(empty_preview(&home.replay(&empty, 1)));
     assert_eq!(
         preview(home.replay(&echo, 1)).events[0].outputs[0].value,
         Some(json!("invoice"))
@@ -1908,7 +1899,7 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
                 "server": "s", "name": "t", "arguments": {},
                 "result": {"ok": {"type": "boolean"}}
             }}),
-            ReplayPartialReason::Tool,
+            ProposalPreviewPartialReason::Tool,
             "unavailable_tool",
         ),
         (
@@ -1916,14 +1907,14 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
                 "goal": "Classify", "arguments": {}, "tools": [],
                 "max_turns": 1, "max_output_tokens": 16, "timeout_s": 5
             }}),
-            ReplayPartialReason::Persona,
+            ProposalPreviewPartialReason::Persona,
             "unavailable_persona",
         ),
         (
             json!({"id": "remote", "transform": {
                 "program": "1", "arguments": {}, "result": {"n": {"type": "integer"}}
             }}),
-            ReplayPartialReason::Transform,
+            ProposalPreviewPartialReason::Transform,
             "transform_unavailable",
         ),
         (
@@ -1931,7 +1922,7 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
                 "question": "Publish?",
                 "answers": {"allow": [], "deny": [], "unsure": []}
             }}),
-            ReplayPartialReason::Model,
+            ProposalPreviewPartialReason::Model,
             "unavailable_model",
         ),
     ] {
@@ -1959,8 +1950,8 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
         let report = preview(home.replay(&card, 1));
         assert_eq!(
             report.events[0].outcome,
-            ReplayEventOutcome::Partial {
-                step_id: "remote".into(),
+            ProposalPreviewOutcome::Partial {
+                step: "remote".into(),
                 reason
             }
         );
@@ -2582,13 +2573,10 @@ fn simulation_passes_over_the_events_the_retention_purge_erased() {
     erase(old);
     let shown = preview(home.replay(&card, 10));
     assert_eq!(shown.events.len(), 1);
-    assert_eq!(shown.events[0].admission_id, recent);
+    assert_eq!(shown.events[0].admission_sequence, recent);
     assert!(shown.history_truncated);
     erase(recent);
-    assert!(matches!(
-        home.replay(&card, 10),
-        ReplayOutcome::NoHistory { .. }
-    ));
+    assert!(empty_preview(&home.replay(&card, 10)));
 }
 
 // Given a modification that offers the tasks a loop over the note's items just made
@@ -2618,12 +2606,12 @@ fn simulation_replay_of_a_list_to_choose_from_asks_only_when_it_has_items() {
         let card = home.proposed(&candidate);
         let report = preview(home.replay(&card, 10));
         let expected = if asked {
-            ReplayEventOutcome::WouldAsk {
-                step_id: "which".into(),
+            ProposalPreviewOutcome::WouldAsk {
+                step: "which".into(),
                 options: vec!["un élément de la liste".into(), "aucun".into()],
             }
         } else {
-            ReplayEventOutcome::Completed
+            ProposalPreviewOutcome::Completed
         };
         assert_eq!(report.events[0].outcome, expected);
         if !asked {

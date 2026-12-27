@@ -82,11 +82,7 @@ pub use restored::{RestoreSettled, RestoredHome};
 pub use retention::RetentionSaved;
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{NoteRun, NoteSubmitted};
-pub use simulation::{
-    ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
-    ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,
-    ReplayTaskEffectKind,
-};
+pub use simulation::{ReplayInputUnavailable, ReplayOutcome};
 pub use tasks::{ASK_AGAIN, Edit, Finish, NewTask, TaskEdit, local_today};
 pub use test_cases::TestCasesOutcome;
 pub use timers::{

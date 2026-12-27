@@ -6,6 +6,11 @@
 //! recorded as "would ask" before any card is created. The private workflow is reset between
 //! events so a simulated failure never invalidates it or creates an incident for later events.
 
+use assistant_api::web::{
+    ProposalPreview, ProposalPreviewEvent, ProposalPreviewOutcome, ProposalPreviewOutput,
+    ProposalPreviewPartialReason, ProposalPreviewSeenEffect, ProposalPreviewSeenMode,
+    ProposalPreviewTaskAction, ProposalPreviewTaskEffect,
+};
 use assistant_core::time::instant;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,14 +20,9 @@ use assistant_core::definitions::blocks;
 use serde_json::Value;
 
 use crate::engine::EngineError;
-use crate::engine::simulation::{
-    ReplayEventOutcome, ReplayEventReport, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
-    ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind,
-};
 use crate::ports::clock::{Clock, Wait};
 use crate::store::Store;
 use crate::store::claim::Limits;
-use crate::store::seen::SeenMode;
 use crate::store::simulation::{
     ReplayInput, ReplayInputSnapshot, ReplayRunSnapshot, replay_event_ms,
 };
@@ -43,7 +43,7 @@ const MAX_ASK_OPTIONS: usize = 8;
 enum BlockedStep {
     Ask(Vec<String>),
     Choose,
-    Partial(ReplayPartialReason),
+    Partial(ProposalPreviewPartialReason),
 }
 
 /// A private run's fixed clock: wall time is the event's own time; monotonic time only bounds
@@ -129,19 +129,19 @@ fn blocked_steps(definition: &Value) -> BTreeMap<String, BlockedStep> {
                 BlockedStep::Ask(options)
             }
         } else if step.get("tool").is_some() {
-            BlockedStep::Partial(ReplayPartialReason::Tool)
+            BlockedStep::Partial(ProposalPreviewPartialReason::Tool)
         } else if step.get("agent").is_some() {
-            BlockedStep::Partial(ReplayPartialReason::Persona)
+            BlockedStep::Partial(ProposalPreviewPartialReason::Persona)
         } else if step.get("decide").is_some() {
-            BlockedStep::Partial(ReplayPartialReason::Model)
+            BlockedStep::Partial(ProposalPreviewPartialReason::Model)
         } else if step.get("transform").is_some() {
-            BlockedStep::Partial(ReplayPartialReason::Transform)
+            BlockedStep::Partial(ProposalPreviewPartialReason::Transform)
         } else if step.get("schedule").is_some() {
-            BlockedStep::Partial(ReplayPartialReason::WouldWait)
+            BlockedStep::Partial(ProposalPreviewPartialReason::WouldWait)
         } else if is_deterministic(step) {
             continue;
         } else {
-            BlockedStep::Partial(ReplayPartialReason::Unsupported)
+            BlockedStep::Partial(ProposalPreviewPartialReason::Unsupported)
         };
         blocked.insert(id.to_owned(), entry);
     }
@@ -156,7 +156,7 @@ fn is_deterministic(step: &Value) -> bool {
 }
 
 /// The private run's replay report and effects.
-pub(crate) async fn replay(snapshot: ReplayInputSnapshot) -> Result<ReplayReport, EngineError> {
+pub(crate) async fn replay(snapshot: ReplayInputSnapshot) -> Result<ProposalPreview, EngineError> {
     let allowance_ms = allowance_ms(&snapshot.definition)?;
     let blocked = Arc::new(blocked_steps(&snapshot.definition));
     let history_truncated = snapshot.truncated;
@@ -197,30 +197,33 @@ pub(crate) async fn replay(snapshot: ReplayInputSnapshot) -> Result<ReplayReport
         let outcome = match driven {
             ReplayDriven::Finished => {
                 if run.state == "succeeded" {
-                    ReplayEventOutcome::Completed
+                    ProposalPreviewOutcome::Completed
                 } else {
                     let (step_id, code) = failed_detail(&run);
-                    ReplayEventOutcome::Failed { step_id, code }
+                    ProposalPreviewOutcome::Failed {
+                        step: step_id,
+                        code,
+                    }
                 }
             }
             ReplayDriven::Stopped => {
                 let step_id = run.next_node.clone().unwrap_or_default();
                 match blocked.get(&step_id) {
-                    Some(BlockedStep::Ask(options)) => ReplayEventOutcome::WouldAsk {
-                        step_id,
+                    Some(BlockedStep::Ask(options)) => ProposalPreviewOutcome::WouldAsk {
+                        step: step_id,
                         options: options.clone(),
                     },
-                    Some(BlockedStep::Choose) => ReplayEventOutcome::WouldAsk {
-                        step_id,
+                    Some(BlockedStep::Choose) => ProposalPreviewOutcome::WouldAsk {
+                        step: step_id,
                         options: vec!["un élément de la liste".into(), "aucun".into()],
                     },
-                    Some(BlockedStep::Partial(reason)) => ReplayEventOutcome::Partial {
-                        step_id,
+                    Some(BlockedStep::Partial(reason)) => ProposalPreviewOutcome::Partial {
+                        step: step_id,
                         reason: *reason,
                     },
-                    None => ReplayEventOutcome::Partial {
-                        step_id,
-                        reason: ReplayPartialReason::Unsupported,
+                    None => ProposalPreviewOutcome::Partial {
+                        step: step_id,
+                        reason: ProposalPreviewPartialReason::Unsupported,
                     },
                 }
             }
@@ -242,16 +245,19 @@ pub(crate) async fn replay(snapshot: ReplayInputSnapshot) -> Result<ReplayReport
             .reset_replay_workflow(snapshot.workflow_id.clone())
             .await?;
         let report = event_report(input, outcome, &run, &snapshot.definition);
-        partial |= report.outcome.is_partial();
+        partial |= matches!(
+            report.outcome,
+            ProposalPreviewOutcome::Partial { .. } | ProposalPreviewOutcome::WouldAsk { .. }
+        );
         truncated |= report.truncated;
         events.push(report);
     }
-    Ok(ReplayReport {
+    Ok(ProposalPreview {
         proposal: snapshot.proposal,
-        workflow_id: snapshot.workflow_id,
+        workflow: snapshot.workflow_id,
         base_version: snapshot.base_version,
         proposed_version: snapshot.proposed_version,
-        snapshot_ms: snapshot.snapshot_ms,
+        snapshot_at: instant::text_or_empty(snapshot.snapshot_ms),
         events,
         partial,
         truncated,
@@ -293,10 +299,10 @@ fn failed_detail(run: &ReplayRunSnapshot) -> (Option<String>, Option<String>) {
 
 fn event_report(
     input: &ReplayInput,
-    outcome: ReplayEventOutcome,
+    outcome: ProposalPreviewOutcome,
     run: &ReplayRunSnapshot,
     definition: &Value,
-) -> ReplayEventReport {
+) -> ProposalPreviewEvent {
     let mut truncated = false;
     let mut outputs = Vec::new();
     for (name, value_text) in &run.outputs {
@@ -311,7 +317,7 @@ fn event_report(
         if value.is_none() {
             truncated = true;
         }
-        outputs.push(ReplayOutputEffect {
+        outputs.push(ProposalPreviewOutput {
             name: name.clone(),
             value,
         });
@@ -338,9 +344,9 @@ fn event_report(
                 } else {
                     "todo"
                 };
-                tasks.push(ReplayTaskEffect {
+                tasks.push(ProposalPreviewTaskEffect {
                     id: id.to_owned(),
-                    action: ReplayTaskEffectKind::Created,
+                    action: ProposalPreviewTaskAction::Created,
                     state: state.into(),
                 });
             }
@@ -353,27 +359,23 @@ fn event_report(
                     truncated = true;
                     break;
                 }
-                tasks.push(ReplayTaskEffect {
+                tasks.push(ProposalPreviewTaskEffect {
                     id: id.to_owned(),
-                    action: ReplayTaskEffectKind::Updated,
+                    action: ProposalPreviewTaskAction::Updated,
                     state: state.to_owned(),
                 });
             }
         } else if let Some(seen_step) = step.get("seen") {
-            let mode = match seen_step.get("mode").and_then(Value::as_str) {
-                Some("add") => SeenMode::Add,
-                _ => SeenMode::Check,
-            };
-            let field = match mode {
-                SeenMode::Check => "seen",
-                SeenMode::Add => "added",
+            let (mode, field) = match seen_step.get("mode").and_then(Value::as_str) {
+                Some("add") => (ProposalPreviewSeenMode::Add, "added"),
+                _ => (ProposalPreviewSeenMode::Check, "seen"),
             };
             if let Some(answer) = result.get(field).and_then(Value::as_bool) {
                 if outputs.len() + tasks.len() + seen.len() >= MAX_EFFECTS_PER_EVENT {
                     truncated = true;
                     break;
                 }
-                seen.push(ReplaySeenEffect {
+                seen.push(ProposalPreviewSeenEffect {
                     set: seen_step
                         .get("set")
                         .and_then(Value::as_str)
@@ -385,11 +387,9 @@ fn event_report(
             }
         }
     }
-    ReplayEventReport {
-        admission_id: input.admission_id,
+    ProposalPreviewEvent {
         admission_sequence: input.admission_sequence,
         kind: input.kind.clone(),
-        kind_version: input.kind_version,
         occurred: input.occurred.clone(),
         outcome,
         outputs,

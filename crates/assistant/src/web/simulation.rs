@@ -3,17 +3,8 @@
 //! a private copy and answers the bounded report. Nothing is activated, persisted or executed
 //! outside that copy; only one preview runs at a time per host.
 
-use assistant_api::web::{
-    Diagnostic, MAX_TEST_CASES, ProposalPreview, ProposalPreviewEvent, ProposalPreviewOutcome,
-    ProposalPreviewOutput, ProposalPreviewPartialReason, ProposalPreviewRequest,
-    ProposalPreviewSeenEffect, ProposalPreviewSeenMode, ProposalPreviewTaskAction,
-    ProposalPreviewTaskEffect, TestCasesRequest,
-};
-use assistant_core::time::instant;
-use assistant_engine::{
-    ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
-    ReplayPartialReason, ReplayReport, ReplayTaskEffectKind, TestCasesOutcome,
-};
+use assistant_api::web::{Diagnostic, MAX_TEST_CASES, ProposalPreviewRequest, TestCasesRequest};
+use assistant_engine::{ReplayInputUnavailable, ReplayOutcome, TestCasesOutcome};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -64,25 +55,7 @@ pub(super) async fn preview(
 /// The answer for a preview outcome; refusals use stable problem codes.
 fn preview_response(outcome: ReplayOutcome) -> Response {
     match outcome {
-        ReplayOutcome::Preview(report) => Json(render(*report)).into_response(),
-        ReplayOutcome::NoHistory {
-            proposal,
-            workflow_id,
-            base_version,
-            proposed_version,
-            snapshot_ms,
-        } => Json(ProposalPreview {
-            proposal,
-            workflow: workflow_id,
-            base_version,
-            proposed_version,
-            snapshot_at: instant::text_or_empty(snapshot_ms),
-            history_truncated: false,
-            partial: false,
-            truncated: false,
-            events: Vec::new(),
-        })
-        .into_response(),
+        ReplayOutcome::Preview(report) => Json(*report).into_response(),
         ReplayOutcome::InputUnavailable { reason, .. } => problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "input_unavailable",
@@ -113,89 +86,6 @@ fn input_reason_code(reason: ReplayInputUnavailable) -> &'static str {
         ReplayInputUnavailable::MissingPayload => "missing_payload",
         ReplayInputUnavailable::InvalidEventTime => "invalid_event_time",
         ReplayInputUnavailable::ChangedContent => "changed_content",
-    }
-}
-
-/// The wire report of a replay: versions, snapshot time and bounded events only.
-fn render(report: ReplayReport) -> ProposalPreview {
-    ProposalPreview {
-        proposal: report.proposal,
-        workflow: report.workflow_id,
-        base_version: report.base_version,
-        proposed_version: report.proposed_version,
-        snapshot_at: instant::text_or_empty(report.snapshot_ms),
-        history_truncated: report.history_truncated,
-        partial: report.partial,
-        truncated: report.truncated,
-        events: report.events.into_iter().map(render_event).collect(),
-    }
-}
-
-/// One event's bounded report; only its kind and time, outcome and effects leave the engine.
-fn render_event(event: ReplayEventReport) -> ProposalPreviewEvent {
-    ProposalPreviewEvent {
-        admission_sequence: event.admission_sequence,
-        occurred: event.occurred,
-        kind: event.kind,
-        outcome: match event.outcome {
-            ReplayEventOutcome::Completed => ProposalPreviewOutcome::Completed,
-            ReplayEventOutcome::Failed { step_id, code } => ProposalPreviewOutcome::Failed {
-                step: step_id,
-                code,
-            },
-            ReplayEventOutcome::WouldAsk { step_id, options } => ProposalPreviewOutcome::WouldAsk {
-                step: step_id,
-                options,
-            },
-            ReplayEventOutcome::Partial { step_id, reason } => ProposalPreviewOutcome::Partial {
-                step: step_id,
-                reason: match reason {
-                    ReplayPartialReason::Tool => ProposalPreviewPartialReason::Tool,
-                    ReplayPartialReason::Model => ProposalPreviewPartialReason::Model,
-                    ReplayPartialReason::Persona => ProposalPreviewPartialReason::Persona,
-                    ReplayPartialReason::Transform => ProposalPreviewPartialReason::Transform,
-                    ReplayPartialReason::WouldWait => ProposalPreviewPartialReason::WouldWait,
-                    ReplayPartialReason::Unsupported => ProposalPreviewPartialReason::Unsupported,
-                },
-            },
-        },
-        outputs: event
-            .outputs
-            .into_iter()
-            .map(|output| ProposalPreviewOutput {
-                name: output.name,
-                value: output.value,
-            })
-            .collect(),
-        tasks: event
-            .tasks
-            .into_iter()
-            .map(|task| ProposalPreviewTaskEffect {
-                id: task.id,
-                action: match task.action {
-                    ReplayTaskEffectKind::Created => ProposalPreviewTaskAction::Created,
-                    ReplayTaskEffectKind::Updated => ProposalPreviewTaskAction::Updated,
-                },
-                state: task.state,
-            })
-            .collect(),
-        seen: event
-            .seen
-            .into_iter()
-            .map(|seen| {
-                let mode = if seen.adds_key() {
-                    ProposalPreviewSeenMode::Add
-                } else {
-                    ProposalPreviewSeenMode::Check
-                };
-                ProposalPreviewSeenEffect {
-                    set: seen.set,
-                    mode,
-                    result: seen.result,
-                }
-            })
-            .collect(),
-        truncated: event.truncated,
     }
 }
 

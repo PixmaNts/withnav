@@ -106,7 +106,7 @@ pub(crate) struct ReplayKindDefinition {
 
 /// What a selected input cannot supply to a replay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplayInputUnavailable {
+pub enum ReplayInputUnavailable {
     /// Retention removed the event payload; its identity and content digest remain.
     MissingPayload,
     /// The stored event time is not an RFC 3339 instant a replay clock can use.

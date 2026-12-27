@@ -715,7 +715,9 @@ something else in the conversation instead ignores the card: the call does not r
 reads that it got no answer, not a refusal. « Ignorer » on a permission or choice card says the
 same without writing anything, and the turn goes on. A card still waits after Bosco restarts:
 answering it on the page resumes the conversation. If the file it would replace was changed in the meantime,
-allowing the card asks again instead of writing over the change. Search terms are sent to the configured adapter.
+allowing the card asks again instead of writing over the change. Aujourd'hui lists each
+conversation that waits, stopped ones included, and the conversation list says « vous attend ».
+Stopping a conversation, or `/new` on Telegram, withdraws its question. Search terms are sent to the configured adapter.
 
 ## What waits for you
 

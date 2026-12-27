@@ -11,6 +11,7 @@ import { More, Observed } from "../ui"
 import type { AgentQuestion, EngineCard } from "./api"
 import { ChooseList, listOf } from "./cards-choose"
 import { dateTimeFr } from "./owner-zone"
+import { nameOf } from "./persona-names"
 
 /**
  * What waits for the owner: one row on Aujourd'hui, one box to read it in, one way to answer, refuse or ignore it,
@@ -77,7 +78,7 @@ export function QuestionRow({ q, answered }: { q: OwnerQuestion; answered: (outc
   const over = q.kind === "app" ? q.detail.over : undefined
   return (
     <div data-section="today-question" data-kind={q.kind} className="flex flex-col gap-2 rounded-xl border border-warn bg-card p-4 [overflow-wrap:anywhere]">
-      <p className="m-0 font-medium">{q.from} attend votre réponse</p>
+      <p className="m-0 font-medium">{q.kind === "conversation" ? nameOf(q.from) : q.from} attend votre réponse</p>
       <p className="m-0 text-muted-foreground">{q.text}</p>
       {over && <p className="m-0">{over}</p>}
       {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}

@@ -2577,13 +2577,18 @@ async fn runtime_loop(
     }
 
     // A stop (or the end of the inbox) while a request waits: its calls never run, and the
-    // request ends as cancelled. A shutdown leaves a kept one in the history, to be found again.
+    // request ends as cancelled. Where questions are kept, a stop withdraws any of them and a
+    // shutdown leaves it in the history, to be found again.
     status.drop_card();
-    let kept = actor.host.keeps_questions
-        && status
+    let withdrawn = if actor.host.keeps_questions {
+        let shutdown = status
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire);
-    if actor.pending_permission().is_some() && !kept {
+        actor.pending.is_some() && !shutdown
+    } else {
+        actor.pending_permission().is_some()
+    };
+    if withdrawn {
         close_question(
             &mut actor,
             &sequencer,

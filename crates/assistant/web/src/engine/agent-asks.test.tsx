@@ -169,6 +169,16 @@ describe("an agent's question on the task page", () => {
 })
 
 describe("a waiting question elsewhere", () => {
+  it("sends him to the conversation that asks, from Aujourd’hui", async () => {
+    const asked = { id: "conversation:budget:s1", from: "budget", text: "Quelle lampe ?", href: "#conversation/budget/s1", kind: "conversation" as const }
+    render(<EngineToday data={{ tasks: [], cards: [], questions: [asked], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
+    const row = document.querySelector('[data-section="today-question"]')!
+    expect(row.textContent).toContain("Budget attend votre réponse")
+    expect(row.textContent).toContain("Quelle lampe ?")
+    expect(row.querySelector("a")!.getAttribute("href")).toBe("#conversation/budget/s1")
+    expect(row.querySelector("button")).toBeNull()
+  })
+
   it("marks the board's card", async () => {
     location.hash = "#taches"
     render(<EngineWork tasks={[task]} asks={[ask]} at={new Date()} reread={() => {}} onSignedOut={() => {}} />); await settle()

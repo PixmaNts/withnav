@@ -92,9 +92,9 @@ mod cut;
 mod read;
 pub mod search;
 
-pub use read::Resumed;
 #[cfg(test)]
 pub(crate) use read::read_count;
+pub use read::{Resumed, WaitingConversation};
 
 /// Session-local choice; inheritance and explicitly disabling a variant are distinct.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

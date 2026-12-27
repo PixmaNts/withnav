@@ -15,6 +15,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
+use withnav_harness::session::store::WaitingConversation;
 
 use super::HostState;
 use super::extensions::{blocking, came, extensions};
@@ -42,9 +43,17 @@ pub(super) async fn list(
     let mut items = Vec::new();
     if task.is_none() {
         items = engine_read(state.engine.clone(), runs).await?;
-        if state.conversations.is_some() {
+        if let Some(chats) = &state.conversations {
             let sends = blocking(&state, |extensions| extensions.questions()).await?;
             items.extend(sends.into_iter().map(app));
+            for (persona, service) in chats.host.services() {
+                let waiting = service.history().waiting().await.map_err(|error| {
+                    tracing::error!(%error, "waiting conversations were not read");
+                    problem::internal()
+                })?;
+                let persona = persona.id();
+                items.extend(waiting.into_iter().map(|one| conversation(persona, one)));
+            }
         }
     }
     items.extend(asks.into_iter().map(agent));
@@ -83,6 +92,22 @@ fn runs(engine: &Engine) -> Result<Vec<Question>, EngineError> {
     }
     questions.sort_by(|a, b| a.expires_at.cmp(&b.expires_at));
     Ok(questions)
+}
+
+fn conversation(persona: &str, waiting: WaitingConversation) -> Question {
+    let session = waiting.session;
+    let text = waiting.question.unwrap_or_else(|| {
+        let title = waiting.title.unwrap_or_default();
+        format!("Autorisation demandée : {title}")
+    });
+    Question {
+        id: format!("conversation:{persona}:{session}"),
+        from: persona.to_owned(),
+        text,
+        href: Some(format!("#conversation/{persona}/{session}")),
+        expires_at: None,
+        detail: QuestionDetail::Conversation,
+    }
 }
 
 pub(super) fn app(ask: SendAsk) -> Question {

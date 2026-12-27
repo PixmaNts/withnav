@@ -6629,6 +6629,85 @@ async fn a_permission_card_survives_a_restart() {
     host.personas.close().await;
 }
 
+impl Host {
+    /// The conversations the list of questions holds, then those the personas' lists mark.
+    async fn waiting_conversations(&self) -> (Vec<(String, String)>, Vec<String>) {
+        let list = json_body(self.read("/api/v1/questions").await).await;
+        let questions = list["items"].as_array().unwrap().iter();
+        let questions = questions.map(|question| {
+            assert_eq!(question["kind"], "conversation", "{question}");
+            let href = question["href"].as_str().unwrap().to_owned();
+            (href, question["text"].as_str().unwrap().to_owned())
+        });
+        let mut marked = Vec::new();
+        for persona in ["coordinator", "shopper"] {
+            let path = format!("/api/v1/personas/{persona}/conversations");
+            let rows = json_body(self.read(&path).await).await;
+            let rows = rows["sessions"].as_array().unwrap().iter();
+            let waiting = rows.filter(|row| row["waiting"] == true);
+            marked.extend(waiting.map(|row| row["id"].as_str().unwrap().to_owned()));
+        }
+        let mut questions: Vec<_> = questions.collect();
+        questions.sort();
+        marked.sort();
+        (questions, marked)
+    }
+}
+
+// Given a conversation that waits on a permission card and another on a question, then a restart
+// When what waits is read, then the owner stops both
+// Then both wait on Aujourd'hui and in the list though nothing runs them, and then neither does
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_conversation_is_listed_after_a_restart_until_it_is_settled() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    // Shopper may ask a question of its own.
+    let definition = host.dirs.personas_dir.join("shopper.md");
+    let granted = std::fs::read_to_string(&definition)
+        .unwrap()
+        .replace("  edit: true\n", "  edit: true\n  ask: true\n");
+    std::fs::write(&definition, granted).unwrap();
+    let both = [Persona::Coordinator, Persona::Shopper];
+    let host = host.restart(&both).await;
+    let card = host.create_for("coordinator").await;
+    host.turn("coordinator", &card, &create_edf()).await;
+    let asked = host.create_for("shopper").await;
+    let question = r#"call ask {"question": "Quelle lampe ?"}"#;
+    let frames = host.turn("shopper", &asked, question).await;
+    let call = payloads(&frames, "agent.yield")[0]["question_call_id"].clone();
+    let host = host.restart(&both).await;
+
+    let (questions, marked) = host.waiting_conversations().await;
+    let href = |persona: &str, id: &str| format!("#conversation/{persona}/{id}");
+    assert_eq!(questions.len(), 2, "{questions:?}");
+    assert_eq!(questions[0].0, href("coordinator", &card));
+    assert!(questions[0].1.starts_with("Autorisation"), "{questions:?}");
+    assert_eq!(
+        questions[1],
+        (href("shopper", &asked), "Quelle lampe ?".to_owned())
+    );
+    assert_eq!(marked.len(), 2);
+
+    for (persona, id) in [("shopper", &asked), ("coordinator", &card)] {
+        let path = format!("/api/v1/personas/{persona}/conversations/{id}/stop");
+        let stopped = host.owner("POST", &path, json!({})).await;
+        assert_eq!(stopped.status(), StatusCode::OK);
+    }
+    assert_eq!(host.waiting_conversations().await, (vec![], vec![]));
+    assert_eq!(task_rows(&host).len(), 3);
+    // Withdrawn, not only hidden: the resumed conversation holds no question.
+    let path = "/api/v1/personas/shopper/conversations";
+    let resumed = host.owner("POST", path, json!({"resume": asked})).await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let path = format!("{path}/{asked}/questions/{}", call.as_str().unwrap());
+    let late = host.owner("POST", &path, json!({"kind": "ignore"})).await;
+    assert_eq!(late.status(), StatusCode::CONFLICT);
+    host.personas.close().await;
+}
+
 // Given a permission flow whose judge finds a task creation neither requested nor harmless
 // When the Coordinator's model calls task_create, the owner rejects the card, and then allows
 //   the next one

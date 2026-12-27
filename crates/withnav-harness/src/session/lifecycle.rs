@@ -52,6 +52,15 @@ impl Service {
     /// THEN drop the registry entry. Idempotent: a conversation that is
     /// already closed (or only stored) is a no-op; unknown is a 404.
     pub async fn close_session(&self, id: SessionId) -> Result<(), ServerError> {
+        // A kept question outlives the process and a stop withdraws it: a stopped conversation
+        // that waits is resumed to take it.
+        if self.host().keeps_questions && self.handle(id).is_none() {
+            let waiting = self.history().waiting().await;
+            let waiting = waiting.map_err(ServerError::History)?;
+            if waiting.iter().any(|one| one.session == id) {
+                self.answering_handle(id).await?;
+            }
+        }
         self.close_session_waking(id, true).await
     }
 

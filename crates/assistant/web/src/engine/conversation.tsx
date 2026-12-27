@@ -569,7 +569,7 @@ function Threads({ persona, personas, rows, selected, listFailed, onDelete, go, 
                 className={cn("flex min-h-10 flex-col justify-center rounded-lg py-1.5 pr-9 pl-2.5 text-foreground no-underline hover:bg-foreground/5",
                   r.id === selected && "bg-tint hover:bg-tint")}>
                 <span className="truncate font-medium">{name}</span>
-                <span className="text-meta text-muted-foreground">{timeFr(r.updated_at)}{r.live ? " · active" : " · arrêtée"}</span>
+                <span className="text-meta text-muted-foreground">{timeFr(r.updated_at)}{"waiting" in r ? " · vous attend" : r.live ? " · active" : " · arrêtée"}</span>
               </a>
               <Button variant="ghost" size="icon-sm" aria-label={`Supprimer la conversation ${name}`} onClick={() => onDelete(r)}
                 className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground opacity-60 group-hover/row:opacity-100 focus-visible:opacity-100">

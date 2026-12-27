@@ -511,7 +511,7 @@ pub(super) async fn models(
 pub(super) struct NoQuery {}
 
 /// `GET /api/v1/personas/{persona}/conversations`: the root conversations, newest activity
-/// first.
+/// first; one that waits for the owner's answer, stopped or not, says `waiting`.
 pub(super) async fn list(
     State(state): State<HostState>,
     raw: Params<String>,
@@ -523,14 +523,22 @@ pub(super) async fn list(
         return Err(problem::malformed().into());
     }
     let workspace = chat.workspace_text()?;
-    Ok(json(
-        withnav_session_http::listing::list_sessions(&chat.service, workspace)
-            .await
-            .map(|mut body| {
-                body.sessions.retain(|row| row.parent_session_id.is_none());
-                body
-            }),
-    ))
+    let waiting = chat.service.history().waiting().await;
+    let listed = withnav_session_http::listing::list_sessions(&chat.service, workspace).await;
+    Ok(json(listed.and_then(|mut body| {
+        let waiting = waiting.map_err(ServerError::History)?;
+        body.sessions.retain(|row| row.parent_session_id.is_none());
+        let mut body = serde_json::json!(body);
+        for row in body["sessions"].as_array_mut().into_iter().flatten() {
+            if waiting
+                .iter()
+                .any(|one| row["id"] == one.session.to_string())
+            {
+                row["waiting"] = true.into();
+            }
+        }
+        Ok(body)
+    })))
 }
 
 /// `POST /api/v1/personas/{persona}/conversations` body: a new conversation's selection, or the id to resume.

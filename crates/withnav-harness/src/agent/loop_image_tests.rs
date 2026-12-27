@@ -195,7 +195,7 @@ async fn an_answer_to_an_ask_stays_text_and_the_images_follow_in_a_captain_messa
         registry_all(),
         CancellationToken::new(),
     );
-    actor.pending = Some(PendingInteraction::Ask {
+    actor.pending = Some(Question::Ask {
         tool_call_id: "ask_1".into(),
     });
     actor.push_user_with_images_in_current_turn(

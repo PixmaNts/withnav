@@ -258,6 +258,10 @@ pub struct HostComposition {
     pub only_model: Option<String>,
     /// The host's policy on every action; `None` is WithNav's: no check at all.
     pub gate: Option<Arc<dyn ToolGate>>,
+    /// Whether the sessions' questions are kept for the owner: a written message then ignores a
+    /// permission or secret request, and the model reads that it got no answer. WithNav's `false`
+    /// cancels the request, and takes the text as the answer to a secret request.
+    pub keeps_questions: bool,
 }
 
 static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
@@ -271,6 +275,7 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         tool_change_note: false,
         only_model: None,
         gate: None,
+        keeps_questions: false,
     })
 });
 

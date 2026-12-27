@@ -10,6 +10,7 @@ pub mod images;
 pub mod instructions;
 pub mod permissions;
 pub mod prompt;
+pub mod question;
 pub mod response;
 #[path = "loop.rs"]
 pub mod run_loop;

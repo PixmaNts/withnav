@@ -30,7 +30,7 @@ function unavailable(state: State): string {
   }
 }
 
-const turnLine = (t: Turn) => `${t.name ?? t.persona} ${t.state === "working" ? "travaille." : "attend votre réponse ; sa demande sera abandonnée."}`
+const turnLine = (t: Turn) => `${t.name ?? t.persona} ${t.state === "working" ? "travaille." : "attend votre réponse ; sa demande vous attendra encore."}`
 
 type Step = { at: "idle" } | { at: "asking"; state: State } | { at: "going"; from: string; waiting: boolean } | { at: "refused"; text: string }
 

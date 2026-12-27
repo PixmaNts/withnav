@@ -965,7 +965,7 @@ pub(super) async fn answer_permission(
     let (persona, raw_id, request_id) = params(raw_ids)?;
     let chat = chat(&state, &persona)?;
     let id = chat.reachable(raw_id).await?;
-    let handle = chat.service.routable_handle(id).await?;
+    let handle = chat.service.answering_handle(id).await?;
     let Ok(request_id) = request_id.parse::<Ulid>() else {
         return Err(ServerError::PermissionStale.into());
     };

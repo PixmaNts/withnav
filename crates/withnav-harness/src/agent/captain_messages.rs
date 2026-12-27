@@ -329,7 +329,7 @@ const INTERRUPTED_RUNNING: &str = "interrupted while running; partial output:";
 /// tool's, and is not evidence about how the call ended.
 fn is_interruption(content: &str) -> bool {
     content == crate::agent::run_loop::NOT_RUN
-        || content == crate::agent::actor::UNFINISHED
+        || content == crate::agent::question::UNFINISHED
         || content.starts_with(INTERRUPTED_RUNNING)
 }
 
@@ -775,7 +775,7 @@ mod tests {
             std::sync::Arc::new(crate::provider::openai::ClientCache::new()),
         );
         actor.transcript.push(ask.clone());
-        actor.pending = Some(crate::agent::actor::PendingInteraction::Ask {
+        actor.pending = Some(crate::agent::question::Question::Ask {
             tool_call_id: "a1".into(),
         });
         actor.push_user_in_current_turn(format!("this one\n{injected}"), UserProvenance::Captain);
@@ -1293,7 +1293,7 @@ mod current_request_tests {
     fn only_the_canonical_interruption_lines_read_as_interrupted() {
         for line in [
             crate::agent::run_loop::NOT_RUN,
-            crate::agent::actor::UNFINISHED,
+            crate::agent::question::UNFINISHED,
             "interrupted while running; partial output: (none)",
             "interrupted while running; partial output:\nhalf a build",
         ] {

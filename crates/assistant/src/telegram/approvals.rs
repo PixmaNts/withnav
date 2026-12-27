@@ -831,6 +831,11 @@ fn reason_words(reason: &str) -> String {
     if reason == "no permission rule covers this call" {
         return "Aucune règle ne dit si cet appel est permis : à vous de décider.".to_owned();
     }
+    if reason.starts_with("the file was changed after this was asked") {
+        return "Le fichier a été modifié depuis la demande : autoriser maintenant remplacera son \
+                contenu."
+            .to_owned();
+    }
     let again = reason
         .strip_suffix(" times in a row with the same arguments")
         .and_then(|rest| rest.split_once(" was called "));

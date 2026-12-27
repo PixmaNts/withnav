@@ -690,6 +690,9 @@ pub enum PermissionResolution {
     /// The turn was stopped while the request waited, or a new message
     /// replaced it.
     Cancelled,
+    /// The owner wrote something else, on a host that keeps its questions: the call did not
+    /// run, and nothing was refused.
+    Ignored,
     /// The session restarted while the request waited.
     Expired,
 }
@@ -1448,6 +1451,10 @@ mod tests {
             (
                 PermissionResolution::Cancelled,
                 json!({"resolution": "cancelled"}),
+            ),
+            (
+                PermissionResolution::Ignored,
+                json!({"resolution": "ignored"}),
             ),
             (
                 PermissionResolution::Expired,

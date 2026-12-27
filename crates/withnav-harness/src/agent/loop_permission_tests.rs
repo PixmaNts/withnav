@@ -2453,7 +2453,7 @@ async fn a_turn_begun_after_an_interrupted_one_is_its_own_request() {
     actor.review = crate::settings::ReviewMode::Shadow;
     actor.push_user("deploy the app");
     actor.transcript.push(assistant_calling("q1", "ask"));
-    actor.pending = Some(crate::agent::actor::PendingInteraction::Ask {
+    actor.pending = Some(crate::agent::question::Question::Ask {
         tool_call_id: "q1".into(),
     });
     actor.push_user("staging");
@@ -3069,7 +3069,7 @@ async fn malformed_secret_request_does_not_restore_as_a_pending_question() {
             opaque: None,
         },
     ];
-    assert!(!actor.restore_pending_ask());
+    assert!(!actor.restore_question(None).await);
     assert!(
         actor.pending.is_none(),
         "a malformed secret request must not wait as a question"
@@ -3136,4 +3136,99 @@ async fn bypass_answer_settles_a_question_whose_call_became_a_free_read() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].outcome, Outcome::Allowed, "{rows:?}");
     let _ = std::fs::remove_dir_all(&sibling);
+}
+
+#[derive(Debug)]
+struct OpenGate;
+
+impl crate::agent::host::ToolGate for OpenGate {
+    fn check(&self, _: &crate::agent::host::GateQuery<'_>) -> crate::agent::host::GateVerdict {
+        crate::agent::host::GateVerdict::Run
+    }
+}
+
+/// An actor of a gated host that keeps its questions, waiting on the write of `path`, then
+/// forgetting the request and finding it again from what its event said.
+async fn restored_write(actor: &mut AgentActor, path: &str) -> ulid::Ulid {
+    let mut host = (*actor.host).clone();
+    host.keeps_questions = true;
+    host.gate = Some(Arc::new(OpenGate));
+    actor.host = Arc::new(host);
+    let write = ("w1", "write", json!({"path": path, "content": "new"}));
+    let _server = script(actor, vec![calls(&[write]), done("ok")]).await;
+    let RunOutcome::PermissionRequired(request) = run(actor).await else {
+        panic!("the write is asked");
+    };
+    let asked = crate::bus::runtime::permission_asked(actor, &request, ulid::Ulid::generate());
+    actor.pending = None;
+    let kept = serde_json::from_value(asked["resume"].clone()).unwrap();
+    assert!(!actor.restore_question(Some(kept)).await);
+    assert_eq!(actor.settle_unanswered_calls(), 0);
+    // The model answers once the held call is settled.
+    std::mem::forget(_server);
+    request.id
+}
+
+// Given a write held for the Captain by a host that keeps its questions
+// When the request is found again from its event and answered "Always"
+// Then the held write runs and the rules shown are saved
+#[tokio::test]
+async fn a_restored_request_runs_its_call_and_saves_its_rules() {
+    let mut actor = actor_with(Some(Arc::new(FakeFlows::new("ask"))));
+    let file = actor.tool_context.workspace.join("a.txt");
+    let request = restored_write(&mut actor, "a.txt").await;
+    let outcome = resolve_permission(
+        &mut actor,
+        request,
+        PermissionDecision::AllowAlways,
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, RunOutcome::Done(_)), "{outcome:?}");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "new");
+    let store = actor.permission_store.as_ref().unwrap();
+    assert!(!store.list(&RuleFilter::default()).unwrap().is_empty());
+    assert_eq!(decisions(&actor)[0].outcome, Outcome::Allowed);
+}
+
+// Given such a request, answered once after what it was about has changed
+// When the written rules now deny the call, or the file it writes was changed by hand
+// Then the file is left as it is: the model reads the rule, or the Captain is asked again
+#[tokio::test]
+async fn a_late_answer_reads_the_rules_and_the_file_again() {
+    for edited in [false, true] {
+        let mut actor = actor_with(Some(Arc::new(FakeFlows::new("ask"))));
+        let file = actor.tool_context.workspace.join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        let request = restored_write(&mut actor, "a.txt").await;
+        if edited {
+            std::fs::write(&file, "by hand").unwrap();
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+            let written = std::fs::File::options().write(true).open(&file).unwrap();
+            written.set_modified(later).unwrap();
+        } else {
+            add_rule(&actor, "write", "*", Effect::Deny);
+        }
+        let outcome = resolve_permission(
+            &mut actor,
+            request,
+            PermissionDecision::AllowOnce,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        match outcome {
+            RunOutcome::PermissionRequired(again) if edited => assert_ne!(again.id, request),
+            RunOutcome::Done(_) if !edited => {
+                let read = tool_result_of(&actor, "w1").unwrap();
+                assert!(read.contains("denied by the permission rule"), "{read}");
+            }
+            other => panic!("edited={edited}: {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            if edited { "by hand" } else { "old" }
+        );
+    }
 }

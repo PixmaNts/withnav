@@ -74,6 +74,7 @@ pub(crate) fn compose(
         tool_change_note: true,
         only_model: None,
         gate: Some(gate),
+        keeps_questions: true,
     })
 }
 

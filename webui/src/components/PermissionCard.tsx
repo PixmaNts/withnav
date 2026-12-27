@@ -220,6 +220,8 @@ function Outcome({ perm, site }: { perm: Permission; site: boolean }) {
       return <div className="outcome">{words.cancelled}</div>;
     case "expired":
       return <div className="outcome">{words.expired}</div>;
+    case "ignored":
+      return <div className="outcome">{words.ignored}</div>;
     default:
       return <div className="outcome">{perm.resolution}</div>;
   }

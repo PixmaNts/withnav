@@ -269,6 +269,15 @@ describe("transcript projection", () => {
     expect(view.permissions.R!.resolution).toBe("cancelled");
   });
 
+  it("session.end leaves a request the server keeps waiting", () => {
+    seq = 0;
+    const view = reduceAll(emptyView(), [
+      env("permission.requested", { request_id: "R", tool_call_id: "c1", tool: "read", arguments: "{}", scope: { kind: "folder", value: "/" }, agent: "build", reason: "", resume: {} }),
+      env("session.end", { reason: "shutdown", final_seq: 1 }),
+    ]);
+    expect(view.permissions.R!.resolution).toBeUndefined();
+  });
+
   it("follows model, variant and agent changes and notes the switches", () => {
     seq = 0;
     const view = reduceAll(emptyView(), [

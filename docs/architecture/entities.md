@@ -128,7 +128,8 @@ Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `ke
 | --- | --- | --- |
 | `EventEnvelope` | `withnav-client-api/src/event.rs` | the event on the wire; SSE `id:` is its `seq` |
 | `SessionId` (a `Ulid`) | `withnav-harness/src/session/service.rs` | session identity |
-| `AgentState`, `PendingInteraction` | `withnav-harness/src/agent/actor.rs` | where the agent stands; what a yielded one waits for |
+| `AgentState` | `withnav-harness/src/agent/actor.rs` | where the agent stands |
+| `Question` | `withnav-harness/src/agent/question.rs` | what a yielded agent waits for: a text or a choice, a secret, a permission |
 | `Verdict`, `Decision` | `withnav-harness/src/permission/decide.rs` | run, deny or ask, plus a trace |
 | `TaskState`, `Actor`, `may_transition` | `assistant-core/src/kanban.rs` | the board's pure transition table |
 | `RunState`, `run_transition` | `assistant-core/src/execution.rs` | a workflow run's states |

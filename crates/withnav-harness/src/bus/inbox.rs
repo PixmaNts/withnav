@@ -278,6 +278,16 @@ impl ActorInbox {
             if outcome.downgrade_notice.is_none() {
                 outcome.downgrade_notice = cmd.downgrade_notice();
             }
+            let secret_answer = cmd.content.iter().any(|block| {
+                matches!(
+                    block,
+                    crate::bus::command::ContentBlock::SecretAnswer { .. }
+                )
+            });
+            // Where questions are kept, a written message approves nothing and is no secret.
+            if actor.host.keeps_questions && !secret_answer {
+                actor.ignore_question();
+            }
             if outcome.first_applied.is_none() {
                 actor.begin_skill_turn();
                 outcome.first_applied = Some(cmd.command_id);
@@ -322,7 +332,10 @@ impl ActorInbox {
             if selected
                 && matches!(
                     actor.pending,
-                    Some(crate::agent::actor::PendingInteraction::Ask { .. })
+                    Some(
+                        crate::agent::question::Question::Ask { .. }
+                            | crate::agent::question::Question::Secret { .. }
+                    )
                 )
             {
                 // Answer the existing tool interaction with captain text only; the selected
@@ -350,7 +363,8 @@ impl ActorInbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::actor::{AgentState, PendingInteraction};
+    use crate::agent::actor::AgentState;
+    use crate::agent::question::Question;
     use crate::bus::command::{ContentBlock, DeliveryMode};
     use crate::provider::config::{ProviderConfig, ReasoningHistory};
     use crate::provider::openai::ChatMessage;
@@ -369,7 +383,7 @@ mod tests {
         role.tools.insert("skill".into(), false);
         actor.role = Some(std::sync::Arc::new(role));
         actor.captain_task = Some("original task".into());
-        actor.pending = Some(PendingInteraction::Ask {
+        actor.pending = Some(Question::Ask {
             tool_call_id: "question".into(),
         });
         let before = serde_json::to_string(&actor.transcript).unwrap();
@@ -383,10 +397,7 @@ mod tests {
         let result = inbox.apply_batch_to_actor(&mut actor);
         assert_eq!(result.refused.len(), 1);
         assert_eq!(result.applied, 0);
-        assert!(matches!(
-            actor.pending,
-            Some(PendingInteraction::Ask { .. })
-        ));
+        assert!(matches!(actor.pending, Some(Question::Ask { .. })));
         assert_eq!(actor.captain_task.as_deref(), Some("original task"));
         assert_eq!(serde_json::to_string(&actor.transcript).unwrap(), before);
     }
@@ -399,7 +410,7 @@ mod tests {
     fn a_queued_mcp_prompt_never_answers_a_pending_interaction() {
         let mut actor = test_actor();
         actor.captain_task = Some("original task".into());
-        actor.pending = Some(PendingInteraction::Ask {
+        actor.pending = Some(Question::Ask {
             tool_call_id: "question".into(),
         });
         let before = serde_json::to_string(&actor.transcript).unwrap();
@@ -415,10 +426,7 @@ mod tests {
         let result = inbox.apply_batch_to_actor(&mut actor);
         assert_eq!(result.refused.len(), 1);
         assert_eq!(result.applied, 0);
-        assert!(matches!(
-            actor.pending,
-            Some(PendingInteraction::Ask { .. })
-        ));
+        assert!(matches!(actor.pending, Some(Question::Ask { .. })));
         assert_eq!(actor.captain_task.as_deref(), Some("original task"));
         assert_eq!(serde_json::to_string(&actor.transcript).unwrap(), before);
 
@@ -442,7 +450,7 @@ mod tests {
     #[test]
     fn allowed_selection_answering_ask_keeps_instructions_in_captain_message() {
         let mut actor = test_actor();
-        actor.pending = Some(PendingInteraction::Ask {
+        actor.pending = Some(Question::Ask {
             tool_call_id: "question".into(),
         });
         let (_, mut inbox) = ActorInbox::channel();
@@ -689,7 +697,7 @@ mod tests {
     async fn images_sent_with_an_ask_answer_follow_it_in_a_captain_message() {
         let (tx, mut inbox) = ActorInbox::channel();
         let mut actor = test_actor();
-        actor.pending = Some(PendingInteraction::Ask {
+        actor.pending = Some(Question::Ask {
             tool_call_id: "ask_1".into(),
         });
         send(&tx, image_command("this one"));
@@ -769,7 +777,7 @@ mod tests {
 
         let mut actor = test_actor();
         actor.state = AgentState::Yielded;
-        actor.pending = Some(PendingInteraction::Ask {
+        actor.pending = Some(Question::Ask {
             tool_call_id: "call_ask".into(),
         });
 
@@ -903,7 +911,7 @@ mod tests {
         use crate::agent::permissions::{PermissionRequest, Scope};
         let mut actor = test_actor();
         actor.state = AgentState::Yielded;
-        actor.pending = Some(PendingInteraction::Permission {
+        actor.pending = Some(Question::Permission {
             request: Box::new(PermissionRequest {
                 requires_captain: false,
                 permission_gate: None,
@@ -947,7 +955,7 @@ mod tests {
         for mut actor in [pending_permission_actor(), {
             let mut a = test_actor();
             a.state = AgentState::Yielded;
-            a.pending = Some(PendingInteraction::Ask {
+            a.pending = Some(Question::Ask {
                 tool_call_id: "call_ask".into(),
             });
             a
@@ -999,7 +1007,7 @@ mod tests {
             vec!["build the parser", "drift: look at the lexer"]
         );
 
-        actor.pending = Some(PendingInteraction::Ask {
+        actor.pending = Some(Question::Ask {
             tool_call_id: "call_ask".into(),
         });
         send(&tx, command_from("user:cli", "use the local scope"));

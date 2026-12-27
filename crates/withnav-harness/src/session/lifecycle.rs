@@ -249,6 +249,13 @@ impl Service {
                     .filter(|(id, _)| !owned.contains_key(id))
                     .map(|(id, handle)| {
                         handle.lifecycle = Lifecycle::Stopping;
+                        // A child ends with the process: its request is not kept.
+                        if handle.parent_session_id.is_none() {
+                            handle
+                                .status
+                                .shutting_down
+                                .store(true, std::sync::atomic::Ordering::Release);
+                        }
                         handle.session_cancel.cancel();
                         (*id, handle.clone())
                     })

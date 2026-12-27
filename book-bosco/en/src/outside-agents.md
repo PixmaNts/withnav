@@ -50,7 +50,7 @@ The agent must already work, with its model and its account, on the machine wher
 
 `claude-agent-acp` and `codex-acp` are separate programs, distributed on npm as `@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`. They need `node`. If Bosco does not find a program by its name, give its full path.
 
-**On another machine, over SSH.** The program is `ssh`. The arguments are, one per line, the machine (`you@machine`), `nav`, then `acp`. The folder is then on the other machine, and Bosco does not check it before starting. `ssh` cannot ask you anything: the machine must already be known and the key usable without typing ([on NixOS](nixos.md#open-another-machine-to-them)). For a key held by an SSH agent, add this in **« Variables (une par ligne) »** (variables, one per line):
+**On another machine, over SSH.** The program is `ssh`. The arguments are, one per line, the machine (`you@machine`), `nav`, then `acp`. The folder is then on the other machine, and Bosco does not check it before starting. `ssh` cannot ask you anything: the machine must already be known and the key usable without typing ([on NixOS](nixos.md#open-another-machine-to-it)). For a key held by an SSH agent, add this in **« Variables (une par ligne) »** (variables, one per line):
 
 ```text
 SSH_AUTH_SOCK={env:SSH_AUTH_SOCK}

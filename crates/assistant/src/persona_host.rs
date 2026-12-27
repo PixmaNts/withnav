@@ -48,7 +48,7 @@ use withnav_harness::session::{
 use withnav_harness::tools::ToolStatus;
 
 use crate::dirs::AssistantDirs;
-use crate::grants::{Confinement, PersonaGrants};
+use crate::grants::{Confinement, PersonaGrants, Served};
 use crate::host::{HostError, submit};
 use crate::persona_mcp::PersonaService;
 use crate::personas::{Persona, Roster};
@@ -227,8 +227,7 @@ pub(crate) fn folder_of(root: &LiveRoot) -> PathBuf {
 pub(crate) struct Running {
     pub(crate) service: Service,
     root: LiveRoot,
-    /// Where its file tools may act.
-    pub(crate) files: Arc<Confinement>,
+    pub(crate) served: Served,
 }
 
 /// A change that could not be put in service for a persona.
@@ -598,7 +597,7 @@ impl PersonaHost {
             &self.core.live.current(),
             persona,
             Arc::clone(&self.core.grants),
-            self.core.files(persona),
+            self.core.served(persona),
         );
         let turn = OneShotTurn {
             workspace: &root,
@@ -801,8 +800,13 @@ impl HostCore {
         self.running().get(persona).map(|r| folder_of(&r.root))
     }
 
+    pub(crate) fn served(&self, persona: &Persona) -> Option<Served> {
+        self.running().get(persona).map(|r| r.served.clone())
+    }
+
+    /// Where `persona`'s file tools may act, while it is served.
     pub(crate) fn files(&self, persona: &Persona) -> Option<Arc<Confinement>> {
-        self.running().get(persona).map(|r| Arc::clone(&r.files))
+        self.served(persona).map(|served| served.files)
     }
 
     /// Starts `persona`'s service of `roster`, its sessions working in `root`, and serves it.
@@ -812,9 +816,13 @@ impl HostCore {
         persona: &Persona,
         root: &std::path::Path,
     ) -> Result<(), HostError> {
-        let files = self.confinement(root)?;
-        let live_root: LiveRoot =
-            Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf()));
+        let served = Served {
+            files: self.confinement(root)?,
+            tasks: Default::default(),
+        };
+        let live_root: LiveRoot = Arc::new(std::sync::RwLock::new(
+            served.files.canonical_root().to_path_buf(),
+        ));
         // Every persona's hook installs its engine tools (the Coordinator's six, the task
         // board's two for another); its grants, read live, decide what a session is offered,
         // and its access is read when each session starts.
@@ -856,7 +864,7 @@ impl HostCore {
                 roster,
                 persona: persona.clone(),
                 grants: Arc::clone(&self.grants),
-                files: Arc::clone(&files),
+                served: served.clone(),
             }),
             self.gated_cache(persona),
             hooks,
@@ -875,7 +883,7 @@ impl HostCore {
                 Running {
                     service,
                     root: live_root,
-                    files,
+                    served,
                 },
             );
         Ok(())
@@ -944,19 +952,16 @@ impl HostCore {
         let Some(root) = roots.get(persona) else {
             return Ok(());
         };
-        let mut files = self.confinement(root)?;
+        let files = self.confinement(root)?;
         let to = files.canonical_root().to_path_buf();
         if to == from {
             return Ok(());
-        }
-        if let (Some(former), Some(files)) = (self.files(persona), Arc::get_mut(&mut files)) {
-            files.keep_sessions_of(&former);
         }
         service.move_workspace(&from, &to).await?;
         let mut running = self.running.write().unwrap_or_else(|e| e.into_inner());
         if let Some(running) = running.get_mut(persona) {
             *running.root.write().unwrap_or_else(|e| e.into_inner()) = to;
-            running.files = files;
+            running.served.files = files;
         }
         Ok(())
     }
@@ -1197,7 +1202,7 @@ impl HostCore {
             roster,
             persona,
             Arc::clone(&self.grants),
-            self.files(persona),
+            self.served(persona),
         );
         if let Some(definition) = roster.definition(persona).filter(|d| d.only_model) {
             let own = self.model_view(persona, definition).effective;
@@ -1645,9 +1650,9 @@ pub(crate) fn service_composition(
     roster: &Roster,
     persona: &Persona,
     grants: Arc<dyn PersonaGrants>,
-    files: Option<Arc<Confinement>>,
+    served: Option<Served>,
 ) -> Arc<HostComposition> {
-    let mut host = (*roster.composition(persona, grants, files)).clone();
+    let mut host = (*roster.composition(persona, grants, served)).clone();
     // Callable workflows come and go with the owner's approvals, so their tools cannot be named
     // here; a persona that may call none never has them registered.
     host.tools = crate::workflow_tools::widen(host.tools);

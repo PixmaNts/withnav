@@ -77,6 +77,7 @@ pub mod settings_tools;
 pub(crate) mod source_fetch;
 pub(crate) mod source_run;
 pub(crate) mod source_schedule;
+pub mod task_turns;
 pub mod telegram;
 pub mod update;
 pub mod vault;

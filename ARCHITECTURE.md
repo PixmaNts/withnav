@@ -1187,14 +1187,19 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - `persona_delegate` (`crates/assistant/src/delegation.rs`, group `delegation`) is installed next
   to them. It starts a session in the target persona's own service (`create_session_as`, as a
-  conversation the owner opens), opens it as a task turn in that persona's `grants::Confinement`
-  before the first prompt (the one registry of the board's and the scheduled turns too: the gate
+  conversation the owner opens), opens it as a task turn before the first prompt (the gate
   refuses engine writes, questions to the owner and delegation there, and a call that would be
   asked is refused to the model), sends the goal with nav's `parent:agent` source and waits with
   `host::send_and_wait`. A turn that yields on a card is stopped (`close_session`), never
   answered. The task is the engine's: `Engine::start_delegated_task` and `close_delegated_task`
   (`assistant-engine/src/engine/delegation.rs`, store in `store/kanban/delegation.rs`) take the
   kanban's own transitions, fenced by the target session's lock.
+
+- A task turn (delegated, of the board or scheduled) is one `TaskTurn`
+  (`crates/assistant/src/task_turns.rs`), from its opening to the outcome of its task: what its
+  calls are judged against, their journal, the refusals, the calls left unanswered. The persona
+  in service holds them (`TaskTurns`, beside its folder's `Confinement`), so a moved folder
+  leaves them as they are. `grants.rs` only decides what may run.
 
 - `agent_delegate` (`crates/assistant/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
   outside agent: no group grants it, the Coordinator's header `agents: [id]` does, read live

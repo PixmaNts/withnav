@@ -27,7 +27,7 @@ use withnav_harness::agent::definitions::{
 use withnav_harness::agent::host::{HostComposition, ToolCeiling};
 
 use crate::dirs::AssistantDirs;
-use crate::grants::{Confinement, GrantGate, PersonaGrants};
+use crate::grants::{GrantGate, PersonaGrants, Served};
 use crate::profile;
 
 /// A persona: one of the built-in ones, compiled mail extraction, or one the owner added as
@@ -868,13 +868,12 @@ impl Roster {
     }
 
     /// `persona`'s composition, whose every action is checked against its grants as `grants`
-    /// reads them at that moment, and whose file calls are confined by `files` (none: every
-    /// file call is refused).
+    /// reads them at that moment, as `served` holds it (none: every file call is refused).
     pub fn composition(
         &self,
         persona: impl std::borrow::Borrow<Persona>,
         grants: Arc<dyn PersonaGrants>,
-        files: Option<Arc<Confinement>>,
+        served: Option<Served>,
     ) -> Arc<HostComposition> {
         let persona = persona.borrow();
         let (contract, agent) = match self.definition(persona) {
@@ -908,7 +907,7 @@ impl Roster {
             &contract,
             ceiling,
             agents,
-            GrantGate::persona(persona.clone(), grants, files),
+            GrantGate::persona(persona.clone(), grants, served),
         )
     }
 }

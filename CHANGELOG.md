@@ -15,6 +15,10 @@ requests land in `develop`.
   data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
 - Bosco: deleting a persona no longer leaves a report to read or a persona « à garder »: what stays
   is listed before the confirmation, and a deletion cut short is finished by the next start.
+- Bosco: a nightly backup is due when none succeeded since the chosen hour last passed, so a night
+  missed while the machine was off can give two backups that day. A failed one is tried again every
+  hour, the free space is no longer measured before a backup, and nightly backups made before this
+  version are no longer counted by the rotation.
 - Bosco: nothing is refused ahead of time when the disk is nearly full, attached files included,
   and no sentence names a full disk. It shows as the error of the write that met it.
 - Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models

@@ -64,11 +64,6 @@ fn vault_key(source: Option<KeySource>, path: Option<PathBuf>) -> (Option<String
 /// `409 backup_location` for a backup folder that may not be used, else `500`.
 fn refused(error: PageBackupError) -> Response {
     match error {
-        PageBackupError::Space { .. } => problem::problem(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "insufficient_space",
-            vec![],
-        ),
         PageBackupError::Location(_) => {
             tracing::warn!(%error, "the backup folder is not used");
             problem::problem(StatusCode::CONFLICT, "backup_location", vec![])
@@ -125,7 +120,7 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
 }
 
 /// `POST /api/v1/admin/backups`: `201` with the backup written; `409 backup_running` while one
-/// is written or deleted, `409 backup_location`, `507 insufficient_space`.
+/// is written or deleted, `409 backup_location`.
 pub(super) async fn create(State(state): State<HostState>) -> Response {
     let Some(dirs) = state.dirs.clone() else {
         return unavailable();

@@ -186,7 +186,7 @@ async fn body(response: Response) -> Value {
 }
 
 // Given an existing home where nothing was ever set, and in its backup folder a backup made from
-//   the page, a folder and a file of the owner, and a link and a folder named like automatic ones
+//   the page, a folder and a file of the owner
 // When nine nights pass at 03:00 in Paris, looked at several times a night
 // Then each night gives one backup, listed as automatic and restorable; the seven most recent are
 //   kept; everything the host did not write at night is still there
@@ -197,51 +197,24 @@ async fn one_backup_a_night_is_written_by_default_and_seven_are_kept() {
     let made = body(home.send("POST", PATH, None).await).await;
     assert_eq!(made["automatic"], false);
     let by_hand = made["name"].as_str().unwrap().to_owned();
-    let elsewhere = tempfile::tempdir().unwrap();
-    std::fs::write(elsewhere.path().join("kept"), "x").unwrap();
-    let link = home.backups().join("backup-auto-20200101-030000-AAAAAA");
-    std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
-    // The owner's own folders: a plain one, one with a nearby name, one copied from a backup.
+    // The owner's own things.
     std::fs::create_dir(home.backups().join("photos")).unwrap();
-    std::fs::create_dir(home.backups().join("backup-auto-mine")).unwrap();
-    let copied = home.backups().join("backup-auto-20200102-030000-BBBBBB");
-    std::fs::create_dir(&copied).unwrap();
-    std::fs::copy(
-        home.backups().join(&by_hand).join("manifest.json"),
-        copied.join("manifest.json"),
-    )
-    .unwrap();
     std::fs::write(home.backups().join("notes.txt"), "x").unwrap();
-    let foreign = |names: Vec<String>| -> Vec<String> {
-        names
-            .into_iter()
-            .filter(|name| !name.starts_with("backup-auto-2020"))
-            .collect()
-    };
 
-    home.look("2026-12-01T01:59:30Z").await;
-    assert!(foreign(home.names()).is_empty(), "02:59 in Paris");
     for day in 1..=9 {
         for minute in ["00", "01", "30"] {
             home.look(&format!("2026-12-{day:02}T02:{minute}:00Z"))
                 .await;
         }
         home.look(&format!("2026-12-{day:02}T20:00:00Z")).await;
-        assert_eq!(foreign(home.names()).len(), day.min(7), "night {day}");
+        assert_eq!(home.names().len(), day.min(7), "night {day}");
     }
-    let names = foreign(home.names());
+    let names = home.names();
     assert!(names[0].starts_with("backup-auto-20261203-"), "{names:?}");
     assert!(names[6].starts_with("backup-auto-20261209-"), "{names:?}");
-    for kept in [
-        by_hand.as_str(),
-        "photos",
-        "backup-auto-mine",
-        "backup-auto-20200102-030000-BBBBBB",
-        "notes.txt",
-    ] {
+    for kept in [by_hand.as_str(), "photos", "notes.txt"] {
         assert!(home.backups().join(kept).exists(), "{kept}");
     }
-    assert!(link.is_symlink() && elsewhere.path().join("kept").exists());
 
     let listed = home.listed().await;
     let entry = |name: &str| {
@@ -265,6 +238,7 @@ async fn one_backup_a_night_is_written_by_default_and_seven_are_kept() {
     assert_eq!(automatic["last_failure"], Value::Null);
     assert_eq!(automatic["next"], "2026-12-10T02:00:00Z");
     assert_eq!(home.bosco_json(), None, "no key an older release refuses");
+    let elsewhere = tempfile::tempdir().unwrap();
     let restored = elsewhere.path().join("home");
     assistant::restore::restore(&home.backups().join(&names[6]), &restored).unwrap();
 }
@@ -287,7 +261,7 @@ async fn a_night_missed_while_off_is_made_after_the_next_start_once() {
 
 // Given an hour of 23:30 and a host on from 09:00 to 22:00 only
 // When seven days pass
-// Then each day after the first gives one backup, a minute after the start, and only one
+// Then each day gives one backup, a minute after the start, and only one
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_hour_the_host_is_never_on_still_gives_a_backup_a_day() {
     let mut home = Home::new("2026-12-01T08:00:00Z").await;
@@ -298,15 +272,14 @@ async fn an_hour_the_host_is_never_on_still_gives_a_backup_a_day() {
         }
         for time in ["08:01", "08:02", "14:00", "20:59"] {
             home.look(&format!("2026-12-{day:02}T{time}:00Z")).await;
-            assert_eq!(home.names().len(), day - 1, "day {day} at {time}");
+            assert_eq!(home.names().len(), day, "day {day} at {time}");
         }
     }
 }
 
 // Given a host off at 23:30 one evening, on all the time afterwards
 // When it makes up for it at 09:00 and the next days pass, looked at every half hour
-// Then no date has two; the evening of that day is passed over once, and every following date has
-//   its backup at 23:30 again, not at midnight
+// Then that evening and every following one have their backup at 23:30
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_backup_made_up_for_does_not_move_the_following_ones() {
     let home = Home::new("2026-12-01T12:00:00Z").await;
@@ -314,8 +287,8 @@ async fn a_backup_made_up_for_does_not_move_the_following_ones() {
     home.look("2026-12-01T12:00:00Z").await;
     let home = home.restart("2026-12-02T08:00:00Z").await;
     home.look("2026-12-02T08:01:00Z").await;
-    assert_eq!(home.names().len(), 1);
-    assert_eq!(home.automatic().await["next"], "2026-12-03T22:30:00Z");
+    assert_eq!(home.names().len(), 2);
+    assert_eq!(home.automatic().await["next"], "2026-12-02T22:30:00Z");
     for day in 2..=5 {
         for half in 17..48 {
             let (hour, minute) = (half / 2, if half % 2 == 0 { "00" } else { "30" });
@@ -335,39 +308,13 @@ async fn a_backup_made_up_for_does_not_move_the_following_ones() {
     assert_eq!(
         stamps,
         [
+            "20261201-1200",
             "20261202-0801",
+            "20261202-2230",
             "20261203-2230",
             "20261204-2230",
             "20261205-2230"
         ]
-    );
-}
-
-// Given a cause that makes every attempt fail
-// When a day passes, looked at every half hour
-// Then attempts are made at the hour, one hour later, then every six hours, and at the next
-//   night's hour whatever the last wait
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repeated_failures_are_retried_less_often() {
-    let home = Home::new("2026-12-01T02:00:00Z").await;
-    home.break_copy();
-    let mut attempts = Vec::new();
-    for half in 4..=52 {
-        let (day, half) = (1 + half / 48, half % 48);
-        let now = format!(
-            "2026-12-{day:02}T{:02}:{}:00Z",
-            half / 2,
-            if half % 2 == 0 { "00" } else { "30" }
-        );
-        home.look(&now).await;
-        if home.automatic().await["last_failure"]["at"] == now.as_str() {
-            attempts.push(now[8..13].to_owned());
-        }
-    }
-    assert_eq!(
-        attempts,
-        ["01T02", "01T03", "01T09", "01T15", "01T21", "02T02"]
     );
 }
 
@@ -409,135 +356,60 @@ async fn a_failure_half_way_deletes_nothing_and_is_retried_an_hour_later() {
     assert_eq!(automatic["last_failure"]["at"], "2026-12-03T02:00:00Z");
 }
 
-// Given data larger than the free space (a sparse file), then a backup folder that is a link
+// Given a backup folder that is a link
 // When a backup is due
-// Then each is a failure with its own reason, and nothing behind the link is written or deleted
+// Then it is a failure with that reason, told as an outage, and nothing behind the link is written
+//   or deleted
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_is_a_failure_with_its_reason() {
     let home = Home::new("2026-12-01T02:00:00Z").await;
-    let sparse = home.root.path().join("data/huge.bin");
-    std::fs::File::create(&sparse)
-        .unwrap()
-        .set_len(15 << 40)
-        .unwrap();
-    home.look("2026-12-01T02:00:00Z").await;
-    let failure = home.automatic().await["last_failure"].clone();
-    assert_eq!(failure["reason"], "insufficient_space");
-    assert!(home.names().is_empty());
-    let outages = body(home.send("GET", "/api/v1/outages", None).await).await;
-    assert_eq!(
-        outages["backup"],
-        json!({"at": "2026-12-01T02:00:00Z", "reason": "insufficient_space"})
-    );
-    std::fs::remove_file(sparse).unwrap();
-
-    std::fs::remove_dir_all(home.backups()).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     std::fs::create_dir(elsewhere.path().join("backup-auto-20200101-030000-AAAAAA")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), home.backups()).unwrap();
-    home.look("2026-12-02T02:00:00Z").await;
-    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1);
-    std::fs::remove_file(home.backups()).unwrap();
-    let failure = home.automatic().await["last_failure"].clone();
-    assert_eq!(failure["reason"], "backup_location");
-    assert_eq!(failure["at"], "2026-12-02T02:00:00Z");
-}
-
-// Given a week of backups with three kept
-// When the machine's clock jumps a year ahead for a night, then comes back
-// Then the wrong date gives one backup, the nights go on at once afterwards, a date already
-//   served is not served again, and the most recently written ones are kept whatever their dates
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_clock_that_jumps_neither_repeats_nor_silences_the_nights() {
-    let home = Home::new("2026-12-01T02:00:00Z").await;
-    home.save(true, "03:00", 3).await;
-    for day in 1..=3 {
-        home.look(&format!("2026-12-{day:02}T02:00:00Z")).await;
-    }
-    for minute in 0..5 {
-        home.look(&format!("2027-12-04T02:0{minute}:00Z")).await;
-    }
-    assert_eq!(home.names().len(), 3);
-    home.look("2026-12-03T12:00:00Z").await;
-    home.look("2026-12-02T12:00:00Z").await;
-    let kept = home.names();
-    assert!(kept[2].starts_with("backup-auto-20271204-"), "{kept:?}");
-    for day in 4..=6 {
-        home.look(&format!("2026-12-{day:02}T02:00:00Z")).await;
-        assert!(
-            home.names()
-                .iter()
-                .any(|name| name.starts_with(&format!("backup-auto-202612{day:02}-"))),
-            "night {day}: {:?}",
-            home.names()
-        );
-    }
-    let kept = home.names();
-    assert_eq!(kept.len(), 3);
-    assert!(kept[0].starts_with("backup-auto-20261204-"), "{kept:?}");
-    assert!(kept[2].starts_with("backup-auto-20261206-"), "{kept:?}");
-    assert_eq!(home.automatic().await["next"], "2026-12-07T02:00:00Z");
-}
-
-// Given a failure recorded by a clock a year ahead
-// When the clock is put right
-// Then the backup due now does not wait for that date
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failure_dated_in_the_future_delays_nothing() {
-    let home = Home::new("2027-12-01T02:00:00Z").await;
-    let broken = home.break_copy();
-    home.look("2027-12-01T02:00:00Z").await;
-    std::fs::remove_file(broken).unwrap();
     home.look("2026-12-01T02:00:00Z").await;
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1);
+    let outages = body(home.send("GET", "/api/v1/outages", None).await).await;
+    assert_eq!(
+        outages["backup"],
+        json!({"at": "2026-12-01T02:00:00Z", "reason": "backup_location"})
+    );
+}
+
+// Given what an attempt cut off by a stop left: a folder without its manifest
+// When the next backup is made
+// Then that folder is removed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_cut_off_is_removed_by_the_next_one() {
+    let home = Home::new("2026-12-01T02:00:00Z").await;
+    let remains = home.backups().join("backup-auto-20261130-020000-ABCDEF");
+    std::fs::create_dir_all(remains.join("config")).unwrap();
+    home.look("2026-12-01T02:00:00Z").await;
+    assert!(!remains.exists());
     assert_eq!(home.names().len(), 1);
 }
 
-// Given an owner who moves west after a backup, then east, and nights when clocks change
-// When each date's hour comes in his zone
-// Then each local date gives one backup at most, an hour that does not exist gives one when the
-//   clocks change, and an hour that exists twice gives one, at its first
+// Given nights when the clocks change in the owner's zone
+// When each date's hour comes
+// Then an hour that does not exist gives a backup when the clocks change, and an hour that exists
+//   twice gives one, at its first
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_backup_per_local_date_whatever_the_zone_and_the_season() {
-    let home = Home::new("2026-12-01T02:00:00Z").await;
-    home.save(true, "03:00", 30).await;
-    home.look("2026-12-01T02:00:00Z").await;
-    home.look("2026-12-02T02:00:00Z").await;
-    assert_eq!(home.names().len(), 2);
-    // Honolulu is still on the 1st, already served, then lives the 2nd, served too.
-    home.engine
-        .set_owner_zone("Pacific/Honolulu")
-        .await
-        .unwrap();
-    home.look("2026-12-02T03:00:00Z").await;
-    home.look("2026-12-02T14:00:00Z").await;
-    assert_eq!(home.names().len(), 2);
-    home.look("2026-12-03T13:00:00Z").await;
-    assert_eq!(home.names().len(), 3);
-    // Tokyo is on the 3rd, served, until 15:00 UTC; the 4th begins there at 03:00.
-    home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
-    home.look("2026-12-03T14:00:00Z").await;
-    home.look("2026-12-03T17:59:00Z").await;
-    assert_eq!(home.names().len(), 3);
-    home.look("2026-12-03T18:00:00Z").await;
-    assert_eq!(home.names().len(), 4);
-
+async fn each_night_gives_one_backup_when_the_clocks_change() {
+    let home = Home::new("2027-03-27T12:00:00Z").await;
     home.engine.set_owner_zone("Europe/Paris").await.unwrap();
     home.save(true, "02:30", 30).await;
     // 02:30 does not exist on 2027-03-28 in Paris: the clocks change at 01:00 UTC.
     home.look("2027-03-27T12:00:00Z").await;
-    assert_eq!(home.names().len(), 5);
     home.look("2027-03-28T00:59:00Z").await;
-    assert_eq!(home.names().len(), 5);
+    assert_eq!(home.names().len(), 1);
     home.look("2027-03-28T01:00:00Z").await;
-    assert_eq!(home.names().len(), 6);
+    assert_eq!(home.names().len(), 2);
     // 02:30 exists twice on 2027-10-31: 00:30 and 01:30 UTC.
     home.look("2027-10-30T12:00:00Z").await;
     home.look("2027-10-31T00:30:00Z").await;
-    assert_eq!(home.names().len(), 8);
+    assert_eq!(home.names().len(), 4);
     home.look("2027-10-31T01:30:00Z").await;
-    assert_eq!(home.names().len(), 8);
+    assert_eq!(home.names().len(), 4);
 }
 
 // Given a backup the owner started from the page and that is still being written, and another
@@ -636,7 +508,8 @@ async fn the_settings_apply_without_a_restart_and_hold_a_key_only_when_changed()
     );
     let saved = body(home.save(true, "02:15", 2).await).await;
     assert_eq!(saved["at"], "02:15");
-    assert_eq!(saved["next"], "2026-12-01T01:15:00Z");
+    // Never backed up: due now.
+    assert_eq!(saved["next"], "2026-12-01T01:00:00Z");
     assert_eq!(
         home.bosco_json().unwrap(),
         json!({"timezone": "Europe/Paris",

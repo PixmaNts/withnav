@@ -15,7 +15,6 @@ import { momentFr } from "../owner-zone"
 
 const REFUSED: Record<string, string> = {
   backup_running: "Une sauvegarde est déjà en cours : attendez qu’elle se termine.",
-  insufficient_space: "Espace disque insuffisant : libérez de la place ou supprimez une ancienne sauvegarde.",
   backup_location: "Le dossier des sauvegardes se trouve dans un dossier sauvegardé, ou c’est un lien : corrigez les dossiers de Bosco.",
 }
 
@@ -45,9 +44,7 @@ function LeftOut({ entries, when }: { entries: NotIncluded[]; when: "next" | "ma
 
 /** Why a nightly backup failed, by the reason the host gives. */
 export const BACKUP_FAILED: Record<string, string> = {
-  insufficient_space: "espace disque insuffisant",
   backup_location: "le dossier des sauvegardes est un lien, ou se trouve dans un dossier sauvegardé",
-  interrupted: "Bosco s’est arrêté pendant l’écriture",
 }
 const MAX_KEEP = 30
 
@@ -143,7 +140,7 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
       )}
       {done && <p role="status" className="m-0 text-sm">Réglage enregistré, appliqué sans redémarrage.</p>}
       <p className="m-0 text-meta text-muted-foreground">
-        L’heure est celle de votre fuseau. Si Bosco était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour, une seule par date. Une
+        L’heure est celle de votre fuseau. Si Bosco était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour. Une
         nouvelle sauvegarde réussie efface les automatiques les plus anciennes, jamais celles que vous avez faites.
       </p>
     </div>

@@ -25,8 +25,6 @@ sha2.workspace = true
 getrandom = "0.2"
 hex.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"

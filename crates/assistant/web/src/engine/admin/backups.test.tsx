@@ -114,7 +114,7 @@ describe("backups", () => {
     expect(calls.filter((call) => call.method === "GET")).toHaveLength(2)
   })
 
-  it.each([["backup_running", 409, /déjà en cours/], ["insufficient_space", 507, /Espace disque/]])("explains %s", async (code, status, said) => {
+  it.each([["backup_running", 409, /déjà en cours/], ["backup_location", 409, /dossier des sauvegardes/]])("explains %s", async (code, status, said) => {
     serve(() => LISTED, (call) => (call.method === "POST" ? { status, body: { code } } : undefined))
     await open()
     click(/Sauvegarder maintenant/)
@@ -135,14 +135,14 @@ describe("backups", () => {
   })
 
   it("shows the last success, the next backup and the last failure with its reason", async () => {
-    serve(() => ({ ...LISTED, automatic: { ...AUTOMATIC, last_failure: { at: "2026-12-21T02:00:00Z", reason: "insufficient_space", message: "not enough free space" } } }))
+    serve(() => ({ ...LISTED, automatic: { ...AUTOMATIC, last_failure: { at: "2026-12-21T02:00:00Z", reason: "backup_location", message: "the folder is a link" } } }))
     await open()
     const text = document.querySelector("[data-section=automatic-backups]")!.textContent!
     expect(text).toMatch(/Dernière réussie : 22 déc\. 2026.*03:00/)
-    expect(text).toContain("Si Bosco était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour, une seule par date")
+    expect(text).toContain("Si Bosco était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour. Une nouvelle")
     expect(text).toMatch(/Prochaine : 23 déc\. 2026.*03:00/)
-    expect(text).toMatch(/Dernier échec : 21 déc\. 2026.*03:00.*espace disque insuffisant/i)
-    expect(text).not.toContain("not enough free space")
+    expect(text).toMatch(/Dernier échec : 21 déc\. 2026.*03:00.*est un lien/i)
+    expect(text).not.toContain("the folder is a link")
   })
 
   it("says when none succeeded, when they are off, and when one is being written", async () => {

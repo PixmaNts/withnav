@@ -18,7 +18,7 @@
 
 use serde_json::{Value, json};
 
-use crate::store::definitions::StoredDefinition;
+use crate::store::definitions::{StoredDefinition, payload_less_kind};
 
 pub const KIND: &str = "webhook.wake";
 pub const KIND_VERSION: i64 = 1;
@@ -35,10 +35,7 @@ pub const MAX_OCCURRED: usize = 64;
 
 /// The kind as stored: a label and no payload schema, so no expression reads the event.
 pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
-    let value = json!({
-        "lang": 1, "kind": "event_kind", "id": KIND, "version": KIND_VERSION, "label": LABEL
-    });
-    StoredDefinition::of(KIND, &value)
+    payload_less_kind(KIND, KIND_VERSION, LABEL)
 }
 
 /// Whether the source admits events, as its owner or the offline command left it.

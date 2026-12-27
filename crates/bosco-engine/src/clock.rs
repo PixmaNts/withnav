@@ -12,7 +12,7 @@
 use crate::ids::once_event;
 use serde_json::{Value, json};
 
-use crate::store::definitions::StoredDefinition;
+use crate::store::definitions::{StoredDefinition, payload_less_kind};
 
 pub const KIND: &str = "clock.once";
 pub const KIND_VERSION: i64 = 1;
@@ -23,10 +23,7 @@ pub const LABEL: &str = "horloge";
 
 /// The kind as stored: a label and no payload schema, so no expression reads the event.
 pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
-    let value = json!({
-        "lang": 1, "kind": "event_kind", "id": KIND, "version": KIND_VERSION, "label": LABEL
-    });
-    StoredDefinition::of(KIND, &value)
+    payload_less_kind(KIND, KIND_VERSION, LABEL)
 }
 
 /// The event `workflow`'s version `version` becomes at `at` (RFC 3339, as the version writes

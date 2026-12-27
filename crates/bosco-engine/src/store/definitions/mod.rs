@@ -56,6 +56,19 @@ impl StoredDefinition {
     }
 }
 
+/// An event kind that carries nothing: a label only, so no expression reads its event. The
+/// clock, the recurring clock, a webhook signal and the owner's completion all admit one.
+pub(crate) fn payload_less_kind(
+    id: &str,
+    version: i64,
+    label: &str,
+) -> Result<StoredDefinition, String> {
+    let value = json!({
+        "lang": 1, "kind": "event_kind", "id": id, "version": version, "label": label
+    });
+    StoredDefinition::of(id, &value)
+}
+
 /// The step executors a proposed workflow may use: those the engine runs today.
 const SUPPORTED_STEPS: &[&str] = &[
     "output",

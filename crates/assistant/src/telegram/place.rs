@@ -62,10 +62,22 @@ pub(super) fn relayed(message: &Value) -> bool {
 }
 
 impl Inner {
-    /// The place `message` stands in: the private chat, or a declared topic of the forum (its
-    /// General topic too).
+    /// The place `message` was written in.
     pub(super) fn place_of(&self, message: &Value) -> Option<Place> {
         let chat_id = message.pointer("/chat/id")?.as_i64()?;
+        // A message carries its topic only when `is_topic_message` says it was written in one: a
+        // reply written in the General topic can carry the id of the message it answers, which
+        // may be any number, a declared topic's among them.
+        let topic = if message["is_topic_message"] == true {
+            Some(message["message_thread_id"].as_i64()?)
+        } else {
+            None
+        };
+        self.place_at(chat_id, topic)
+    }
+
+    /// The private chat, or a declared topic of the forum (its General topic too).
+    pub(super) fn place_at(&self, chat_id: i64, topic: Option<i64>) -> Option<Place> {
         let place = |key: String, persona: Persona, topic| Place {
             key,
             persona,
@@ -77,14 +89,6 @@ impl Inner {
         if self.config.forum.as_ref()?.chat_id != chat_id {
             return None;
         }
-        // A message carries its topic only when `is_topic_message` says it was written in one: a
-        // reply written in the General topic can carry the id of the message it answers, which
-        // may be any number, a declared topic's among them.
-        let topic = if message["is_topic_message"] == true {
-            Some(message["message_thread_id"].as_i64()?)
-        } else {
-            None
-        };
         Some(match topic.filter(|topic| *topic != GENERAL_TOPIC) {
             None => place(GENERAL.to_owned(), Persona::Coordinator, None),
             Some(topic) => place(

@@ -203,7 +203,7 @@ async fn the_card_says_the_whole_call_and_one_press_runs_it_once() {
 
     say(&bot, &channel, asked.press(11, "o")).await;
     assert!(ran.exists());
-    assert_eq!(toasts(&bot).await, [""]);
+    assert_eq!(toasts(&bot).await, ["✅ Autorisé une fois."]);
     let edits = calls(&bot, "/editMessageText").await;
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0]["message_id"], json!(asked.id));
@@ -246,9 +246,8 @@ async fn only_the_owner_pressing_the_card_where_it_stands_answers() {
     let asked = card(&bot).await;
     say(&bot, &channel, press(11, 999, &asked, &asked.data("o"))).await;
     assert!(toasts(&bot).await.is_empty(), "a stranger gets no answer");
-    let mut elsewhere = asked.press(12, "o");
-    elsewhere["callback_query"]["message"]["message_thread_id"] = json!(5);
-    say(&bot, &channel, elsewhere).await;
+    let elsewhere = asked.data("o").replacen(":3:", ":5:", 1);
+    say(&bot, &channel, press(12, OWNER_ID, &asked, &elsewhere)).await;
     assert!(!ran.exists());
     assert!(toasts(&bot).await[0].starts_with("Cette demande n’attend plus"));
     // The card still waits for him.
@@ -304,7 +303,7 @@ async fn the_button_of_before_a_restart_answers_and_the_turn_goes_on() {
     let channel = host.channel(&bot);
     say(&bot, &channel, before.press(11, "o")).await;
     assert_eq!(runs(&ran), 1);
-    assert_eq!(toasts(&bot).await, [""]);
+    assert_eq!(toasts(&bot).await, ["✅ Autorisé une fois."]);
     let edits = calls(&bot, "/editMessageText").await;
     assert!(
         edits[0]["text"]
@@ -317,6 +316,27 @@ async fn the_button_of_before_a_restart_answers_and_the_turn_goes_on() {
     say(&bot, &channel, before.press(12, "o")).await;
     assert_eq!(runs(&ran), 1);
     host.personas.close().await;
+}
+
+// Given a card waiting in a forum topic for hours: Telegram then gives of it only the chat, the
+//   number and no date
+// When the owner presses it
+// Then its own conversation is answered, and he is told so though the card cannot be rewritten
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_button_of_hours_ago_in_a_topic_still_answers_there() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let ran = marker(&host, "count");
+    say(&bot, &channel, budget(10, &count(&ran))).await;
+    let asked = card(&bot).await;
+    let mut late = asked.press(11, "o");
+    late["callback_query"]["message"] =
+        json!({"message_id": asked.id, "chat": {"id": FORUM}, "date": 0});
+    say(&bot, &channel, late).await;
+    assert_eq!(runs(&ran), 1);
+    assert_eq!(toasts(&bot).await, ["✅ Autorisé une fois."]);
+    let answer = bot.deliveries().await.pop().unwrap();
+    assert_eq!(answer, (FORUM, Some(BUDGET), "done".to_owned()));
 }
 
 // Given a card waiting
@@ -452,7 +472,7 @@ async fn a_question_is_shown_with_its_options_and_answered_by_writing() {
     let told = bot.deliveries().await.pop().unwrap().2;
     assert_eq!(
         told,
-        "Lequel ?\n\n1. Rouge\n2. Vert : le plus cher\n\nRépondez par un message."
+        "Lequel ?\n\n- Rouge\n- Vert : le plus cher\n\nRépondez par un message."
     );
     assert!(cards(&bot).await.is_empty());
     let host = host.restart().await;

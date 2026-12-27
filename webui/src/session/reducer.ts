@@ -270,10 +270,14 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           if (!settled) return notice(next, envelope.seq, note.outcome === "stored" ? `Secret $${note.name} provided for ${note.scope === "workspace" ? "this workspace" : "this session"}.` : `Secret $${note.name} declined.`, "info");
           return next;
         }
-        // A written answer settles a waiting secret request: the agent reads the text instead.
-        next.items = next.items.map((item) => item.kind === "turn" && item.parts.some((part) => part.type === "question" && part.secret && !part.secretNote) ? {
-          ...item, parts: item.parts.map((part) => part.type === "question" && part.secret && !part.secretNote ? { ...part, secretNote: { name: part.secret.name, outcome: "declined" as const, requestId: part.questionCallId } } : part),
-        } : item);
+        // A written message settles what waits: the agent reads it in place of a secret, or as the
+        // answer to a choice.
+        next.items = next.items.map((item) => item.kind === "turn" ? { ...item, parts: item.parts.map((part) => {
+          if (part.type !== "question") return part;
+          if (part.secret && !part.secretNote) return { ...part, secretNote: { name: part.secret.name, outcome: "declined" as const, requestId: part.questionCallId } };
+          if (part.choices && !part.answer && !part.ignored && !p.answer) return { ...part, answer: { question_call_id: part.questionCallId!, selected: [] } };
+          return part;
+        }) } : item);
         if (p.answer?.question_call_id) {
           next.items = next.items.map((item) => item.kind === "turn" ? {
             ...item, parts: item.parts.map((part) => part.type === "question" && part.questionCallId === p.answer.question_call_id ? { ...part, answer: p.answer as AskAnswer } : part),

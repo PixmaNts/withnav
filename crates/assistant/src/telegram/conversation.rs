@@ -17,7 +17,8 @@ use super::{CHUNK, ChannelError, Inner, TURN, Thread, card};
 use crate::host::{Asked, HostError};
 use crate::persona_host::{OwnerText, PersonaHost, PersonaReply};
 
-/// `perm:<request id>:<o|a|r>`, 33 bytes: nothing secret, and under Telegram's 64.
+/// `perm:<topic, 0 without one>:<request id>:<o|a|r>`: nothing secret, and under Telegram's 64
+/// bytes. The button names its topic: Telegram no longer says it for a message of hours ago.
 pub(super) const PREFIX: &str = "perm:";
 
 const GONE: &str = "Cette demande n’attend plus (déjà réglée ou remplacée) : rien n’est exécuté.";
@@ -68,10 +69,10 @@ fn no_longer_waits(why: &HostError) -> bool {
 fn asked_words(asked: &Asked) -> String {
     match asked {
         Asked::Question { question, options } => {
+            // Never numbered: « 2 » would read as a count in the answer.
             let options: String = options
                 .iter()
-                .zip(1..)
-                .map(|(option, number)| format!("\n{number}. {option}"))
+                .map(|option| format!("\n- {option}"))
                 .collect();
             let gap = if options.is_empty() { "" } else { "\n" };
             format!("{question}{gap}{options}\n\nRépondez par un message.")
@@ -287,12 +288,13 @@ impl Inner {
         };
         let host = self.persona_host()?;
         let card = card::permission_card(&host, &place.persona, reply.session_id, ask);
-        self.send_message(&card.body(PREFIX, &place.target))
+        let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
+        self.send_message(&card.body(&prefix, &place.target))
             .await
             .map(drop)
     }
 
-    /// His press `<request id>:<o|a|r>` under a permission request. The card holds nothing: the
+    /// His press `<topic>:<request id>:<o|a|r>` under a permission request. The card holds nothing: the
     /// place says which conversation, and the conversation whether it still waits for this one.
     pub(super) async fn press(
         self: &Arc<Self>,
@@ -300,7 +302,8 @@ impl Inner {
         query: &str,
         message: &Value,
     ) -> Result<(), ChannelError> {
-        let (request, choice) = data.rsplit_once(':').unwrap_or((data, ""));
+        let (topic, rest) = data.split_once(':').unwrap_or((data, ""));
+        let (request, choice) = rest.rsplit_once(':').unwrap_or((rest, ""));
         let decision = match choice {
             "o" => PermissionDecision::AllowOnce,
             "a" => PermissionDecision::AllowAlways,
@@ -313,7 +316,9 @@ impl Inner {
             }
         };
         let host = self.persona_host()?;
-        let waiting = match self.place_of(message) {
+        let pressed_in = message.pointer("/chat/id").and_then(Value::as_i64);
+        let topic = topic.parse().ok().filter(|topic| *topic != 0);
+        let waiting = match pressed_in.and_then(|chat| self.place_at(chat, topic)) {
             Some(place) if host.roster().persona(place.persona.id()).is_some() => {
                 self.thread_of(&place)?.map(|session| (place, session))
             }
@@ -345,7 +350,8 @@ impl Inner {
                 PermissionDecision::Reject { .. } => "❌ Refusé.",
                 _ => "✅ Autorisé une fois.",
             };
-            self.answer_callback(query, None).await;
+            // Said in passing too: a message of hours ago can no longer be rewritten.
+            self.answer_callback(query, Some(said)).await;
             self.settle(message, said).await;
         };
         let (reply, ()) = tokio::join!(turn, settle);

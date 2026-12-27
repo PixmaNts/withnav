@@ -34,3 +34,11 @@ it("replay matches answers to their question call, not the latest card", () => {
   const turn = view.items[0]!;
   expect(turn.kind === "turn" && turn.parts[0]!.type === "question" && turn.parts[0]!.answer?.selected).toEqual([1]);
 });
+it("a written message closes the choice that waits", () => {
+  const event = (seq: number, kind: string, payload: object) => ({ schema_version: 1, event_id: String(seq), causation_id: null, correlation_id: null, seq, kind, payload, occurred_at: "2026-10-10", session_id: "S", actor_id: "agent:main" });
+  let view = reduce(emptyView(), event(1, "turn.start", { turn_id: "T" }));
+  view = reduce(view, event(2, "agent.yield", { turn_id: "T", question: question.text, question_call_id: "ask", choices: question.choices }));
+  view = reduce(view, event(3, "message.received", { source: "user:cli", content: "Develop" }));
+  const turn = view.items[0]!;
+  expect(turn.kind === "turn" && turn.parts[0]!.type === "question" && turn.parts[0]!.answer?.selected).toEqual([]);
+});

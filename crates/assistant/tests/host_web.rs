@@ -3587,8 +3587,8 @@ async fn a_step_card_answer_is_recorded_only() {
     };
     let before = state(&db);
     db.execute(
-        "INSERT INTO card (id, request_id, run_id, node_id, iteration, binding, request, options, urgent, state, created_at, expires_at)
-         VALUES ('step', 'step-request', ?1, 'confirm', 0, ?2, '{\"shown\":\"Payer ?\"}', '[\"pay\",\"later\"]', 0, 'pending', 1, 9999999999999)",
+        "INSERT INTO card (id, request_id, run_id, node_id, iteration, binding, request, options, state, created_at, expires_at)
+         VALUES ('step', 'step-request', ?1, 'confirm', 0, ?2, '{\"shown\":\"Payer ?\"}', '[\"pay\",\"later\"]', 'pending', 1, 9999999999999)",
         rusqlite::params![run, binding],
     )
     .unwrap();

@@ -385,8 +385,8 @@ pub(in crate::store) fn create(
     let options = serde_json::to_string(&card.options).expect("strings serialize");
     tx.execute(
         "INSERT INTO card (id, request_id, change_id, run_id, node_id, iteration, binding, request,
-            options, urgent, state, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 'pending', ?10, ?11)",
+            options, state, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?11)",
         params![
             card.id,
             card.request_id,

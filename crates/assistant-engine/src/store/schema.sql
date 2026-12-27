@@ -209,7 +209,7 @@ CREATE TABLE mail_extraction (
 
 -- Runs and their calls
 
--- `finished_sequence` is the place in finish order, read by the notification loop.
+-- `finished_sequence` is the place in finish order: the purge and the outages read it.
 CREATE TABLE run (
     id TEXT PRIMARY KEY NOT NULL,
     event_admission_id INTEGER REFERENCES event(admission_id),
@@ -418,7 +418,6 @@ CREATE TABLE card (
     binding TEXT NOT NULL CHECK (length(binding) = 64 AND binding NOT GLOB '*[^0-9a-f]*'),
     request TEXT NOT NULL,
     options TEXT NOT NULL,
-    urgent INTEGER NOT NULL CHECK (urgent IN (0, 1)),
     state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'refused', 'expired', 'withdrawn')),
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
@@ -749,8 +748,7 @@ CREATE TABLE extension_message (
     acknowledged_at INTEGER,
     telegram TEXT NOT NULL DEFAULT 'waiting' CHECK (telegram IN
         ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored')),
-    attempts INTEGER NOT NULL DEFAULT 0,
-    sent_at INTEGER
+    attempts INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE UNIQUE INDEX extension_message_unread ON extension_message(extension_id, meeting)

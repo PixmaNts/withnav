@@ -769,8 +769,8 @@ fn simulation_snapshot_refuses_wrong_binding_creation_source_and_answered_cards(
     );
     let run_id = format!("event:{admission_id}:matin");
     home.execute(format!(
-        "INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,urgent,state,created_at,expires_at)
-         VALUES ('step','req-step',{},'n',0,{},'{{}}','[\"go\"]',0,'pending',{MORNING_MS},{});",
+        "INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
+         VALUES ('step','req-step',{},'n',0,{},'{{}}','[\"go\"]','pending',{MORNING_MS},{});",
         quote(&run_id),
         quote(&"0".repeat(64)),
         MORNING_MS + 3_600_000,

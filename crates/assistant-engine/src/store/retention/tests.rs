@@ -266,8 +266,8 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
          UPDATE effect SET state='unknown',incident_task_id='effect-recovery:effect-unknown' WHERE id='effect-unknown';
          UPDATE effect SET state='unknown' WHERE id='effect-unnamed';
          INSERT INTO agent_call VALUES ('agent','step',1,0,'mail',0,1,1,'ok'),('agent','step',2,0,'mail',0,1,NULL,NULL),('agent','step',3,0,'mail',0,1,2,'interrupted');
-         INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,urgent,state,created_at,expires_at)
-           VALUES ('c','c','card','step',0,'{}','{{}}','[]',0,'pending',1,2);
+         INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
+           VALUES ('c','c','card','step',0,'{}','{{}}','[]','pending',1,2);
          INSERT INTO nested_call VALUES ('parent','step','child',1,1);
          UPDATE run SET owning_task_id='owner-task' WHERE id='owned';",
         task("effect-recovery:effect-unknown", "incident", recovery),

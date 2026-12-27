@@ -4,7 +4,7 @@
 
 use assistant_api::web::{
     CallableWorkflowItem, CardItem, CardSubject, DefinitionChange, Diagnostic, KindRef, SourceItem,
-    WithdrawnRight, WorkflowCallable, WorkflowVersionItem,
+    WithdrawnRight, WorkflowVersionItem,
 };
 use assistant_core::{definitions, display};
 use serde_json::Value;
@@ -381,13 +381,6 @@ impl Engine {
                 })
                 .collect(),
         ))
-    }
-
-    /// The callable contract of workflow `id`'s active version, as declared and as its execute
-    /// grants stand now (an owner revocation narrows `effective`); `None` when the workflow is
-    /// unknown, has no active version or its active version declares no callable contract.
-    pub fn workflow_callable(&self, id: &str) -> Result<Option<WorkflowCallable>, EngineError> {
-        Ok(self.store.workflow_callable(id.to_owned(), self.now_ms())?)
     }
 
     /// The callable workflows persona `persona` may use now, ordered by id: enabled workflows

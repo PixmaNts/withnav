@@ -148,7 +148,10 @@ async fn an_approval_puts_exactly_the_shown_version_in_service() {
     other.tools.get_mut("banque__soldes").unwrap().declaration = "d2".into();
     let again = propose(&engine, other).await;
     assert_ne!(again.change.unwrap().proposed_hash, active.hash);
-    assert_eq!(engine.approved_extension("budget").unwrap(), Some(1));
+    assert_eq!(
+        engine.active_extension("budget").unwrap().unwrap().version,
+        1
+    );
     assert_eq!(*data.done.lock().unwrap(), ["budget@1 approve_tried 2 t1"]);
     let again = answer(&engine, &card, APPROVE).await;
     assert!(matches!(again, CardAnswered::NotPending(_)), "{again:?}");
@@ -266,7 +269,6 @@ async fn an_extension_is_suspended_restored_and_removed() {
     answer(&engine, &card, APPROVE_ERASE).await;
     assert_eq!(data.done.lock().unwrap()[1], "budget@2 approve_erase 0 ");
     assert_eq!(engine.active_extension("budget").unwrap(), None);
-    assert_eq!(engine.approved_extension("budget").unwrap(), Some(2));
     assert!(engine.known_extensions().unwrap().is_empty());
     let card = propose(&engine, version("un")).await;
     assert_eq!(card.change.unwrap().base_version, None);

@@ -530,19 +530,6 @@ impl Store {
         self.read(|tx| self::version(tx, id.clone(), version))
     }
 
-    /// The version of `id` the owner last approved, its removal included: what the host compares its
-    /// unfinished work with.
-    pub(crate) fn approved_extension(&self, id: String) -> Result<Option<i64>, StoreError> {
-        self.read(|tx| {
-            tx.query_row(
-                "SELECT active_version FROM extension WHERE id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .optional()
-        })
-    }
-
     /// The versions of `id` the owner was shown, newest first.
     pub(crate) fn extension_versions(
         &self,

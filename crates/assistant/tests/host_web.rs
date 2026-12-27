@@ -2099,9 +2099,8 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     assert_eq!(budget.len(), 1);
     assert!(!budget[0].pinned);
     assert!(host.engine.callable_workflows("ops").unwrap().is_empty());
-    let view = host.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.effective, ["coordinator", "budget"]);
-    assert_eq!(view.persona.as_deref(), Some("budget"));
+    let workflow = host.engine.workflow("classeur").unwrap().unwrap();
+    assert_eq!(workflow.item.persona.as_deref(), Some("budget"));
     let runs = json_body(host.get("/api/v1/runs?workflow=classeur", &with).await).await;
     assert!(runs["items"].as_array().unwrap().is_empty());
 }

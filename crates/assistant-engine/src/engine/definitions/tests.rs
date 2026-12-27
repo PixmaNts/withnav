@@ -141,6 +141,14 @@ impl Home {
         self.engine.proposal(&made.id).unwrap().unwrap().state
     }
 
+    /// The personas offered a workflow to execute, among those these tests allow.
+    fn callers(&self) -> Vec<&'static str> {
+        ["coordinator", "budget"]
+            .into_iter()
+            .filter(|persona| !self.engine.callable_workflows(persona).unwrap().is_empty())
+            .collect()
+    }
+
     fn count(&self, sql: &'static str) -> i64 {
         self.engine
             .store
@@ -1427,20 +1435,7 @@ fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibili
         ),
         2
     );
-    let view = home
-        .engine
-        .workflow_callable("classeur")
-        .unwrap()
-        .expect("a callable contract");
-    assert_eq!(view.allow, ["coordinator", "budget"]);
-    assert_eq!(view.pin, ["coordinator"]);
-    assert_eq!(view.effective, ["coordinator", "budget"]);
-    assert_eq!(view.persona.as_deref(), Some("budget"));
-    assert_eq!(
-        view.description,
-        "Classe un document et renvoie sa décision."
-    );
-    assert_eq!(view.input["required"], json!(["reference"]));
+    assert_eq!(workflow.item.persona.as_deref(), Some("budget"));
 
     let coordinator = home.engine.callable_workflows("coordinator").unwrap();
     let budget = home.engine.callable_workflows("budget").unwrap();
@@ -1455,12 +1450,12 @@ fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibili
     assert_eq!(budget[0].outputs[0].name, "morning");
     assert_eq!(budget[0].outputs[0].kind, "boolean");
     assert_eq!(budget[0].description, coordinator[0].description);
-    assert!(home.engine.callable_workflows("ops").unwrap().is_empty());
     assert_eq!(
-        home.engine.workflow_callable("nope").unwrap(),
-        None,
-        "an unknown workflow has no callable contract"
+        budget[0].description,
+        "Classe un document et renvoie sa décision."
     );
+    assert_eq!(budget[0].input["required"], json!(["reference"]));
+    assert!(home.engine.callable_workflows("ops").unwrap().is_empty());
 }
 
 // Given a workflow linked to budget whose callable allowlist names only coordinator
@@ -1474,14 +1469,7 @@ fn a_linked_persona_is_not_an_execute_right() {
     definition["persona"] = json!("budget");
     let (card, ..) = home.proposed(bytes(&definition));
     home.accept(&card).unwrap();
-    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.persona.as_deref(), Some("budget"));
-    assert_eq!(view.effective, ["coordinator"]);
-    assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
-    assert_eq!(
-        home.engine.callable_workflows("coordinator").unwrap().len(),
-        1
-    );
+    assert_eq!(home.callers(), ["coordinator"]);
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
@@ -1564,14 +1552,7 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
     assert_eq!(budget.len(), 1);
     assert!(budget[0].pinned, "budget became the pinned persona");
     assert!(!home.engine.callable_workflows("coordinator").unwrap()[0].pinned);
-    assert_eq!(
-        home.engine
-            .workflow_callable("classeur")
-            .unwrap()
-            .unwrap()
-            .effective,
-        ["coordinator", "budget"]
-    );
+    assert_eq!(home.callers(), ["coordinator", "budget"]);
 
     let mut removed = definition("classeur", "dates.hour(now) < 12");
     removed["subscribe"] = json!([]);
@@ -1582,14 +1563,7 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
         json!({"added": [], "removed": ["execute:budget", "execute:coordinator"]})
     );
     home.accept(&card3).unwrap();
-    assert_eq!(home.engine.workflow_callable("classeur").unwrap(), None);
-    assert!(
-        home.engine
-            .callable_workflows("coordinator")
-            .unwrap()
-            .is_empty()
-    );
-    assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
+    assert!(home.callers().is_empty());
     // The workflow still exists, enabled, with no event subscription.
     let workflow = home.engine.workflow("classeur").unwrap().unwrap();
     assert_eq!(
@@ -1604,9 +1578,8 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
         json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
     );
     home.accept(&card4).unwrap();
-    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.effective, ["coordinator", "budget"]);
-    assert_eq!(view.pin, ["budget"]);
+    assert_eq!(home.callers(), ["coordinator", "budget"]);
+    assert!(home.engine.callable_workflows("budget").unwrap()[0].pinned);
 }
 
 // Given a callable workflow allowed and pinned for budget
@@ -1631,15 +1604,7 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
                 .into(),
         ),
     );
-    assert_eq!(
-        home.engine
-            .workflow_callable("classeur")
-            .unwrap()
-            .unwrap()
-            .effective,
-        ["coordinator"]
-    );
-    assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
+    assert_eq!(home.callers(), ["coordinator"]);
     assert!(home.engine.callable_workflows("coordinator").unwrap()[0].pinned);
 
     let (card2, ..) = home.proposed(bytes(&callable_definition(
@@ -1655,8 +1620,7 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
         json!({"added": ["execute:budget"], "removed": []})
     );
     home.accept_restoring(&card3).unwrap();
-    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.effective, ["coordinator", "budget"]);
+    assert_eq!(home.callers(), ["coordinator", "budget"]);
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
@@ -1697,10 +1661,9 @@ fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
     )));
     assert_eq!(version, 2);
     home.accept(&card2).unwrap();
-    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.effective, ["coordinator"]);
-    assert!(
-        home.engine.callable_workflows("budget").unwrap().is_empty(),
+    assert_eq!(
+        home.callers(),
+        ["coordinator"],
         "a new version listing a revoked persona must not restore its right unseen"
     );
 }
@@ -1758,7 +1721,12 @@ fn an_event_only_definition_keeps_its_hash_rights_and_behavior() {
     home.accept(&card).unwrap();
     let workflow = home.engine.workflow("matin").unwrap().unwrap();
     assert_eq!(workflow.item.subscriptions.len(), 1);
-    assert_eq!(home.engine.workflow_callable("matin").unwrap(), None);
+    assert!(
+        home.engine
+            .callable_workflows("coordinator")
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right

@@ -9,7 +9,7 @@ use assistant_engine::extensions::NewExtension;
 use assistant_engine::{CardAnswered, Proposal};
 
 use super::call::Writes;
-use super::given::From;
+use super::given::Giver;
 use super::trial::Tables;
 use super::*;
 
@@ -133,7 +133,7 @@ impl Home {
         let active = self.engine.active_extension("garden").unwrap();
         let version = active.map_or(1, |active| active.version);
         self.extensions
-            .press("garden", tool, with, call, version)
+            .press("garden", tool, with, call, version, given::Giver::Page)
             .await
     }
 
@@ -882,7 +882,7 @@ fn texts_count_and_the_files_of_a_call_are_bounded() {
     let take = |with: Value| {
         let with = with.as_object().unwrap().clone();
         home.extensions
-            .given_files(&inputs, &with, given::From::Page, true)
+            .given_files(&inputs, &with, given::Giver::Page, true)
     };
     let tokens: Vec<String> = (0..14)
         .map(|_| home.extensions.drop_file("a.csv", &text).unwrap())

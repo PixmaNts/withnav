@@ -501,13 +501,14 @@ describe("the data set aside", () => {
 describe("a button that acts outside", () => {
   const ASK = { id: "q1", extension: "Budget", button: "Envoyer le total", target: "l’outil « send » du serveur maison", fields: [{ name: "text", value: "a⟨U+202E⟩b\nsecond line", data: false }] }
   const BUTTONS = { ...PAGE, do: [{ tool: "ring", label: "Envoyer le total", with: {}, asks: [] }] }
-  const presses = () => sent.filter((s) => s.path.endsWith("/press")).map((s) => s.body as Record<string, unknown>)
+  const presses = () => sent.filter((s) => s.path.endsWith("/press"))
+  const replies = () => sent.filter((s) => s.path.endsWith("/extension-questions/q1")).map((s) => s.body)
 
   beforeEach(() => { answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: BUTTONS } }) })
 
-  it("shows all that would leave, and answers under the name of the press", async () => {
-    let times = 0
-    answers["/api/v1/extensions/budget/press"] = () => ({ body: times++ ? { said: "Envoyé." } : { ask: ASK } })
+  it("shows all that would leave, and answers under the name of the question", async () => {
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    answers["/api/v1/extension-questions/q1"] = () => ({ body: { said: "Envoyé." } })
     await open()
     fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
     const dialog = await popup("[data-section=extension-send]")
@@ -517,22 +518,61 @@ describe("a button that acts outside", () => {
     expect(box.checked).toBe(false)
     fireEvent.click(box)
     await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
-    const [first, second] = presses()
-    expect(first.agree).toBeUndefined()
-    expect(second).toEqual({ ...first, agree: { question: "q1", send: true, never: true } })
+    expect(replies()).toEqual([{ send: true, never: true }])
     expect(await screen.findByText("Envoyé.")).toBeTruthy()
     expect(document.querySelector("[data-section=extension-send]")).toBeNull()
   })
 
   it("sends nothing when he says no, ticked or not", async () => {
-    let times = 0
-    answers["/api/v1/extensions/budget/press"] = () => ({ body: times++ ? { said: "" } : { ask: ASK } })
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    answers["/api/v1/extension-questions/q1"] = () => ({ body: { said: "Rien n’est parti." } })
     await open()
     fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
     const dialog = await popup("[data-section=extension-send]")
     fireEvent.click(dialog.getByRole("checkbox", { hidden }))
     await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Ne pas envoyer", hidden })) })
-    expect(presses()[1].agree).toEqual({ question: "q1", send: false, never: false })
+    expect(replies()).toEqual([{ send: false, never: false }])
+  })
+
+  it("presses once for two clicks", async () => {
+    let reply!: (value: { body: unknown }) => void
+    answers["/api/v1/extensions/budget/press"] = () => new Promise((done) => { reply = done })
+    await open()
+    const button = await screen.findByRole("button", { name: "Envoyer le total" })
+    await act(async () => { fireEvent.click(button) })
+    await act(async () => { fireEvent.click(button) })
+    expect(presses()).toHaveLength(1)
+    await act(async () => { reply({ body: { said: "Noté." } }) })
+  })
+
+  it("answers nothing when he only closes the question: it waits on Aujourd’hui", async () => {
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Envoyer le total" }))
+    await popup("[data-section=extension-send]")
+    await act(async () => { fireEvent.keyDown(document.querySelector("[data-section=extension-send]")!, { key: "Escape" }) })
+    expect(document.querySelector("[data-section=extension-send]")).toBeNull()
+    expect(replies()).toEqual([])
+  })
+
+  it("is listed on Aujourd’hui, read there whole and answered", async () => {
+    answers["/api/v1/extension-questions/q1"] = () => ({ body: { sent: "Bosco : la demande a été reçue." } })
+    await act(async () => { render(<EngineToday data={{ tasks: [], cards: [], sends: [{ ...ASK, changed: false }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    expect(screen.getByRole("heading", { level: 1, name: "1 chose vous attend." })).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Voir la demande" })) })
+    const dialog = await popup("[data-section=extension-send]")
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Envoyer", hidden })) })
+    expect(replies()).toEqual([{ send: true, never: false }])
+    expect(screen.getByText("Bosco : la demande a été reçue.")).toBeTruthy()
+  })
+
+  it("says why a send that waits can no longer leave, and only takes it off", async () => {
+    answers["/api/v1/extension-questions/q1"] = () => ({ body: { said: "Rien n’est parti." } })
+    await act(async () => { render(<EngineToday data={{ tasks: [], cards: [], sends: [{ ...ASK, changed: false, over: "Bosco n’a plus le fichier : déposez-le de nouveau." }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    expect(screen.getByText(/déposez-le de nouveau/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Voir la demande" })).toBeNull()
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retirer" })) })
+    expect(replies()).toEqual([{ send: false, never: false }])
   })
 
   it("says an unknown outcome as an alert, in Bosco’s words", async () => {
@@ -561,9 +601,10 @@ describe("after a button that acts outside", () => {
 
   beforeEach(() => { answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: BUTTONS } }) })
 
-  it("is an unknown outcome once both replies are lost, and only asks about the same press", async () => {
+  it("is an unknown outcome once both replies are lost, and only asks with an answer that sends nothing", async () => {
     let times = 0
-    answers["/api/v1/extensions/budget/press"] = () => (++times === 1 ? { body: { ask: ASK } } : times < 4 ? new TypeError("network") : { body: { said: "Envoyé." } })
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    answers["/api/v1/extension-questions/q1"] = () => (++times < 3 ? new TypeError("network") : { body: { said: "Envoyé." } })
     await open()
     await press()
     const dialog = await popup("[data-section=extension-send]")
@@ -573,20 +614,15 @@ describe("after a button that acts outside", () => {
     expect(dialog.queryByRole("button", { name: "Ne pas envoyer", hidden })).toBeNull()
     expect(dialog.queryByRole("button", { name: "Envoyer", hidden })).toBeNull()
     await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Demander à Bosco ce qu’il en est", hidden })) })
-    const last = presses().at(-1)!
-    expect(last.call).toBe(presses()[0].call)
-    // An answer to no question: it can show what was done, and can send nothing.
-    expect(last.agree).toEqual({ question: "", send: true, never: false })
+    expect(presses()).toHaveLength(1)
+    expect(sent.at(-2)!.body).toEqual({ send: false, never: false })
     expect(await screen.findByText("Envoyé.")).toBeTruthy()
   })
 
   it("no longer says that nothing left once his agreement is on its way", async () => {
-    let first = true
     let reply!: (value: { body: unknown }) => void
-    answers["/api/v1/extensions/budget/press"] = () => {
-      if (first) { first = false; return { body: { ask: ASK } } }
-      return new Promise((done) => { reply = done })
-    }
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
+    answers["/api/v1/extension-questions/q1"] = () => new Promise((done) => { reply = done })
     await open()
     await press()
     const dialog = await popup("[data-section=extension-send]")

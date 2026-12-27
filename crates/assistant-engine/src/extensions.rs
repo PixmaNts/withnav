@@ -81,6 +81,19 @@ pub struct KnownExtension {
     pub checked_with: Option<String>,
 }
 
+/// A send the owner is asked about. `press` is the host's own: what he reads and what runs again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptQuestion {
+    pub id: String,
+    pub extension: String,
+    /// The name of the press that asks, and the digest of what was pressed.
+    pub call: String,
+    pub what: String,
+    pub press: String,
+    /// Not yet settled.
+    pub waits: bool,
+}
+
 /// One action of a press, about to leave.
 #[derive(Clone, Debug)]
 pub struct NewAction {
@@ -120,8 +133,6 @@ pub enum ActionState {
     Done,
     /// The other side answered that it failed, after receiving it.
     Error,
-    /// It answered by sending elsewhere, which is not followed: nothing says it was done.
-    Moved,
 }
 
 /// What a press is known to have sent.

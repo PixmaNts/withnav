@@ -686,15 +686,25 @@ CREATE TABLE extension_action (
     content TEXT NOT NULL,
     -- 'sent': it left and no answer was recorded, so nobody knows what came of it.
     state TEXT NOT NULL CHECK (state IN ('sent', 'done', 'error')),
+    -- The HTTP status an address answered with; beside 'sent', a redirection.
+    status INTEGER,
     at INTEGER NOT NULL,
     UNIQUE (extension_id, call)
 ) STRICT;
 
-CREATE TABLE extension_answer (
+-- A send the owner is asked about. `press` is the host's own: what he reads and what runs again.
+-- Settled once answered or ended, and kept until it expires: a second answer is told what became of
+-- the press.
+CREATE TABLE extension_question (
+    id TEXT PRIMARY KEY NOT NULL,
     extension_id TEXT NOT NULL,
     call TEXT NOT NULL,
-    status INTEGER NOT NULL,
-    PRIMARY KEY (extension_id, call)
+    -- The digest of what was pressed: the same button pressed again asks one question.
+    what TEXT NOT NULL,
+    press TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    settled INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (extension_id, what)
 ) STRICT;
 
 -- The owner's "do not ask again": one button, one declared target, one version.

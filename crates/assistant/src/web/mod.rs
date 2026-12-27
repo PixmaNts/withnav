@@ -239,6 +239,8 @@ const ASIDE_TABLE: &str = "/api/v1/extensions-aside/{folder}/export/{table}";
 const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
 const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
 const EXTENSION_FILES: &str = "/api/v1/extension-files";
+const EXTENSION_QUESTIONS: &str = "/api/v1/extension-questions";
+const EXTENSION_QUESTION: &str = "/api/v1/extension-questions/{id}";
 const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
 const EXTENSION_PAGE_OPEN: &str = "/api/v1/extensions/{id}/page";
 const EXTENSION_PAGE: &str = "/api/v1/extension-page/{token}";
@@ -393,6 +395,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", EXTENSION, Class::Owner),
     route("POST", EXTENSION_VIEW, Class::Owner),
     route("POST", EXTENSION_PRESS, Class::Owner),
+    route("GET", EXTENSION_QUESTIONS, Class::Owner),
+    route("POST", EXTENSION_QUESTION, Class::Owner),
     route("POST", EXTENSION_RETRY, Class::Owner),
     route("POST", EXTENSION_MEETING, Class::Owner),
     route("POST", EXTENSION_MESSAGES, Class::Owner),
@@ -912,6 +916,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", EXTENSION) => get(extensions::detail),
         ("POST", EXTENSION_VIEW) => post(extensions::view),
         ("POST", EXTENSION_PRESS) => post(extensions::press),
+        ("GET", EXTENSION_QUESTIONS) => get(extensions::questions),
+        ("POST", EXTENSION_QUESTION) => post(extensions::answer),
         ("POST", EXTENSION_RETRY) => post(extensions::retry),
         ("POST", EXTENSION_MEETING) => post(extensions::meeting),
         ("POST", EXTENSION_MESSAGES) => post(extensions::messages),

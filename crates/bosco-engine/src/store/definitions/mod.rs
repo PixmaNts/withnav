@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use super::effects::ToolTarget;
 use super::grants;
 use super::source::schema_conflict;
-use super::{Store, StoreError};
+use super::{Store, StoreError, abort};
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
@@ -905,11 +905,6 @@ fn checked(
         target_kind,
         target_id,
     }))
-}
-
-/// Never reached in a committed state: aborts the transaction so nothing of it is kept.
-fn abort(reason: &'static str) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(reason.into())
 }
 
 impl Store {

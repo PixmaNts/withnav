@@ -3,7 +3,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::views::question_by_id;
-use super::{Store, StoreError, claim::map_store_error};
+use super::{Store, StoreError, abort, claim::map_store_error};
 use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, RunError, clock_ms};
 use crate::run_questions::{
@@ -134,10 +134,6 @@ pub(crate) enum AskResolved {
     Withdrawn,
 }
 
-fn invalid(reason: String) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(reason.into())
-}
-
 /// What a waiting run waits for, as `run.wait_reason` stores it. The queries that wake runs match
 /// these words.
 #[derive(Clone, Copy, Debug)]
@@ -229,7 +225,7 @@ impl Store {
                     match create(tx, &question, created_ms, expires_ms)? {
                         CreateOutcome::Created { .. } | CreateOutcome::DuplicateRequest { .. } => {}
                         outcome => {
-                            return Err(invalid(format!(
+                            return Err(abort(format!(
                                 "the ask question could not be created: {outcome:?}"
                             )));
                         }
@@ -249,16 +245,14 @@ impl Store {
                     "approved" => match answer {
                         Some(option) => match serde_json::from_str(&request) {
                             Ok(request) => Ok(Ok(AskResolved::Answered(option, request))),
-                            Err(_) => {
-                                Err(invalid("a step's question's request is not JSON".into()))
-                            }
+                            Err(_) => Err(abort("a step's question's request is not JSON")),
                         },
-                        None => Err(invalid("an approved ask question holds no answer".into())),
+                        None => Err(abort("an approved ask question holds no answer")),
                     },
                     "refused" => Ok(Ok(AskResolved::Refused)),
                     "ignored" | "expired" => Ok(Ok(AskResolved::Unanswered)),
                     "withdrawn" => Ok(Ok(AskResolved::Withdrawn)),
-                    _ => Err(invalid("a step's question has an unknown state".into())),
+                    _ => Err(abort("a step's question has an unknown state")),
                 },
             }
         })

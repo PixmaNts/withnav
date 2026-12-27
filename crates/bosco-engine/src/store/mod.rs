@@ -136,6 +136,13 @@ pub(crate) enum StoreError {
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
+
+/// Aborts the enclosing write transaction, so nothing of it is kept. A reason is for the log,
+/// never for the owner: no committed state reaches this.
+pub(crate) fn abort(reason: impl Into<String>) -> rusqlite::Error {
+    let reason: Box<dyn std::error::Error + Send + Sync> = reason.into().into();
+    rusqlite::Error::ToSqlConversionFailure(reason)
+}
 type Operation = Box<dyn FnOnce(&mut Connection) + Send>;
 
 struct Job {

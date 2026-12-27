@@ -45,7 +45,8 @@ function preview(perm: Permission, words: ChatWords["permission"]): { title: str
         lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
       };
     default:
-      return { title: perm.tool, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] };
+      // With the host's sentence, the call itself is named under it, its arguments as they are.
+      return { title: perm.summary ?? perm.tool, path: perm.summary ? perm.tool : undefined, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] };
   }
 }
 

@@ -59,6 +59,13 @@ export function secretsIn(view: SessionView): SecretAsked[] {
     : []))
 }
 
+/** The `ask` still open: the last thing the last turn said, while nothing was written after it. */
+export function askedIn(view: SessionView): string | undefined {
+  const last = view.items.findLast((item) => item.kind === "turn" || item.kind === "captain")
+  const part = last?.kind === "turn" ? last.parts.at(-1) : undefined
+  return part?.type === "question" && !part.secret && !part.answer && !part.ignored ? part.text : undefined
+}
+
 /**
  * `view` for nav's transcript, in which the row of each call shown here names the call instead of its arguments: a row
  * carries the first text of its arguments as its title, and nothing else in it tells one call from another.

@@ -85,6 +85,8 @@ export interface Turn {
 }
 
 export interface Permission {
+  /** What the call will do, in the host's words, when it says. */
+  summary?: string;
   alwaysLabel?: string;
   skillName?: string;
   requestId: string;
@@ -402,6 +404,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           scope: { kind: str(p.scope?.kind), value: str(p.scope?.value) },
           arguments: str(p.arguments),
           alwaysLabel: typeof p.always_label === "string" ? p.always_label : undefined,
+          summary: typeof p.summary === "string" ? p.summary : undefined,
           skillName: typeof p.skill_script?.skill === "string" ? p.skill_script.skill : undefined,
           childSessionId: typeof p.child_session_id === "string" ? p.child_session_id : undefined,
           callDigest: typeof p.call_digest === "string" ? p.call_digest : undefined,

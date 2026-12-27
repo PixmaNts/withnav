@@ -182,6 +182,11 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// What a call of `tool` will do, in a sentence for the question that asks to allow it.
+    fn summary(&self, _tool: &str) -> Option<String> {
+        None
+    }
+
     /// The request of `session`'s turn; `None` leaves what the transcript says.
     fn request(&self, _session: &str) -> Option<SuppliedRequest> {
         None

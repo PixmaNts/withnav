@@ -16,7 +16,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
-use withnav_harness::session::store::WaitingConversation;
+use withnav_harness::session::store::{WaitingConversation, WaitingFor};
 
 use super::HostState;
 use super::extensions::{blocking, came, extensions};
@@ -106,10 +106,15 @@ fn runs(engine: &Engine) -> Result<Vec<Question>, EngineError> {
 
 fn conversation(persona: &str, waiting: WaitingConversation) -> Question {
     let session = waiting.session;
-    let text = waiting.question.unwrap_or_else(|| {
-        let title = waiting.title.unwrap_or_default();
-        format!("Autorisation demandée : {title}")
-    });
+    let text = match waiting.waits_for {
+        WaitingFor::Answer(question) => question,
+        WaitingFor::Secret(label) => format!("Secret demandé : {label}"),
+        WaitingFor::Permission(Some(summary)) => format!("Autorisation demandée. {summary}"),
+        WaitingFor::Permission(None) => {
+            let title = waiting.title.unwrap_or_default();
+            format!("Autorisation demandée : {title}")
+        }
+    };
     Question {
         id: format!("conversation:{persona}:{session}"),
         from: persona.to_owned(),

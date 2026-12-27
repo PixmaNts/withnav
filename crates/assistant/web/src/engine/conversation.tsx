@@ -30,7 +30,7 @@ import { setNames } from "./persona-names"
 import type { OwnerQuestion } from "../extensions/client"
 import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
-import { Drawings, placed, proposedIn, secretsIn } from "./drawn"
+import { askedIn, Drawings, placed, proposedIn, secretsIn } from "./drawn"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
@@ -319,11 +319,16 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
   const reminders = useReminders()
   const proposals = id ? (work?.proposals ?? []).filter((p) => p.conversation === id) : []
-  const waitingCount = waiting.length + secretsIn(chat.view).filter((s) => s.state === "waiting").length + proposals.length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
+  const question = askedIn(chat.view)
+  const asks = [
+    ...secretsIn(chat.view).filter((s) => s.state === "waiting").map((s) => ({ key: s.call, title: `Secret demandé : ${s.label}`, hint: "Saisissez-le dans la conversation." })),
+    ...(question ? [{ key: "ask", title: question, hint: "Répondez dans la conversation." }] : []),
+  ]
+  const waitingCount = waiting.length + asks.length + proposals.length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
     + fromHere(reminders.notices, persona, id).length
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
-  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} asks={asks} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
   const about = useAbout()
   const mention = about && about.slot === slot && persona === DEFAULT_PERSONA && id === about.thread ? about : null
   // Gone to another conversation, the line is not kept for a later one.
@@ -593,14 +598,14 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ delegations, tasks, proposals, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
+function Context({ delegations, tasks, proposals, persona, conversation, model, waiting, asks, linked, tools, onUnauthorized, onOpenCard }: { delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; asks: { key: string; title: string; hint: string }[]; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
   // Two chats can each show their context: the headings' ids are this one's.
   const uid = useId()
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
   const timers = fromHere(reminders.timers, persona, conversation).filter((t) => t.state === "active")
-  const count = waiting.length + cards.length + notices.length + proposals.length
+  const count = waiting.length + asks.length + cards.length + notices.length + proposals.length
   return (
     <div className="flex flex-col gap-5 p-3.5 text-meta">
       <section aria-labelledby={`${uid}ctx-wait`} className="flex flex-col gap-1.5">
@@ -611,8 +616,14 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
         {waiting.map((p) => (
           <div key={p.requestId} className="flex items-start gap-2 rounded-lg border bg-card p-2.5">
             <ShieldWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
-            <div className="min-w-0"><div className="font-medium">Autorisation : <code className="font-mono">{p.tool}</code></div>
+            <div className="min-w-0"><div className="font-medium [overflow-wrap:anywhere]">{p.summary ?? <>Autorisation : <code className="font-mono">{p.tool}</code></>}</div>
               <div className="text-muted-foreground [overflow-wrap:anywhere]">{p.reason ? permissionReasonFr(p.reason) : "Répondez dans la conversation."}</div></div>
+          </div>
+        ))}
+        {asks.map((a) => (
+          <div key={a.key} className="flex items-start gap-2 rounded-lg border bg-card p-2.5">
+            <ShieldWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+            <div className="min-w-0"><div className="font-medium [overflow-wrap:anywhere]">{a.title}</div><div className="text-muted-foreground">{a.hint}</div></div>
           </div>
         ))}
         {proposals.map((p) => (

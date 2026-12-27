@@ -94,7 +94,7 @@ pub mod search;
 
 #[cfg(test)]
 pub(crate) use read::read_count;
-pub use read::{Resumed, WaitingConversation};
+pub use read::{Resumed, WaitingConversation, WaitingFor};
 
 /// Session-local choice; inheritance and explicitly disabling a variant are distinct.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

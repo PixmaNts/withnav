@@ -309,19 +309,8 @@ fn finish(id: String, card: Written, head: usize, refusal: Option<String>, alway
 
 /// A tool in words.
 fn tool_words(tool: &str) -> String {
-    match tool {
-        "bash" => "exécuter une commande".to_owned(),
-        "write" => "écrire un fichier".to_owned(),
-        "edit" => "modifier un fichier".to_owned(),
-        "fetch" => "aller chercher une adresse sur le web".to_owned(),
-        _ => match tool
-            .strip_prefix("mcp__")
-            .and_then(|rest| rest.split_once("__"))
-        {
-            Some((server, tool)) => format!("utiliser l’outil « {tool} » du serveur « {server} »"),
-            None => format!("utiliser {}", display::tool_name(tool)),
-        },
-    }
+    crate::persona_update::act_words(tool)
+        .unwrap_or_else(|| format!("utiliser {}", display::tool_name(tool)))
 }
 
 /// A character the card would not show as it is: what is approved must be what is read.

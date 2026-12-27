@@ -742,6 +742,11 @@ impl ToolGate for GrantGate {
             })
     }
 
+    fn summary(&self, tool: &str) -> Option<String> {
+        let does = crate::persona_update::act_words(tool)?;
+        Some(format!("Cet appel va {does}."))
+    }
+
     fn request(&self, session: &str) -> Option<SuppliedRequest> {
         let files = self.persona.as_ref()?.files.as_ref()?;
         let tasks = files.tasks();

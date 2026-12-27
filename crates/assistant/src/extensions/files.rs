@@ -84,7 +84,7 @@ fn back_up(from: &Path, to: &Path, flags: OpenFlags) -> Result<(), String> {
 }
 
 /// Puts the file at `next` in the place of `at`, whose old content goes to `kept` when it is
-/// given. The caller holds every call of the extension: no connection is open on either.
+/// given. The caller holds every call of the extension; a page may still be reading `at`.
 pub(super) fn replace(next: &Path, at: &Path, kept: Option<&Path>) -> io::Result<()> {
     // Its companions are folded into it first: a journal left behind would be read as the new
     // file's own.

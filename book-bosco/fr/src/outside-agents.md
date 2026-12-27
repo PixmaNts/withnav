@@ -7,22 +7,22 @@ Deux façons d’étendre ce que Bosco sait faire.
 | **Serveur MCP** | Un programme qui apporte des outils à vos personas | une recherche web, vos mails |
 | **Agent extérieur** | Un autre programme qui mène un travail avec son propre modèle et ses propres outils | nav, Claude Code, Codex |
 
-N’ajoutez que ceux auxquels vous faites confiance : ils s’exécutent avec votre compte.
+N’ajoutez que ceux auxquels vous faites confiance : ils s’exécutent avec votre compte.
 
 ## Ajouter un serveur MCP
 
-1. Ouvrez « Administration », puis « Serveurs MCP ».
-2. Cliquez sur « Ajouter un serveur HTTP » ou « Ajouter une commande locale ».
-3. Remplissez le formulaire, puis « Enregistrer ». Le champ « Jeton » range le jeton dans le coffre à votre place.
-4. Dans « Personas », cochez ses outils pour un persona et enregistrez.
+1. Ouvrez « Administration », puis « Serveurs MCP ».
+2. Cliquez sur « Ajouter un serveur HTTP » ou « Ajouter une commande locale ».
+3. Remplissez le formulaire, puis « Enregistrer ». Le champ « Jeton » range le jeton dans le coffre à votre place.
+4. Dans « Personas », cochez ses outils pour un persona et enregistrez.
 
 Il n’y a rien à redémarrer. Si Bosco ne joint pas la nouvelle adresse d’un serveur, il le dit et garde l’ancienne connexion.
 
-**Ou demandez à Bosco** : `ajoute camofox, à l’adresse https://camofox.example/mcp`. Il le propose.
+**Ou demandez à Bosco** : `ajoute camofox, à l’adresse https://camofox.example/mcp`. Il le propose.
 
-1. Saisissez le jeton dans le champ de la proposition, puis « Enregistrer dans le coffre ».
-2. Cliquez sur « Tester », cochez les outils à accorder.
-3. Cliquez sur « Enregistrer ». Si vous écartez la proposition, le jeton est effacé.
+1. Saisissez le jeton dans le champ de la proposition, puis « Enregistrer dans le coffre ».
+2. Cliquez sur « Tester », cochez les outils à accorder.
+3. Cliquez sur « Enregistrer ». Si vous écartez la proposition, le jeton est effacé.
 
 - Bosco ne propose que des serveurs HTTP. Les connexions OAuth ne sont pas prises en charge.
 - Remplacer un serveur retire les droits donnés sur l’ancien, sauf les outils cochés.
@@ -30,7 +30,7 @@ Il n’y a rien à redémarrer. Si Bosco ne joint pas la nouvelle adresse d’un
 
 ## Confier un travail à un agent extérieur
 
-Écrivez par exemple « demande à Claude Code de corriger les tests qui échouent, et dis-moi ce qu’il a changé ».
+Écrivez par exemple « demande à Claude Code de corriger les tests qui échouent, et dis-moi ce qu’il a changé ».
 
 ### Déclarer un agent
 
@@ -58,7 +58,7 @@ SSH_AUTH_SOCK={env:SSH_AUTH_SOCK}
 
 **Les secrets.** Une variable s’écrit `NOM={secret:nom}` (un secret de Bosco) ou `NOM={env:NOM_CHEZ_BOSCO}`. N’écrivez jamais un jeton dans les arguments.
 
-**Ou demandez à Bosco** : « prépare un agent Codex dans /home/moi/projet ». Il le propose. Vérifiez la commande (« Corriger » ouvre le formulaire, où « Essayer » la lance), puis cliquez sur « Enregistrer » ou « Écarter ». Rien n’est lancé avant.
+**Ou demandez à Bosco** : « prépare un agent Codex dans /home/moi/projet ». Il le propose. Vérifiez la commande (« Corriger » ouvre le formulaire, où « Essayer » la lance), puis cliquez sur « Enregistrer » ou « Écarter ». Rien n’est lancé avant.
 
 ### Choisir le mode
 
@@ -69,13 +69,13 @@ Pour changer, cliquez sur « Modifier », choisissez, puis « Enregistrer »
 - « Son propre mode » : l’agent garde ses réglages à lui. Il ne demande votre accord que si ces réglages le prévoient.
 - un des modes qu’il a annoncés pendant l’essai, sous son nom d’origine.
 
-Un agent qui ne propose pas le bypass garde son propre mode, et « Agents extérieurs » le dit. La tâche indique le mode réellement utilisé.
+Un agent qui ne propose pas le bypass garde son propre mode, et « Agents extérieurs » le dit. La tâche indique le mode réellement utilisé.
 
 ### Autoriser Bosco
 
 Déclarer un agent ne suffit pas.
 
-1. Ouvrez « Personas », puis Bosco.
+1. Ouvrez « Personas », puis Bosco.
 2. Dans « Droits (outils) », sous « Agents extérieurs », cochez l’agent.
 3. Cliquez sur « Enregistrer ».
 
@@ -95,7 +95,7 @@ Bosco **ne relance jamais** ce travail : l’agent a peut-être déjà modifié
 
 ### Répondre à une demande de l’agent
 
-Quand l’agent demande un accord, la tâche affiche « Attend votre accord » et « Aujourd’hui » la signale. La demande montre l’appel, par exemple la commande et les dossiers touchés. « Autoriser une fois » ou « Refuser » ; il n’y a pas de « toujours ». [Délais et Telegram](answering.md#si-vous-ne-répondez-pas).
+Quand l’agent demande un accord, la tâche affiche « Attend votre accord » et « Aujourd’hui » la signale. La demande montre l’appel, par exemple la commande et les dossiers touchés. « Autoriser une fois » ou « Refuser » ; il n’y a pas de « toujours ». [Délais et Telegram](answering.md#si-vous-ne-répondez-pas).
 
 Si l’agent change l’appel pendant que vous le lisez, rien n’est accordé.
 
@@ -108,7 +108,7 @@ Si l’agent change l’appel pendant que vous le lisez, rien n’est accordé.
 
 ### Quand ça ne marche pas
 
-L’agent, dans « Agents extérieurs », montre le résultat du dernier essai, souvent suivi du message du programme.
+L’agent, dans « Agents extérieurs », montre le résultat du dernier essai, souvent suivi du message du programme.
 
 | Vous lisez | Que faire |
 |---|---|

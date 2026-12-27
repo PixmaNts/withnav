@@ -1,72 +1,72 @@
 # Tâches, tâches programmées et rappels
 
-Trois façons de faire faire, toutes dans « Travail ».
+Trois façons de faire faire, toutes dans « Travail ».
 
-| Vous voulez | Créez | Un modèle travaille ? |
+| Vous voulez | Créez | Un modèle travaille ? |
 |---|---|---|
-| Suivre une chose à faire : « tailler la haie » | Une **tâche** | Seulement si un persona la prend |
-| Qu’un persona travaille à l’heure dite : « chaque lundi, compare le prix des courses » | Une **tâche programmée** | Oui, à chaque passage |
-| Être prévenu : « payer la facture d’électricité » | Un **rappel** | Non |
+| Suivre une chose à faire : « tailler la haie » | Une **tâche** | Seulement si un persona la prend |
+| Qu’un persona travaille à l’heure dite : « chaque lundi, compare le prix des courses » | Une **tâche programmée** | Oui, à chaque passage |
+| Être prévenu : « payer la facture d’électricité » | Un **rappel** | Non |
 
 Vous pouvez aussi le demander à Bosco dans une conversation.
 
 ## Ajouter une tâche
 
-1. Dans « Travail », cliquez sur « Ajouter une tâche ».
-2. Remplissez « Titre » et « Catégorie ».
-3. Dans « Pour », choisissez vous ou un persona.
-4. Ajoutez si besoin une échéance, ou les tâches à finir avant dans « Attend (facultatif) ».
-5. Cliquez sur « Ajouter ».
+1. Dans « Travail », cliquez sur « Ajouter une tâche ».
+2. Remplissez « Titre » et « Catégorie ».
+3. Dans « Pour », choisissez vous ou un persona.
+4. Ajoutez si besoin une échéance, ou les tâches à finir avant dans « Attend (facultatif) ».
+5. Cliquez sur « Ajouter ».
 
-Vos tâches apparaissent aussi dans « Aujourd’hui », avec « Terminer ».
+Vos tâches apparaissent aussi dans « Aujourd’hui », avec « Terminer ».
 
-**Confier une tâche à un persona ne la démarre pas.** Ouvrez-la, cliquez sur « Lancer » et confirmez. Il travaille seul, dans sa propre conversation, et sa réponse s’affiche sur la tâche. « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée.
+**Confier une tâche à un persona ne la démarre pas.** Ouvrez-la, cliquez sur « Lancer » et confirmez. Il travaille seul, dans sa propre conversation, et sa réponse s’affiche sur la tâche. « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée.
 
 ## Laisser un persona prendre ses tâches
 
-1. Ouvrez « Personas » et choisissez le persona.
-2. Activez « Tâches automatiques activées », puis enregistrez.
+1. Ouvrez « Personas » et choisissez le persona.
+2. Activez « Tâches automatiques activées », puis enregistrez.
 
-Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une tâche à la fois par persona, quatre en tout, six par heure et par persona. Ces limites se changent dans « Administration », « Réglages », « Tâches automatiques ».
+Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une tâche à la fois par persona, quatre en tout, six par heure et par persona. Ces limites se changent dans « Administration », « Réglages », « Tâches automatiques ».
 
 ## Lire les états
 
 | État | Sens | Que faire |
 |---|---|---|
-| « À faire » | Attend la personne à qui elle est confiée | « Terminer », ou « Lancer » |
-| « En cours » | Un persona travaille | Rien |
-| « En attente » | Mise de côté par vous, ou attend un événement | Rien |
-| « Bloquée » | Il manque un accord ou une information | Lisez « Bloquée parce que » |
-| « Échouée » | N’a pas abouti | « Relancer » |
-| « Terminée », « Annulée » | Finie | La rouvrir si besoin |
+| « À faire » | Attend la personne à qui elle est confiée | « Terminer », ou « Lancer » |
+| « En cours » | Un persona travaille | Rien |
+| « En attente » | Mise de côté par vous, ou attend un événement | Rien |
+| « Bloquée » | Il manque un accord ou une information | Lisez « Bloquée parce que » |
+| « Échouée » | N’a pas abouti | « Relancer » |
+| « Terminée », « Annulée » | Finie | La rouvrir si besoin |
 
-« Tableau » montre des colonnes, et « Déplacer… » change l’état. « Liste » ajoute des filtres.
+« Tableau » montre des colonnes, et « Déplacer… » change l’état. « Liste » ajoute des filtres.
 
 ## Programmer une tâche
 
-1. Sous « Tâches programmées », cliquez sur « Nouvelle tâche programmée ».
+1. Sous « Tâches programmées », cliquez sur « Nouvelle tâche programmée ».
 2. Choisissez le persona.
-3. Écrivez le « But », comme dans une conversation.
-4. Dans « Quand », choisissez « Une fois, dans… », « Toutes les… » ou « Une fois, le… ».
-5. Cliquez sur « Programmer la tâche ».
+3. Écrivez le « But », comme dans une conversation.
+4. Dans « Quand », choisissez « Une fois, dans… », « Toutes les… » ou « Une fois, le… ».
+5. Cliquez sur « Programmer la tâche ».
 
-Chaque passage est une tâche, avec sa réponse : « voir la tâche » l’ouvre.
+Chaque passage est une tâche, avec sa réponse : « voir la tâche » l’ouvre.
 
-- **Une tâche programmée n’agit pas à l’extérieur.** Pendant le passage, ni commande ni lecture de page web, et aucune question : ce qui demanderait votre accord est refusé.
-- « Arrêter les prochains » met fin à une tâche répétée. « Annuler » retire une tâche unique.
-- Une réponse gardée « Redemandée » figure dans la même liste.
+- **Une tâche programmée n’agit pas à l’extérieur.** Pendant le passage, ni commande ni lecture de page web, et aucune question : ce qui demanderait votre accord est refusé.
+- « Arrêter les prochains » met fin à une tâche répétée. « Annuler » retire une tâche unique.
+- Une réponse gardée « Redemandée » figure dans la même liste.
 - Elle ne part que si Bosco tourne. Des passages manqués n’en font qu’un.
 
 Pour des étapes précises, les mêmes à chaque fois, préférez un [workflow](workflows.md).
 
 ## Poser un rappel
 
-1. Sous « Rappels », cliquez sur « Nouveau rappel ».
+1. Sous « Rappels », cliquez sur « Nouveau rappel ».
 2. Écrivez le texte, par exemple `Sortir les poubelles`.
-3. Choisissez « Quand », puis cliquez sur « Poser le rappel ».
+3. Choisissez « Quand », puis cliquez sur « Poser le rappel ».
 
-À l’heure dite, il s’affiche dans « Aujourd’hui ». Cliquez sur « Lu » pour l’enlever.
+À l’heure dite, il s’affiche dans « Aujourd’hui ». Cliquez sur « Lu » pour l’enlever.
 
-**Un rappel ne part nulle part ailleurs** : ni Telegram, ni notification du navigateur. Pour être prévenu sur votre téléphone, demandez à Bosco un workflow à la même heure, qui vous [envoie le résultat d’une tâche](telegram.md#ce-que-bosco-vous-envoie).
+**Un rappel ne part nulle part ailleurs** : ni Telegram, ni notification du navigateur. Pour être prévenu sur votre téléphone, demandez à Bosco un workflow à la même heure, qui vous [envoie le résultat d’une tâche](telegram.md#ce-que-bosco-vous-envoie).
 
-Suite : [workflows et déclencheurs](workflows.md).
+Suite : [workflows et déclencheurs](workflows.md).

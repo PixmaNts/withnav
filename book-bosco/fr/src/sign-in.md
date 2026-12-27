@@ -50,31 +50,31 @@ Le téléphone doit joindre la machine par un réseau privé, par exemple Tailsc
 
 C’est facultatif. Les liens marchent toujours.
 
-1. Dans un navigateur déjà connecté, ouvrez « Administration », puis « Connexion ».
+1. Dans un navigateur déjà connecté, ouvrez « Administration », puis « Connexion ».
 2. Saisissez votre e-mail et un mot de passe d’au moins 12 caractères. Une phrase convient, espaces compris.
-3. Cliquez sur « Activer ».
+3. Cliquez sur « Activer ».
 
-Les autres navigateurs verront l’écran « Se connecter ». L’e-mail sert seulement d’identifiant : Bosco n’y envoie rien.
+Les autres navigateurs verront l’écran « Se connecter ». L’e-mail sert seulement d’identifiant : Bosco n’y envoie rien.
 
-Si vous lisez « Impossible à cette adresse », la page dit pourquoi :
+Si vous lisez « Impossible à cette adresse », la page dit pourquoi :
 
-- Elle est ouverte en `http` simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](#mettre-bosco-derrière-un-proxy-https), ou par une adresse privée ou Tailscale.
+- Elle est ouverte en `http` simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](#mettre-bosco-derrière-un-proxy-https), ou par une adresse privée ou Tailscale.
 - Elle n’est pas ouverte à l’adresse déclarée de Bosco. Ouvrez-la à cette adresse. Un proxy doit envoyer les en-têtes `Host` et `X-Forwarded-Proto`, comme [dans le guide](#un-autre-proxy).
 
 ### Se connecter
 
 1. Ouvrez l’adresse de Bosco.
-2. Saisissez l’e-mail et le mot de passe, puis cliquez sur « Se connecter ».
+2. Saisissez l’e-mail et le mot de passe, puis cliquez sur « Se connecter ».
 
-Le navigateur reste connecté 30 jours. Il apparaît dans « Appareils », où vous pouvez le déconnecter comme les autres.
+Le navigateur reste connecté 30 jours. Il apparaît dans « Appareils », où vous pouvez le déconnecter comme les autres.
 
 Après une erreur, l’essai suivant prend un peu plus de temps, jusqu’à quatre secondes. Le compte n’est jamais bloqué.
 
 ### Changer le mot de passe
 
-1. Ouvrez « Administration », puis « Connexion ».
+1. Ouvrez « Administration », puis « Connexion ».
 2. Saisissez le mot de passe actuel, puis le nouveau.
-3. Cliquez sur « Changer le mot de passe ».
+3. Cliquez sur « Changer le mot de passe ».
 
 Les autres navigateurs sont déconnectés et les liens en attente annulés.
 
@@ -82,7 +82,7 @@ Les autres navigateurs sont déconnectés et les liens en attente annulés.
 
 Bosco n’envoie pas de message de secours. Il faut un accès à sa machine.
 
-1. Sur la machine de Bosco, demandez un lien :
+1. Sur la machine de Bosco, demandez un lien :
 
    ```sh
    ~/bosco-home/bin/current/bosco --home ~/bosco-home pair
@@ -91,15 +91,15 @@ Bosco n’envoie pas de message de secours. Il faut un accès à sa machine.
    Si Bosco écoute à une autre adresse, ajoutez-la avec `--url`, comme pour [un téléphone](#un-téléphone).
 
 2. Ouvrez ce lien dans votre navigateur.
-3. Dans les dix minutes, ouvrez « Administration », puis « Connexion », et choisissez un nouveau mot de passe. L’ancien n’est pas demandé, une seule fois.
+3. Dans les dix minutes, ouvrez « Administration », puis « Connexion », et choisissez un nouveau mot de passe. L’ancien n’est pas demandé, une seule fois.
 
-Les dix minutes sont passées ? Demandez un autre lien. Il faut un lien du terminal. Après un lien créé dans « Appareils », l’ancien mot de passe est demandé.
+Les dix minutes sont passées ? Demandez un autre lien. Il faut un lien du terminal. Après un lien créé dans « Appareils », l’ancien mot de passe est demandé.
 
 ### Désactiver le mot de passe
 
-1. Ouvrez « Administration », puis « Connexion ».
-2. Cliquez sur « Désactiver ».
-3. Saisissez le mot de passe actuel s’il est demandé, puis cliquez sur « Oui, désactiver ».
+1. Ouvrez « Administration », puis « Connexion ».
+2. Cliquez sur « Désactiver ».
+3. Saisissez le mot de passe actuel s’il est demandé, puis cliquez sur « Oui, désactiver ».
 
 L’e-mail et le mot de passe sont effacés. Les navigateurs connectés le restent ; pour en ajouter un, il faut de nouveau un lien, ou votre fournisseur d’identité s’il est activé.
 
@@ -146,7 +146,7 @@ Si Authelia n’a encore aucun client, il lui faut d’abord une clé et un `hma
 ### Le régler dans Bosco
 
 1. Dans « Connexion », saisissez l’adresse d’Authelia, par exemple `https://auth.exemple.fr`, sans barre à la fin. Cliquez sur « Vérifier ».
-2. Saisissez l’identifiant du client, `bosco`, et le « Random Password ». Il va dans le [coffre des secrets](install.md#6-créer-le-coffre-des-secrets) et n’est plus jamais affiché. Collez-le seul, sans espace : si votre terminal l’a affiché suivi d’un `%`, ce signe n’en fait pas partie.
+2. Saisissez l’identifiant du client, `bosco`, et le « Random Password ». Il va dans le [coffre des secrets](install.md#6-créer-le-coffre-des-secrets) et n’est plus jamais affiché. Collez-le seul, sans espace : si votre terminal l’a affiché suivi d’un `%`, ce signe n’en fait pas partie.
 3. Donnez un nom pour le bouton, par exemple « Authelia », puis cliquez sur « Enregistrer ».
 4. Cliquez sur « Lier mon identité ». Connectez-vous chez Authelia et acceptez.
 
@@ -175,7 +175,7 @@ L’adresse du fournisseur est celle qu’il appelle « issuer ». Elle a souv
 | « Le fournisseur ne répond pas » | Entrez avec un lien ou le mot de passe. Vérifiez que la machine de Bosco joint cette adresse. S’il vient de s’arrêter, vous pouvez voir la page d’erreur du navigateur à la place. |
 | « ne reconnaît pas le certificat » | Ajoutez votre autorité de certification à celles du système de cette machine. |
 | « se présente sous une autre adresse » | Recopiez l’adresse donnée dans le détail, barre finale comprise. |
-| « ne reconnaît pas Bosco » | L’identifiant ou le secret diffère. Bosco prend le secret en clair, Authelia son empreinte. Vérifiez aussi qu’aucun `%` n’a été copié à la fin : zsh en affiche un après un texte sans retour à la ligne. Collez de nouveau le secret, enregistrez, puis recommencez. |
+| « ne reconnaît pas Bosco » | L’identifiant ou le secret diffère. Bosco prend le secret en clair, Authelia son empreinte. Vérifiez aussi qu’aucun `%` n’a été copié à la fin : zsh en affiche un après un texte sans retour à la ligne. Collez de nouveau le secret, enregistrez, puis recommencez. |
 | « Cette identité n’est pas celle liée » | Déconnectez-vous chez le fournisseur, puis recommencez avec votre compte. |
 | « En panne » dans « Connexion » | Le secret ne peut pas être lu dans le coffre : la page dit pourquoi. |
 
@@ -299,7 +299,7 @@ Une mise à jour garde ces options et l’adresse d’écoute, et `install-servi
 
 #### Depuis la page
 
-« Administration », « Réglages », « Adresse publique » règle la même chose. La page propose alors « Redémarrer Bosco ». Ce qui est écrit dans le service l’emporte sur la page. Pour que la page décide à nouveau :
+« Administration », « Réglages », « Adresse publique » règle la même chose. La page propose alors « Redémarrer Bosco ». Ce qui est écrit dans le service l’emporte sur la page. Pour que la page décide à nouveau :
 
 ```sh
 ~/bosco-home/bin/current/bosco --home ~/bosco-home install-service --from-settings --force
@@ -338,14 +338,14 @@ systemctl --user restart bosco
 
 **Quiconque atteint l’adresse de Bosco le contrôle alors entièrement.** Sans lien ni mot de passe, il peut lire vos conversations et vos fichiers, utiliser les outils et les clés que vous avez confiés à Bosco, créer des workflows et changer tous les réglages.
 
-Un seul cas est raisonnable : quelque chose, devant Bosco, contrôle déjà les accès. Par exemple un proxy qui a sa propre connexion, ou un réseau privé dont vous êtes la seule personne. Ne le faites jamais à une adresse ouverte sur Internet.
+Un seul cas est raisonnable : quelque chose, devant Bosco, contrôle déjà les accès. Par exemple un proxy qui a sa propre connexion, ou un réseau privé dont vous êtes la seule personne. Ne le faites jamais à une adresse ouverte sur Internet.
 
 ### La désactiver
 
-La page de Bosco n’a pas ce réglage : il faut un accès à sa machine.
+La page de Bosco n’a pas ce réglage : il faut un accès à sa machine.
 
 1. Ouvrez le fichier `~/bosco-home/config/bosco.json`. Créez-le s’il n’existe pas.
-2. Ajoutez-y cette ligne, en gardant les autres :
+2. Ajoutez-y cette ligne, en gardant les autres :
 
    ```json
    {
@@ -353,7 +353,7 @@ La page de Bosco n’a pas ce réglage : il faut un accès à sa machine.
    }
    ```
 
-3. Redémarrez Bosco :
+3. Redémarrez Bosco :
 
    ```sh
    systemctl --user restart bosco
@@ -365,16 +365,16 @@ Un avertissement apparaît à chaque démarrage dans le journal, dans la command
 
 ### Ce qui vous protège encore
 
-- Un autre site web ne peut pas agir à travers votre navigateur : Bosco refuse les demandes qui viennent d’ailleurs.
-- Bosco ne répond qu’à ses propres adresses : celle de `--listen`, et celle de `--public-origin` s’il y en a une. Un site ne peut donc pas faire pointer son nom vers lui pour vous lire. Si vous lisez une erreur `403` avec le code `host`, ouvrez l’une de ces adresses.
+- Un autre site web ne peut pas agir à travers votre navigateur : Bosco refuse les demandes qui viennent d’ailleurs.
+- Bosco ne répond qu’à ses propres adresses : celle de `--listen`, et celle de `--public-origin` s’il y en a une. Un site ne peut donc pas faire pointer son nom vers lui pour vous lire. Si vous lisez une erreur `403` avec le code `host`, ouvrez l’une de ces adresses.
 
-Cela n’arrête que les sites web. Un programme, sur votre machine ou sur votre réseau, choisit l’adresse qu’il annonce : rien ne l’arrête. Avec `--listen 0.0.0.0`, chaque machine qui atteint la vôtre peut donc prendre le contrôle, même si un navigateur y lit une erreur `403`.
+Cela n’arrête que les sites web. Un programme, sur votre machine ou sur votre réseau, choisit l’adresse qu’il annonce : rien ne l’arrête. Avec `--listen 0.0.0.0`, chaque machine qui atteint la vôtre peut donc prendre le contrôle, même si un navigateur y lit une erreur `403`.
 
 ### La rétablir
 
 1. Retirez la ligne `authentication` du fichier. Ne passez plus `--dangerously-disable-authentication`.
 2. Redémarrez Bosco, comme ci-dessus.
 
-Les appareils connectés, l’e-mail, le mot de passe et le fournisseur d’identité n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/bosco-home/bin/current/bosco --home ~/bosco-home pair --revoke-all`. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
+Les appareils connectés, l’e-mail, le mot de passe et le fournisseur d’identité n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/bosco-home/bin/current/bosco --home ~/bosco-home pair --revoke-all`. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
 
-Suite : [sauvegarder, restaurer, mettre à jour](backup-update.md).
+Suite : [sauvegarder, restaurer, mettre à jour](backup-update.md).

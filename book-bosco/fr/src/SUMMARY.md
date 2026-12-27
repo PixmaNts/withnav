@@ -27,3 +27,8 @@
 
 - [Sauvegarder, restaurer, mettre à jour](backup-update.md)
 - [Dépannage et limites](troubleshooting.md)
+
+# Annexes
+
+- [Bosco sur NixOS](nixos.md)
+- [Glossaire](glossary.md)

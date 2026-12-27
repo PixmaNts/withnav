@@ -16,41 +16,41 @@ journalctl --user -u bosco -n 50
 
 | Message | Que faire |
 |---|---|
-| `BOSCO_TOKEN must be set before serving` | Créez le jeton : [étape 5](install.md#5-créer-le-jeton-du-serveur) |
-| `must contain at least 32 visible ASCII characters` | Jeton trop court : refaites la même étape et effacez l’ancienne ligne |
+| `BOSCO_TOKEN must be set before serving` | Créez le jeton : [étape 5](install.md#5-créer-le-jeton-du-serveur) |
+| `must contain at least 32 visible ASCII characters` | Jeton trop court : refaites la même étape et effacez l’ancienne ligne |
 | `run serve first` | Ajoutez `--home ~/bosco-home`, ou démarrez Bosco une première fois |
-| `is in use by another process` | Bosco tourne déjà sur ce dossier : arrêtez-le |
+| `is in use by another process` | Bosco tourne déjà sur ce dossier : arrêtez-le |
 | `secrets vault: locked:key_missing` | [Créez le coffre](install.md#6-créer-le-coffre-des-secrets) ou remettez sa clé |
-| `already exists; pass --force` | Le service est déjà écrit : ajoutez `--force` |
+| `already exists; pass --force` | Le service est déjà écrit : ajoutez `--force` |
 
 ## Dans la page
 
 | Vous voyez | Que faire |
 |---|---|
-| « Appairer ce navigateur » | [Demandez un lien](first-start.md#1-ouvrir-la-page) |
-| « E-mail ou mot de passe incorrect. » | [Remplacez le mot de passe](sign-in.md#mot-de-passe-oublié) |
-| « Lecture échouée » | Bosco ne répond pas : regardez s’il tourne |
-| L’écran du premier lancement revient | Vérifiez « Fournisseurs », puis « Rôles » |
-| « Coffre verrouillé : clé absente. » | Remettez `~/.config/bosco/vault.key` |
-| « Quota du fournisseur épuisé. » | Changez de modèle, ou attendez |
-| « Authentification refusée par le fournisseur. » | Remplacez la clé dans « Fournisseurs » |
-| « La taille du contexte de … est inconnue » ou « trop petite » | « Indiquer cette taille », champ « Contexte » |
-| « Réponse interrompue avant la fin. » | Envoyez un autre message : ce qui était reçu est gardé |
+| « Appairer ce navigateur » | [Demandez un lien](first-start.md#1-ouvrir-la-page) |
+| « E-mail ou mot de passe incorrect. » | [Remplacez le mot de passe](sign-in.md#mot-de-passe-oublié) |
+| « Lecture échouée » | Bosco ne répond pas : regardez s’il tourne |
+| L’écran du premier lancement revient | Vérifiez « Fournisseurs », puis « Rôles » |
+| « Coffre verrouillé : clé absente. » | Remettez `~/.config/bosco/vault.key` |
+| « Quota du fournisseur épuisé. » | Changez de modèle, ou attendez |
+| « Authentification refusée par le fournisseur. » | Remplacez la clé dans « Fournisseurs » |
+| « La taille du contexte de … est inconnue » ou « trop petite » | « Indiquer cette taille », champ « Contexte » |
+| « Réponse interrompue avant la fin. » | Envoyez un autre message : ce qui était reçu est gardé |
 
 ## Un workflow n’est pas parti
 
-1. Ouvrez « Aujourd’hui » : sa proposition attend peut-être encore.
-2. Sur sa page, vérifiez qu’il est « Actif », et ni en pause ni « Retiré ».
+1. Ouvrez « Aujourd’hui » : sa proposition attend peut-être encore.
+2. Sur sa page, vérifiez qu’il est « Actif », et ni en pause ni « Retiré ».
 3. Vérifiez que son persona n’est pas en pause.
-4. Lisez « Prochaine occurrence » et son fuseau.
+4. Lisez « Prochaine occurrence » et son fuseau.
 
 ## Un persona ne fait pas une tâche
 
-Ouvrez la tâche : « Lancement automatique » dit pourquoi elle ne part pas seule, « Bloquée parce que » ce qui l’a arrêtée.
+Ouvrez la tâche : « Lancement automatique » dit pourquoi elle ne part pas seule, « Bloquée parce que » ce qui l’a arrêtée.
 
 ## Redémarrer
 
-Seuls l’adresse publique et les mandataires de confiance le demandent : la page propose alors « Redémarrer Bosco ». À la main :
+Seuls l’adresse publique et les mandataires de confiance le demandent : la page propose alors « Redémarrer Bosco ». À la main :
 
 ```sh
 systemctl --user restart bosco
@@ -64,16 +64,16 @@ Ce qui était prévu continue, et les [questions attendent toujours](answering.m
 
 - Ne donnez que les droits utiles, surtout `bash` et les outils qui envoient.
 - Lisez l’appel entier avant d’autoriser.
-- Méfiez-vous d’un « Toujours autoriser » sur un outil qui envoie.
+- Méfiez-vous d’un « Toujours autoriser » sur un outil qui envoie.
 
 ## Ce que Bosco ne sait pas encore faire
 
 | Limite | À la place |
 |---|---|
 | Un workflow ne continue pas après l’échec d’une étape | Séparez ce qui ne doit pas s’arrêter ensemble |
-| Un workflow ne donne pas d’échéance à une tâche | Ajoutez-la avec « Modifier » |
-| Seul un workflow programmé a « Lancer maintenant » | Donnez-lui un horaire, ou lancez-le par une [note](workflows.md#une-note-de-vous) |
-| Une étape de décision demande un modèle « Décision » | Sans lui, demandez une condition simple |
+| Un workflow ne donne pas d’échéance à une tâche | Ajoutez-la avec « Modifier » |
+| Seul un workflow programmé a « Lancer maintenant » | Donnez-lui un horaire, ou lancez-le par une [note](workflows.md#une-note-de-vous) |
+| Une étape de décision demande un modèle « Décision » | Sans lui, demandez une condition simple |
 | Une app ne surveille rien au fil de l’eau | Utilisez un workflow avec une [source](workflows.md#une-source) |
 | Une app ne lit pas seule un PDF | Accordez un outil MCP qui le lit, ou donnez le CSV |
 | Bosco n’additionne pas à votre place | Demandez un outil qui donne les totaux |
@@ -83,13 +83,13 @@ Ce qui était prévu continue, et les [questions attendent toujours](answering.m
 
 ## Après une restauration, ou avec un autre accès
 
-- Les droits retirés depuis la sauvegarde sont revenus : [vérifiez-les](backup-update.md#restaurer-sur-la-même-machine).
-- Les sauvegardes sont sur le même disque : copiez-les ailleurs, et la clé du coffre à part.
-- La commande `pair` écrite dans le journal oublie `--home` : utilisez [celle du guide](first-start.md#1-ouvrir-la-page).
+- Les droits retirés depuis la sauvegarde sont revenus : [vérifiez-les](backup-update.md#restaurer-sur-la-même-machine).
+- Les sauvegardes sont sur le même disque : copiez-les ailleurs, et la clé du coffre à part.
+- La commande `pair` écrite dans le journal oublie `--home` : utilisez [celle du guide](first-start.md#1-ouvrir-la-page).
 - La source webhook ne marche que sur `127.0.0.1`.
 
 ## Signaler un défaut
 
-Ouvrez un ticket sur [GitHub](https://github.com/PixmaNts/withnav/issues) avec la version, le message exact et ce que vous faisiez. Ne joignez jamais une sauvegarde ni le dossier `config/` : vos clés y sont.
+Ouvrez un ticket sur [GitHub](https://github.com/PixmaNts/withnav/issues) avec la version, le message exact et ce que vous faisiez. Ne joignez jamais une sauvegarde ni le dossier `config/` : vos clés y sont.
 
-Suite : [Bosco sur NixOS](nixos.md).
+Suite : [Bosco sur NixOS](nixos.md).

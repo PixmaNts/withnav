@@ -98,4 +98,4 @@ BOSCO_TOKEN=$(openssl rand -hex 32) ~/bosco-home/bin/current/bosco --home ~/bosc
 
 Laissez ce terminal ouvert. `Ctrl-C` arrête Bosco, et avec lui tous les départs prévus. La page ne propose pas non plus les mises à jour dans ce mode.
 
-Suite : [ouvrir la page et connecter un modèle](first-start.md).
+Suite : [ouvrir la page et connecter un modèle](first-start.md).
